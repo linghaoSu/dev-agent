@@ -1679,6 +1679,7 @@ export const AUDIT_ACTIONS = [
   "credential_bind",
   "credential_select",
   "credential_unbind",
+  "task_token_revoke",
   "credential_used",
   "credential_denied",
   "credential_disabled",

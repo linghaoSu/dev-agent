@@ -1,7 +1,7 @@
 /**
  * 模块任务在控制台的展示与单独取消（ports/task-handler.ts 的 TaskConsoleHooks，consolidation-plan-2026-11「1.3 的 MR 拆分」H6 / H6b-2）的
  * 平台侧接线：按触发类型查控制台钩子，按操作员权限裁剪任务。原在 app.ts 的 createServerApp 里，逐字搬来（consolidation-plan-2026-11「阶段一零散退出项」S1）；
- * 带代理令牌吊销的取消（cancelTaskIfActive）仍由 app.ts 经 cancelTask 交进来，端口经 ports 取（app.ts 里端口构造在后）。
+ * 取消回调由 task-actions.ts 按请求传入，端口经 ports 取（app.ts 里端口构造在后）。
  */
 import type { Task, TriggerType } from "@ci-agent/shared";
 
@@ -14,11 +14,9 @@ export interface ModuleConsoleDeps {
   taskConsole: TaskConsoleRegistry;
   /** 平台交给模块的端口；app.ts 里在路由注册之后才构造，所以按需取。 */
   ports: () => ModulePorts;
-  /** 只取消这一个任务（带代理令牌吊销等内核参数），errorMessage 是写进任务的取消原因。 */
-  cancelTask(task: Task, errorMessage: string): Promise<boolean>;
 }
 
-export function createModuleConsole({ taskConsole, ports, cancelTask }: ModuleConsoleDeps) {
+export function createModuleConsole({ taskConsole, ports }: ModuleConsoleDeps) {
   async function describeModuleChildTask(task: Task, apiOptions: TaskApiOptions): Promise<ModuleChildTask> {
     const apiTask = taskForOperatorApi(task, apiOptions);
     const summary = await taskConsole.forTrigger(task.trigger)?.describe?.(task, ports());
@@ -48,14 +46,10 @@ export function createModuleConsole({ taskConsole, ports, cancelTask }: ModuleCo
     return taskConsole.forTrigger(task.trigger)?.cancelRequiresSystemManager?.(task) === true;
   }
   /** 有模块取消钩子的任务只取消它自己（返回结果）；没有则返回 undefined，由任务动作走内核的取消分支。 */
-  function cancelModuleTaskOnly(task: Task): Promise<boolean> | undefined {
+  function cancelModuleTaskOnly(task: Task, cancelTask: (errorMessage: string) => Promise<boolean>): Promise<boolean> | undefined {
     const cancel = taskConsole.forTrigger(task.trigger)?.cancel;
     if (!cancel) return undefined;
-    return cancel(
-      task,
-      (errorMessage) => cancelTask(task, errorMessage),
-      ports(),
-    );
+    return cancel(task, cancelTask, ports());
   }
 
   return { describeModuleChildTask, moduleParentTaskId, moduleParentRowFields, moduleRerunnable, moduleCancelRequiresSystemManager, cancelModuleTaskOnly };

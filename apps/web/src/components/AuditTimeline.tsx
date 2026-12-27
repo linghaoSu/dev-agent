@@ -22,10 +22,10 @@ const ACTION_LABELS: Record<string, string> = {
   runner_auth_checked: "认证检查",
   credential_create: "创建凭证",
   credential_update: "更新凭证",
-  credential_delete: "删除凭证",
+  credential_delete: "删除账号凭证",
   credential_verify: "校验凭证",
   credential_bind: "绑定凭证",
-  credential_unbind: "解绑凭证",
+  credential_unbind: "移除凭证绑定",
   credential_used: "使用凭证",
   credential_denied: "拒绝凭证",
   credential_disabled: "停用凭证",
@@ -211,6 +211,17 @@ export function AuditTimeline({ events, onOpenTrace, onSelectTask, recent = fals
  */
 function eventSentence(event: AuditEvent, english: boolean) {
   switch (event.action) {
+    case "task_token_revoke": {
+      const who = event.actor ? `@${event.actor.username}` : english ? "Console" : "控制台";
+      const scope = event.taskId
+        ? (english ? "Temporary tokens for this task" : "本任务的临时令牌")
+        : (english ? "Temporary task tokens for this credential" : "该凭证签发的临时任务令牌");
+      const result = event.result === "ok"
+        ? (english ? "Revoked" : "已撤销")
+        : (english ? "Revocation unconfirmed" : "撤销未确认");
+      const count = event.result === "ok" && /^[1-9]\d*$/.test(event.detail ?? "") ? event.detail : undefined;
+      return <><b>{who}</b> · {scope} · {result}{count && (english ? ` ${count}` : ` ${count} 个`)}</>;
+    }
     case "phase_entered":
       return (
         <>

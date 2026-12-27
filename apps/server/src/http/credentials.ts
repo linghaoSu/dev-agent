@@ -35,7 +35,7 @@ import { parseEncryptionKey } from "../token-cipher.ts";
 import { InteractiveLoginError, type InteractiveLoginManager } from "../interactive-login.ts";
 import { auditForOperatorApi } from "./operator-api.ts";
 import type { CopilotAuthManager } from "../provider-auth.ts";
-import type { CredentialDelivery } from "../credential-delivery.ts";
+import { revokeConsoleTaskTokens, type CredentialDelivery } from "../credential-delivery.ts";
 import {
   AUDIT_ACTIONS,
   CredentialInputError,
@@ -681,9 +681,11 @@ async function deleteCredentialAndDir(
   // Before the delete: any container still holding one of this credential's
   // per-task tokens must stop being able to spend it. Failing the delete over a
   // revoke error would leave the caller with no way forward, so this only logs.
-  await deps.proxyTokens?.revoke({ credentialId: credential.id }).catch((error: unknown) => {
-    request.log.warn({ error, credentialId: credential.id }, "Proxy task token revocation failed");
-  });
+  if (deps.proxyTokens) {
+    await revokeConsoleTaskTokens(deps.proxyTokens, deps.store, { credentialId: credential.id }, {
+      actor: actorIdentityFromOAuth(user, deps.config.gitlabUrl), projectId: CREDENTIAL_AUDIT_PROJECT_ID,
+    }).catch(() => request.log.warn({ credentialId: credential.id }, "Proxy task token revocation failed"));
+  }
   // Before the delete: listOpenMergeRequestLifecyclesByCredential reads the
   // lifecycle rows' credentialId, which is meaningless once the row is gone.
   const lifecycles = await deps.credentialContainers?.collect(credential.id).catch((error: unknown) => {

@@ -280,6 +280,9 @@ export function TaskDetail({
               <button
                 aria-label={text.cancel}
                 className="danger-button"
+                title={locale === "en"
+                  ? "Stop this task and revoke its temporary tokens. The account credential stays available."
+                  : "停止本任务并撤销其临时令牌，保留账号凭证和绑定。"}
                 onClick={() => onCancelTask(selectedTask)}
                 type="button"
               >

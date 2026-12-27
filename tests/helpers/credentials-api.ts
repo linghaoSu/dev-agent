@@ -135,7 +135,7 @@ export async function credentialsApp(options: CredentialsAppOptions = {}) {
     store,
     queue,
     runner: (options.runner ?? {}) as DockerAgentRunner,
-    sessions: { setAuthorizationValidator: vi.fn() } as unknown as SessionManager,
+    sessions: { setAuthorizationValidator: vi.fn(), close: vi.fn(async () => undefined) } as unknown as SessionManager,
     ...(options.launchGate ? { launchGate: options.launchGate } : {}),
     ...(options.credentialCache ? { credentialCache: options.credentialCache } : {}),
     ...(options.proxyTaskTokens ? { proxyTaskTokens: options.proxyTaskTokens } : {}),

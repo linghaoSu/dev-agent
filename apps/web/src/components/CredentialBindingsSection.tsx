@@ -1053,8 +1053,9 @@ function UnbindConfirmDialog({
             <p>后续任务不再使用该 Runner 的部署级兜底。不会删除凭证，也不更改其他 Runner、项目或群组的绑定。解绑会停止使用这些凭证的保留容器并取消相关运行中任务，包括其他范围共用这些凭证的任务。</p>
           </> : <>
             {binding && sharedRoute(binding) && <p>这是 Codex 和 Claude Code 共用的绑定，解绑会同时影响两个 Runner。</p>}
-            <p>会立即停止使用该凭证的保留容器并取消相关运行中任务；换下的凭证不会自动恢复。</p>
+            <p>会停止使用该凭证的保留容器并取消相关运行中任务。换下的凭证不会自动恢复。</p>
           </>}
+          <p>账号凭证会保留。系统会撤销相关凭证签发的临时令牌，其他范围共用该凭证的任务也可能中断。</p>
         </div>
         <footer className="skill-dialog-foot auth-confirm-foot">
           <button className="btn" disabled={busy} onClick={onCancel} ref={cancelRef} type="button">取消</button>
