@@ -92,7 +92,9 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal, setSta
         const checkRevision = revisionPath === url.pathname && ["fetch", "xhr"].includes(request.resourceType());
         const afterLogin = authenticated;
         response = await route.fetch({ maxRedirects: 0 });
-        if (response.status() >= 300 && response.status() < 400) {
+        // A cached shell asset may revalidate during the post-login reload.
+        // A 304 has no new destination and still cannot prove a revision below.
+        if (response.status() >= 300 && response.status() < 400 && response.status() !== 304) {
           denied = true;
           return await route.abort();
         }

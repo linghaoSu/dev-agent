@@ -10,6 +10,7 @@ import { previewServer } from "../scripts/fix-preview-playwright.mjs";
 const sha = "b".repeat(40);
 let served = "a".repeat(40), login = 0, outside = 0, redirect = "/site-9/";
 let child = sha, mounted = true;
+let assetStatus = 304;
 let overlap;
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
   "-keyout", "/tmp/key", "-out", "/tmp/cert"], { stdio: "ignore" });
@@ -18,6 +19,9 @@ const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/
     return res.writeHead(200, { "content-type": "text/html" }).end(mounted
       ? '<script>window.mount = () => fetch("/ui/app-9/?live").then(r => r.text())</script>'
       : '<script>window.mount = () => "shell only"</script>');
+  }
+  if (req.url === "/ui/shared.js") {
+    return res.writeHead(assetStatus, assetStatus === 304 ? { etag: '"fixture"' } : { location: "/outside" }).end();
   }
   if (req.url === "/ui/app-9/" || req.url === "/ui/app-9/?live") {
     const version = req.headers.cookie === "temporary=fixture" ? child : served;
@@ -63,7 +67,7 @@ const verifier = previewServer({
     return 2;
   },
 }, 18: {
-  previewUrl: origin + "/shell-{iid}", revisionPath: "/ui/app-{iid}/", paths: ["/auth/"],
+  previewUrl: origin + "/shell-{iid}", revisionPath: "/ui/app-{iid}/", paths: ["/auth/", "/ui/shared.js"],
   async login(page) {
     await page.goto(origin + "/auth/start");
     return { page, responses: [] };
@@ -76,6 +80,7 @@ const verifier = previewServer({
       else overlap.waiting = true;
       await promise;
     }
+    await page.evaluate(() => fetch("/ui/shared.js", { headers: { "If-None-Match": '"fixture"' } }).catch(() => null));
     state.responses.push(await page.evaluate(() => window.mount()));
     assert.equal(state.responses.length, 1);
   },
@@ -110,6 +115,9 @@ try {
   const ok = [200, JSON.stringify({ sha, count: 1 })];
   assert.deepEqual(await Promise.all([verify(18), verify(18)]), [ok, ok]);
   overlap = undefined;
+  assetStatus = 302;
+  assert.deepEqual(await verify(18, true), [422, "", "revision"]);
+  assetStatus = 304;
   child = "a".repeat(40);
   assert.deepEqual(await verify(18), [422, ""]);
   mounted = false;
