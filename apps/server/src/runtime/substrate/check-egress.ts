@@ -6,6 +6,8 @@ import { createModelUpstream } from "../../outbound-http.ts";
 import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateReviewOptions } from "./review-config.ts";
 import { substrateActorKeySet } from "./review-intake.ts";
 
+type DeploymentSettings = Awaited<ReturnType<typeof readSubstrateDeploymentConfig>>;
+
 // Use the same routes as the dispatcher. Never print the policy or its credential references.
 function gatewayTargets(routes: SubstrateReviewOptions[], config: ReturnType<typeof loadConfig>, oldCallback?: URL) {
   const targets = new Set<string>();
@@ -30,6 +32,31 @@ function gatewayTargets(routes: SubstrateReviewOptions[], config: ReturnType<typ
   return { targets, retainsOldCallback };
 }
 
+// Sharing the callback URL leaves each role's existing egress policy and JWT audience intact.
+function callbackDependencies(settings: DeploymentSettings, routes: SubstrateReviewOptions[], current: URL, next: URL, gitlabUrl: string) {
+  const { review, additionalReviews, session, scopedMrImplementation: scoped, dependencyScan, viewDiff, viewHover } = settings;
+  const lines: string[] = [];
+  if (review && session) {
+    const terminals = [review, ...(additionalReviews ?? []).filter(route => route.sessionImages)];
+    lines.push("Affected native terminal callbacks: " + terminals.map(route => `project=${route.project.id}`).join(", "));
+  }
+  if (scoped) lines.push(`Affected scoped MR plan and implementation: project=${scoped.project.id} mr=!${scoped.mergeRequestIid}`);
+  if (review?.privateQuestion) lines.push(`Affected private review questions: project=${review.project.id}`);
+  // makeDispatcher builds review-index scans only for direct checkout with an update index.
+  const indexes = routes.filter(route => route.allowUpdatedReview && route.gitlabCredentialUri && route.indexImage);
+  for (const route of indexes) lines.push(`Affected review index scan: project=${route.project.id}`);
+  if ((scoped || indexes.length) && next.hostname === new URL(gitlabUrl).hostname) {
+    lines.push("BLOCKED: scoped MR checkout and review index scans require a callback hostname distinct from GitLab, even on a different port.");
+  }
+  const separate = {
+    "session.routerOrigin": session?.routerOrigin, "dependencyScan.scanOrigin": dependencyScan?.scanOrigin,
+    "viewDiff.viewDiffOrigin": viewDiff?.viewDiffOrigin, "viewHover.viewHoverOrigin": viewHover?.viewHoverOrigin,
+  };
+  const retained = Object.entries(separate).flatMap(([key, origin]) => origin && URL.parse(origin)?.origin === current.origin ? [key] : []);
+  if (retained.length) lines.push("Independent settings still using the old origin: " + retained.join(", ") + ". Check them before retiring it.");
+  return lines;
+}
+
 function serverTargets(config: ReturnType<typeof loadConfig>) {
   const browser = config.playwrightBrowser;
   const origins = new Set(Object.values(browser?.projectOrigins ?? {}).flat());
@@ -44,7 +71,7 @@ function serverTargets(config: ReturnType<typeof loadConfig>) {
 }
 
 // Report only project IDs and operation choices. Credential references and repository paths stay private.
-function projectRoutes(settings?: Awaited<ReturnType<typeof readSubstrateDeploymentConfig>>) {
+function projectRoutes(settings?: DeploymentSettings) {
   const { review, additionalReviews, session, scopedMrImplementation: scoped } = settings ?? {};
   const backend = (enabled: unknown) => enabled ? "substrate" : "docker";
   const lines = ["Configured Codex routes for new tasks. Unlisted projects use Docker. Sessions stay with the source task."];
@@ -73,7 +100,7 @@ export async function checkControlAccess(control: Pick<SubstrateControlClient, "
 }
 
 export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets" | "routes" | "issuer" | "callback" | { reviewOrigin: string },
-  snapshot?: { config: ReturnType<typeof loadConfig>; settings?: Awaited<ReturnType<typeof readSubstrateDeploymentConfig>> }) {
+  snapshot?: { config: ReturnType<typeof loadConfig>; settings?: DeploymentSettings }) {
   let stage = "Server environment and Substrate configuration";
   let probeScope = "";
   try {
@@ -97,13 +124,14 @@ export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets"
       const current = new URL(review.reviewOrigin);
       const { targets: proposed, retainsOldCallback } = gatewayTargets(
         routes.map(route => ({ ...route, reviewOrigin: check.reviewOrigin })), config, current);
-      const next = new URL(check.reviewOrigin).origin;
-      if (current.origin === next) return "Review callback unchanged.";
+      const next = new URL(check.reviewOrigin);
+      if (current.origin === next.origin) return "Review callback unchanged.";
       return [
         "Offline preview only. No configuration or permissions changed.",
         `Affected review routes: ${routes.length} (review.reviewOrigin${routes.length > 1 ? " and additionalReviews[*].reviewOrigin" : ""}).`,
+        ...callbackDependencies(settings, routes, current, next, config.gitlabUrl),
         `- Web ingress  ${current.origin}/internal/substrate/`,
-        `+ Web ingress  ${next}/internal/substrate/`,
+        `+ Web ingress  ${next.origin}/internal/substrate/`,
         ...[...targets].filter(target => !proposed.has(target)).map(target => "- " + target),
         ...[...proposed].filter(target => !targets.has(target)).map(target => "+ " + target),
         ...(retainsOldCallback ? ["BLOCKED: the old callback remains reachable under another rule. Review SUBSTRATE_EGRESS_ALLOWED_HOSTS and remove obsolete access before switching."] : []),

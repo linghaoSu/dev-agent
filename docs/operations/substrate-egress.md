@@ -22,7 +22,11 @@ Before changing a review callback, compare the current rules with an in-memory c
 bash deploy/release.sh targets --review-origin https://next.example.invalid
 ```
 
-The preview counts affected primary and additional review routes and lists changes to Web ingress and gateway rules. If the old host and port remain reachable through another rule, the preview marks the switch `BLOCKED`. Remove obsolete access from `SUBSTRATE_EGRESS_ALLOWED_HOSTS` and repeat the preview. This command makes no requests and writes no policy. Recheck private DNS, TLS, source IP and signed callbacks from the cluster gateway after the actual change.
+The preview counts primary and additional review routes and lists changes to Web ingress and gateway rules. It also lists the configured native terminals, scoped MR plans and implementations, private questions and review index scans that share the callback. Review index scans require updated reviews, direct checkout and an index image. Each role keeps its own permissions.
+
+The session router, independent dependency scan, view diff and hover have their own origins. The preview names any of these settings still pointing to the old origin. Check them separately before removing the old ingress.
+
+For a `BLOCKED` result, check the reason. Scoped MR checkout and review index scans require a callback hostname distinct from GitLab, even on different ports. If a generic rule still allows the old host and port, remove obsolete access from `SUBSTRATE_EGRESS_ALLOWED_HOSTS` and repeat the preview. This command makes no requests and writes no policy. Recheck private DNS, TLS, source IP and signed callbacks from the cluster gateway after the actual change.
 
 Use the effective Compose files and environment on the deployment host. The example uses the external cluster override. For a deployment with a private override, retain its file order, project name, mounts and pinned images. Use a Server image containing the preflight.
 
