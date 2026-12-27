@@ -29,6 +29,8 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     listMergeRequestDiffVersions: async () => [version],
     getMergeRequestDiffVersion: async () => ({ ...version, diffs: [{
       old_path: position.oldPath, new_path: position.newPath, diff: "@@ -12 +12 @@\n-privateOld\n+privateNew",
+    }, {
+      old_path: "other.ts", new_path: "other.ts", diff: "@@ -1 +1 @@\n-old\n+unrelatedFileChange",
     }] }),
   };
   let userId = scope.gitlabUserId;

@@ -180,7 +180,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     });
     app.get("/api/review-views/" + view.id, async request => ({ enabled: await available(request, view.id) }));
     const url = "/api/review-views/" + view.id + "/questions";
-    const payload = { requestId: randomUUID(), fileId: "f", anchor: { hunkId: "h", side: "new", line: 1 },
+    const payload = { requestId: randomUUID(), fileId: "f", fileIds: ["f"], anchor: { hunkId: "h", side: "new", line: 1 },
       question: "Only my question", startSha, baseSha, headSha, viewTaskId: producer.id };
     const submit = () => app.inject({ method: "POST", url, headers: { viewer: "31", origin }, payload });
     const get = await app.inject({ method: "GET", url: "/api/review-views/" + view.id, headers: { viewer: "31" } });
@@ -232,7 +232,8 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         const list = async (viewer: string) => (await app.inject({ method: "GET", url, headers: { viewer } })).json().questions;
         const rows = await list("31");
         for (const { id } of [first, follow]) {
-          expect(rows).toContainEqual(expect.objectContaining({ id, status: "FAILED", admissionFailed: true, answer: null }));
+          expect(rows).toContainEqual(expect.objectContaining({ id, status: "FAILED", admissionFailed: true, answer: null,
+            fileId: "f", fileIds: ["f"] }));
         }
         expect(JSON.stringify(rows)).not.toContain(credential.id);
         expect(await list("32")).toEqual([]);
@@ -273,9 +274,11 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       const [, init] = fetch.mock.calls[0]!;
       expect(new Headers(init?.headers).get("authorization")).toBe(method === "oauth" ? "Bearer synthetic-owner" : "Bearer synthetic-key");
       expect(String(init?.body)).toContain("selected");
+      if (!browser) expect(String(init?.body)).toContain("+selected");
       expect(String(init?.body)).not.toContain("unrelated");
       const list = async (viewer: string) => (await app.inject({ method: "GET", url, headers: { viewer } })).json().questions;
-      expect(await list("31")).toMatchObject([{ answer: "viewer-only answer", status: "COMPLETED" }]);
+      expect(await list("31")).toMatchObject([{ answer: "viewer-only answer", status: "COMPLETED", fileId: "f",
+        ...(!browser && { fileIds: ["f"] }) }]);
       expect(await list("32")).toEqual([]);
     }
     expect(await db.tokenUsageEvent.count({ where: { taskId: tasks[0]! } })).toBe(0);

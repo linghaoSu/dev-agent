@@ -5,7 +5,7 @@ import type { Task } from "../packages/shared/src/types.ts";
 import { loadReviewQuestionContext } from "../apps/server/src/review-question-context.ts";
 import { buildDockerLiveQuestionPrompt } from "../apps/server/src/runtime/docker/live-question-worker.ts";
 import { createPrivateQuestionEvidenceReader } from "../apps/server/src/modules/review-view/question-evidence.ts";
-import { reviewOverview, reviewViewAskSelection, reviewViewAskSelections } from "../apps/server/src/modules/review-view/ask-selection.ts";
+import { reviewOverview, reviewViewAskFiles, reviewViewAskSelection, reviewViewAskSelections } from "../apps/server/src/modules/review-view/ask-selection.ts";
 import type { ReviewViewRecord } from "../apps/server/src/store.ts";
 
 const headSha = "a".repeat(40);
@@ -107,6 +107,31 @@ describe("AX MR /ask diff context", () => {
     await expect(loadReviewQuestionContext({ ...changed, selection, selectionOnly: true })).rejects.toThrow("fragments");
     selection.selections[1]!.position.headSha = "f".repeat(40);
     await expect(loadReviewQuestionContext({ ...fixture(), selection, selectionOnly: true })).rejects.toThrow("fragments");
+  });
+
+  it("limits file references to the current diff, with or without exact code fragments", async () => {
+    const result = reviewOverview(view, range);
+    if (!result.ok) throw new Error(result.error);
+    const selected = reviewViewAskFiles(view, ["run"], result.selection);
+    if (!selected.ok) throw new Error(selected.error);
+    const selection = { ...result.selection, fileReferences: selected.fileReferences };
+    const evidence = JSON.parse(await loadReviewQuestionContext({ ...fixture(), selection, selectionOnly: true }));
+    expect(evidence.files).toEqual([{ oldPath: "src/run.ts", newPath: "src/run.ts", diff: "@@ -1 +1 @@\n-old\n+new" }]);
+    expect(evidence).toMatchObject({ incomplete: false, mergeRequest: { headSha, baseSha, startSha, projectId: view.projectId } });
+    expect(evidence).not.toHaveProperty("review");
+    const parts = reviewViewAskSelections(view, { baseSha, headSha, selections: [{ ...range, startColumn: 2, endColumn: 3 }] });
+    if (!parts.ok) throw new Error(parts.error);
+    const mixed = await loadReviewQuestionContext({ ...fixture(), selectionOnly: true,
+      selection: { ...parts.selection, fileReferences: selected.fileReferences } });
+    expect(JSON.parse(mixed)).toMatchObject({ files: evidence.files, selections: [{ text: "ld" }] });
+    const moved = fixture();
+    moved.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({
+      ...version, diffs: [{ old_path: "other.ts", new_path: "src/run.ts", diff: "@@ -1 +1 @@\n-old\n+new" }],
+    });
+    await expect(loadReviewQuestionContext({ ...moved, selectionOnly: true, selection })).rejects.toThrow("selected files");
+    await expect(loadReviewQuestionContext({ ...fixture(), selection })).rejects.toThrow("selected files");
+    const stale = { ...view, diff: { ...view.diff!, startSha: "0".repeat(40) } };
+    expect(reviewViewAskFiles(stale, ["run"], result.selection)).toEqual({ ok: false, error: "review_view_stale" });
   });
 
   it("rejects invalid later ranges, split surrogate pairs and combined oversize selections", () => {
