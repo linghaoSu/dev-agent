@@ -4413,7 +4413,9 @@ export class PrismaTaskStore implements TaskStore {
         ) {
           return undefined;
         }
-        if (current.implementationTaskId === input.implementationTaskId) return issuePlanArtifactFromRow(current);
+        if (current.implementationTaskId === input.implementationTaskId) {
+          return input.requireTransition ? undefined : issuePlanArtifactFromRow(current);
+        }
         if (current.draftMergeRequestIid || current.implementationTaskId !== input.expectedPreviousImplementationTaskId) {
           return undefined;
         }

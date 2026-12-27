@@ -1536,6 +1536,8 @@ export interface RetryMergeRequestPlanArtifactImplementationInput {
 }
 
 export interface RetryIssuePlanArtifactImplementationInput {
+  /** A webhook must enqueue only when it wins the binding transition. */
+  requireTransition?: boolean;
   artifactId: string;
   expectedPreviousImplementationTaskId: string;
   approvalNoteId: string;
@@ -5273,7 +5275,7 @@ export class InMemoryStore implements TaskStore {
     ) {
       return undefined;
     }
-    if (artifact.implementationTaskId === input.implementationTaskId) return artifact;
+    if (artifact.implementationTaskId === input.implementationTaskId) return input.requireTransition ? undefined : artifact;
     if (artifact.draftMergeRequestIid || artifact.implementationTaskId !== input.expectedPreviousImplementationTaskId) {
       return undefined;
     }

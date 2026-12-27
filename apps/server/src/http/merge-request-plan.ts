@@ -14,7 +14,7 @@ import { buildProviderRequest, preflightLaunch, type PreflightResult, type TaskL
 import { explicitFromCommand, noteIdFromPayload, enqueueWithQueuedStatusNote, messageFromError, type TaskCreationDeps } from "./task-enqueue.ts";
 import { markPlanActionNote, isPlanAnnotationPending, buildPlanArchiveUrl } from "./plan-archive.ts";
 import { resolveMergeRequestHeadSha, mergeRequestWithDetails } from "./merge-request-review.ts";
-import { attachReservedPlanStatusNote, planChainAgent, replayedPlanApproval, takePlanStatusNote, taskPlanContext } from "./plan-chain.ts";
+import { attachReservedPlanStatusNote, canResumeApproval, planChainAgent, replayedPlanApproval, takePlanStatusNote, taskPlanContext } from "./plan-chain.ts";
 import { agentFromCommand } from "./slash-commands.ts";
 import { buildMergeRequestRunnerContextReuse, contextAfterClearMarker } from "./task-rerun.ts";
 import { planReviewUrl } from "../plan-artifacts.ts";
@@ -146,6 +146,7 @@ export async function createMergeRequestPlanImplementationTask(input: {
     payload: {
       webhook: input.payload,
       approvedPlan: {
+        ...(input.previousImplementationTask && { retryOfTaskId: input.previousImplementationTask.id }),
         artifactId: input.artifact.id,
         planHash: input.artifact.planHash,
         plannotatorUrl: input.artifact.plannotatorUrl,
@@ -494,11 +495,12 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
         );
         return recordAction({ status: "deferred", taskId: reservation.task.id, reason: "active_plan_or_write_task" }, latest);
       }
-      if (reservation.noteReplay) {
+      if (reservation.noteReplay && !canResumeApproval(reservation.task, latest, noteId, actor)) {
         await reservation.restoreStatusNoteTakeover();
         return { status: "duplicate", taskId: reservation.task.id };
       }
       const retry = await input.store.retryMergeRequestPlanArtifactImplementation({
+        expectedPrevious: { taskId: previousTaskId, updatedAt: latest.updatedAt },
         artifactId: latest.id,
         approvalNoteId: noteId,
         approvedByUsername: input.payload.user?.username,
@@ -508,6 +510,8 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
         expectedGeneration: generation,
       });
       if (!retry || retry.implementationTaskId !== reservation.task.id) {
+        const current = await input.store.getMergeRequestPlanArtifact(latest.id);
+        if (current?.implementationTaskId === reservation.task.id) return { status: "duplicate", taskId: reservation.task.id };
         if (reservation.created) {
           await input.store.updateTask(reservation.task.id, {
             status: "SUPERSEDED",
@@ -537,7 +541,7 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
   }
   const activeImplementation = (await input.store.listActiveMergeRequestTasks(project.id, mergeRequest.iid))
     .find((task) => task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION");
-  if (activeImplementation) {
+  if (activeImplementation && !canResumeApproval(activeImplementation, latest, noteId, actor)) {
     if (gitLabCommandNote(activeImplementation)?.id.toString() === noteId) return { status: "duplicate", taskId: activeImplementation.id };
     await writeCommandNote(
       `### CI Agent MR 修复计划审批已延后\n\n已有实现任务 \`${activeImplementation.id}\` 正在处理中，请等待完成后再审批新计划。`,
@@ -572,7 +576,7 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
     );
     return recordAction({ status: "deferred", taskId: reservation.task.id, reason: "active_plan_or_write_task" }, latest);
   }
-  if (reservation.noteReplay) {
+  if (reservation.noteReplay && !canResumeApproval(reservation.task, latest, noteId, actor)) {
     await reservation.restoreStatusNoteTakeover();
     return { status: "duplicate", taskId: reservation.task.id };
   }
@@ -587,6 +591,8 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
     expectedPendingPlan: expected,
   });
   if (approval.status !== "approved") {
+    if (approval.status === "duplicate" && approval.artifact.implementationTaskId === reservation.task.id &&
+        approval.artifact.approvalNoteId === noteId) return { status: "duplicate", taskId: reservation.task.id };
     if (reservation.created && approval.artifact.implementationTaskId !== reservation.task.id) {
       await input.store.updateTask(reservation.task.id, {
         status: "SUPERSEDED",

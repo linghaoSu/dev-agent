@@ -1365,6 +1365,8 @@ export function defineTaskStoreContract({
           approvedByUsername: winningInput.approvedByUsername,
         });
         await expect(store.retryIssuePlanArtifactImplementation(losingInput)).resolves.toBeUndefined();
+        await expect(store.retryIssuePlanArtifactImplementation({ ...winningInput, requireTransition: true }))
+          .resolves.toBeUndefined();
         await expect(store.retryIssuePlanArtifactImplementation({
           ...winningInput,
           approvalNoteId: "must-not-overwrite",

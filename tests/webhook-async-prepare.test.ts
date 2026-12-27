@@ -520,6 +520,67 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
 });
 
 describe("GitLab comment delivery", () => {
+  it.each(["issue", "merge_request"] as const)("resumes a parked %s approval and retry after reservation exactly once", async target => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const mr = target === "merge_request";
+    const source = await store.createTask(mr ? createReviewInput({
+      trigger: "MR_FIX_PLAN", headSha: "sha-from-payload", generation: 1,
+    }) : createIssuePlanTaskInput());
+    await store.updateTask(source.id, { status: "COMPLETED" });
+    const common = {
+      taskId: source.id, projectId: 123, planHash: "plan-sha", sourcePath: "/tmp/fixture/plan.md",
+      sourceTokenHash: "fixture", publicSourceUrl: "https://robot.example/plan.md",
+      plannotatorUrl: "https://plannotator.example/plan", plannotatorJson: { url: "https://plannotator.example/plan" },
+    };
+    const artifact = mr ? await store.createMergeRequestPlanArtifact({
+      ...common, mergeRequestIid: 45, headSha: "sha-from-payload", generation: 1, sourceBranch: "feature", targetBranch: "main",
+    }) : await store.createIssuePlanArtifact({ ...common, issueIid: 7 });
+    const read = () => mr ? store.getMergeRequestPlanArtifact(artifact.id) : store.getIssuePlanArtifact(artifact.id);
+    const write = vi.fn(async () => ({ id: 901 }));
+    const app = await createServerApp({
+      config: { ...createConfig(), webhookInbox: { maxAttempts: 3, pollIntervalMs: 60_000, baseDelayMs: 2, maxDelayMs: 4 } },
+      store, queue, runner: {} as DockerAgentRunner, gitlabClient: {
+        getMergeRequest: async () => ({ sha: "sha-from-payload", state: "opened" }),
+        createIssueNote: write, createMergeRequestNote: write,
+      },
+    });
+    try {
+      for (const [index, noteId] of [741, 742].entries()) {
+        const payload = mr ? reviewNotePayload("/plan approve") : issuePlanNotePayload("/plan approve");
+        payload.object_attributes!.id = noteId;
+        const post = (body = payload) => app.inject({ method: "POST", url: "/gitlab/webhook", payload: body });
+        const conflict = Object.assign(new Error("fixture conflict"), { code: "P2034" });
+        const before = await read();
+        if (index === 0) {
+          if (mr) vi.spyOn(store, "approveMergeRequestPlanArtifact").mockRejectedValueOnce(conflict);
+          else vi.spyOn(store, "approveIssuePlanArtifact").mockRejectedValueOnce(conflict);
+        } else {
+          if (mr) vi.spyOn(store, "retryMergeRequestPlanArtifactImplementation").mockRejectedValueOnce(conflict);
+          else vi.spyOn(store, "retryIssuePlanArtifactImplementation").mockRejectedValueOnce(conflict);
+        }
+        expect((await post()).statusCode).toBe(202);
+        const reservations = (await store.listTasks()).filter(task => task.status === "PENDING");
+        expect(reservations).toHaveLength(1);
+        const taskId = reservations[0]!.id;
+        expect((await post({ ...payload, user: { id: 8, username: "other" } })).json()).toMatchObject({ status: "duplicate" });
+        expect(await read()).toEqual(before);
+        expect(queue.enqueue).toHaveBeenCalledTimes(index);
+        await vi.waitFor(async () => {
+          await app.webhookInbox.tick();
+          expect(await read()).toMatchObject({ approvalStatus: "APPROVED", implementationTaskId: taskId,
+            approvalNoteId: String(noteId), approvalActor: { gitlabUserId: 7 } });
+        });
+        expect(queue.enqueue).toHaveBeenCalledWith(taskId);
+        await store.updateTask(taskId, { status: "FAILED", completedAt: new Date().toISOString() });
+        expect((await post()).json()).toMatchObject({ status: "duplicate", taskId });
+        expect(queue.enqueue).toHaveBeenCalledTimes(index + 1);
+        expect(await store.listTasks()).toHaveLength(index + 2);
+      }
+      expect(write).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
   it("checks Reporter access on the requested project before reading the trace", async () => {
     const store = new InMemoryStore();
     const user = { id: 42, username: "reader", scopes: ["api"], accessToken: "fixture",
