@@ -5,7 +5,7 @@ import type { ReviewViewReferences } from "../packages/shared/src/index.ts";
 
 import { DefinitionPeek } from "../apps/web/src/views/review/DefinitionPeek.tsx";
 import { OndemandNote, ReferencesPane, type ReferencesState } from "../apps/web/src/views/review/ReferencesPeek.tsx";
-import { getReviewViewReferences } from "../apps/web/src/api.ts";
+import { getReviewViewDefinition, getReviewViewReferences, getReviewViewReferenceSource } from "../apps/web/src/api.ts";
 import {
   PeekCache,
   initialReference,
@@ -192,11 +192,19 @@ describe("§18.8.18 the「引用」tab", () => {
     try {
       await getReviewViewReferences("v1", { fileId: "f1", side: "new", token: 3 });
       await getReviewViewReferences("v1", { fileId: "f1", side: "new", token: 3 }, true);
+      const request = { fileId: "f2", side: "old" as const, token: 0, comparison: { fromSha: "a".repeat(40), toSha: "b".repeat(40) } };
+      await getReviewViewDefinition("v1", request);
+      await getReviewViewReferences("v1", request);
+      await getReviewViewReferenceSource("v1", { ...request, path: "src/z.ts", line: 2 });
     } finally {
       globalThis.fetch = original;
     }
     expect(urls[0]).not.toContain("retry=1");
     expect(urls[1]).toContain("retry=1");
+    for (const url of urls.slice(2)) {
+      expect(url).toContain("fileId=f2&side=old&token=0");
+      expect(url).toContain(`from=${"a".repeat(40)}&to=${"b".repeat(40)}`);
+    }
   });
 
   it("a place outside the diff previews with「在 GitLab 打开 ↗」", () => {
@@ -236,7 +244,9 @@ describe("§18.8.18 the「引用」tab", () => {
     const pending = render(ready(answer({ status: "pending", source: undefined, total: 0, listed: 0, changed: 0, files: [] })));
     expect(pending).toContain("引用生成中…");
     expect(pending).toContain("类型信息算完后自动换成精确结果");
-    expect(render({ state: "unavailable", reason: "old_side", retry: () => undefined })).toContain("删除行不提供引用");
+    expect(render({ state: "unavailable", reason: "old_side", retry: () => undefined })).toContain("旧版本引用不可用");
+    expect(render({ state: "unavailable", reason: "missing_index", retry: () => undefined })).toContain("此提交的引用不可用");
+    expect(render(ready(answer({ side: "old", sha: "b".repeat(40) })))).toContain("原提交 bbbbbbbb");
     expect(render({ state: "loading", skeleton: true, retry: () => undefined })).toContain("正在读取引用");
     const error = render({ state: "error", message: "读取失败：网络错误", retry: () => undefined });
     expect(error).toContain("读取失败：网络错误");

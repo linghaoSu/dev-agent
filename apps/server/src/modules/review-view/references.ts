@@ -34,26 +34,28 @@ const USE_KINDS: readonly CodeIndexEdgeKind[] = ["call", "render", "lazy", "ref"
 /** One place before it is placed against the diff. */
 export type RawReference = Pick<ReviewViewHoverReference, "path" | "line"> & Partial<Omit<ReviewViewHoverReference, "path" | "line">>;
 
-/** Where each diff line is: added or context, its hunk and that hunk's unit; plus the diff's files by new path. */
+/** Changed or context lines and file paths on exactly one side of the diff. */
 export interface DiffPlaces {
   fileIdOf: Map<string, string>;
   line: Map<string, { where: "changed" | "diff"; hunkId: string; unitId?: string }>;
 }
 
-export function diffPlaces(diff: Pick<DiffSnapshot, "files">, content?: Pick<NormalizedReviewView, "units">): DiffPlaces {
+export function diffPlaces(diff: Pick<DiffSnapshot, "files">, content?: Pick<NormalizedReviewView, "units">, side: "new" | "old" = "new"): DiffPlaces {
   const unitOf = new Map<string, string>();
   for (const unit of content?.units ?? []) for (const hunkId of unit.hunkIds) unitOf.set(hunkId, unit.unitId);
   const fileIdOf = new Map<string, string>();
   const line = new Map<string, { where: "changed" | "diff"; hunkId: string; unitId?: string }>();
   for (const file of diff.files) {
-    if (!file.newPath) continue;
-    fileIdOf.set(file.newPath, file.fileId);
+    const path = side === "old" ? file.oldPath : file.newPath;
+    if (!path || file.change === (side === "old" ? "added" : "deleted")) continue;
+    fileIdOf.set(path, file.fileId);
     for (const hunk of file.hunks) {
       const unitId = unitOf.get(hunk.hunkId);
       for (const shown of hunkLines(hunk)) {
-        if (shown.newLine === undefined || shown.kind === "del") continue;
-        line.set(`${file.newPath}:${shown.newLine}`, {
-          where: shown.kind === "add" ? "changed" : "diff",
+        const number = side === "old" ? shown.oldLine : shown.newLine;
+        if (number === undefined || shown.kind === (side === "old" ? "add" : "del")) continue;
+        line.set(`${path}:${number}`, {
+          where: shown.kind === "context" ? "diff" : "changed",
           hunkId: hunk.hunkId,
           ...(unitId ? { unitId } : {}),
         });

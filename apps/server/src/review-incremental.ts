@@ -178,6 +178,10 @@ export async function decideIncrementalReview(input: DecideIncrementalReviewInpu
     const newCovered = entry.newPath === null || impact.snapshot.covers("head", entry.newPath);
     const oldCovered = entry.oldPath === null || impact.snapshot.covers("previous", entry.oldPath);
     if (!newCovered || !oldCovered) return { kind: "full", reason: `改动的 ${path} 不在代码索引里，找不出它的使用方` };
+    if (impact.snapshot.incomplete) {
+      const side = impact.snapshot.incomplete === "head" ? "当前提交" : "上轮提交";
+      return { kind: "full", reason: `${side}的代码索引覆盖不完整，无法可靠找出受影响的调用方` };
+    }
   }
   const newSide = new Map<string, Array<[number, number]>>();
   const oldSide = new Map<string, Array<[number, number]>>();
@@ -190,11 +194,16 @@ export async function decideIncrementalReview(input: DecideIncrementalReviewInpu
       if (entry.oldRanges.length > 0) oldSide.set(entry.oldPath, entry.oldRanges);
     }
   }
+  // Read one more distinct file to detect truncation before narrowing the review.
+  const affected = impact.snapshot.affectedCallers({ head: newSide, previous: oldSide }, changedPaths, config.affectedMaxFiles + 1);
+  if (new Set(affected.map(entry => entry.path)).size > config.affectedMaxFiles) {
+    return { kind: "full", reason: `受影响的调用方超过 ${config.affectedMaxFiles} 个文件，无法完整列出` };
+  }
   const scope: IncrementalReviewScope = {
     fromHeadSha: previous.headSha,
     toHeadSha: task.headSha,
     files: [...range.files].map(([path, entry]) => ({ path, ranges: entry.newRanges })),
-    affected: impact.snapshot.affectedCallers({ head: newSide, previous: oldSide }, changedPaths, config.affectedMaxFiles),
+    affected,
     previousFindings: previous.findings
       .filter((finding): finding is ReviewComment & { location: { path: string; line: number } } => Boolean(finding.location))
       .map((finding) => ({

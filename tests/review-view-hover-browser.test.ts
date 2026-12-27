@@ -23,13 +23,20 @@ const fixture = String.raw`
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { ReviewViewPage } from "./src/views/review/ReviewViewPage.tsx";
-const root = createRoot(document.getElementById("fixture"));
+const root = createRoot(document.getElementById("root"));
 const toolbar = () => document.querySelector(".rv-type-state");
 const notice = () => document.querySelector(".rv-type-notice");
 async function wait(check, description) {
   const deadline = performance.now() + 7000;
   while (!check()) {
-    if (performance.now() >= deadline) throw new Error(description + ": " + document.body.innerText.slice(0, 300));
+    if (performance.now() >= deadline) {
+      const main = document.querySelector("#rv-main");
+      const position = [location.search, main?.scrollTop, main?.clientHeight, main?.scrollHeight,
+        document.querySelector(".rv-jump-back-button")?.textContent,
+        history.state?.usr?.rvReturn?.anchor?.id, history.state?.usr?.rvReturn?.anchor?.offset,
+        document.querySelector('[data-discussion="origin-note"]')?.getBoundingClientRect().top].join(" ");
+      throw new Error(description + " " + position + " " + document.body.innerText.slice(0, 300));
+    }
     await new Promise(resolve => requestAnimationFrame(resolve));
   }
 }
@@ -106,6 +113,42 @@ if (location.pathname === "/reviews/signed-out") {
   document.querySelector(".rv-code-fold-pill").click();
   await wait(() => document.querySelector("[data-draft=old]") && document.querySelector(".rv-i18n-pill"), "missing draft or translation after unfolding");
   mode("堆叠").click();
+  await render("jump-navigation", 17);
+  const startToken = () => document.querySelector('[data-tok="origin#0"]');
+  const thread = () => document.querySelector('[data-discussion="origin-note"]');
+  const scroller = () => document.querySelector("#rv-main");
+  const backBar = () => document.querySelector(".rv-jump-back-button");
+  const pressKey = (target, key, modifiers) => target.dispatchEvent(new KeyboardEvent("keydown",
+    { key, bubbles: true, cancelable: true, ...modifiers }));
+  await wait(() => startToken() && thread(), "missing jump origin");
+  startToken().focus();
+  const beforeJump = startToken().getBoundingClientRect().top;
+  pressKey(startToken(), "Enter", { ctrlKey: true });
+  await wait(() => backBar()?.textContent.includes("a.ts:1") && scroller().scrollTop > 500,
+    "keyboard jump did not reach a distant definition");
+  pressKey(window, "ArrowLeft", { altKey: true });
+  await wait(() => !backBar() && document.activeElement === startToken() &&
+    Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2, "type jump did not restore its token");
+  if (JSON.stringify(history.state).includes("target();")) throw new Error("source persisted in history");
+  pressKey(startToken(), "ArrowRight", { altKey: true });
+  await wait(() => backBar() && scroller().scrollTop > 500, "Alt+Right was treated as a token arrow");
+  backBar().click();
+  // A click dispatched by the fixture leaves focus on the token through navigation.
+  // Wait for the scroll restoration too, then leave a visible discussion.
+  await wait(() => !backBar() && document.activeElement === startToken() &&
+    Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2, "back bar did not restore the focused line");
+  thread().scrollIntoView({ block: "center", behavior: "instant" });
+  const beforeThread = thread().getBoundingClientRect().top;
+  const beforeScroll = scroller().scrollTop;
+  if (beforeThread < scroller().getBoundingClientRect().top || beforeThread >= scroller().getBoundingClientRect().bottom)
+    throw new Error("discussion is outside the reader");
+  const fileLink = document.querySelector('.rv-file-nav-item[href*="file=destination"]');
+  if (!fileLink) throw new Error("file navigation missing");
+  fileLink.click();
+  await wait(() => location.search.includes("file=destination") && scroller().scrollTop > beforeScroll + 50, "file link did not navigate");
+  history.back();
+  await wait(() => history.state?.usr?.rvReturn?.anchor?.id === "origin-note" &&
+    Math.abs(thread().getBoundingClientRect().top - beforeThread) <= 2, "discussion was not restored on return");
   await render("private-selection", 14);
   const questionDialog = 'dialog[aria-label="私有提问"][open]';
   const openQuestions = () => [...document.querySelectorAll(".rv-main-inner .rv-chat-launcher")]
@@ -555,7 +598,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") } }),
     readFile("apps/web/src/styles.css", "utf8"),
   ]);
-  const html = '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><main id="fixture"></main><script type="module" src="/fixture.js"></script>';
+  const html = '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><div id="root"></div><script type="module" src="/fixture.js"></script>';
   let report!: (value: unknown) => void;
   const receipt = new Promise(resolve => { report = resolve; });
   let reads = 0;
@@ -574,6 +617,18 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: [renamed] },
   };
   const position = { headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha };
+  const navFiles = ["origin", "destination"].map((fileId, i): DiffFile => {
+    const count = i ? 96 : 1;
+    return { ...renamed, fileId, change: "added", oldPath: null, newPath: i ? "b.ts" : "a.ts",
+      additions: count, deletions: 0, oldLineCount: 0, newLineCount: count, hunks: [{
+        hunkId: fileId + "-hunk", oldStart: 0, oldLines: 0, newStart: 1, newLines: count, header: "",
+        lines: Array.from({ length: count }, (_, row) => ({ kind: "add" as const, newLine: row + 1,
+          text: !i ? "target();" : row === count - 1 ? "function target() {}" : "const item" + row + " = " + row + ";" })),
+      }] };
+  });
+  const navigationView = { ...withoutIndex, view: { ...base.view, id: "jump-navigation", mergeRequestIid: 17, status: "READY" },
+    diff: { ...withoutIndex.diff!, files: navFiles }, hover: { ...hover!, status: "ready", headSha: base.view.headSha,
+      source: { ts: { tool: "TypeScript", version: "5.9" } }, indexedFileIds: ["origin"], unindexedFiles: [] } };
   const fileId = "fold-file";
   const gap = { fileId, side: "new", line: 2, endLine: 3 };
   const foldView = { ...withoutIndex, view: { ...base.view, id: "fold-comments", mergeRequestIid: 16, status: "READY" },
@@ -615,6 +670,20 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
   let retried: unknown;
   let regenerations = 0;
   const server = createServer((req, res) => {
+    if (req.url?.startsWith("/api/review-views/jump-navigation")) {
+      const url = new URL(req.url, "http://localhost");
+      const send = (data: unknown) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+      if (url.pathname.endsWith("/jump-navigation")) return send(navigationView);
+      if (url.pathname.endsWith("/files/origin")) return send({ hunks: navFiles[0]!.hunks,
+        hover: { diagnostics: [], tokens: [{ line: 1, col: 1, len: 6, hover: "function target(): void",
+          def: { fileId: "destination", path: "b.ts", line: 96 } }] } });
+      if (url.pathname.endsWith("/discussions")) return send({ currentUser: base.currentUser, discussions: [{
+        discussionId: "origin-note", anchor: { hunkId: "origin-hunk", side: "new", line: 1 },
+        resolvable: true, resolved: false, outdated: false, notes: [{ noteId: "origin-note", author: base.currentUser,
+          body: "Origin", bodyHtml: "<p>Origin</p>", createdAt: base.view.createdAt, awards: [] }],
+      }] });
+      if (url.pathname.endsWith("/drafts")) return send([]);
+    }
     if (req.url?.startsWith("/api/review-views/fold-comments")) {
       const url = new URL(req.url, "http://localhost");
       const send = (data: unknown) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(data));
