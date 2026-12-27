@@ -27,6 +27,7 @@ import type { NativeCodexModelAuthorization, OAuthDenial } from "../agents/codex
 import type { AppConfig } from "../config.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
 import { observeReviewModelUsage, type ReviewModelUsage, type ReviewUsageMiss } from "../runtime/substrate/review-usage.ts";
+import { modelRequestReceipt, type ModelRequestReceipt, type RequestGateway } from "../model-request.ts";
 import { createProxyTaskTokenRedactor } from "../proxy-task-token.ts";
 import type { AgentCredentialRecord, AgentCredentialStore } from "../store.ts";
 import { headerValue, tokensEqual } from "./operator-auth.ts";
@@ -462,8 +463,9 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
   taskTokens: Pick<CredentialDelivery, "resolve">;
   modelUpstream: Pick<ModelUpstream, "fetch">;
   observeQuota?: QuotaObserver;
+  recordModelRequest?(receipt: ModelRequestReceipt): Promise<void>;
 }): Promise<void> {
-  const authenticated = new WeakMap<FastifyRequest, CodexResponsesAuthorization>();
+  const authenticated = new WeakMap<FastifyRequest, CodexResponsesAuthorization & { taskId: string }>();
   const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
   await fastify.register(async (scope) => {
     registerRawBodyParser(scope);
@@ -483,17 +485,9 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
         }
         let bearer: string | undefined;
         let nativeOAuth: NativeCodexModelAuthorization | undefined;
-        let isActive: CodexResponsesAuthorization["isActive"] | undefined;
         try {
           const row = await deps.store.getCredential(credentialId);
           if (row?.agent === "codex" && row.disabledReason === undefined) {
-            isActive = async () => {
-              const current = await resolveGatewayTaskToken(deps.taskTokens, presented, credentialId, request.log);
-              if (!current || current.taskId !== bound.taskId || current.sessionId !== bound.sessionId) return false;
-              const live = await deps.store.getCredential(credentialId);
-              return !!live && live.agent === row.agent && live.method === row.method && live.disabledReason === undefined &&
-                live.storageDir === row.storageDir && live.ownerGitlabUserId === row.ownerGitlabUserId;
-            };
             if (row.method === "apikey") {
               bearer = await readNativeCodexApiKey(credentialServerDir(deps.config, row.storageDir ?? row.id));
             } else if (row.method === "oauth") {
@@ -511,14 +505,17 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
         } catch {
           // Do not disclose or log file contents, paths or credential metadata.
         }
-        if (!bearer || !isActive) return reply.code(401).send({ error: "Invalid gateway credential" });
-        authenticated.set(request, { bearer, presented, nativeOAuth, isActive });
+        if (!bearer) return reply.code(401).send({ error: "Invalid gateway credential" });
+        authenticated.set(request, { bearer, presented, nativeOAuth, taskId: bound.taskId });
       },
     }, async (request, reply) => {
       const entry = authenticated.get(request);
-      if (!entry || !await entry.isActive().catch(() => false)) return reply.code(401).send({ error: "Invalid gateway credential" });
-      return forwardCodexResponses(request, reply,
-        observeHeaders(fetcher, request, deps.observeQuota, entry.nativeOAuth ? "codex" : "api"), entry, new Uint8Array((request.body as Buffer | undefined) ?? Buffer.alloc(0)));
+      if (!entry) return reply.code(401).send({ error: "Invalid gateway credential" });
+      const withQuota = observeHeaders(fetcher, request, deps.observeQuota, entry.nativeOAuth ? "codex" : "api");
+      const upstream = observeCodexRequests(withQuota, fastify.log, {
+        taskId: entry.taskId, gateway: "task_token", recordModelRequest: deps.recordModelRequest,
+      });
+      return forwardCodexResponses(request, reply, upstream, entry, new Uint8Array((request.body as Buffer | undefined) ?? Buffer.alloc(0)));
     });
   });
 }
@@ -527,10 +524,73 @@ type CodexResponsesAuthorization = {
   bearer: string;
   presented: string;
   nativeOAuth?: NativeCodexModelAuthorization;
-  isActive(): Promise<boolean>;
 };
 
 const nativeCodexResponses = "https://chatgpt.com/backend-api/codex/responses";
+
+/** Invoked inside the retry boundary so an upstream rejection and retry
+ * remain separate attempts. Only the review binding owns a token ledger
+ * writer. Other lanes already meter agent output independently. */
+function observeCodexRequests(fetcher: GatewayFetcher, log: FastifyBaseLogger, scope: {
+  taskId?: string;
+  gateway: RequestGateway;
+  recordModelRequest?(receipt: ModelRequestReceipt): Promise<void>;
+  recordUsage?(usage: ReviewModelUsage): Promise<void>;
+  reviewStream?: boolean;
+}): GatewayFetcher {
+  const { recordModelRequest, recordUsage, taskId } = scope;
+  const bound = taskId && recordModelRequest;
+  if (!bound && !recordUsage && scope.reviewStream === undefined) return fetcher;
+  return async (url, init) => {
+    const start = performance.now();
+    const record = async (outcome: Parameters<typeof modelRequestReceipt>[3]) => {
+      if (!taskId || !recordModelRequest) return;
+      try { await recordModelRequest(modelRequestReceipt(taskId, scope.gateway, performance.now() - start, outcome)); }
+      catch { log.error({ reason: "write_failed" }, "Could not record model request receipt"); }
+    };
+    let response: Response;
+    try { response = await fetcher(url, init); }
+    catch (error) {
+      await record({ result: "unconfirmed" });
+      throw error;
+    }
+    if (!response.ok) {
+      await record({ result: response.status >= 400 && response.status < 500 ? "rejected" : "unconfirmed" });
+      return response;
+    }
+    const review = scope.reviewStream !== undefined && url === nativeCodexResponses;
+    const requestStream = scope.reviewStream === true;
+    const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+    // Only a bound native review may opt into inspecting generic media.
+    const mediaKind = !contentType ? "missing" : contentType === "text/plain" ? "plain"
+      : contentType === "application/octet-stream" ? "binary" : contentType === "text/event-stream" ? "sse"
+        : contentType === "application/json" ? "json" : contentType === "text/html" ? "html" : "other";
+    const checkFrames = review && requestStream && ["missing", "binary", "plain"].includes(mediaKind);
+    const miss = (reason: ReviewUsageMiss | "unbound" | "empty_body" | "content_type") => {
+      if (review) log.warn({ reason, mediaKind, requestStream }, "Native Codex review usage not observed");
+    };
+    if (!response.body || (!recordUsage && !bound) ||
+        (!checkFrames && contentType !== "text/event-stream" && contentType !== "application/json")) {
+      miss(!recordUsage ? "unbound" : !response.body ? "empty_body" : "content_type");
+      await record({ result: "usage_missing" });
+      return response;
+    }
+    let writeFailed = false;
+    const observed = response.body.pipeThrough(observeReviewModelUsage(checkFrames ? "strict-sse" : contentType === "text/event-stream", async usage => {
+      const receipt = record({ result: "processed", responseId: usage.responseId, totalTokens: usage.totalTokens });
+      try { await recordUsage?.(usage); }
+      catch {
+        if (!writeFailed) log.error({ reason: "write_failed" }, "Could not record native review model token usage");
+        writeFailed = true;
+      }
+      await receipt;
+    }, async (reason, responseId) => {
+      miss(reason);
+      await record({ result: "usage_missing", responseId });
+    }));
+    return new Response(observed, { status: response.status, statusText: response.statusText, headers: response.headers });
+  };
+}
 
 function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fetcher: GatewayFetcher,
   entry: CodexResponsesAuthorization, body: Uint8Array<ArrayBuffer>, lease?: AbortSignal) {
@@ -550,16 +610,8 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
   let redactor = upstreamErrorRedactor(entry.bearer, entry.presented);
   // A Responses POST may already have run after any other transport error.
   // Only retry an undici connection timeout, under the original deadline.
-  const denied = () => Response.json({ error: "Invalid gateway credential" }, { status: 403 });
-  const connect = async (url: string, init: RequestInit, authorization?: NativeCodexModelAuthorization): Promise<Response> => {
+  const connect: GatewayFetcher = async (url, init) => {
     for (let attempt = 0; ; attempt++) {
-      if (attempt > 0 && !await entry.isActive().catch(() => false)) return denied();
-      if (init.signal?.aborted) throw init.signal.reason ?? new Error("Aborted");
-      if (authorization?.expiresAt !== undefined && !(authorization.expiresAt > Date.now())) {
-        // Use the same bounded refresh path as a remote rejection, without
-        // sending the expired bearer or replaying a completed model request.
-        return Response.json({ error: "Expired gateway credential" }, { status: 401 });
-      }
       try {
         return await fetcher(url, init);
       } catch (error) {
@@ -571,13 +623,9 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
     }
   };
   const send: GatewayFetcher = async (url, init) => {
-    const response = await connect(url, init, entry.nativeOAuth);
+    const response = await connect(url, init);
     if (response.status !== 401 || init.signal?.aborted || !entry.nativeOAuth?.refreshAfterUnauthorized) {
       return response;
-    }
-    if (!await entry.isActive().catch(() => false) || init.signal?.aborted) {
-      await response.body?.cancel().catch(() => undefined);
-      return denied();
     }
     let refusal: OAuthDenial | undefined;
     const refreshed = await entry.nativeOAuth.refreshAfterUnauthorized(reason => { refusal = reason; });
@@ -585,19 +633,18 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
       await response.body?.cancel().catch(() => undefined);
       throw init.signal.reason ?? new Error("Aborted");
     }
-    if (!refreshed || refreshed.bearer === entry.bearer || refreshed.accountId !== entry.nativeOAuth.accountId) {
+    if (!refreshed || refreshed.bearer === entry.bearer) {
       request.log.warn({ reason: refusal ?? "oauth_no_valid_bearer" }, "Native Codex OAuth refresh after upstream 401 failed");
       return response;
     }
     await response.body?.cancel().catch(() => undefined);
-    if (!await entry.isActive().catch(() => false)) return denied();
     redactor = composeRedactors(redactor, upstreamErrorRedactor(refreshed.bearer, entry.presented));
     const retryHeaders: Record<string, string> = {
       ...(init.headers as Record<string, string>),
       authorization: `Bearer ${refreshed.bearer}`,
     };
     if (refreshed.accountId) retryHeaders["chatgpt-account-id"] = refreshed.accountId;
-    return connect(url, { ...init, headers: retryHeaders }, refreshed);
+    return connect(url, { ...init, headers: retryHeaders });
   };
   const dynamicRedactor: SecretRedactor = {
     get active() { return redactor.active; },
@@ -609,6 +656,7 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
 }
 
 interface SubstrateCodexLease {
+  taskId?: string;
   credentialId?: string;
   model: string;
   authorization: NativeCodexModelAuthorization;
@@ -625,6 +673,7 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
     denied?: (reason: ReviewModelDenial, taskId?: string) => void): Promise<SubstrateCodexLease | undefined>;
   modelUpstream: Pick<ModelUpstream, "fetch">;
   observeQuota?: QuotaObserver;
+  recordModelRequest?(receipt: ModelRequestReceipt): Promise<void>;
 }): Promise<void> {
   const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: SubstrateCodexLease }>();
   const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
@@ -667,40 +716,16 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
       if (closing.signal.aborted || reply.raw.destroyed) return reply.code(503).send();
       const signal = reviewLeaseSignal(reply, entry.lease);
       const { authorization, recordUsage } = entry.lease;
-      const observeUpstream: GatewayFetcher = async (url, init) => {
+      const observeUpstream = observeCodexRequests(async (url, init) => {
         const response = await fetcher(url, init);
         if (entry.lease.credentialId) deps.observeQuota?.(entry.lease.credentialId, response.headers, "codex");
-        if (!response.ok) return response;
-        const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
-        const review = !deps.lane && url === nativeCodexResponses;
-        const contentType = review ? media?.toLowerCase() : media;
-        // A generic upstream media type is not evidence of a stream. Only the bound
-        // native review can opt into inspecting a strictly framed Responses stream.
-        const requestStream = (body as { stream?: unknown }).stream === true;
-        const mediaKind = !contentType ? "missing" : contentType === "text/plain" ? "plain"
-          : contentType === "application/octet-stream" ? "binary" : contentType === "text/event-stream" ? "sse"
-            : contentType === "application/json" ? "json" : contentType === "text/html" ? "html" : "other";
-        const checkFrames = review && requestStream && ["missing", "binary", "plain"].includes(mediaKind);
-        // Only fixed categories, even for an unexpected provider response. No request bindings.
-        const miss = (reason: ReviewUsageMiss | "unbound" | "empty_body" | "content_type") =>
-          fastify.log.warn({ reason, mediaKind, requestStream }, "Native Codex review usage not observed");
-        if (!response.body || !recordUsage ||
-          (!checkFrames && contentType !== "text/event-stream" && contentType !== "application/json")) {
-          if (!deps.lane) miss(!recordUsage ? "unbound" : !response.body ? "empty_body" : "content_type");
-          return response;
-        }
-        let writeFailed = false;
-        const observed = response.body.pipeThrough(observeReviewModelUsage(checkFrames ? "strict-sse" : contentType === "text/event-stream", async usage => {
-          try { await recordUsage(usage); }
-          catch {
-            if (!writeFailed) fastify.log.error({ reason: "write_failed" }, "Could not record native review model token usage");
-            writeFailed = true;
-          }
-        }, deps.lane ? undefined : miss));
-        return new Response(observed, { status: response.status, statusText: response.statusText, headers: response.headers });
-      };
+        return response;
+      }, fastify.log, {
+        taskId: entry.lease.taskId, gateway: "substrate_actor", recordModelRequest: deps.recordModelRequest, recordUsage,
+        reviewStream: deps.lane ? undefined : (body as { stream?: unknown }).stream === true,
+      });
       return forwardCodexResponses(request, reply, observeUpstream, {
-        bearer: authorization.bearer, presented: entry.presented, nativeOAuth: authorization, isActive: () => entry.lease.isActive(),
+        bearer: authorization.bearer, presented: entry.presented, nativeOAuth: authorization,
       }, new Uint8Array(Buffer.from(JSON.stringify({ ...body, store: false }))), signal);
     });
   });

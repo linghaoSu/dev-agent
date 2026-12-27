@@ -275,6 +275,7 @@ export function TaskSummary({
   sessionUsername,
   task,
   tokenUsage,
+  usageTaskRef,
   viewTasks,
   onOpenTask,
   onOpenTrace,
@@ -289,6 +290,7 @@ export function TaskSummary({
   sessionUsername?: string;
   task: Task;
   tokenUsage?: TaskDetail["tokenUsage"];
+  usageTaskRef?: TaskDetail["usageTaskRef"];
   /** On a review: the view / comparison tasks it produced, from the queue row. */
   viewTasks?: ReviewViewChildTask[];
   /** Switches the detail to a related task: the view task's run, or a view task's review. */
@@ -436,7 +438,7 @@ export function TaskSummary({
 
       {viewTasks?.length ? <ReviewViewTasksSection viewTasks={viewTasks} onOpenTask={onOpenTask} /> : null}
 
-      <TokenUsagePanel tokenUsage={tokenUsage} />
+      <TokenUsagePanel taskId={task.id} tokenUsage={tokenUsage} usageTaskRef={usageTaskRef} />
 
       <div className="last-log">
         <span>{runtime.latestLog}</span>

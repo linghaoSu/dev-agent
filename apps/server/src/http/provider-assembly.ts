@@ -75,6 +75,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     ...(modelUpstream ? { fetcher: modelUpstream.fetch } : {}),
   });
   const observeQuota = injectedObserveQuota ?? quotaObserver(store, config);
+  const recordModelRequest: typeof store.recordModelRequest = receipt => store.recordModelRequest(receipt);
   await registerProviderProxy(fastify, {
     observeQuota,
     copilot: copilotAuth,
@@ -109,7 +110,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     const { authorizeSubstrateCodexModel } = await import("../runtime/substrate/review-model-binding.ts");
     const { writeReviewModelUsage } = await import("../runtime/substrate/review-usage.ts");
     await registerSubstrateCodexGateway(fastify, {
-      observeQuota,
+      observeQuota, recordModelRequest,
       modelUpstream: modelUpstream ?? { fetch },
       authorize: authorizeSubstrateCodexModel({
         project: substrateCodexModel.project, additional: substrateCodexModel.additional, store,
@@ -125,14 +126,14 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     const { SubstrateSessionModelStore } = await import("../runtime/substrate/session-model-store.ts");
     const { registerSubstrateSessionModelGateway } = await import("../runtime/substrate/session-model-gateway.ts");
     await registerSubstrateSessionModelGateway(fastify, { issuer: substrateSessionIssuer,
-      observeQuota,
+      observeQuota, recordModelRequest,
       sessions: new SubstrateSessionModelStore(nativeCodexRefreshDb), credentials: store,
       getAuthorization: nativeCodexAuthorization, modelUpstream: modelUpstream ?? { fetch },
       authorizeOwner: authorizeChatGptSessionModel(store, userAuth, "substrate"),
     });
   }
   await registerCodexApiKeyGateway(fastify, {
-    observeQuota,
+    observeQuota, recordModelRequest,
     store,
     config,
     taskTokens: credentialDelivery,

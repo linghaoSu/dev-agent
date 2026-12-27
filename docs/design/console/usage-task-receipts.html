@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-scene="substrate">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Dev Agent · 项目用量 · 任务回执</title>
+<style>
+/* Dev Agent Open Design project. Palette and type from Task-List-Evidence,
+   project shell from 53-Project-usage-desktop. Synthetic desktop data only. */
+:root{color-scheme:light;--bg:#eeece8;--raise:#f5f3ef;--panel:#faf8f4;--hover:#efede8;--line:#dedcd9;--hard:#c8c4c0;--ink:#292630;--sub:#50505a;--muted:#646371;--ac:#5146a1;--link:#514193;--tint:#eeebfb;--ok:#2a765d;--warn:#885114;--bad:#a83850;--focus:#5c4bae;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;--label:clamp(172px,14vw,202px)}
+:root[data-theme=dark]{color-scheme:dark;--bg:#141318;--raise:#1a191f;--panel:#211f26;--hover:#29272f;--line:#37343d;--hard:#47434f;--ink:#f1eef4;--sub:#bdbcc6;--muted:#a19faa;--ac:#5753ab;--link:#c1bbff;--tint:#302b45;--ok:#78cfaa;--warn:#dfb672;--bad:#f0949f;--focus:#aaa1ff}
+*{box-sizing:border-box;min-width:0}
+body,h1,h2,p,dl,dd{margin:0}
+body,button,select{color:var(--ink);font:13px/1.5 system-ui,"PingFang SC",sans-serif}
+body{background:var(--bg);font-variant-numeric:tabular-nums}
+button,select{cursor:pointer;border:1px solid var(--hard);border-radius:5px;background:var(--raise);color:var(--sub);padding:4px 10px}
+button:hover,select:hover{color:var(--ink);border-color:var(--muted)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+[hidden]{display:none!important}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.row,.prototype,.brand,.rail span,header,.facts,.metrics,.counts{display:flex;gap:10px;align-items:center}
+.push{margin-left:auto}
+.prototype{height:42px;padding:0 20px;color:var(--muted);font-size:12px}
+.prototype select,.prototype button{font-size:12px;padding:2px 9px}
+.prototype label{display:flex;align-items:center;gap:8px}
+.shell{display:grid;grid-template-columns:196px minmax(0,1fr);min-height:calc(100dvh - 56px);padding-right:16px}
+aside{padding:10px 10px 10px 13px;color:var(--sub)}
+.brand{margin:0 0 12px;padding:1px 8px 17px;border-bottom:1px solid var(--line)}
+.brand>svg{height:28px;width:28px;border-radius:7px;color:var(--link);background:var(--tint);padding:5px}
+.brand strong,.brand small{display:block}
+.rail{display:grid;gap:5px}.rail span{padding:5px 9px;border-radius:6px}
+.rail .active{background:var(--tint);color:var(--link)}
+.rail small{margin:18px 0 3px;padding:16px 8px 0;border-top:1px solid var(--line)}
+main{border-radius:9px;border:1px solid var(--line);overflow:hidden;background:var(--panel)}
+header{padding:0 28px;background:var(--raise);height:46px;color:var(--sub);border-bottom:1px solid var(--line)}
+header i{font-style:normal;color:var(--muted)}
+header strong{font-size:16px;color:var(--ink)}
+.mono,code{font-family:var(--mono);font-size:12px}
+.content{padding:20px 28px}
+h1{font-size:20px;font-weight:600}
+h2{font-size:14px;font-weight:600}
+small,.subtle,dt{font-size:12px;color:var(--muted)}
+.filters{margin:5px 0 14px;color:var(--muted);font-size:12px}
+.filters strong,.facts strong,.counts strong{color:var(--ink);font-weight:600}
+.link{padding:2px 0;background:none;border:0;color:var(--link);font-size:12px;white-space:nowrap}
+.link:hover{text-decoration:underline;color:var(--link)}
+.metrics{align-items:stretch;margin-bottom:15px}
+.metrics>div{flex:1;border:1px solid var(--line);border-radius:5px;padding:10px 16px}
+.metrics dd{font-size:18px;font-weight:600;margin:2px 0}
+article{border:1px solid var(--line);border-radius:8px;overflow:hidden}
+article>.row{padding:14px 18px;border-bottom:1px solid var(--line)}
+table{border-spacing:0;width:100%;font-size:12px;color:var(--sub)}
+td,th{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-size:11px;font-weight:500;white-space:nowrap}
+td:first-child,th:first-child{padding-left:18px}
+td:last-child,th:last-child{padding-right:18px}
+tbody tr:last-child>td{border-bottom:none}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tbody tr.selected{background:var(--tint)}
+.target{display:flex;align-items:baseline;gap:6px}
+.marker{font-family:var(--mono);color:var(--muted)}
+.status{color:var(--ok);font-size:11px;border:1px solid currentColor;padding:1px 6px;border-radius:10px;white-space:nowrap}
+.warn{color:var(--warn)}.bad,[role=alert]{color:var(--bad)}
+td.detail{padding:13px 18px 14px;background:var(--hover);font-size:12px}
+.facts,.counts{gap:10px 26px;flex-wrap:wrap}
+.counts{margin-bottom:12px}
+.detail p{margin:9px 0}
+.detail select{padding:2px 10px;font-size:12px}
+.requests{margin-top:7px;max-height:240px;overflow:auto}
+.requests td,.requests th{padding:6px 8px}
+.requests th{position:sticky;top:0;background:var(--hover)}
+.requests tbody tr:hover{background:var(--panel)}
+.dot{display:inline-block;width:6px;height:6px;border-radius:100%;margin-right:7px;background:currentColor;vertical-align:2px}
+.good{color:var(--ok)}
+#notice{font-size:12px;margin:8px 0}
+#task-view article{margin-top:14px}
+#task-view section{padding:15px 20px}
+#task-view h1{margin:10px 0}
+#task-view .detail{margin-top:12px;background:var(--hover)}
+#task-view .row>.link{width:auto}
+#task-view .facts{margin-top:10px}
+#task-view .detail p{color:var(--muted)}
+</style>
+<body>
+<svg aria-hidden="true" style="display:none">
+<symbol id="bot" viewBox="0 0 24 24"><path d="M12 4v4M9 4h3M2 13h2m16 0h2"/><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M9 12v3m6-3v3"/></symbol>
+<symbol id="folder" viewBox="0 0 24 24"><path d="M3 9V6q0-2 2-2h5l2 3h7q2 0 2 2M3 9v9q0 2 2 2h13q2 0 2-2l2-7H7l-3 8"/></symbol>
+<symbol id="tasks" viewBox="0 0 24 24"><path d="m2 6 3 3 4-5m-7 12 3 3 4-5m4-8h8m-8 10h8"/></symbol>
+<symbol id="chart" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+<symbol id="box" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7Zm0 20V12L3 7m9 5 9-5M7.5 4.5l9 5"/></symbol>
+</svg>
+<div class="prototype">
+  <label>原型选项<select id="scene" aria-label="合成场景">
+    <option value="substrate">Substrate · 本人会话</option>
+    <option value="docker">Docker · 项目授权</option>
+    <option value="missing">无留存回执</option>
+    <option value="revoked">权限已撤回</option>
+    <option value="changed">导出时数据变化</option>
+    <option value="legacy">历史汇总</option>
+  </select></label>
+  <button type="button" id="theme">切换浅色</button>
+  <span class="push">合成示例 · 不连接执行器或账号</span>
+</div>
+<div class="shell">
+  <aside>
+    <div class="brand"><svg><use href="#bot"/></svg><div><strong>CI Agent</strong><small>GitLab 机器人</small></div></div>
+    <div class="rail">
+      <span><svg><use href="#tasks"/></svg>任务</span>
+      <span class="active"><svg><use href="#folder"/></svg>项目</span>
+      <span><svg><use href="#chart"/></svg>用量</span>
+      <span><svg><use href="#box"/></svg>技能包</span>
+      <small>最近项目</small>
+      <span><svg><use href="#folder"/></svg>fe-agent</span>
+      <span><svg><use href="#folder"/></svg>gateway</span>
+      <span><svg><use href="#folder"/></svg>admin-console</span>
+    </div>
+  </aside>
+  <main>
+    <header>项目 <i>›</i> sample <i>›</i> frontend <i>›</i> <strong>fe-agent</strong> <i>›</i> 用量
+      <small class="push">Asia/Shanghai</small></header>
+    <div class="content" id="usage-view">
+      <div class="row"><h1>项目用量</h1><button type="button" class="link push" id="export">导出 JSON</button></div>
+      <div class="filters">统计范围　<strong>2026-12-04 至 2026-12-10</strong>　·　起止日期均计入</div>
+      <p id="notice" role="alert" hidden></p>
+      <dl class="metrics">
+        <div><dt>Token</dt><dd>2,088,840</dd><small>按用量记录时间</small></div>
+        <div><dt>估算成本</dt><dd>$5.73</dd><small>USD</small></div>
+        <div><dt>任务数</dt><dd>15</dd><small>按任务创建时间</small></div>
+        <div><dt>成功率</dt><dd>92.3%</dd><small>按完成时间 · 完成 12 /（完成 12 + 失败 1）</small></div>
+      </dl>
+      <article>
+        <div class="row"><h2>Top 消耗任务 · 所选区间</h2><small>按 Token 降序</small></div>
+        <table aria-label="消耗任务">
+          <thead><tr><th>taskId</th><th>目标</th><th>模型</th><th class="num">Token</th><th class="num">成本</th><th class="num">时长</th><th>状态</th><th>执行记录</th></tr></thead>
+          <tbody id="task-rows"></tbody>
+        </table>
+      </article>
+    </div>
+    <div class="content" id="task-view" hidden>
+      <button type="button" class="link" id="back-to-usage">‹ 返回项目用量</button>
+      <h1 id="task-title"></h1>
+      <p class="subtle">任务概览 · 仅预览已确认的执行信息</p>
+      <article><div class="row"><h2>模型请求回执</h2></div><section id="task-receipts" class="detail"></section></article>
+    </div>
+  </main>
+</div>
+<script>
+const q = selector => document.querySelector(selector)
+const page = document.documentElement
+const params = new URLSearchParams(location.search)
+const taskRows = [
+  {key:"alpha", id:"review-1024", title:"修复搜索条件重置", target:"!38", tokens:651920, cost:1.63, elapsed:"4 分 28 秒"},
+  {key:"beta", id:"review-1018", title:"更新结算页空状态", target:"!31", tokens:277190, cost:0.58, elapsed:"2 分 12 秒"},
+  {key:"gamma", id:"fix-1007", title:"新增发票导出入口", target:"#27", tokens:219600, cost:0.96, elapsed:"1 分 05 秒"},
+]
+const labels = {processed:"已处理", rejected:"上游拒绝", usage_missing:"用量未知", unconfirmed:"结果未确认"}
+const colors = {processed:"good", rejected:"bad", usage_missing:"warn", unconfirmed:"subtle"}
+const receipts = [
+  ["processed",1684,127330], ["rejected",302,null], ["usage_missing",812,null], ["unconfirmed",461,null], ["processed",0,0],
+]
+const scene = q("#scene")
+const theme = q("#theme")
+const notice = q("#notice")
+const format = n => n == null ? "未知" : n.toLocaleString("zh-CN")
+let selected = "alpha"
+let filtered = ""
+let inTask = false
+
+function setTheme(value) {
+  page.dataset.theme = value === "light" ? "light" : "dark"
+  theme.textContent = page.dataset.theme === "dark" ? "切换浅色" : "切换深色"
+}
+
+function receiptPanel() {
+  const current = scene.value
+  if (current === "revoked") return '<p role="alert">执行记录不可用。请核对项目权限，或收起后重新查看。</p>'
+  const missing = current === "missing"
+  const docker = current === "docker"
+  const records = selected === "alpha" ? receipts : selected === "beta" ? [["processed",528,72920]] : [["usage_missing",218,null]]
+  const open = inTask ? "" : '<button id="open-task" type="button" class="link">打开任务详情</button>'
+  const session = !missing && !docker && selected === "alpha" ? '<span>我的终端会话 <strong>已关闭</strong> · 可在任务详情的终端查看</span>' : ""
+  const count = missing ? "未记录" : records.length
+  const unknown = missing ? "未记录" : records.filter(([name]) => name === "usage_missing").length
+  const source = missing ? "未记录" : docker ? "项目" : "群组"
+  const backend = missing ? "未确认" : docker ? "Docker" : "Substrate"
+  const head = '<div class="facts">'+open+'<span>已完成 · '+backend+'</span><span>启动授权来源 <strong>'+source+'</strong></span>'+session+'</div>'+
+    '<p class="subtle">仅列出该任务留存的 Codex Responses 网关回执，含终端请求，跨全部日期。回执用量不重复计入汇总。</p>'+
+    '<div class="counts"><span>请求回执 <strong>'+count+'</strong></span><span>重复请求 <strong>次数未记录</strong> · 同一响应只计一次</span>'+
+    '<span>过期授权 <strong>未单独记录</strong></span><span>用量未知 <strong>'+unknown+'</strong></span></div>'
+  if (missing) return head
+  const options = Object.entries(labels).map(([key,label]) =>
+    '<option value="'+key+'" '+(filtered === key ? 'selected' : '')+'>'+label+'</option>').join("")
+  const rows = records.filter(([name]) => !filtered || filtered === name).map(([name,duration,tokens]) =>
+    '<tr><td>'+(docker ? "任务令牌" : "Substrate Actor")+'</td><td class="'+colors[name]+'"><span class="dot"></span>'+labels[name]+'</td>'+
+    '<td class="num">'+format(duration)+'</td><td class="num">'+format(tokens)+'</td></tr>').join("")
+  return head+'<label>请求结果　<select id="outcome"><option value="">全部</option>'+options+'</select></label>'+
+    (rows ? '<div class="requests" tabindex="0"><table aria-label="请求回执"><thead><tr><th>网关</th><th>请求结果</th><th class="num">耗时（ms）</th><th class="num">Token</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
+      : '<p role="status">没有符合条件的请求记录。</p>')
+}
+
+function render() {
+  page.dataset.scene = scene.value
+  q("#usage-view").hidden = inTask
+  q("#task-view").hidden = !inTask
+  q("#task-receipts").replaceChildren()
+  q("#task-rows").replaceChildren()
+  if (inTask) {
+    const task = taskRows.find(row => row.key === selected)
+    q("#task-title").textContent = task.id+" · "+task.title
+    q("#task-receipts").innerHTML = receiptPanel()
+    return
+  }
+  q("#task-rows").innerHTML = taskRows.map(task => {
+    const legacy = scene.value === "legacy"
+    const open = !legacy && task.key === selected
+    const toggle = legacy ? "仅汇总" : '<button type="button" class="link" data-task="'+task.key+'" aria-expanded="'+open+'" aria-label="'+
+      (open ? '收起' : '查看')+'任务 '+task.id+' 的执行记录">'+(open ? "收起" : "查看")+'</button>'
+    return '<tr class="'+(open ? "selected" : "")+'"><td class="mono">'+task.id+'</td><td><div class="target"><span class="marker">'+task.target+'</span>'+task.title+'</div></td>'+
+      '<td class="mono">codex</td><td class="num">'+format(task.tokens)+'</td><td class="num">$'+task.cost.toFixed(2)+'</td>'+
+      '<td class="num">'+task.elapsed+'</td><td><span class="status">已完成</span></td><td>'+toggle+'</td></tr>'+
+      (open ? '<tr><td class="detail" colspan="8"><section aria-label="任务执行记录" data-testid="usage-receipts">'+receiptPanel()+'</section></td></tr>' : '')
+  }).join('')
+}
+
+function changeScene() {
+  inTask = false
+  selected = "alpha"
+  filtered = ""
+  notice.hidden = true
+  render()
+}
+
+scene.onchange = changeScene
+theme.onclick = () => setTheme(page.dataset.theme === "light" ? "dark" : "light")
+document.addEventListener("change", event => {
+  if (event.target.id !== "outcome") return
+  filtered = event.target.value
+  render()
+  q("#outcome").focus({preventScroll:true})
+})
+document.addEventListener("click",event => {
+  const button = event.target.closest("button")
+  if (!button) return
+  if (button.dataset.task) {
+    const key = button.dataset.task
+    selected = selected === key ? "" : key
+    filtered = ""
+    render()
+    q('[data-task="'+key+'"]').focus({preventScroll:true})
+  } else if (button.id === "open-task" || button.id === "back-to-usage") {
+    inTask = button.id === "open-task"
+    render()
+    q(inTask ? "#back-to-usage" : "#open-task").focus({preventScroll:true})
+  }
+})
+q("#export").onclick = () => {
+  if (scene.value === "changed" || scene.value === "revoked") {
+    notice.hidden = false
+    notice.textContent = scene.value === "changed" ? "用量或可见范围已变化，请刷新报表后再导出。" : "导出失败，请确认访问权限后重试。"
+    return
+  }
+  const report = {synthetic:true,from:"2026-12-04",to:"2026-12-10",timeZone:"Asia/Shanghai",
+    totalTokens:2088840,estimatedCostUsd:5.73,taskCount:15,completed:12,failed:1,topTasks:taskRows}
+  const a = document.createElement("a")
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}))
+  a.download = "synthetic-usage.json"
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href),1000)
+}
+if ([...scene.options].some(option => option.value === params.get("scene"))) scene.value = params.get("scene")
+setTheme(params.get("theme"))
+changeScene()
+</script>
+</body>
+</html>

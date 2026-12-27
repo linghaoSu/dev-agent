@@ -1680,6 +1680,7 @@ export const AUDIT_ACTIONS = [
   "phase_entered",
   "runner_auth_checked",
   "execution_receipt",
+  "model_request",
   "execution_failure",
   "credential_create",
   "credential_update",
@@ -2600,6 +2601,7 @@ export interface MergeRequestLifecycleStore {
 }
 
 export interface TaskLogStore {
+  recordModelRequest(receipt: import("./model-request.ts").ModelRequestReceipt): Promise<void>;
   addLog(taskId: string, stream: AgentLog["stream"], message: string): Promise<AgentLog>;
   getLogs(taskId: string, options?: { operatorDetail: boolean }): Promise<AgentLog[]>;
   getRetainedDockerReviewReportLogs?(task: Pick<Task, "id" | "generation" | "headSha">): Promise<AgentLog[] | undefined>;
@@ -3066,6 +3068,12 @@ export class InMemoryStore implements TaskStore {
     const event = { ...input, id: randomUUID(), createdAt: new Date().toISOString() };
     this.auditEvents.set(event.id, event);
     return event;
+  }
+
+  async recordModelRequest(receipt: import("./model-request.ts").ModelRequestReceipt): Promise<void> {
+    const task = this.tasks.get(receipt.taskId);
+    if (task?.agent !== "codex" || task.privateReviewQuestion || this.auditEvents.has(receipt.id)) return;
+    this.auditEvents.set(receipt.id, { ...receipt, projectId: task.project.id, createdAt: new Date().toISOString() });
   }
 
   async listAuditEvents(filter: AuditEventFilter): Promise<AuditEvent[]> {

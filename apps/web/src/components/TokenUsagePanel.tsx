@@ -1,15 +1,32 @@
+import { useState } from "react";
 import { formatTime, formatTokenCount } from "./shared.ts";
 import type { TaskDetail } from "../api.ts";
+import { UsageTaskDetails } from "../views/TokenUsageDetails.tsx";
+
+function TaskReceipts({ taskId, taskRef }: { taskId: string; taskRef: string }) {
+  const [open, setOpen] = useState(false);
+  return <details className="token-usage-details token-task-details" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>模型请求回执</summary>
+    {open && <UsageTaskDetails taskId={taskId} taskRef={taskRef} />}
+  </details>;
+}
 
 export function TokenUsagePanel({
   compact = false,
   tokenUsage,
+  taskId,
+  usageTaskRef,
 }: {
   compact?: boolean;
   tokenUsage?: TaskDetail["tokenUsage"];
+  taskId?: string;
+  usageTaskRef?: TaskDetail["usageTaskRef"];
 }) {
+  const receipts = taskId && usageTaskRef && /^[a-f0-9]{64}$/.test(usageTaskRef)
+    ? <TaskReceipts key={usageTaskRef} taskId={taskId} taskRef={usageTaskRef} /> : null;
   if (!tokenUsage?.samples.length) {
-    return null;
+    // A rejected request can have a gateway receipt without a usage sample.
+    return receipts && <div className="token-usage">{receipts}</div>;
   }
   return (
     <div className={compact ? "token-usage compact" : "token-usage"}>
@@ -38,6 +55,7 @@ export function TokenUsagePanel({
           ))}
         </div>
       </details>
+      {receipts}
     </div>
   );
 }

@@ -16,6 +16,7 @@ import type {
   TokenUsageRange,
 } from "../api.ts";
 import { fetchTokenUsageRange } from "../api.ts";
+import { UsageExportButton, UsageTaskDetails } from "./TokenUsageDetails.tsx";
 import type { ReviewViewUsagePart } from "@ci-agent/shared";
 
 const periodLabels = {
@@ -203,7 +204,7 @@ export function TokenUsageDashboardView({
   }
 
   return (
-    <TokenUsageRangeView>
+    <TokenUsageRangeView overview={dashboard}>
       <section className="token-dashboard" aria-label="Token 消耗与运营 Dashboard">
         <PeriodSummaryGrid dashboard={dashboard} />
 
@@ -211,7 +212,7 @@ export function TokenUsageDashboardView({
         <TokenTrendPanel daily={dashboard.daily} />
         <BreakdownSection period={breakdownPeriod} periods={dashboard.periods} onPeriodChange={setBreakdownPeriod} />
         <OperationsRow dashboard={dashboard} />
-        <TopTasksPanel period={dashboard.periods[breakdownPeriod]} periodLabel={periodLabels[breakdownPeriod]} />
+        <TopTasksPanel key={breakdownPeriod} period={dashboard.periods[breakdownPeriod]} periodLabel={periodLabels[breakdownPeriod]} />
 
         <div className="token-chart-grid">
           <TaskThroughputCard dashboard={dashboard} />
@@ -279,6 +280,7 @@ export function ProjectUsageOverview({ dashboard, projectId }: { dashboard: Toke
           total={week.total.totalTokens} />
       </div>
       <TaskThroughputCard dashboard={dashboard} project />
+      {Boolean(week.topTasks?.length) && <TopTasksPanel period={week} periodLabel="本周" projectId={projectId} />}
     </section>
   );
 }
@@ -299,7 +301,7 @@ const rangeDimensions = [
   { id: "agent", label: "Agent" }, { id: "actor", label: "触发者" }, { id: "project", label: "项目" },
 ] as const;
 
-type UsageProps = { children: ReactNode; projectId?: number };
+type UsageProps = { children: ReactNode; projectId?: number; overview?: TokenUsageDashboard | null };
 
 export function TokenUsageRangeView(props: UsageProps) {
   return useInRouterContext() ? <LinkedUsageRange {...props} /> : <UsageRange {...props} />;
@@ -322,7 +324,7 @@ function LinkedUsageRange(props: UsageProps) {
   return <UsageRange {...props} {...(initialDates && { initialDates })} syncDates={syncDates} />;
 }
 
-function UsageRange({ children, projectId, initialDates, syncDates }: UsageProps & {
+function UsageRange({ children, projectId, overview, initialDates, syncDates }: UsageProps & {
   initialDates?: UsageDates; syncDates?: (dates?: UsageDates) => void;
 }) {
   const initialFrom = initialDates?.from;
@@ -394,6 +396,7 @@ function UsageRange({ children, projectId, initialDates, syncDates }: UsageProps
   const label = report && `${report.dates.from} 至 ${report.dates.to}`;
   const invalidOrder = requestState.kind === "error" && dates.from > dates.to;
   const usage = report?.usage;
+  const displayed = usage ?? overview;
   const metrics = usage?.operations.range;
   const rows = usage && (dimension === "trigger"
     ? usage.byTrigger.map((row) => ({ ...row, key: triggerLabels[row.key] ?? row.key }))
@@ -435,6 +438,7 @@ function UsageRange({ children, projectId, initialDates, syncDates }: UsageProps
             {loading ? "正在读取区间用量…" : label ? <>统计范围 <strong>{label}</strong></> : "当前显示周期概览"}
           </p>
           {(report || loading) && <button className="text-button" type="button" onClick={resetRange}>返回周期概览</button>}
+          {!loading && displayed && <UsageExportButton displayed={displayed} projectId={projectId} dates={report?.dates} />}
         </div>
         {requestState.kind === "error" && <p className="token-tz-note" id="usage-range-error" role="alert">{requestState.message}</p>}
       </div>
@@ -468,7 +472,7 @@ function UsageRange({ children, projectId, initialDates, syncDates }: UsageProps
                     .map(({ id, label: option }) => <option value={id} key={id}>{option}</option>)}
                 </select>
               </label>} />
-            <TopTasksPanel period={{ ...usage.period, topTasks: usage.topTasks }} periodLabel="所选区间" />
+            <TopTasksPanel key={label} period={{ ...usage.period, topTasks: usage.topTasks }} periodLabel="所选区间" projectId={projectId} />
           </>}
         </section>
       ) : initialDates && loading ? null : children}
@@ -634,13 +638,14 @@ function OperationsRow({ dashboard }: { dashboard: TokenUsageDashboard }) {
  * per-task aggregation; every optional column falls back to "—" rather than
  * borrowing a value from a neighbouring field.
  */
-function TopTasksPanel({ period, periodLabel }: { period: TokenUsagePeriod; periodLabel: string }) {
+function TopTasksPanel({ period, periodLabel, projectId }: { period: TokenUsagePeriod; periodLabel: string; projectId?: number }) {
   const rows = period.topTasks;
   return (
     <article className="token-top-tasks">
       <header>
         <h2>Top 消耗任务 · {periodLabel}</h2>
         <span className="token-card-subtitle">按 token 降序</span>
+        {projectId && <a className="token-top-ref" href={`/tasks?project=${projectId}`} target="_blank" rel="noreferrer">查看项目全部任务</a>}
       </header>
       {rows && rows.length > 0
         ? (
@@ -655,10 +660,11 @@ function TopTasksPanel({ period, periodLabel }: { period: TokenUsagePeriod; peri
                   <th className="num" scope="col">成本</th>
                   <th className="num" scope="col">时长</th>
                   <th scope="col">状态</th>
+                  <th scope="col">执行记录</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((task) => <TopTaskRow key={task.taskId} task={task} />)}
+                {rows.map((task) => <TopTaskRow key={task.taskRef ?? task.taskId} task={task} />)}
               </tbody>
             </table>
           </div>
@@ -669,34 +675,51 @@ function TopTasksPanel({ period, periodLabel }: { period: TokenUsagePeriod; peri
 }
 
 function TopTaskRow({ task }: { task: TokenUsageTaskRow }) {
+  const [expanded, setExpanded] = useState(false);
+  const taskRef = task.taskRef && /^[a-f0-9]{64}$/.test(task.taskRef) ? task.taskRef : undefined;
+  const taskHref = `/tasks?task=${encodeURIComponent(task.taskId)}${task.projectId ? `&project=${task.projectId}` : ""}`;
   const reference = task.reference
     ? (task.referenceUrl
       ? <a className="token-top-ref" href={task.referenceUrl} rel="noreferrer" target="_blank">{task.reference}</a>
       : <span className="token-top-ref">{task.reference}</span>)
     : null;
   return (
-    <tr>
-      <td className="token-top-id" title={task.taskId}>{task.taskId}</td>
-      <td className="token-top-target">
-        {reference}
-        <span className="token-top-title" title={task.projectPath}>
-          {task.title ?? task.projectPath}
-        </span>
-      </td>
-      <td>{task.model ?? task.agent ?? "—"}</td>
-      <td className="num">{formatTokenCount(task.totalTokens)}</td>
-      <td className="num" title={task.unpricedTokens > 0 ? "部分模型无定价，成本为部分估算" : undefined}>
-        {task.estimatedCostUsd !== undefined
-          ? `${formatCostUsd(task.estimatedCostUsd)}${task.unpricedTokens > 0 ? "+" : ""}`
-          : "—"}
-      </td>
-      <td className="num">{task.durationMs !== undefined ? formatDuration(task.durationMs) : "—"}</td>
-      <td>
-        {task.status
-          ? <span className={`status-chip ${task.status.toLowerCase()}`}>{taskStatusLabel(task.status)}</span>
-          : "—"}
-      </td>
-    </tr>
+    <>
+      <tr>
+        <td className="token-top-id" title={task.taskId}>
+          {taskRef ? <a className="token-top-ref" href={taskHref} target="_blank" rel="noreferrer">{task.taskId}</a> : task.taskId}
+        </td>
+        <td className="token-top-target">
+          {reference}
+          <span className="token-top-title" title={task.projectPath}>
+            {task.title ?? task.projectPath}
+          </span>
+        </td>
+        <td>{task.model ?? task.agent ?? "—"}</td>
+        <td className="num">{formatTokenCount(task.totalTokens)}</td>
+        <td className="num" title={task.unpricedTokens > 0 ? "部分模型无定价，成本为部分估算" : undefined}>
+          {task.estimatedCostUsd !== undefined
+            ? `${formatCostUsd(task.estimatedCostUsd)}${task.unpricedTokens > 0 ? "+" : ""}`
+            : "—"}
+        </td>
+        <td className="num">{task.durationMs !== undefined ? formatDuration(task.durationMs) : "—"}</td>
+        <td>
+          {task.status
+            ? <span className={`status-chip ${task.status.toLowerCase()}`}>{taskStatusLabel(task.status)}</span>
+            : "—"}
+        </td>
+        <td>
+          {taskRef ? <button className="text-button" type="button" aria-expanded={expanded}
+            aria-label={`${expanded ? "收起" : "查看"}任务 ${task.taskId} 的执行记录`}
+            onClick={() => setExpanded(value => !value)}>{expanded ? "收起" : "查看"}</button> : "仅汇总"}
+        </td>
+      </tr>
+      {expanded && taskRef && <tr>
+        <td colSpan={8} className="token-task-details">
+          <UsageTaskDetails taskId={task.taskId} taskRef={taskRef} taskHref={taskHref} />
+        </td>
+      </tr>}
+    </>
   );
 }
 

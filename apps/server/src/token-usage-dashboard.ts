@@ -5,6 +5,7 @@ import {
   type Task,
   type TaskStatus,
 } from "@ci-agent/shared";
+import { usageTaskRef } from "./model-request.ts";
 
 import {
   reviewViewIdsOfTasks,
@@ -107,6 +108,7 @@ export interface TokenUsageComparison {
 /** Per-task row for the "Top 消耗任务" table. */
 export interface TokenUsageTaskRow extends AgentTokenUsageTotals {
   taskId: string;
+  taskRef?: string;
   projectPath: string;
   projectId?: number;
   /** "!123" for a merge request, "#123" for an issue. Absent when neither. */
@@ -892,7 +894,7 @@ function maybePercentile<K extends string>(key: K, samples: number[]): Partial<R
   return { [key]: sorted[rank - 1]! } as Record<K, number>;
 }
 
-function taskDurationMs(task: Task | undefined): number | undefined {
+export function taskDurationMs(task: Task | undefined): number | undefined {
   if (!task?.startedAt || !task.completedAt) {
     return undefined;
   }
@@ -920,6 +922,7 @@ function topTaskRows(
       const projectId = row.projectId ?? task?.project.id;
       return {
         taskId,
+        ...(task && { taskRef: usageTaskRef(task) }),
         projectPath: task?.project.pathWithNamespace ?? row.projectPath,
         ...(projectId !== undefined ? { projectId } : {}),
         ...(reference?.reference ? { reference: reference.reference } : {}),

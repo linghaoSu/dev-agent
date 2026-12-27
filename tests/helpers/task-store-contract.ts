@@ -13,6 +13,7 @@ import {
   type TaskStore,
 } from "../../apps/server/src/store.ts";
 import { publicMrQuestionDedupeSuffix } from "../../apps/server/src/review-question/public-task.ts";
+import { modelRequestEvidence, modelRequestReceipt } from "../../apps/server/src/model-request.ts";
 import { resolvePromptLanguage } from "../../apps/server/src/prompt-language.ts";
 import { mergeProviderResolvedPayload, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { REDACT_STORED_TEXT_LOG_PAGE } from "../../apps/server/src/prisma-store.ts";
@@ -595,6 +596,31 @@ export function defineTaskStoreContract({
         await store.deleteGitLabUserCredential(42, credential.selectorHash);
         await expect(store.getGitLabUserCredential(42)).resolves.toBeUndefined();
         await expect(store.listUsageActorNames([42])).resolves.toEqual(new Map());
+      });
+    });
+
+    it.each(["task_token", "substrate_actor"] as const)("deduplicates %s model receipts by task and response, without adding to the token ledger", async gateway => {
+      await withStore(createStore, async store => {
+        const task = await store.createTask(createReviewInput());
+        const processed = (id: string) => modelRequestReceipt(task.id, gateway, 12, {
+          result: "processed", responseId: id, totalTokens: 17,
+        });
+        const rejected = modelRequestReceipt(task.id, gateway, 1, { result: "rejected" });
+        const missing = modelRequestReceipt(task.id, gateway, 8, { result: "usage_missing", responseId: "resp_private" });
+        await Promise.all([
+          processed("resp_1"), processed("resp_1"), processed("resp_retry"), rejected, rejected, missing, missing,
+        ].map(receipt => store.recordModelRequest(receipt)));
+        const events = await store.listAuditEvents({ taskId: task.id, projectId: task.project.id });
+        expect(JSON.stringify(events)).not.toContain("resp_");
+        const rows = modelRequestEvidence(task, events);
+        expect(rows).toHaveLength(4);
+        expect(rows.filter(row => row.outcome === "processed")).toHaveLength(2);
+        expect(rows).toEqual(expect.arrayContaining([
+          expect.objectContaining({ gateway, outcome: "processed", totalTokens: 17, durationMs: 12 }),
+          expect.objectContaining({ gateway, outcome: "rejected", totalTokens: null }),
+          expect.objectContaining({ gateway, outcome: "usage_missing", totalTokens: null }),
+        ]));
+        expect(await store.listTokenUsageEvents(new Date(0).toISOString(), new Date().toISOString())).toEqual([]);
       });
     });
 

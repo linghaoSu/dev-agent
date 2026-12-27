@@ -89,7 +89,7 @@ export function ProjectUsageTab({ projectId }: { projectId: number }) {
   const usage = overview?.projectId === projectId ? overview.usage : undefined;
 
   return (
-    <TokenUsageRangeView key={projectId} projectId={projectId}>
+    <TokenUsageRangeView key={projectId} projectId={projectId} overview={usage}>
       {usage ? <ProjectUsageOverview dashboard={usage} projectId={projectId} /> : (
         <section className="pp-card">
           <div className="pp-card-head"><h2>项目 Token 用量</h2></div>

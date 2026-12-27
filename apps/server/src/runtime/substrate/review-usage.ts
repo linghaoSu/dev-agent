@@ -27,7 +27,8 @@ function tokens(value: unknown): number | undefined {
 export type ReviewUsageMiss = "no_terminal" | "invalid_json" | "invalid_response" | "response_id_missing" | "response_id_format"
   | "usage_missing" | "token_counts" | "total_mismatch" | "frame_limit";
 
-function modelUsage(text: string, sse: boolean, expectedEvent?: string): ReviewModelUsage | { partial: ReviewModelUsage } | ReviewUsageMiss | undefined {
+function modelUsage(text: string, sse: boolean, expectedEvent: string | undefined,
+  identify: (id: string) => void): ReviewModelUsage | { partial: ReviewModelUsage } | ReviewUsageMiss | undefined {
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return sse && text === "[DONE]" ? undefined : "invalid_json"; }
   const payload = record(parsed);
@@ -42,11 +43,12 @@ function modelUsage(text: string, sse: boolean, expectedEvent?: string): ReviewM
   const progress = sse && expectedEvent === undefined && payload.type === "response.in_progress";
   if (sse && !progress && (typeof payload.type !== "string" || !terminalEvents.has(payload.type))) return;
   const result = sse ? record(payload.response) : payload;
-  if (progress && result?.usage == null) return;
   if (!result) return "invalid_response";
   if (typeof result.id !== "string") return "response_id_missing";
   if (!responseId.test(result.id)) return "response_id_format";
   if (!sse && (typeof result.status !== "string" || !terminalStatuses.has(result.status))) return;
+  identify(result.id);
+  if (progress && result.usage == null) return;
   const usage = record(result.usage);
   if (!usage) return "usage_missing";
   const inputTokens = tokens(usage.input_tokens);
@@ -71,13 +73,14 @@ export function strictResponseEvent(lines: string[]): string | undefined {
 export function observeReviewModelUsage<T extends Uint8Array>(
   sse: boolean | "strict-sse",
   recordUsage: (usage: ReviewModelUsage) => Promise<void>,
-  onMiss?: (reason: ReviewUsageMiss) => void,
+  onMiss?: (reason: ReviewUsageMiss, responseId?: string) => void | Promise<void>,
 ) {
   const decoder = new TextDecoder();
   let buffer = "";
   let skipFrame = false;
   let firstMiss: ReviewUsageMiss | undefined;
   let partial: ReviewModelUsage | undefined;
+  let identified: string | undefined;
   let observed = false;
   let stopped = false;
   const reject = (reason: ReviewUsageMiss) => {
@@ -85,12 +88,11 @@ export function observeReviewModelUsage<T extends Uint8Array>(
     if (sse === "strict-sse") stopped = true;
   };
   const accept = async (text: string, event?: string) => {
-    const usage = modelUsage(text, Boolean(sse), event);
+    const usage = modelUsage(text, Boolean(sse), event, id => { identified = id; });
     if (typeof usage === "string") reject(usage);
     else if (usage && "partial" in usage) {
       if (!observed) partial = usage.partial;
-    }
-    else if (usage) {
+    } else if (usage) {
       observed = true;
       partial = undefined;
       await recordUsage(usage);
@@ -100,7 +102,7 @@ export function observeReviewModelUsage<T extends Uint8Array>(
     if (observed) return;
     observed = true;
     if (partial) await recordUsage(partial);
-    else onMiss?.(firstMiss ?? "no_terminal");
+    else await onMiss?.(firstMiss ?? "no_terminal", identified);
   };
   const ingest = async (text: string, flush = false) => {
     if (stopped) return;

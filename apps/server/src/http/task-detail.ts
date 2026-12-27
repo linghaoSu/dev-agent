@@ -1,6 +1,7 @@
 import { nativePlaywrightPreviewUrl } from "./playwright-preview.ts";
 import { isPinnedSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
 import { taskExecutionEvidence } from "../task-execution-evidence.ts";
+import { usageTaskRef } from "../model-request.ts";
 // Console task detail: the task with its logs, usage, subagent threads and
 // browser artifacts, plus the on-demand sub-resources (a skill's SKILL.md, a
 // prompt block, the rebuilt prompt segments, a browser artifact file, the
@@ -93,6 +94,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       ...((native || isDockerReview(task)) && task.status !== "PENDING" && visualReviewSnapshot(task, native)),
       logs: logsForOperatorApi(logs, operatorLogRedactor),
       tokenUsage: parseAgentTokenUsage(logs, { baselineLogs }),
+      usageTaskRef: usageTaskRef(task),
       // Codex reports usage as a running SESSION total, so a resumed task must
       // subtract where the previous one left off. The browser recomputes
       // per-turn usage and needs the same carry-over — the derived baseline

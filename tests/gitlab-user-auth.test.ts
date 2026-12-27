@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEnforceServerAppWithoutCredentials } from "./helpers/enforce-app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { GitLabUserAuth } from "../apps/server/src/http/gitlab-user-auth.ts";
+import { modelRequestReceipt, usageTaskRef } from "../apps/server/src/model-request.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import type { GitLabUserCredential } from "../apps/server/src/store.ts";
 import { encrypt } from "../apps/server/src/token-cipher.ts";
@@ -868,6 +869,7 @@ describe("GitLab OAuth user boundary", () => {
       await store.upsertGitLabUserCredential(actor);
       const project789 = await store.createTask({
         ...taskInput(789, "four"),
+        payload: { providerResolved: { actual: "default", source: "project", credentialId: "credential-private", label: "label-private" } },
         triggerActor: { gitlabUserId: actor.gitlabUserId, username: actor.username },
       });
       accessLevels.set(789, 20);
@@ -897,6 +899,46 @@ describe("GitLab OAuth user boundary", () => {
       const rangedDenied = await app.inject({ method: "GET", url: `/api/token-usage?projectId=456&${range}`, headers: { cookie: sessionCookie } });
       expect(rangedDenied.json().period.total.totalTokens).toBe(0);
       expect(rangedDenied.json().period.breakdowns.project).toEqual([]);
+      const detail = (ref: string, taskId = project789.id) => app.inject({
+        method: "GET", url: `/api/token-usage/tasks/${ref}?taskId=${taskId}`, headers: { cookie: sessionCookie },
+      });
+      const ref = rangedProject.json().topTasks[0].taskRef;
+      expect(ref).toBe(usageTaskRef(project789));
+      expect((await detail(ref)).json().requestCount).toBeNull();
+      for (const task of [project789, project456]) {
+        await store.recordModelRequest(modelRequestReceipt(task.id, "task_token", 40, {
+          result: "processed", responseId: "resp_private", totalTokens: 30,
+        }));
+        await store.createAuditEvent({
+          taskId: task.id, projectId: task.project.id, source: "system",
+          action: "execution_failure", result: "model", detail: "model-unavailable",
+        });
+      }
+      const terminal = await store.createSession(project789.id, "codex", undefined, new Date(Date.now() + 60_000).toISOString());
+      await store.bindSessionUser(project789.id, 42, "alice");
+      const observed = await detail(ref);
+      expect(observed.json()).toMatchObject({
+        authorizationSource: "project", sessionStatus: null,
+        taskRef: ref, requestCount: 1, failureStage: "model", resources: { queueSlotHeld: false, runnerReceipt: "unconfirmed" },
+        requests: [{ outcome: "processed", totalTokens: 30, durationMs: 40 }],
+      });
+      for (const hidden of [project789.id, actor.username, "resp_private", "group/project-789", "credential-private", "label-private", terminal.id]) {
+        expect(observed.body).not.toContain(hidden);
+      }
+      accessLevels.set(789, 30);
+      const own = await detail(ref);
+      expect(own.json().sessionStatus).toBe("OPEN");
+      expect(own.body).not.toContain(terminal.id);
+      await store.closeSession(project789.id);
+      expect((await detail(ref)).json().sessionStatus).toBe("CLOSED");
+      await store.createSession(project789.id, "codex", undefined, new Date(Date.now() + 60_000).toISOString());
+      await store.bindSessionUser(project789.id, 77, actor.username);
+      expect((await detail(ref)).json().sessionStatus).toBeNull();
+      accessLevels.set(789, 20);
+      expect((await detail(usageTaskRef(project456))).statusCode).toBe(404);
+      const foreign = await detail(usageTaskRef(project456), project456.id);
+      expect(foreign.statusCode).toBe(404);
+      expect(foreign.body).toBe((await detail("a".repeat(64))).body);
       const download = () => app.inject({
         method: "GET", url: `/api/token-usage?download=json&${range}`, headers: { cookie: sessionCookie },
       });
