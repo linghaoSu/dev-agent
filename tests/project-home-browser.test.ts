@@ -245,7 +245,7 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/gitlab/connect-config") return Promise.resolve(Response.json({
     botUsername: "fixture-bot", reviewTrigger: "reviewer",
   }));
-  if (url.pathname === "/api/token-usage/tasks/" + usageTaskRef) {
+  if (url.pathname === "/api/token-usage/tasks/" + usageTaskRef && url.searchParams.get("taskId") === "fixture-usage") {
     if (!allowUsageDetails) return Promise.resolve(new Response("private-error", { status: 404 }));
     const requests = ["processed", "rejected", "usage_missing", "unconfirmed"].map((outcome, index) => ({
       requestRef: String(index).repeat(64), gateway: "substrate_actor", durationMs: index, outcome,
@@ -700,10 +700,15 @@ try {
   const linkedDates = [...document.querySelectorAll('.token-custom-range input[type="date"]')].map((input) => input.value);
   const linkedReads = reads.slice(entriesBeforeProject).sort(([kindA], [kindB]) => kindA.localeCompare(kindB));
   await capture("dated-project-report");
-  const detailsButton = document.querySelector('.token-top-table button[aria-expanded]');
+  const detailsButton = document.querySelector('.token-top-table button[aria-label="查看任务 fixture-usage 的执行记录"]');
   detailsButton.click();
   const evidence = () => document.querySelector('[aria-label="任务执行记录"]');
-  await waitFor(() => evidence()?.querySelectorAll('tbody tr').length === 4, "Task usage records did not load");
+  await waitFor(() => detailsButton.getAttribute("aria-expanded") === "true", "Task row did not expand");
+  await waitFor(() => evidence() || document.querySelector(".token-task-details [role='alert']"),
+    "Task usage records did not load");
+  if (evidence()?.querySelectorAll("tbody tr").length !== 4) {
+    throw new Error("Unexpected task usage response: " + document.querySelector(".token-task-details")?.textContent);
+  }
   const usageBody = evidence().textContent;
   const taskLink = evidence().querySelector("a");
   if (["启动授权来源 群组", "我的终端会话 已关闭", "未单独记录", "次数未记录", "用量未知 1"].some(text => !usageBody.includes(text)) ||

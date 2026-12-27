@@ -1452,10 +1452,12 @@ export async function fetchTaskDetail(taskId: string): Promise<TaskDetail> {
 }
 
 function tokenUsageUrl(projectId?: number, dates?: { from: string; to: string }, download = false) {
-  const query = new URLSearchParams(dates);
-  if (projectId !== undefined) query.set("projectId", String(projectId));
-  if (download) query.set("download", "json");
-  return query.toString() ? `/api/token-usage?${query}` : "/api/token-usage";
+  const query = [
+    dates && `from=${encodeURIComponent(dates.from)}&to=${encodeURIComponent(dates.to)}`,
+    projectId !== undefined && `projectId=${projectId}`,
+    download && "download=json",
+  ].filter(Boolean).join("&");
+  return query ? `/api/token-usage?${query}` : "/api/token-usage";
 }
 
 export async function fetchTokenUsageDashboard(projectId?: number): Promise<TokenUsageDashboard> {
