@@ -67,14 +67,30 @@ export function encodeHistory(questionId: string, parentId: string, rows: Turn[]
     expected = row.parent;
   }
   if (!rows.length || rows.length > maxTurns || (expected !== null && (rows.length < maxTurns || seen.has(expected)))) return;
-  const history: string[] = [];
-  let size = 2;
-  for (const { question, answer } of rows) {
-    const turn = JSON.stringify({ question, answer });
-    size += Buffer.byteLength(turn) + (history.length ? 1 : 0);
-    if (size > maxBytes) break;
-    history.unshift(turn);
-  }
+  // Validate the whole chain before choosing evidence. The direct parent must
+  // fit intact. Reserve space for interrupted questions before older answers.
+  const turns = rows.map(({ question, answer }) => ({ question, answer }));
+  const complete = JSON.stringify(turns.slice().reverse());
+  if (Buffer.byteLength(complete) <= maxBytes) return complete;
+  let kept = [0];
+  let history = JSON.stringify([turns[0]]);
   // Do not silently start an unrelated turn when the immediate parent alone is too large.
-  if (history.length) return "[" + history.join(",") + "]";
+  if (Buffer.byteLength(history) > maxBytes) return;
+  for (const interrupted of [true, false]) {
+    for (let i = 1; i < turns.length; i++) {
+      if ((turns[i]!.answer === null) !== interrupted) continue;
+      const order = [...kept, i].sort((a, b) => b - a);
+      const candidate = JSON.stringify(order.map((index, offset) => {
+        const omittedTurnsBefore = offset ? order[offset - 1]! - index - 1 : 0;
+        return omittedTurnsBefore ? { omittedTurnsBefore, ...turns[index] } : turns[index];
+      }));
+      if (Buffer.byteLength(candidate) > maxBytes) {
+        if (interrupted) continue;
+        break;
+      }
+      kept = order;
+      history = candidate;
+    }
+  }
+  return history;
 }
