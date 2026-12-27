@@ -175,6 +175,7 @@
 | `STORE_RETENTION_WORKSPACE_DELETES_PER_SWEEP` | kernel.workspace |
 | `STORE_RETENTION_WORKSPACE_DELETE_PAUSE_MS` | kernel.workspace |
 | `TASK_QUEUE_CONCURRENCY` | kernel.task |
+| `TASK_QUEUE_PROJECT_CONCURRENCY` | kernel.task |
 | `TASK_STORE` | kernel.storage |
 | `WEBHOOK_INBOX_MAX_ATTEMPTS` | kernel.gitlab |
 | `WEBHOOK_INBOX_POLL_INTERVAL_MS` | kernel.gitlab |
@@ -188,6 +189,14 @@
 ## 配置
 
 请参阅[使用 Compose 部署](deploy.md)和示例 `deploy/.env.example`。跨集群运行请参阅[接入外部 Substrate 控制面](./substrate-external)。
+
+### 单项目任务并发
+
+`TASK_QUEUE_CONCURRENCY` 控制每个 Server 进程的主队列并发，默认值是 1。需要为其他项目预留可用并发时，可在共用数据库的全部 Server 上统一设置正整数 `TASK_QUEUE_PROJECT_CONCURRENCY`。留空沿用原策略。例如，在隔离环境用两个并发名额、每项目最多一个做对照。先以相同流量核对小任务等待分布、失败率和项目隔离，再决定是否启用。
+
+Docker 和 Substrate 按 GitLab 项目共用普通 Agent 任务上限。服务领取新任务时核对运行中的任务数量，保留终端、私有问答、独立车道、浏览器和模型供应商原有约束。满额时任务保持排队，`waitingReason=project_capacity`。下次检查时间 `processAfter` 沿用工作区重试间隔和随机偏移，不保证届时启动。
+
+取消排队任务不占用名额。运行中的任务取消或进入其他终态后退出计数，执行器是否已退出需另查日志。认领超时后仍在恢复的任务继续计数。延迟回调无法重启已取消任务，也不能替已领取的任务切换执行端。
 
 ### 仅为一张草稿 MR 启用审批后修复 {#scoped-mr-implementation}
 

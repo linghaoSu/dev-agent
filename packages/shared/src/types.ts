@@ -204,8 +204,8 @@ export interface Task {
   runOwner?: string;
   runClaimUntil?: string;
   workerPhase?: WorkerPhase;
-  /** Operator-facing reason for waiting during a claimed run. */
-  waitingReason?: "substrate_worker_ready";
+  /** Queue admission waits expose the next check in processAfter, never another task's identity. */
+  waitingReason?: "substrate_worker_ready" | "project_capacity";
   reportableGeneration?: number;
   reportableHeadSha?: string;
   reportDecisionAt?: string;

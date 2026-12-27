@@ -1403,6 +1403,7 @@ const SOURCE_TASK_RUNTIME_FIELDS = [
   "dockerPlaywrightReview",
   "runnerSubstrateReview",
   "substrateWorkerWait",
+  "projectCapacityWait",
   // D-72 MR-3: the recovery retention count (worker.ts); a rerun starts from zero.
   "axRecoveryRetention", "axWorkerCapacityWait", "axBrowserPublisher", "agyMrPatch",
 ] as const;

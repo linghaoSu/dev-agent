@@ -27,6 +27,7 @@ import { createRouteAccess } from "../apps/server/src/http/route-access.ts";
 import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
 import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
+import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { attachReservedPlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
 import { parseReviewQuestionImages, readReviewQuestionImages, sealReviewQuestionImages } from "../apps/server/src/review-question-images.ts";
@@ -2686,6 +2687,44 @@ describePrisma("Cursor enum removal migration", () => {
 });
 
 describePrisma("process route and lease", () => {
+  it.each([false, true])("serializes project admission across workers and changes only an unclaimed route (native=%s)", async native => {
+    const first = new PrismaTaskStore(await freshPrismaClient());
+    const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
+    const left = await first.createTask(createReviewInput({ dedupeSuffix: "left" }));
+    const right = await second.createTask(createReviewInput({ dedupeSuffix: "right" }));
+    const other = await first.createTask(createReviewInput({ project: { id: 999, pathWithNamespace: "synthetic/other" } }));
+    const now = Date.now();
+    const checkAt = new Date(now + 2_000).toISOString();
+    const claim = {
+      now: new Date(now).toISOString(), claimUntil: new Date(now + 60_000).toISOString(),
+      workerPhase: "PREPARING" as const, substrateReview: native,
+      projectCapacity: { limit: 1, excludedTriggers: [], attempts: 1, retryAt: checkAt },
+    };
+    const attempts = await Promise.all([
+      first.claimProcessTask({ ...claim, taskId: left.id, runOwner: "left" }),
+      second.claimProcessTask({ ...claim, taskId: right.id, runOwner: "right" }),
+    ]);
+    expect(attempts.filter(Boolean)).toHaveLength(1);
+    const running = attempts.find(Boolean)!;
+    const waiting = running.id === left.id ? right : left;
+    const persisted = (await first.getTask(waiting.id))!;
+    expect(persisted).toMatchObject({ status: "PENDING", processAfter: checkAt });
+    expect(persisted.payload).not.toHaveProperty("runnerSubstrateReview");
+    expect(await second.claimProcessTask({ ...claim, taskId: other.id, runOwner: "other" })).toMatchObject({ status: "RUNNING" });
+    expect(await cancelTaskIfActive(running.id, first)).toBe(true);
+    expect(await first.claimProcessTask({ ...claim, taskId: waiting.id, runOwner: "early" })).toBeUndefined();
+    const retry = { ...claim, taskId: waiting.id, now: checkAt, substrateReview: !native };
+    const callbacks = await Promise.all([first.claimProcessTask({ ...retry, runOwner: "retry" }),
+      second.claimProcessTask({ ...retry, runOwner: "duplicate" })]);
+    expect(callbacks.filter(Boolean)).toHaveLength(1);
+    const resumed = callbacks.find(Boolean)!;
+    expect(resumed.processAfter).toBeUndefined();
+    expect(resumed.payload).not.toHaveProperty("projectCapacityWait");
+    expect(isPinnedSubstrateReview(resumed)).toBe(!native);
+    expect(await first.claimProcessTask({ ...claim, taskId: running.id, runOwner: "late" })).toBeUndefined();
+    expect(await second.getTask(other.id)).toMatchObject({ status: "RUNNING", runOwner: "other" });
+  });
+
   it("commits the native route with the winning claim and fences a stale Docker claimant", async () => {
     const first = new PrismaTaskStore(await freshPrismaClient());
     const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));

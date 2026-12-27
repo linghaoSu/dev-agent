@@ -2,7 +2,7 @@ import { buildPlanArchiveUrl, isPlanAnnotationPending } from "./plan-archive.ts"
 import { LEGACY_LIVE_QUESTION_DISPATCH_KEY, PUBLIC_MR_QUESTION_EVIDENCE_KEY, DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY } from "../review-question/public-task.ts";
 import { taskAuthSource } from "../auth-sources.ts";
 import { planReviewUrl } from "../plan-artifacts.ts";
-import { isWaitingForSubstrateWorker, SUBSTRATE_WORKER_WAIT_KEY } from "../runner-route.ts";
+import { isWaitingForSubstrateWorker, projectCapacityWaitAttempts, PROJECT_CAPACITY_WAIT_KEY, SUBSTRATE_WORKER_WAIT_KEY } from "../runner-route.ts";
 import type { AppConfig } from "../config.ts";
 import type { AuditEvent, TaskStore } from "../store.ts";
 import { publicFixPreview, splitStdout } from "@ci-agent/shared";
@@ -37,7 +37,7 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
     const pin = data.axPublicMrQuestion as Record<string, unknown> | undefined;
     if (Object.hasOwn(data, PUBLIC_MR_QUESTION_EVIDENCE_KEY) || Object.hasOwn(data, LEGACY_LIVE_QUESTION_DISPATCH_KEY) ||
         Object.hasOwn(data, DOCKER_LIVE_TURN_APPROVAL_KEY) || Object.hasOwn(data, DOCKER_LIVE_QUESTION_KEY) ||
-        Object.hasOwn(data, DOCKER_LIVE_QUESTION_EXECUTION_KEY) || Object.hasOwn(data, SUBSTRATE_WORKER_WAIT_KEY) || pin?.liveSelection ||
+        Object.hasOwn(data, DOCKER_LIVE_QUESTION_EXECUTION_KEY) || Object.hasOwn(data, SUBSTRATE_WORKER_WAIT_KEY) || Object.hasOwn(data, PROJECT_CAPACITY_WAIT_KEY) || pin?.liveSelection ||
         Object.hasOwn(data, "fixPreview") || Object.hasOwn(data, "fixPreviewRetry")) {
       const visible = { ...data };
       delete visible[PUBLIC_MR_QUESTION_EVIDENCE_KEY];
@@ -46,6 +46,7 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
       delete visible[DOCKER_LIVE_QUESTION_KEY];
       delete visible[DOCKER_LIVE_QUESTION_EXECUTION_KEY];
       delete visible[SUBSTRATE_WORKER_WAIT_KEY];
+      delete visible[PROJECT_CAPACITY_WAIT_KEY];
       for (const key of ["fixPreview", "fixPreviewRetry"]) {
         if (!Object.hasOwn(data, key)) continue;
         if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") visible[key] = publicFixPreview(task.id, data[key]) ?? {};
@@ -65,7 +66,8 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
     triggerActor: publicActor(task.triggerActor),
     approvalActor: publicActor(task.approvalActor),
     ...(authSource ? { authSource } : {}),
-    waitingReason: isWaitingForSubstrateWorker(task) ? "substrate_worker_ready" : undefined,
+    waitingReason: isWaitingForSubstrateWorker(task) ? "substrate_worker_ready"
+      : projectCapacityWaitAttempts(task) ? "project_capacity" : undefined,
   };
   task = decorated;
   if (task.status === "PENDING" || task.status === "RUNNING") {
