@@ -530,8 +530,8 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       const gate = await requireOwner(request, reply);
       if (!gate) return reply;
       const login = requireInteractiveLogin();
-      const query = request.query as { abandon?: string } | undefined;
-      await login.stop(gate.credential.id, gate.user, { abandon: query?.abandon === "1" });
+      const query = request.query as { abandon?: string; sessionId?: string } | undefined;
+      await login.stop(gate.credential.id, gate.user, { abandon: query?.abandon === "1", sessionId: query?.sessionId });
       return reply.code(204).send();
     }));
 

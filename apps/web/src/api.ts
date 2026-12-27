@@ -977,19 +977,24 @@ export interface InteractiveLoginView {
 export async function startInteractiveLogin(id: string): Promise<InteractiveLoginView> {
   // A lost POST response does not mean the remote process failed to start.
   // Reconnect only to the owner's active session returned by the server.
+  const live = (session?: InteractiveLoginView) => session?.credentialId === id &&
+    session.status === "running" && Date.parse(session.expiresAt) > Date.now();
   const existing = await readInteractiveLogin(id);
-  if (existing?.status === "running") return existing;
+  if (existing && live(existing)) return existing;
+  if (existing && existing.status !== "closed") throw new Error("登录会话正在启动或已过期，请稍后重新进入");
   try {
     const response = await fetch(`/api/credentials/${id}/interactive-login`, {
       method: "POST",
       credentials: "same-origin",
     });
     if (!response.ok) throw await codedError(response, "启动交互登录失败");
-    return await response.json() as InteractiveLoginView;
+    const started = await response.json() as InteractiveLoginView;
+    if (live(started)) return started;
+    throw new Error("登录会话已过期，请重新进入");
   } catch (error) {
     if (error instanceof ApiError && error.status !== 409 && error.status < 500) throw error;
     const resumed = await readInteractiveLogin(id).catch(() => undefined);
-    if (resumed?.status === "running") return resumed;
+    if (resumed && live(resumed)) return resumed;
     throw error;
   }
 }
@@ -1004,8 +1009,10 @@ export async function readInteractiveLogin(id: string): Promise<InteractiveLogin
  * `abandon` skips the server-side re-verification: the owner is giving up on
  * this attempt, so the credential keeps whatever state it had before.
  */
-export async function stopInteractiveLogin(id: string, options: { abandon?: boolean } = {}): Promise<void> {
-  const response = await fetch(`/api/credentials/${id}/interactive-login${options.abandon ? "?abandon=1" : ""}`, {
+export async function stopInteractiveLogin(id: string, options: { sessionId: string; abandon?: boolean }): Promise<void> {
+  const query = new URLSearchParams({ sessionId: options.sessionId });
+  if (options.abandon) query.set("abandon", "1");
+  const response = await fetch(`/api/credentials/${id}/interactive-login?${query}`, {
     method: "DELETE",
     credentials: "same-origin",
   });

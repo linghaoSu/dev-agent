@@ -124,7 +124,7 @@ export function InteractiveLoginDialog({
     setClosing("finish");
     socketRef.current?.close();
     try {
-      await stopInteractiveLogin(credential.id);
+      await stopInteractiveLogin(credential.id, { sessionId: session.sessionId });
     } catch {
       // The session also ends on its own once the socket stays gone, so a
       // failed DELETE costs a delay rather than a stuck container.
@@ -142,7 +142,7 @@ export function InteractiveLoginDialog({
     setClosing("abandon");
     socketRef.current?.close();
     try {
-      await stopInteractiveLogin(credential.id, { abandon: true });
+      await stopInteractiveLogin(credential.id, { sessionId: session.sessionId, abandon: true });
     } catch {
       // As above: a failed DELETE only delays the cleanup.
     }
