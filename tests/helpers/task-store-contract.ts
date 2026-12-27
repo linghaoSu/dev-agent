@@ -668,6 +668,12 @@ export function defineTaskStoreContract({
           expect.objectContaining({ gateway, outcome: "rejected", totalTokens: null }),
           expect.objectContaining({ gateway, outcome: "usage_missing", totalTokens: null }),
         ]));
+        await store.recordModelRequest(processed("resp_private"));
+        await store.recordModelRequest(missing);
+        const replayed = await store.listAuditEvents({ taskId: task.id, projectId: task.project.id });
+        expect(replayed).toHaveLength(4);
+        expect(modelRequestEvidence(task, replayed).find(row => row.requestRef === missing.id))
+          .toMatchObject({ outcome: "processed", totalTokens: 17 });
         expect(await store.listTokenUsageEvents(new Date(0).toISOString(), new Date().toISOString())).toEqual([]);
       });
     });

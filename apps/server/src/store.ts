@@ -3121,8 +3121,11 @@ export class InMemoryStore implements TaskStore {
 
   async recordModelRequest(receipt: import("./model-request.ts").ModelRequestReceipt): Promise<void> {
     const task = this.tasks.get(receipt.taskId);
-    if (task?.agent !== "codex" || task.privateReviewQuestion || this.auditEvents.has(receipt.id)) return;
-    this.auditEvents.set(receipt.id, { ...receipt, projectId: task.project.id, createdAt: new Date().toISOString() });
+    if (task?.agent !== "codex" || task.privateReviewQuestion) return;
+    const prior = this.auditEvents.get(receipt.id);
+    if (prior && (prior.taskId !== receipt.taskId || prior.action !== receipt.action ||
+      prior.result !== "usage_missing" || receipt.result !== "processed")) return;
+    this.auditEvents.set(receipt.id, { ...receipt, projectId: task.project.id, createdAt: prior?.createdAt ?? new Date().toISOString() });
   }
 
   async listAuditEvents(filter: AuditEventFilter): Promise<AuditEvent[]> {
