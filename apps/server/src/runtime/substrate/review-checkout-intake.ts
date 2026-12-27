@@ -6,6 +6,7 @@ import type { GitLabClient } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
 import type { TaskStore } from "../../store.ts";
 import type { WorkspaceProvider } from "../../workspace.ts";
+import type { ScopedMrImplementation } from "./review-config.ts";
 import { LargeReviewBusy, streamLargeReviewCheckoutPack, withReviewCheckoutPack } from "./review-checkout-pack.ts";
 import type { substrateActorVerifier } from "./review-intake.ts";
 import { substrateRunId, type AdditionalReviewProject, type SubstrateReviewReceipts } from "./review-receipt.ts";
@@ -19,6 +20,7 @@ interface CheckoutDependencies {
   gitlabOrigin: string;
   projects: readonly (AdditionalReviewProject & {
     largeReviewScratch?: string;
+    scopedMrImplementation?: ScopedMrImplementation;
     matchesTemplate(task: Task, version: string, signal: AbortSignal): Promise<boolean>;
   })[];
 }
@@ -60,6 +62,7 @@ export function registerReviewCheckoutIntake(app: FastifyInstance, deps: Checkou
         if (!task || task.runOwner !== lease.runOwner || task.mergeRequest?.targetBranch !== lease.targetBranch
           || (task.trigger === "MR_UPDATED_REVIEW" && !project.allowUpdatedReview)
           || !await project.matchesTemplate(task, lease.templateVersion, signal)) return reply.code(404).send();
+        const scoped = project.scopedMrImplementation;
         const authorize = async (budget: AbortSignal) => {
           const [identity, mr] = await Promise.all([deps.gitlab.getProject(project.id, budget),
             deps.gitlab.getMergeRequest(project.id, lease.mergeRequestIid, budget)]);
@@ -67,7 +70,9 @@ export function registerReviewCheckoutIntake(app: FastifyInstance, deps: Checkou
             || mr.project_id !== project.id || mr.iid !== lease.mergeRequestIid || mr.state !== "opened"
             || mr.source_project_id !== project.id || mr.target_project_id !== project.id
             || (task.trigger === "MR_UPDATED_REVIEW" && mr.source_branch !== task.mergeRequest!.sourceBranch)
-            || mr.target_branch !== lease.targetBranch || mr.diff_refs?.base_sha !== lease.baseSha
+            || (scoped && (mr.draft !== true || mr.source_branch !== scoped.sourceBranch))
+            || mr.target_branch !== lease.targetBranch
+            || (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ? lease.headSha : mr.diff_refs?.base_sha) !== lease.baseSha
             || mr.diff_refs?.head_sha !== lease.headSha || (mr.sha && mr.sha !== lease.headSha)) return;
           const current = await deps.verify(token, reply.raw);
           if (!isDeepStrictEqual(actor, current)
@@ -75,6 +80,7 @@ export function registerReviewCheckoutIntake(app: FastifyInstance, deps: Checkou
           budget.throwIfAborted();
           return { project: { id: project.id, pathWithNamespace: project.pathWithNamespace }, taskId: runId, runId, mergeRequestIid: lease.mergeRequestIid,
             sourceProjectId: mr.source_project_id, targetProjectId: mr.target_project_id,
+            ...(scoped && { scopedMrImplementation: scoped }),
             headSha: lease.headSha, baseSha: lease.baseSha };
         };
         cooldown.set(runId, performance.now() + 10_000);

@@ -188,3 +188,25 @@
 ## 配置
 
 请参阅[使用 Compose 部署](deploy.md)和示例 `deploy/.env.example`。跨集群运行请参阅[接入外部 Substrate 控制面](./substrate-external)。
+
+### 仅为一张草稿 MR 启用审批后修复 {#scoped-mr-implementation}
+
+在 `SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` 指向的私有文件中，可在 `review` 同级添加 `scopedMrImplementation`。默认关闭。开启后，Substrate 只为指定草稿 MR 执行 Codex 修复计划、计划修订和批准后的实施。项目 ID 和完整路径均须与主项目及 `additionalReviews` 中各项目不同。下例使用合成数据。
+
+```json
+{
+  "scopedMrImplementation": {
+    "project": { "id": 18, "pathWithNamespace": "example/sandbox" },
+    "mergeRequestIid": 17,
+    "sourceBranch": "test/draft-fix",
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "gitlabUserId": 7
+  }
+}
+```
+
+适用于主路由已配置 `review.model.provider` 为 `codex-native-oauth`、已启用 `review.allowMrFixPlan` 并固定 `review.approvedMrImplementation.images` 摘要的部署。确认计划和实施使用的检出镜像都支持相应任务的标准 Git 包。若设置了 `review.skillCheckoutImage`，两个阶段都使用该镜像。Server 需要目标项目的读取权限，通过已认证的接收端提供[限制大小的 Git 包](../../development/substrate-review-containers.md#bounded-source-preparation-opt-in)。Actor 不接收 GitLab 凭据、远端配置或 `glab` 授权。
+
+`gitlabUserId` 填发起或修订计划并批准实施的用户数字 ID。GitLab 须确认 MR 开放且为草稿，源分支和目标分支均属于该项目。源分支名称和当前提交的 40 位小写 SHA 必须完全匹配。若分支、版本、用户或草稿状态不符，本次操作会停止。Worker 在推送前再次核对 GitLab，以批准人已有的授权发布已验证的候选提交。此授权不涵盖跳过计划的修复、Issue 任务、变基或提交整理。其他项目和 MR 保留原路由。
+
+确认提交已发布、Actor 已回收后，只移除 `scopedMrImplementation` 并重启 Server。后续提交需另行授权。回退到旧版 Server 前也需移除此字段。

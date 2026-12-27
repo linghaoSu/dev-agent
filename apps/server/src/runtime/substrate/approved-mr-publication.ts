@@ -17,6 +17,7 @@ interface ApprovedMrPublisherDeps {
   workspace: Pick<WorkspaceProvider, "prepareVerifiedImplementationReference" | "createVerifiedImplementationCommit" | "publishVerifiedImplementationCommit">;
   authorize(task: Task): Promise<Auth | undefined>;
   readSource(task: Task, auth: Auth, signal: AbortSignal): Promise<string>;
+  beforePush?(task: Task): Promise<void>;
 }
 
 export function readPublishedSubstrateApprovedMr(task: Task) {
@@ -82,7 +83,8 @@ export async function publishSubstrateApprovedMrCandidate(
       });
       if (knownHead && headSha !== knownHead) throw new Error("Native implementation commit identity changed on retry");
       await save(headSha, false);
-      await verifyApproval();
+      const current = await verifyApproval();
+      await deps.beforePush?.(current.task);
       signal.throwIfAborted();
       try {
         const pushed = await deps.workspace.publishVerifiedImplementationCommit({ ...scope, workspacePath, headSha, auth });

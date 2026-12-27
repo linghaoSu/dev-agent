@@ -7,6 +7,26 @@ import type { IssuePlanArtifact, MergeRequestPlanArtifact, TaskStore } from "../
 import { approvedPlanPayload } from "../../worker-support/issue-plan.ts";
 import { requireApprovedIssuePlanArtifact } from "../../worker-support/issue-plan-text-source.ts";
 import { isRecord } from "../../worker-support/misc.ts";
+import type { ScopedMrImplementation } from "./review-config.ts";
+
+type ScopedMrTask = Pick<Task, "project" | "agent" | "mergeRequest" | "issue" | "trigger" | "privateReviewQuestion"
+  | "headSha" | "triggerActor" | "approvalActor">;
+
+// Select the backend before checking the revision and user. A stale grant must not reroute a fix to Docker.
+export function targetsScopedMr(scope: ScopedMrImplementation, task: ScopedMrTask) {
+  return task.agent === "codex" && task.project.id === scope.project.id
+    && task.project.pathWithNamespace === scope.project.pathWithNamespace && task.mergeRequest?.iid === scope.mergeRequestIid
+    && ["MR_FIX_PLAN", "MR_FIX_PLAN_REVISED", "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"].includes(task.trigger);
+}
+
+export function matchesScopedMr(scope: ScopedMrImplementation, task: ScopedMrTask) {
+  const actor = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ? task.approvalActor : task.triggerActor;
+  return targetsScopedMr(scope, task) && !task.issue && !task.privateReviewQuestion
+    && task.mergeRequest?.sourceBranch === scope.sourceBranch
+    && [task.mergeRequest.sourceProject, task.mergeRequest.targetProject].every(project => !project ||
+      (project.id === scope.project.id && project.pathWithNamespace === scope.project.pathWithNamespace))
+    && task.headSha === scope.headSha && actor?.gitlabUserId === scope.gitlabUserId;
+}
 
 type ApprovedStore = Pick<TaskStore, "getTask" | "getIssuePlanArtifact" | "getMergeRequestPlanArtifact" | "getMergeRequestLifecycle">;
 type ApprovedArtifact =

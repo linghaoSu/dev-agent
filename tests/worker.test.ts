@@ -2807,9 +2807,10 @@ describe("Worker", () => {
     expect(stageInput).not.toHaveBeenCalled();
   });
 
-  it.each(["approved", "unapproved", "lost push response"] as const)(
+  it.each(["approved", "unapproved", "lost push response", "scoped", "scoped unapproved", "scoped promoted"] as const)(
     "publishes only the archived approved MR candidate (%s)", async mode => {
-    const approved = mode !== "unapproved";
+    const approved = !mode.endsWith("unapproved");
+    const scoped = mode.startsWith("scoped");
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-approved-mr-"));
     const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
       "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
@@ -2848,8 +2849,9 @@ describe("Worker", () => {
       await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
         generation: 1, status: "OPEN", headSha: base, containerId: "", workspacePath: "" });
       let remoteHead = base;
+      let draft = scoped;
       const getMergeRequest = async () => ({
-        iid: mergeRequest.iid, state: "opened", project_id: project.id, source_project_id: project.id, target_project_id: project.id,
+        iid: mergeRequest.iid, state: "opened", draft, project_id: project.id, source_project_id: project.id, target_project_id: project.id,
         source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch, sha: remoteHead,
         diff_refs: { head_sha: remoteHead, base_sha: base, start_sha: base },
       });
@@ -2867,7 +2869,10 @@ describe("Worker", () => {
         return { headSha: remoteHead };
       });
       const prepareMergeRequest = vi.fn();
-      const createCommit = vi.fn(async () => ({ headSha: candidateSha }));
+      const createCommit = vi.fn(async () => {
+        if (mode === "scoped promoted") draft = false;
+        return { headSha: candidateSha };
+      });
       const executePrompt = vi.fn();
       const reportSuccess = vi.fn();
       const enqueueTask = vi.fn(async () => undefined);
@@ -2888,6 +2893,8 @@ describe("Worker", () => {
       });
       const substrateReview = new SubstrateReviewDispatcher({
         project, gitlabOrigin: "https://gitlab.example", allowApprovedMrImplementation: true, modelProvider: "codex-native-oauth",
+        scopedMrImplementation: scoped ? { project, mergeRequestIid: mergeRequest.iid, sourceBranch: mergeRequest.sourceBranch,
+          headSha: base, gitlabUserId: approver.gitlabUserId } : undefined,
         gitlab: { getMergeRequest, getBranchHeadSha: async () => base, getProject: async () => ({
           id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: project.defaultBranch,
         }) },
@@ -2922,6 +2929,13 @@ describe("Worker", () => {
       expect(prepareMergeRequest).not.toHaveBeenCalled();
       expect(executePrompt).not.toHaveBeenCalled();
       const saved = await store.getTask(task.id);
+      if (mode === "scoped promoted") {
+        expect(createCommit).toHaveBeenCalledOnce();
+        expect(saved).toMatchObject({ status: "FAILED", errorMessage: expect.stringContaining("GitLab merge request no longer matches") });
+        expect(push).not.toHaveBeenCalled();
+        expect(reportSuccess).not.toHaveBeenCalled();
+        return;
+      }
       if (!approved) {
         expect(saved, saved?.errorMessage).toMatchObject({ status: "FAILED" });
         expect(stageInput).not.toHaveBeenCalled();

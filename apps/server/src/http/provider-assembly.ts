@@ -34,6 +34,7 @@ export interface ProviderAssemblyDeps {
   modelUpstream?: ModelUpstream;
   nativeCodexRefreshDb?: PrismaClient;
   substrateCodexModel?: { issuer: string; project: { id: number; pathWithNamespace: string };
+    scopedMrImplementation?: import("../runtime/substrate/review-config.ts").ScopedMrImplementation;
     additional?: readonly import("../runtime/substrate/review-receipt.ts").AdditionalReviewProject[] };
   substrateSessionIssuer?: string;
   observeQuota?: QuotaTracker;
@@ -111,7 +112,8 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
       observeQuota,
       modelUpstream: modelUpstream ?? { fetch },
       authorize: authorizeSubstrateCodexModel({
-        project: substrateCodexModel.project, additional: substrateCodexModel.additional, store, receipts: new SubstrateReviewReceipts(nativeCodexRefreshDb),
+        project: substrateCodexModel.project, additional: substrateCodexModel.additional, store,
+        receipts: new SubstrateReviewReceipts(nativeCodexRefreshDb, undefined, substrateCodexModel.scopedMrImplementation),
         verify: substrateActorVerifier(substrateCodexModel.issuer), getAuthorization: nativeCodexAuthorization.withDiagnostics,
         recordUsage: (binding, usage) => writeReviewModelUsage(nativeCodexRefreshDb, { ...binding, project: binding.project ?? substrateCodexModel.project }, usage),
       }),

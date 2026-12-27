@@ -200,6 +200,73 @@ describe("Substrate review runtime composition", () => {
     expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: primary, additionalReviews: [second, second] })).toThrow();
   });
 
+  it("isolates the configured draft from ordinary secondary reviews and direct writes", async () => {
+    const oauth = { ...review, model: { provider: "codex-native-oauth" as const } };
+    const primary = { ...oauth, allowMrFixPlan: true, approvedMrImplementation: { images: review.images } };
+    const project = { id: 18, pathWithNamespace: "example/scoped" };
+    const scope = { project, mergeRequestIid: 17, sourceBranch: "test/fixture", headSha: "a".repeat(40), gitlabUserId: 7 };
+    const parse = (scopedMrImplementation: unknown, settings: object = primary) =>
+      parseSubstrateDeploymentConfig({ ...cleanup, review: settings, scopedMrImplementation });
+    expect(parse(undefined)).not.toHaveProperty("scopedMrImplementation");
+    expect(() => parse(scope, oauth)).toThrow();
+    for (const invalid of [
+      { project: { ...project, id: primary.project.id } }, { project: { ...project, pathWithNamespace: "EXAMPLE/TRIAL" } },
+      { sourceBranch: "" }, { mergeRequestIid: 0 }, { gitlabUserId: undefined }, { headSha: "HEAD" },
+      { gitlabCredentialUri: review.gitlabCredentialUri }, { allowIssuePlan: true },
+    ]) expect(() => parse({ ...scope, ...invalid })).toThrow();
+    const secondary = { ...oauth, project, checkoutSource: "review-pack-v1", gitlabCredentialUri: undefined };
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: primary,
+      additionalReviews: [secondary], scopedMrImplementation: scope })).toThrow();
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: primary,
+      additionalReviews: [{ ...secondary, approvedMrImplementation: primary.approvedMrImplementation }] })).toThrow();
+
+    const root = await mkdtemp(join(tmpdir(), "scoped-mr-"));
+    const configFile = join(root, "runtime.json");
+    try {
+      await writeFile(configFile, JSON.stringify({ ...cleanup, review: primary, scopedMrImplementation: scope }));
+      const runtime = await loadSubstrateRuntime({ configFile, gitlabBaseUrl: "https://gitlab.example.invalid",
+        issuer: "https://issuer.example.invalid", db: {} as Parameters<typeof loadSubstrateRuntime>[0]["db"],
+        gitlab: { getProject: vi.fn(), getMergeRequest: vi.fn(), getBranchHeadSha: vi.fn() }, onCleanupError: vi.fn() });
+      try {
+        const dispatcher = runtime.dispatcher!;
+        const user = { gitlabUserId: scope.gitlabUserId, username: "owner" };
+        const mr = { iid: scope.mergeRequestIid, sourceBranch: scope.sourceBranch, targetBranch: "main" };
+        const plan = { trigger: "MR_FIX_PLAN", project, agent: "codex", mergeRequest: mr, generation: 1,
+          headSha: scope.headSha, triggerActor: user, payload: {} } as Task;
+        const approved = { ...plan, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" as const, approvalActor: user };
+        const scoped = dispatcher.forTask(plan);
+        expect(scoped).not.toBe(dispatcher);
+        expect(scoped.supports(plan)).toBe(true);
+        expect(dispatcher.forTask(approved)).toBe(scoped);
+        expect(scoped.supports(approved)).toBe(true);
+        expect(dispatcher.supports({ ...approved, project: primary.project })).toBe(true);
+        expect(runtime.additionalGatewayProjects).toEqual([]);
+        expect(runtime.reviewOriginForProject(project.id)).toBeUndefined();
+        expect(runtime.checkoutProjects).toMatchObject([{ ...project, scopedMrImplementation: scope }]);
+        for (const input of [
+          { ...plan, triggerActor: { ...user, gitlabUserId: 8 } }, { ...approved, approvalActor: undefined },
+          { ...approved, approvalActor: { ...user, gitlabUserId: 8 } }, { ...approved, headSha: "b".repeat(40) },
+          { ...approved, mergeRequest: { ...mr, sourceBranch: "other" } },
+          { ...approved, mergeRequest: { ...mr, sourceProject: { ...project, id: 19 } } },
+        ]) {
+          expect(dispatcher.forTask(input)).toBe(scoped);
+          expect(scoped.requiresPlan(input) || scoped.requiresApprovedMrImplementation(input)).toBe(true);
+          expect(scoped.supports(input)).toBe(false);
+        }
+        for (const input of [
+          { ...approved, mergeRequest: { ...mr, iid: 19 } }, { ...approved, project: { ...project, id: 19 } },
+          { ...approved, project: { ...project, pathWithNamespace: "example/other" } },
+          ...(["SLASH_FIX", "SLASH_BATCH", "SLASH_REVIEW", "CI_COMMITS", "ISSUE_PLAN_APPROVED_IMPLEMENTATION"] as const)
+            .map(trigger => ({ ...approved, trigger })),
+        ]) {
+          expect(dispatcher.forTask(input)).toBe(dispatcher);
+          expect(dispatcher.supports(input)).toBe(false);
+          expect(scoped.supports(input)).toBe(false);
+        }
+      } finally { await runtime.close(); }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("registers private Session intake on a configured runtime alongside native review indexing", async () => {
     const directory = await mkdtemp(join(tmpdir(), "ci-agent-session-runtime-"));
     const app = Fastify();
