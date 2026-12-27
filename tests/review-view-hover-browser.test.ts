@@ -207,6 +207,10 @@ if (location.pathname === "/reviews/signed-out") {
   const editFollowUp = editFailed("模型服务返回错误");
   if (!editFirst?.disabled || !editFollowUp?.disabled || editFirst.textContent !== "重新编辑")
     throw new Error("retry must preserve unsent code references");
+  const stoppedTurn = dialog.querySelector('[data-status="CANCELLED"]').closest(".rv-discussion");
+  const editStopped = [...stoppedTurn.querySelectorAll("button")].find(button => button.textContent === "重新编辑");
+  if (!editStopped?.disabled || !stoppedTurn.querySelector('[title="定位文件"]')?.textContent.includes("src/review-after.ts"))
+    throw new Error("an interrupted file question must retain its file and protect pending edits");
   const orphan = failedTurns.find(turn => turn.textContent.includes("原回答暂时无法追问"));
   if (!orphan?.textContent.includes("提问失败，请稍后重试") || orphan.querySelector(".rv-btn"))
     throw new Error("an unavailable parent must not turn a follow-up into a new question");
@@ -270,6 +274,19 @@ if (location.pathname === "/reviews/signed-out") {
       references.querySelector('[aria-label="取消追问"]') || editor.readOnly) throw new Error("first retry lost its original context");
   draft("");
   await clearReferences();
+  await wait(() => !editStopped.disabled, "cancelled question retry unavailable");
+  editStopped.click();
+  await wait(() => editor.value === "Explain the rename" && references.querySelectorAll("details").length === 1,
+    "retrying an interrupted question lost file context");
+  const addFile = () => document.querySelector('button[aria-label="将文件 src/review-after.ts 添加到对话"]');
+  addFile().click();
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  if (references.querySelectorAll("details").length !== 1 ||
+      !references.querySelector("pre").textContent.includes("src/review-before.ts → src/review-after.ts"))
+    throw new Error("file attachment lost the rename or was added twice");
+  references.querySelector('[aria-label="移除 src/review-after.ts"]').click();
+  await wait(() => !references.querySelector("details") && editor.value === "Explain the rename", "removing file lost text");
+  draft("");
   await wait(() => !editFollowUp.disabled, "follow-up retry unavailable");
   editFollowUp.click();
   await wait(() => editor.value === "What about the new line?" && references.textContent.includes("追问 · Why did these two lines change?") &&
@@ -277,10 +294,13 @@ if (location.pathname === "/reviews/signed-out") {
   draft("Keep this draft");
   dialog.querySelector(".rv-chat-ref details + .rv-icon-btn").click();
   await wait(() => dialog.querySelectorAll(".rv-chat-ref details").length === 1 && editor.value === "Keep this draft", "removing a reference lost draft");
+  addFile().click();
+  await wait(() => references.querySelectorAll("details").length === 2 && references.querySelector('[aria-label="取消追问"]'),
+    "mixed file, code and answer references lost");
   submit.click();
   await wait(() => dialog.textContent.includes("此审查版本已不可提问"), "stale notice not displayed");
   const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled && dialog.textContent.includes("重新选择代码行") &&
-    dialog.querySelectorAll(".rv-chat-ref details").length === 1;
+    dialog.querySelectorAll(".rv-chat-ref details").length === 2;
 
   card.querySelectorAll(".rv-chat-target")[1].click();
   await wait(() => CSS.highlights?.has("rv-chat-reference"), "missing jump highlight");
@@ -495,6 +515,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     capabilities: { ...base.capabilities, comment: false, privateQuestions: true },
     diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: [renamed] },
   };
+  const position = { headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha };
   const fileId = "fold-file";
   const gap = { fileId, side: "new", line: 2, endLine: 3 };
   const foldView = { ...withoutIndex, view: { ...base.view, id: "fold-comments", mergeRequestIid: 16, status: "READY" },
@@ -606,7 +627,8 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       }
       const answered = directions.length === 3;
       const questions = turns.map((turn, i) => ({ id: i ? "guided" : "initial", question: turn.question,
-        scope: "review", canFollowUp: true, replyToQuestionId: turn.replyToQuestionId,
+        scope: "review", position, canFollowUp: true, replyToQuestionId: turn.replyToQuestionId,
+        ...(Array.isArray(turn.images) && { attachmentCount: turn.images.length }),
         ...(i && !answered ? { canSteer: true } : {}),
         status: i ? (answered ? "COMPLETED" : "RUNNING") : stops ? "CANCELLED" : "RUNNING", answer: i && answered ? "Guided answer" : null }));
       res.writeHead(200).end(JSON.stringify({ canAskReview: true, questions }));
@@ -650,9 +672,12 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         { ...first, id: "model-error", status: "FAILED", failureReason: "model_http", replyToQuestionId: "private-answer", question: "What about the new line?", answer: null },
         { id: "missing-parent", scope: "review", status: "FAILED", replyToQuestionId: "private-failure", question: "Follow up", answer: null },
         { id: "missing-code", status: "FAILED", fileId: "question-file", anchor: { hunkId: "missing", side: "new", line: 1 }, question: "Missing hunk", answer: null },
+        { id: "stopped-file", scope: "review", status: "CANCELLED", canFollowUp: true, fileIds: ["question-file"], question: "Explain the rename", answer: null },
         { ...first, id: "long-question", status: "COMPLETED", question: "long-path".repeat(80), answer: "identifier".repeat(400) },
       ] : [];
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ questions, canAskReview: Boolean(first) }));
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+        questions: questions.map(question => ({ ...question, position })), canAskReview: Boolean(first),
+      }));
       return;
     }
     const id = /^\/api\/review-views\/([^/?]+)$/.exec(req.url ?? "")?.[1];
@@ -714,7 +739,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     expect(turns[1]).not.toHaveProperty("images");
     expect(turns[1]).not.toHaveProperty("scope");
     expect(submitted).toHaveLength(2);
-    expect(submitted[1]).toMatchObject({ question: "Keep this draft", replyToQuestionId: "private-answer", selections: [
+    expect(submitted[1]).toMatchObject({ question: "Keep this draft", replyToQuestionId: "private-answer", fileIds: ["question-file"], selections: [
       { fileId: "question-file", anchor: { hunkId: "question-hunk", side: "new", line: 12 }, startColumn: 2, endColumn: 8 },
     ] });
     expect(submitted[0]).toEqual({

@@ -9,7 +9,8 @@ import { CopyPathButton } from "./CopyButton.tsx";
 import { ApiError } from "../../api.ts";
 import type { ChatTarget } from "./question-jump.ts";
 import { Icon } from "./icons.tsx";
-import { pastePrivateImages, steerPrivateQuestion, type PrivateImage, cancelPrivateQuestion, questionAccessLost, questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, recoverQuestionSelections, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
+import { filePath } from "./model.ts";
+import { pastePrivateImages, steerPrivateQuestion, type PrivateImage, cancelPrivateQuestion, questionAccessLost, questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, recoverQuestionSelections, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionReference, type QuestionSelection } from "./private-questions.ts";
 
 type PrivateRow = Awaited<ReturnType<typeof listPrivateQuestions>>["questions"][number] & { hadControl?: boolean };
 
@@ -24,18 +25,19 @@ function questionStatus({ status, admissionFailed, failureReason }: PrivateRow) 
   return labels.FAILED;
 }
 
-export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied, onAccessLost, items, onJump, onRemove, onRestore, onSent, files, onOpen, onClose }: {
+export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied, onAccessLost, items, onJump, onJumpFile, onRemove, onRestore, onSent, files, onOpen, onClose }: {
   viewer?: string;
   viewId: string;
   revision: QuestionRevision | null;
   open: boolean;
   denied: boolean;
   onAccessLost: () => void;
-  items: QuestionSelection[];
+  items: QuestionReference[];
   onJump: (item: ChatTarget) => void;
+  onJumpFile: (fileId: string) => void;
   onRemove: (index: number) => void;
-  onRestore: (items: QuestionSelection[]) => void;
-  onSent: (sent: readonly QuestionSelection[]) => void;
+  onRestore: (items: QuestionReference[]) => void;
+  onSent: (sent: readonly QuestionReference[]) => void;
   files: ReadonlyMap<string, DiffFile>;
   onOpen: () => void;
   onClose: () => void;
@@ -81,14 +83,21 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
   const selection = items[0] ?? (replyId || canAskReview || images.length ? revision : null);
   const selectionKey = JSON.stringify([items, replyId]);
   const references = items.map(item => {
+    if (!("anchor" in item)) {
+      const file = files.get(item.fileId);
+      const paths = file?.oldPath && file.newPath && file.oldPath !== file.newPath
+        ? file.oldPath + " → " + file.newPath : item.label;
+      return paths + "\n引用本次提交中的文件变更，较长的差异会截取片段。";
+    }
     const side = item.anchor.side === "old" ? "旧" : "新";
     const columns = item.start ? " 第" + item.start + "列至末行第" + item.end + "列" : "";
     return item.label + " " + side + columns + "\n" + item.excerpt;
   });
   const question = text.trim();
+  const lines = items.filter((item): item is QuestionSelection => "anchor" in item);
   const tooLong = items.length > 8 ||
-    items.reduce((total, item) => total + (item.anchor.endLine ?? item.anchor.line) - item.anchor.line + 1, 0) > 100 ||
-    new TextEncoder().encode(items.map(item => item.excerpt).join("")).length > 16 * 1024;
+    lines.reduce((total, item) => total + (item.anchor.endLine ?? item.anchor.line) - item.anchor.line + 1, 0) > 100 ||
+    new TextEncoder().encode(lines.map(item => item.excerpt).join("")).length > 16 * 1024;
   useEffect(() => {
     // Selection changes are already in the request key. Adding a new
     // reference during a POST must not invalidate that POST's receipt.
@@ -177,16 +186,17 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
     const parent = parentId && questions.find(prior => prior.id === parentId && prior.canFollowUp &&
       (prior.status === "COMPLETED" || prior.status === "CANCELLED"));
     const restored = revision && recoverQuestionSelections(row, revision, files);
-    const canRestore = row.scope !== "review" || (parent ? parent.scope === "review" : canAskReview);
+    const canRestore = row.fileIds?.length || row.scope !== "review" || (parent ? parent.scope === "review" : canAskReview);
     if (!restored || row.attachmentCount || (parentId && !parent) || !canRestore) {
       return <div className="rv-discussion-body rv-muted"><small>
         请复制问题后重试。
         {parentId && (parent ? "请在原回答下选择「追问」。" : "原回答暂时无法追问。")}
+        {Boolean(row.fileIds?.length) && "请重新添加对应文件。"}
         {row.scope !== "review" && "请定位代码，重新选择并添加到对话。"}
         {Boolean(row.attachmentCount) && "原图片未保存，请重新添加。"}
       </small></div>;
     }
-    const occupied = Boolean(text || items.length || images.length || (replyId && replyId !== parentId));
+    const occupied = Boolean(text || items.length || images.length || (replyId && replyId !== parentId && replyId !== row.id));
     return <>
       <button type="button" className="rv-btn" disabled={busy || unavailable || occupied} onClick={() => {
         attempt.current = null;
@@ -357,7 +367,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
                 <div className="rv-chat-empty">
                   <Sparkles size={25} aria-hidden="true" />
                   <h3>想了解这次变更的哪一部分？</h3>
-                  <p>{items.length ? "已引用 " + items.length + " 段代码，可在下方预览。" : "直接提问，或在差异中拖选代码加入对话。"}</p>
+                  <p>{items.length ? "已添加 " + items.length + " 项引用，可在下方预览。" : "直接提问，或从文件标题和代码行添加引用。"}</p>
                   {canAskReview && !text && !items.length && suggestions.map(prompt => (
                     <button type="button" key={prompt} disabled={busy} className="rv-chat-suggestion" onClick={() => {
                       setText(prompt);
@@ -370,7 +380,14 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
                   <div className="rv-chat-mine">
                     <strong>{question.replyToQuestionId ? "我的追问" : "我的问题"}</strong>
                     <p>{question.question}</p>
-                    {question.scope === "review" ? <code>本次审查</code> :
+                    {question.fileIds?.map(fileId => {
+                      const file = files.get(fileId);
+                      return <button key={fileId} type="button" className="rv-chat-target" title="定位文件"
+                        disabled={!file} onClick={() => onJumpFile(fileId)}>
+                        <code>{file ? filePath(file) + " ↗" : "文件已不可用"}</code>
+                      </button>;
+                    })}
+                    {question.scope === "review" ? (!question.fileIds?.length && <code>本次审查</code>) :
                       (question.selections ?? [{ fileId: question.fileId, anchor: question.anchor, startColumn: undefined, endColumn: undefined }]).map(({ fileId, anchor, startColumn, endColumn }, i) =>
                         <button key={i} type="button" className="rv-chat-target" title="定位代码"
                           onClick={() => onJump({ fileId, anchor, start: startColumn, end: endColumn })}>
@@ -386,12 +403,12 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
                       {questionStatus(question)}
                     </span>
                     {question.answer && <CopyPathButton text={question.answer} label="复制回答" ariaLabel="复制回答" />}
-                    {question.status === "FAILED" && <CopyPathButton text={question.question} label="复制问题" ariaLabel="复制问题" />}
+                    {(question.status === "FAILED" || question.status === "CANCELLED") && <CopyPathButton text={question.question} label="复制问题" ariaLabel="复制问题" />}
                   </div>
                   {question.answer && <div className="rv-discussion-body">
                     <Markdown privateAnswer>{question.answer}</Markdown>
                   </div>}
-                  {question.status === "FAILED" && renderRecovery(question)}
+                  {(question.status === "FAILED" || question.status === "CANCELLED") && renderRecovery(question)}
                   {question.canFollowUp === true && question.status !== "FAILED" && question.id !== replyId && <button type="button" disabled={busy}
                     className="rv-btn" onClick={() => focusReply(question.id)}>
                     {question.status === "PENDING" || question.status === "RUNNING" ? "引导或停止" : "追问"}
@@ -420,10 +437,13 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
                     <AttachmentAction type="button" className="rv-icon-btn" disabled={busy} onClick={() => setReplyId(null)} aria-label="取消追问"><X size={14} /></AttachmentAction>
                   </Attachment>}
                   {items.map((item, i) => <Attachment size="xs" className="rv-chat-ref" key={JSON.stringify(item)}>
-                    <details><summary><AttachmentTitle>{item.label} · {item.anchor.side === "old" ? "旧" : "新"}
-                      {item.start ? " · 列 " + item.start + "–" + item.end : ""}</AttachmentTitle></summary>
+                    <details><summary><AttachmentTitle>{item.label} · {"anchor" in item
+                      ? (item.anchor.side === "old" ? "旧" : "新") + (item.start ? " · 列 " + item.start + "–" + item.end : "")
+                      : "文件"}</AttachmentTitle></summary>
                       <pre>{references[i]}</pre>
-                      <button className="rv-btn" type="button" onClick={() => onJump(item)}>定位代码 ↗</button></details>
+                      {"anchor" in item
+                        ? <button className="rv-btn" type="button" onClick={() => onJump(item)}>定位代码 ↗</button>
+                        : <button className="rv-btn" type="button" onClick={() => onJumpFile(item.fileId)}>定位文件 ↗</button>}</details>
                     <AttachmentAction type="button" className="rv-icon-btn" disabled={busy} onClick={() => onRemove(i)}
                       aria-label={"移除 " + item.label}><X size={14} /></AttachmentAction>
                   </Attachment>)}
@@ -463,7 +483,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
                 attempt.current = null;
                 setText(event.target.value);
               }} placeholder={steer || awaitingControl ? "补充当前回答的方向…" : active ? "补充方向，停止当前回答后继续…" : reply ? "继续追问…" : canAskReview ? "提问或粘贴图片…" : "针对所选代码行提问…"} readOnly={busy} rows={2} value={text} />
-              {tooLong && <p role="status">最多引用 8 段代码，共 100 行、16 KiB。请移除部分引用。</p>}
+              {tooLong && <p role="status">文件和代码片段合计最多 8 项，选中代码最多 100 行、16 KiB。请移除部分引用。</p>}
               {error && <p className="rv-composer-error" role="alert">{error}</p>}
               <InputGroupAddon align="block-end" className="rv-composer-footer rv-composer-buttons">
                 {canAskReview && <InputGroupButton className="rv-icon-btn" size="icon-sm" aria-label="添加图片"

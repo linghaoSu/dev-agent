@@ -7,7 +7,7 @@ import type { GitLabAccessPort } from "../../ports/gitlab-access.ts";
 import type { PrivateQuestionRoute, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import type { ReviewViewRecord } from "../../store.ts";
 import { parseReviewQuestionImages, type ReviewQuestionImage } from "../../review-question-images.ts";
-import { reviewOverview, reviewViewAskSelection, reviewViewAskSelections } from "./ask-selection.ts";
+import { reviewOverview, reviewViewAskFiles, reviewViewAskSelection, reviewViewAskSelections } from "./ask-selection.ts";
 import { ReviewViewQuestionConflictError, type ReviewViewQuestionStore } from "./ask-store.ts";
 import { notCurrentReason, type CurrentViewStore } from "./hover.ts";
 
@@ -30,7 +30,16 @@ interface ReviewViewQuestionServiceDeps {
 
 type SelectionRequest = Parameters<typeof reviewViewAskSelection | typeof reviewViewAskSelections>[1];
 type FollowUp = { replyToQuestionId: string; headSha: string; baseSha: string };
-type QuestionRequest = (SelectionRequest | FollowUp | { scope: "review"; headSha: string; baseSha: string }) & { images?: unknown; replyToQuestionId?: string; requestId: string; question: string; startSha?: string; viewTaskId?: string };
+type QuestionRequest = (SelectionRequest | FollowUp | { scope: "review"; headSha: string; baseSha: string }) & {
+  fileIds?: string[]; images?: unknown; replyToQuestionId?: string; requestId: string; question: string; startSha?: string; viewTaskId?: string;
+};
+
+function belongsToView(selection: ReviewViewAskSelection, view: ReviewViewRecord) {
+  return selection.viewId === view.id && selection.viewTaskId === view.viewTaskId &&
+    selection.generation === view.generation && selection.projectId === view.projectId &&
+    selection.iid === view.mergeRequestIid && selection.position.headSha === view.headSha &&
+    selection.position.baseSha === view.baseSha && selection.position.startSha === view.startSha;
+}
 
 function sameSnapshot(a: ReviewViewRecord, b: ReviewViewRecord) {
   return a.id === b.id && a.viewTaskId === b.viewTaskId && a.generation === b.generation &&
@@ -172,9 +181,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         if (!prior?.canFollowUp || (prior.status !== "COMPLETED" && prior.status !== "CANCELLED")) return rejected;
         parent = prior.selection;
         const view = owner.view;
-        if (parent.viewId !== view.id || parent.viewTaskId !== view.viewTaskId || parent.generation !== view.generation ||
-            parent.position.headSha !== view.headSha || parent.position.baseSha !== view.baseSha ||
-            parent.position.startSha !== view.startSha || input.headSha !== view.headSha || input.baseSha !== view.baseSha) {
+        if (!belongsToView(parent, view) || input.headSha !== view.headSha || input.baseSha !== view.baseSha) {
           return { ok: false, error: "review_view_stale" } as const;
         }
       }
@@ -182,11 +189,16 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       const selection = "scope" in input ? reviewOverview(owner.view, input)
         : "selections" in input ? reviewViewAskSelections(owner.view, input)
         : "fileId" in input && "anchor" in input ? reviewViewAskSelection(owner.view, input)
-        : parent && !("fileId" in input || "anchor" in input) ? { ok: true as const, selection: parent } : rejected;
+        : parent && !("fileId" in input || "anchor" in input || "fileIds" in input) ? { ok: true as const, selection: parent } : rejected;
       if (!selection.ok) return selection;
       try {
         // Image material and digests belong to this turn only.
         const target: ReviewViewAskSelection = { ...selection.selection };
+        if (input.fileIds) {
+          const files = reviewViewAskFiles(owner.view, input.fileIds, target);
+          if (!files.ok) return files;
+          target.fileReferences = files.fileReferences;
+        }
         delete target.imageHashes;
         if (parentId) target.replyToQuestionId = parentId;
         if (images.length) target.imageHashes = images.map(image => image.sha256);
@@ -203,11 +215,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       const owner = await authorize(request, viewId);
       if (!owner.ok) return owner;
       const { view } = owner;
-      const rows = (await deps.questions.listForOwner(owner.scope)).filter(({ selection }) =>
-        selection.viewId === view.id && selection.viewTaskId === view.viewTaskId &&
-        selection.generation === view.generation && selection.projectId === view.projectId &&
-        selection.iid === view.mergeRequestIid && selection.position.headSha === view.headSha &&
-        selection.position.baseSha === view.baseSha && selection.position.startSha === view.startSha);
+      const rows = (await deps.questions.listForOwner(owner.scope)).filter(({ selection }) => belongsToView(selection, view));
       const canAskReview = await deps.canAskReview?.(view);
       return { ok: true, ...(canAskReview && { canAskReview }), questions: rows.map(({ id, question, answer, selection, status, createdAt, canFollowUp, canSteer, admissionFailed, failureReason }) => ({
         id, question, answer, status, createdAt,
@@ -218,6 +226,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         ...(selection.replyToQuestionId && { replyToQuestionId: selection.replyToQuestionId }),
         ...(selection.imageHashes && { attachmentCount: selection.imageHashes.length }),
         ...(selection.scope === "review" && { scope: selection.scope }),
+        ...(selection.fileReferences && { fileIds: selection.fileReferences.map(file => file.fileId) }),
         fileId: selection.fileId, anchor: selection.anchor, position: selection.position,
         ...(selection.selections && { selections: selection.selections.map(({ fileId, anchor, position, startColumn, endColumn }) =>
           ({ fileId, anchor, position, startColumn, endColumn })) }),
