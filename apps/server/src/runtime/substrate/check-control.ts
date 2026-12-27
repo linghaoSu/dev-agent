@@ -25,7 +25,7 @@ async function checkControl(file: string) {
   try {
     // A missing random Actor is an expected GetActor response. Never start the reaper.
     await control.getActor({ atespace, name: "dev-agent-check-" + randomUUID() });
-    console.log("Substrate Control GetActor completed.");
+    console.log("Substrate Control GetActor completed. Server reached Control over verified TLS gRPC.");
   } finally {
     control.close();
   }

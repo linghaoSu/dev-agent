@@ -324,7 +324,7 @@ integration("Native credential ownership in PostgreSQL", () => {
         expect(row?.waiting).toBe(true);
       }, { timeout: 4_000 });
       allowRefresh();
-      const refreshed = { bearer: replacement, accountId: "fixture-workspace", refreshAfterUnauthorized: expect.any(Function) };
+      const refreshed = { bearer: replacement, expiresAt: expect.any(Number), accountId: "fixture-workspace", refreshAfterUnauthorized: expect.any(Function) };
       await expect(Promise.all([original, concurrent])).resolves.toEqual([refreshed, refreshed]);
       expect(fetcher).toHaveBeenCalledTimes(1);
       const [, init] = fetcher.mock.calls[0]!;

@@ -9,8 +9,10 @@ function matchesRevision(html, sha) {
 }
 
 // This process and the project checks live outside the task and its checkout.
-async function verify(browser, project, { iid, previewUrl, sha }, signal, setStage) {
-  if (!Number.isSafeInteger(iid) || iid < 1 || !/^[a-f0-9]{40}$/.test(sha) ||
+async function verify(browser, project, { projectId, taskId, sourceBranch, iid, previewUrl, sha }, signal, setStage) {
+  if (!Number.isSafeInteger(projectId) || projectId < 1 ||
+      typeof taskId !== "string" || !taskId || typeof sourceBranch !== "string" || !sourceBranch ||
+      !Number.isSafeInteger(iid) || iid < 1 || !/^[a-f0-9]{40}$/.test(sha) ||
       !project.previewUrl.includes("{iid}") || project.previewUrl.replace("{iid}", String(iid)) !== previewUrl) {
     throw new Error("Invalid preview binding");
   }
@@ -25,6 +27,10 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal, setSta
   const within = (url, path) => url.pathname === path || url.pathname.startsWith(path.endsWith("/") ? path : path + "/");
   const allowed = url => url.origin === preview.origin && !url.username && !url.password &&
     !/%(?:25|2f|5c|2e)/i.test(url.pathname) && paths.some(path => within(url, path));
+  if (project.authorize && await project.authorize({ projectId, taskId, sourceBranch, iid, previewUrl, sha, signal }) !== true) {
+    throw new Error("Preview unavailable");
+  }
+  signal.throwIfAborted();
   setStage("browser");
   const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: false });
   const close = () => context.close().catch(() => undefined);
@@ -143,6 +149,44 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal, setSta
   }
 }
 
+// Share Chromium startup, never the context or the authenticated page.
+export function idlePreviewBrowser(launch, idleMs = 60_000) {
+  let current, idle, active = 0;
+  function release() {
+    if (--active || !current) return;
+    idle = setTimeout(() => {
+      const previous = current;
+      current = undefined;
+      void previous.then(browser => browser.close()).catch(() => undefined);
+    }, idleMs);
+    idle.unref();
+  }
+  return {
+    async newContext(options) {
+      clearTimeout(idle);
+      active++;
+      try {
+        if (!current) {
+          const opening = launch();
+          current = opening;
+          const forget = () => {
+            if (current !== opening) return;
+            clearTimeout(idle);
+            current = undefined;
+          };
+          opening.then(browser => browser.once("disconnected", forget), forget);
+        }
+        const context = await (await current).newContext(options);
+        context.once("close", release);
+        return context;
+      } catch (error) {
+        release();
+        throw error;
+      }
+    },
+  };
+}
+
 export function previewServer(browser, projects) {
   return createServer(async (request, response) => {
     const controller = new AbortController();
@@ -156,7 +200,9 @@ export function previewServer(browser, projects) {
         if (body.length > 8192) return response.writeHead(413).end();
       }
       const input = JSON.parse(body);
-      const result = await verify(browser, projects[input.projectId], input, controller.signal, value => { stage = value; });
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
+      const result = await verify(browser, projects[input.projectId], input, signal, value => { stage = value; });
+      signal.throwIfAborted();
       if (!result) return response.writeHead(202).end();
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
     } catch {
@@ -172,6 +218,8 @@ if (import.meta.main) {
   process.umask(0o077);
   const { default: projects } = await import(pathToFileURL(modulePath).href);
   const { chromium } = createRequire(new URL("../docker/playwright-runtime/package.json", import.meta.url))("playwright-core");
-  const browser = await chromium.launch({ channel: "chromium", chromiumSandbox: true, env: { HOME: process.env.HOME, PATH: process.env.PATH } });
+  const browser = idlePreviewBrowser(() => chromium.launch({
+    channel: "chromium", chromiumSandbox: true, env: { HOME: process.env.HOME, PATH: process.env.PATH },
+  }));
   previewServer(browser, projects).listen(socket);
 }

@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:https";
 import { loadPackagedPlaywrightChromium } from "/opt/ci-agent/playwright-browser-session.mjs";
-import { previewServer } from "../scripts/fix-preview-playwright.mjs";
+import { idlePreviewBrowser, previewServer } from "../scripts/fix-preview-playwright.mjs";
 
 const sha = "b".repeat(40);
 let served = "a".repeat(40), login = 0, outside = 0, redirect = "/site-9/";
@@ -48,10 +48,15 @@ const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/
 await once(site.listen(0, "127.0.0.1"), "listening");
 const origin = "https://127.0.0.1:" + site.address().port;
 const chromium = await loadPackagedPlaywrightChromium();
-const browser = await chromium.launch({ channel: "chromium", chromiumSandbox: false });
+let browser, launches = 0, account = "one", activeScope;
+const pool = idlePreviewBrowser(async () => {
+  launches++;
+  browser = await chromium.launch({ channel: "chromium", chromiumSandbox: false });
+  return browser;
+}, 1000);
 const verifier = previewServer({
   // Only the loopback fixture uses a self-signed certificate.
-  newContext: options => browser.newContext({ ...options, ignoreHTTPSErrors: true }),
+  newContext: options => pool.newContext({ ...options, ignoreHTTPSErrors: true }),
 }, { 17: {
   previewUrl: origin + "/site-{iid}", paths: ["/auth/", "/api/"],
   async login(page) {
@@ -84,10 +89,39 @@ const verifier = previewServer({
     state.responses.push(await page.evaluate(() => window.mount()));
     assert.equal(state.responses.length, 1);
   },
+}, 19: {
+  previewUrl: origin + "/site-{iid}",
+  authorize({ taskId, sourceBranch, signal }) {
+    activeScope = signal;
+    return taskId === "task-" + account && sourceBranch === "preview";
+  },
+  async login(page) {
+    assert.deepEqual(await page.context().cookies(), []);
+    assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    await page.evaluate(user => {
+      document.cookie = "user=" + user + "; Secure; Path=/";
+      localStorage.setItem("user", user);
+      sessionStorage.setItem("user", user);
+    }, account);
+    if (account === "failed") throw new Error("Synthetic login failed");
+    return account;
+  },
+  async check(page, user) {
+    assert.equal(user, account);
+    assert.equal(await page.evaluate(() => document.cookie), "user=" + user);
+    const pending = page.waitForEvent("download", { timeout: 5000 });
+    await page.evaluate(() => {
+      const link = document.createElement("a");
+      link.download = "sample.txt";
+      link.href = URL.createObjectURL(new Blob(["synthetic"]));
+      link.click();
+    });
+    assert.ok(await (await pending).failure());
+  },
 } });
 const socketPath = "/tmp/fix-preview.sock";
 await once(verifier.listen(socketPath), "listening");
-function verify(projectId = 17, stage) {
+function verify(projectId = 17, stage, binding = {}) {
   return new Promise((resolve, reject) => {
     const req = request({ socketPath, method: "POST", path: "/verify" }, async res => {
       let body = "";
@@ -95,10 +129,14 @@ function verify(projectId = 17, stage) {
       resolve([res.statusCode, body, ...(stage ? [res.headers["x-preview-stage"]] : [])]);
     });
     req.on("error", reject);
-    req.end(JSON.stringify({ projectId, iid: 9, previewUrl: origin + (projectId === 17 ? "/site-9" : "/shell-9"), sha }));
+    req.end(JSON.stringify({ projectId, iid: 9, previewUrl: origin + (projectId === 18 ? "/shell-9" : "/site-9"), sha,
+      taskId: "task-" + account, sourceBranch: "preview", ...binding }));
   });
 }
 try {
+  assert.deepEqual(await verify(19, true, { sourceBranch: "wrong" }), [422, "", "binding"]);
+  assert.deepEqual(await verify(19, true, { taskId: "task-two" }), [422, "", "binding"]);
+  assert.equal(launches, 0);
   assert.deepEqual(await verify(), [202, ""]);
   assert.deepEqual(await verify(18), [202, ""]);
   assert.equal(login, 0);
@@ -124,8 +162,25 @@ try {
   assert.deepEqual(await verify(18), [422, ""]);
   assert.equal(outside, 0);
   assert.equal(browser.contexts().length, 0);
+  assert.deepEqual(await verify(19), ok);
+  assert.equal(activeScope.aborted, true);
+  account = "failed";
+  assert.deepEqual(await verify(19, true), [422, "", "login"]);
+  account = "two";
+  assert.deepEqual(await verify(19), ok);
+  assert.equal(browser.contexts().length, 0);
+  const before = launches;
+  const [held, other] = await Promise.all([pool.newContext({}), pool.newContext({})]);
+  await other.close();
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  assert.equal(browser.isConnected(), true);
+  const closed = once(browser, "disconnected", { signal: AbortSignal.timeout(8000) });
+  await held.close();
+  await closed;
+  assert.deepEqual(await verify(19), ok);
+  assert.equal(launches, before + 1);
 } finally {
   verifier.close();
   site.close();
-  await browser.close();
+  await browser?.close();
 }

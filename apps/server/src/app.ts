@@ -116,7 +116,7 @@ export interface ServerAppDependencies {
   skillStore?: Pick<SkillStore, "readVersionManifest" | "versionPath" | "hasVersion">;
   /** Resolves bound skill packages for tasks; absent with the registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
-  gitlabClient?: {
+  gitlabClient?: Partial<Pick<GitLabClient, "compareRefs" | "listPipelineJobsWithArtifacts" | "getPipelineTestReport">> & {
     getMergeRequest(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestDetails>;
     getBranchHeadSha?(projectId: number | string, branch: string): Promise<string>;
     getMergeRequestNote?(...args: Parameters<GitLabClient["getMergeRequestNote"]>): Promise<GitLabMergeRequestNote>;

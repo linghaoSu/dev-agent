@@ -30,6 +30,8 @@ type RefreshOutcome = NativeAuth | OAuthDenial | undefined;
 
 export interface NativeCodexModelAuthorization {
   bearer: string;
+  /** Absolute deadline of this bearer. A connection retry can cross it. */
+  expiresAt?: number;
   accountId?: string;
   refreshAfterUnauthorized?: (denied?: (reason: OAuthDenial) => void) => Promise<NativeCodexModelAuthorization | undefined>;
 }
@@ -62,9 +64,11 @@ function expiresAt(auth: NativeAuth): number {
 }
 
 function authorization(auth: NativeAuth | undefined): NativeCodexModelAuthorization | undefined {
-  if (!auth || expiresAt(auth) <= Date.now()) return;
+  if (!auth) return;
+  const deadline = expiresAt(auth);
+  if (deadline <= Date.now()) return;
   const accountId = auth.tokens.account_id;
-  return { bearer: auth.tokens.access_token, ...(headerToken(accountId) ? { accountId } : {}) };
+  return { bearer: auth.tokens.access_token, expiresAt: deadline, ...(headerToken(accountId) ? { accountId } : {}) };
 }
 
 function connectTimeout(error: unknown): boolean {

@@ -5,10 +5,13 @@ on:
     paths:
       - .github/workflows/compose-rollback.yml
       - deploy/release.sh
+      - deploy/pull-release.sh
       - deploy/docker-compose.yml
       - deploy/.env.example
       - scripts/github-release-manifest.sh
+      - scripts/deploy-wait-idle.sh
       - fixtures/compose-rollback/**
+      - fixtures/compose-release/candidate-review.sh
       - fixtures/docker-coding-agent-addon/**
   workflow_dispatch:
 
