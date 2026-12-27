@@ -30,6 +30,8 @@ const source = { scopeKind: "system" };
 const agent = "addon-agy";
 const writes = [];
 let connected = false, credential, binding;
+let distribution = "highest_quota";
+const checkedModes = new Set();
 const network = window.fetch.bind(window);
 window.fetch = async (input, options) => {
   const url = new URL(input, location.origin);
@@ -88,6 +90,14 @@ window.fetch = async (input, options) => {
       return Response.json({ verified: { ok: credential.verifiedOk, at: credential.verifiedAt,
         message: credential.verifiedOk ? "验证成功" : "请重试" } });
     case "/api/projects/71/credential-bindings":
+      if (!post && binding && location.pathname === "/profile/71/connection") {
+        checkedModes.add(distribution);
+        // The route preview selected binding-1. The list still flags the priority winner.
+        return Response.json({ distributionModes: { [agent]: distribution }, bindings: [
+          { ...binding, id: "priority", label: "other", credentialId: "other", verifiedOk: false },
+          { ...binding, primary: false, effective: false, effectiveForAgents: [] },
+        ] });
+      }
       if (!post) return Response.json({ bindings: binding ? [binding] : [], canUnbindOthers: true });
       writes.push(JSON.parse(options.body));
       binding = { ...credential, id: "binding-1", credentialId: credential.id, runnerAgent: agent, primary: true,
@@ -191,12 +201,17 @@ try {
   await step("检查「当前生效」");
   next();
   await step("四项已确认");
+  distribution = "weighted_quota";
+  get(".project-recheck").click();
+  await wait(() => checkedModes.has(distribution) && find(".project-review-readiness", "上次验证通过"), "weighted credential");
+  await step("四项已确认");
   const firstReview = get(".project-first-review a").href;
   next();
   await step("找到对应的审查任务");
   const awaitingReview = JSON.parse(progress()).page === "review" && location.search.includes("project=71");
   await network("/receipt", { method: "POST", body: JSON.stringify({
     focused, independentSample, noEarlyConnect, noEarlyCreate, retained, privateDraft, persisted, noEarlyBinding, firstReview, awaitingReview, writes,
+    checkedModes: [...checkedModes],
   }) });
 } catch (error) {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: error.message, writes }) });
@@ -245,6 +260,7 @@ it.skipIf(!chrome)("guides the real console without submitting project, credenti
       noEarlyConnect: true, noEarlyCreate: true, retained: true, privateDraft: true, noEarlyBinding: true,
       persisted: { page: "credentials", projectId: "71", agent: "addon-agy" },
       firstReview: "https://gitlab.example/sample/ui/-/merge_requests", awaitingReview: true,
+      checkedModes: ["highest_quota", "weighted_quota"],
       writes: [[71], "create", "verify", "verify", { credentialId: "owned", runnerAgent: "addon-agy" }],
     });
   } finally {

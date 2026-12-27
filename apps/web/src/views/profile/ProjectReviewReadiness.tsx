@@ -105,11 +105,12 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
   const name = typeof agent === "string" && pathMatches
     ? AGENT_LABEL[agent as keyof typeof AGENT_LABEL] ?? agent
     : "Agent";
+  // settings/effective has already applied the project's distribution policy. The
+  // bindings list marks the priority winner, which may be a different credential.
   const activeBinding = bindingId && binding?.id === bindingId ? binding : undefined;
   const credentialInvalid = activeBinding?.disabledReason !== undefined || activeBinding?.verifiedOk === false;
   const credentialReady = activeBinding?.verifiedOk === true && !credentialInvalid
-    && activeBinding.quotaState !== "exhausted" && activeBinding.quotaState !== "reserved"
-    && (activeBinding.effectiveForAgents?.some(item => item === agent) ?? activeBinding.effective ?? true);
+    && activeBinding.quotaState !== "exhausted" && activeBinding.quotaState !== "reserved";
   const credentialMissing = selected?.status === "none";
   const checkCredential = credentialMissing || credentialInvalid || Boolean(activeBinding && !credentialReady);
   const checkingBinding = bindingId && credential && bindingTarget(String(projectId), credential.source) && binding === undefined;
