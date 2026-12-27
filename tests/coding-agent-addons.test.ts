@@ -17,6 +17,42 @@ const addon = { id: agent, image, displayName: "Ink", login: ["interactive", "js
 const config = loadConfig({ CODING_AGENT_ADDONS: JSON.stringify([addon]), DEFAULT_AGENT: agent });
 
 describe("coding agent addons", () => {
+  it("round-trips least-privilege login examples and flags changed service identity without disclosing inputs", () => {
+    const cli = (args: string[], env: Record<string, string> = {}) =>
+      spawnSync(process.execPath, ["--import", "tsx", "apps/server/src/check-coding-agent-addons.ts", ...args], { encoding: "utf8", env });
+    const ink = cli(["--example", "interactive"]);
+    expect(ink.status, ink.stderr).toBe(0);
+    expect(ink.stderr).toContain("Do not deploy");
+    const [entry] = JSON.parse(ink.stdout);
+    expect(entry).toEqual({
+      id: agent, serviceId: "ink-example", displayName: "Ink", login: ["interactive"], operations: ["review"],
+      image: expect.stringMatching(/^registry\.example\.invalid\/ink@sha256:[0-9a-f]{64}$/),
+    });
+    const check = cli([], { CODING_AGENT_ADDONS: ink.stdout });
+    expect(check.status, check.stderr).toBe(0);
+    expect(check.stdout).toContain("Unsupported on Docker: implementation, session | Substrate: review, implementation, session");
+
+    const native = image.replace("ink", "agy-review");
+    const agy = cli(["--example", "apikey", "--substrate"], {
+      ADDON_DOCKER_IMAGE: image, ADDON_SUBSTRATE_IMAGE: native, ADDON_SERVICE_ID: "gemini",
+      GITLAB_FE_PR_TOKEN: "sensitive-token",
+    });
+    expect(agy.status, agy.stderr).toBe(0);
+    expect(JSON.parse(agy.stdout)).toEqual([{ id: "addon-agy", displayName: "AGY", serviceId: "gemini",
+      login: ["apikey"], operations: ["review"], image, substrateGeminiImage: native }]);
+    const accepted = cli([], { CODING_AGENT_ADDONS: agy.stdout, PREVIOUS_CODING_AGENT_ADDONS: agy.stdout });
+    expect(accepted.status, accepted.stderr).toBe(0);
+    expect(accepted.stdout).toContain("Unsupported on Docker: implementation, session | Substrate: implementation, session");
+    const changed = cli([], { CODING_AGENT_ADDONS: agy.stdout, PREVIOUS_CODING_AGENT_ADDONS: agy.stdout.replace("gemini", "sensitive-service") });
+    expect(changed.status).toBe(1);
+    expect(changed.stderr).toContain("addon_service_changed");
+    const invalid = cli(["--example", "interactive"], { ADDON_SERVICE_ID: "https://sensitive.invalid", ADDON_DOCKER_IMAGE: "sensitive:latest" });
+    expect(invalid.status).toBe(1);
+    expect(invalid.stderr).toContain(".serviceId: invalid service identity");
+    expect(invalid.stderr).toContain(".image: missing image");
+    expect(invalid.stderr + changed.stderr + agy.stdout).not.toContain("sensitive");
+  }, 20_000);
+
   it("preflights the registry without other deployment settings and reports all errors without input values", () => {
     const check = (entries: unknown[]) => spawnSync(process.execPath, ["--import", "tsx", "apps/server/src/check-coding-agent-addons.ts"], {
       encoding: "utf8", env: { CODING_AGENT_ADDONS: JSON.stringify(entries), DEFAULT_AGENT: agent },

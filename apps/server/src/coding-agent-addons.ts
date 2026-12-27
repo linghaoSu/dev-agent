@@ -48,7 +48,8 @@ export function parseCodingAgentAddons(raw: string | undefined, defaultAgent?: s
     if (parsed.success) entries.push(parsed.data);
     else for (const { path: [field] } of parsed.error.issues) {
       // Raw values and Zod messages can contain credentials or private registry names.
-      if (field === "login") errors.add(at + ".login: missing, duplicate or unsupported login method");
+      if (field === "login") errors.add(at + ".login: missing, duplicate or unsupported adapter login method");
+      else if (field === "serviceId") errors.add(at + ".serviceId: invalid service identity");
       else if (field === "operations") errors.add(at + ".operations: empty, duplicate or unsupported operation");
       else if (field === "image" || field === "substrateAnthropicImage" || field === "substrateGeminiImage") {
         errors.add(at + "." + field + ": missing image or invalid SHA-256 pin");

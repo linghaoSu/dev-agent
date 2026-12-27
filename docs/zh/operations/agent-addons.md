@@ -36,18 +36,36 @@ CODING_AGENT_ADDONS='[{"id":"addon-ink","serviceId":"ink-public","displayName":"
 
 操作不受支持时，服务会在建任务前返回 `runner_environment_unsupported`。可根据命令回执中的原因核对部署配置。显式选择的扩展不会被替换，已选定的原生操作也不会自动切到 Docker。
 
+### 生成只启用评审的最小样例
+
+本机准备好已审核的 Server 镜像后，选择一种登录方式。两个示例都输出可导入 `CODING_AGENT_ADDONS` 的 JSON 数组，仅启用评审。具备兼容的原生评审镜像时再加 `--substrate`。默认输出含占位镜像，不可直接部署。实际部署前，将已验签的完整镜像摘要引用导出为 `ADDON_DOCKER_IMAGE`，使用原生评审时还要导出 `ADDON_SUBSTRATE_IMAGE`。将 `ADDON_SERVICE_ID` 设为已确认的授权域。
+
+```bash
+addon_example() {
+  docker run --rm --pull never --network none -w /app/apps/server \
+    -e ADDON_DOCKER_IMAGE -e ADDON_SUBSTRATE_IMAGE -e ADDON_SERVICE_ID \
+    "$SERVER_IMAGE" node --import tsx src/check-coding-agent-addons.ts --example "$@"
+}
+addon_example interactive          # Ink，Docker 评审
+addon_example apikey --substrate   # AGY，Docker 和原生 Gemini 评审
+```
+
+保留原有扩展，只合入所选条目。`serviceId` 用于识别服务。凭据所有者另行在「我的凭据」登录并按引用绑定凭据，实际密钥和登录令牌不得写入扩展配置。
+
 ### 预检、升级与回退
 
 提前准备好已审核的服务端镜像，导出环境变量 `SERVER_IMAGE`、候选 `CODING_AGENT_ADDONS` 和可选的 `DEFAULT_AGENT`。关闭容器网络，在不挂载凭证目录的情况下运行预检。
 
 ```bash
-docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AGENT \
+docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AGENT -e PREVIOUS_CODING_AGENT_ADDONS \
   -w /app/apps/server "$SERVER_IMAGE" node --import tsx src/check-coding-agent-addons.ts
 ```
 
 离线预检复用启动时的解析规则，按从 0 开始的数组下标报告声明的操作、登录方式和授权范围。Substrate 一列假设已启用原生路由。镜像缺失或摘要无效、ID 重复、操作或登录方式不支持等问题会一起列出，退出码为 1。预检不会运行适配器、发起登录或读写凭证。请在隔离的 CI 中另行核实镜像发布者、镜像可用性和适配器可执行文件。
 
-管理员可用 `serviceId` 标记授权域，例如某个租户或签发方。它以小写字母开头，后面可接最多 62 个小写字母、数字、点或短横线。旧配置未声明时，已有凭证仍按扩展 ID 匹配。镜像摘要无法判断服务身份是否改变，切换服务时务必更新扩展 ID 或授权域。
+升级时可将旧配置导出为 `PREVIOUS_CODING_AGENT_ADDONS`，预检会指出已移除的扩展和变更的服务身份。管理员可用 `serviceId` 标记授权域，例如某个租户或签发方。它以小写字母开头，后面可接最多 62 个小写字母、数字、点或短横线。旧配置未声明时，已有凭证仍按扩展 ID 匹配。镜像摘要无法判断服务身份是否改变，切换服务时务必更新扩展 ID 或授权域。
+
+**Synthetic AGY adapter verification** 作业摘要按阶段列出 Docker 和原生监督器已启用与明确拒绝的操作。仅升级阶段为 Docker 增加实施能力。验收使用合成身份和模拟响应，真实上游和集群需另行验证。
 
 1. 兼容升级前保存两端已审核的镜像摘要，等待任务和登录会话结束。保留 `addon-ink` 和 `ink-public`，仅换镜像摘要。预检后同步重启各副本，用同一份合成评审在 Docker 和 Substrate 上核对原凭证所有者、绑定和权限。
 2. 回退适配器时再次排空任务和会话，恢复原摘要并重复核对。保留可空的凭证字段。旧版服务端无法识别授权域，若要回退到该版本，先排空并停用受影响的扩展。
