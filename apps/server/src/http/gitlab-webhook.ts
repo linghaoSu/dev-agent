@@ -806,7 +806,8 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       const verifiedReviewNote = command.kind === "review" && (webhookAuthenticated || unsignedReviewHead !== undefined) &&
         payload.object_attributes?.system !== true && gitLabWebhookNoteId(payload) !== undefined;
       if (verifiedReviewNote && payload.user?.id) reply.verifiedReviewer?.(payload.user.id);
-      const reviewHead = requireNativeHead && webhookAuthenticated ? authenticatedReviewHead : unsignedReviewHead;
+      // A verified /review note stays on the delivered revision while it waits for either runner.
+      const reviewHead = webhookAuthenticated && (requireNativeHead || verifiedReviewNote) ? authenticatedReviewHead : unsignedReviewHead;
       if (requireNativeHead && !reviewHead) {
         fastify.log.warn({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
           webhookAuthenticated, nativeUnsignedReview, agent, launchAgent }, "Native review head unavailable");

@@ -635,6 +635,14 @@ describe("native direct implementation", () => {
     } as Task;
     const live = { ...liveMr, source_branch: "topic", target_project_id: project.id };
     gitlab.getMergeRequest.mockResolvedValue(live);
+    const dispatch = () => dispatcher.dispatch(direct, "owner", prompt, async () => undefined, new AbortController().signal);
+    if (!issue) {
+      const moved = "c".repeat(40);
+      gitlab.getMergeRequest.mockResolvedValueOnce({ ...live, sha: moved, diff_refs: { ...live.diff_refs, head_sha: moved } });
+      await expect(dispatch()).rejects.toThrow("no longer matches the pinned Substrate review");
+      expect(receipts.stageInput).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    }
     const candidate = { targetSha: head, baseSha: head, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
       bundleSha256: "e".repeat(64), bytes: Uint8Array.from([1, 2]) };
     if (trigger === "SLASH_FIX") {
@@ -643,7 +651,6 @@ describe("native direct implementation", () => {
       start.mockResolvedValue({ progress: { state: "running" } });
     }
     receipts.gitCandidate.mockResolvedValueOnce(undefined).mockResolvedValue(candidate);
-    const dispatch = () => dispatcher.dispatch(direct, "owner", prompt, async () => undefined, new AbortController().signal);
     await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
     if (trigger === "SLASH_FIX") {
       await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });

@@ -1,4 +1,5 @@
 import { taskRecordingProjection } from "./task-recording.ts";
+import { projectExecutionChecks } from "./project-execution-checks.ts";
 // Console task queue: the paged task list and the task groups (list, locate,
 // a group's tasks). Moved out of createServerApp (app.ts)
 // (consolidation-plan-2026-11 §5 1.1).
@@ -34,6 +35,14 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
   moduleParentTaskId, moduleParentRowFields, describeModuleChildTask,
 }: TaskListRouteDeps): void {
   const projectRuns = taskRecordingProjection(browserArtifactRoot);
+  fastify.get<{ Params: { projectId: string } }>("/api/projects/:projectId/execution-checks", async (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const projectId = scopedProjectId(request.params.projectId);
+    if (!projectId || !await hasProjectAccess(request, projectId, REPORTER_ACCESS)) {
+      return reply.code(404).send({ error: "Project not found" });
+    }
+    return projectExecutionChecks(store, projectId);
+  });
   fastify.get("/api/project-stars", async (request, reply) => {
     const user = oauthUserFromRequest(request);
     if (!user) return reply.code(401).send({ error: "GitLab authentication required" });

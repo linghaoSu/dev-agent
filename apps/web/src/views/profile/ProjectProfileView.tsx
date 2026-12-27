@@ -200,7 +200,7 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
         </ProjectRunnerSettings>
       } />
       <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />
-      <Route path="connection" element={<ProjectConnectionTab key={location.key} projectId={profile.projectId}
+      <Route path="connection" element={<ProjectConnectionTab key={location.key + ":" + profile.role} projectId={profile.projectId}
         status={connection} setStatus={setConnection} canConfigure={profile.role !== "reporter"} />} />
       <Route path="conventions" element={<ProfileConventionsOverview context={context} />} />
       <Route path="rules" element={<RuleListPage context={context} />} />

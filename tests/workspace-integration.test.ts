@@ -128,6 +128,9 @@ describe("WorkspaceProvider local Git integration", () => {
     await expect(provider.verifyDockerCommitsHead(second.workspacePath, first.headSha, second.headSha, false)).rejects.toThrow("文件树");
     expect(await runGit(["rev-parse", "refs/tags/release-v2"], second.workspacePath)).toBe(forcePushedSha);
     expect(await readFile(path.join(second.workspacePath, "feature.txt"), "utf8")).toBe("v2\n");
+    await expect(provider.readDockerHead(second.workspacePath)).resolves.toBe(second.headSha);
+    await writeFile(path.join(second.workspacePath, ".git", "HEAD"), "b".repeat(40) + "\n");
+    await expect(provider.readDockerHead(second.workspacePath)).rejects.toThrow();
   }, GIT_INTEGRATION_TIMEOUT_MS);
 
   it("recovers a reused MR workspace left dirty by a cancelled task", async () => {

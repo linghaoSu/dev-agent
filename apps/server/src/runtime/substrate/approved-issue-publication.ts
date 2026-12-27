@@ -102,6 +102,7 @@ type DraftScope = PublicationBinding & { projectId: number; sourceBranch: string
 type ApprovedIssueDraftDeps = ApprovedIssuePublisherDeps & {
   findDraft(scope: DraftScope): Promise<GitLabCreatedMergeRequest | undefined>;
   createDraft(input: CreateDraftMergeRequestRequest): Promise<GitLabCreatedMergeRequest>;
+  observeDraft?(task: Task, scope: DraftScope, iid: number): Promise<void>;
   reviewers(task: Task): Promise<number[] | undefined>;
   annotationUrl(artifact: IssuePlanArtifact): string | undefined;
 };
@@ -164,5 +165,6 @@ export async function publishSubstrateApprovedIssueDraft(
   }
   if (artifact) await deps.store.completeIssuePlanDraftMergeRequest({ artifactId: artifact.id,
     draftMergeRequestIid: draft.iid, draftMergeRequestWebUrl: draft.webUrl });
+  await deps.observeDraft?.(task, scope, draft.iid);
   return draft;
 }

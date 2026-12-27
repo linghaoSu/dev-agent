@@ -22,15 +22,21 @@ interface ApprovedMrPublisherDeps {
   beforePush?(task: Task): Promise<void>;
 }
 
-export function readPublishedSubstrateApprovedMr(task: Task) {
+export function readSubstrateMrPublication(task: Task) {
   const intent = (task.payload as Record<string, unknown> | undefined)?.[key] as Record<string, unknown> | undefined;
-  if (!intent || intent.published !== true || typeof intent.headSha !== "string" || !sha.test(intent.headSha)
+  if (!intent || typeof intent.published !== "boolean" || typeof intent.headSha !== "string" || !sha.test(intent.headSha)
     || intent.baseSha !== task.headSha || intent.sourceBranch !== task.mergeRequest?.sourceBranch || !task.generation) return undefined;
+  if (!intent.published && (typeof intent.candidateTree !== "string" || !sha.test(intent.candidateTree))) return undefined;
   let approval: ReturnType<typeof publicationBinding>;
   try { approval = publicationBinding(task); }
   catch { return undefined; }
   if (Object.entries(approval).some(([name, value]) => intent[name] !== value)) return undefined;
-  return { headSha: intent.headSha, generation: task.generation };
+  return { headSha: intent.headSha, generation: task.generation, published: intent.published };
+}
+
+export function readPublishedSubstrateApprovedMr(task: Task) {
+  const publication = readSubstrateMrPublication(task);
+  if (publication?.published) return { headSha: publication.headSha, generation: publication.generation };
 }
 
 export type MrCandidate = SubstrateGitCandidate | { approvedAgyPatch: Pick<AppConfig, "codingAgentAddons"> };

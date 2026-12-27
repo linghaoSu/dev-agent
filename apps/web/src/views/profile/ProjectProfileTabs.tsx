@@ -16,6 +16,7 @@ import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx"
 import { ProjectUsageOverview, TokenUsageRangeView } from "../TokenUsageDashboardView.tsx";
 
 import { ProjectReviewReadiness } from "./ProjectReviewReadiness.tsx";
+import { ProjectExecutionChecks } from "./ProjectExecutionChecks.tsx";
 import { useTaskMessages } from "../../components/task-i18n.ts";
 
 export interface ProjectSettingsProps {
@@ -175,6 +176,7 @@ export function ProjectConnectionTab({ projectId, status, setStatus, canConfigur
       </section>
       <ProjectReviewReadiness connection={status} code={failureCode} key={revision} projectId={projectId}
         checkingConnection={checking} guideRecheck={canConfigure && !fixOpen ? checkConnection : undefined} />
+      <ProjectExecutionChecks key={`checks:${revision}:${probe}:${status?.code ?? failureCode ?? ""}`} projectId={projectId} />
     </>
   );
 }

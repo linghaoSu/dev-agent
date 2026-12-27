@@ -1,0 +1,310 @@
+<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><title>Dev Agent · 执行端验证</title><style>/* ============================================================
+   Dev Agent design tokens
+
+   Layer 1 defines the theme primitives:
+   surfaces, lines, text ramp, accent and status hues.
+   Layer 2 (semantic aliases) maps the primitives onto the names the
+   component rules below already speak, so there is exactly one place
+   to retune a colour.
+   ============================================================ */
+:root {
+  /* -- layer 1: primitives (dark is the default theme) -- */
+  --bg: #0d0e12;
+  --bg-side: #0a0b0e;
+  --bg-raise: #111218;
+  --panel: #16171d;
+  --panel-hi: #1b1d24;
+  --panel-grad: linear-gradient(180deg, #191b22, #15161c);
+  --line: #23252d;
+  --line-hi: #2f323c;
+  --t1: #e8eaee;
+  --t2: #9ba1ad;
+  --t3: #7d8290;
+  --ac: #7c88dd;
+  --ac-strong: #8f9af0;
+  --sb-thumb: #31343e;
+  --sb-hover: #424652;
+  --ac-bg: rgba(124, 136, 221, 0.13);
+  --ac-line: rgba(124, 136, 221, 0.4);
+  --ok: #5cb894;
+  --ok-soft: rgba(92, 184, 148, 0.11);
+  --warn: #d2a24c;
+  --warn-soft: rgba(210, 162, 76, 0.11);
+  --err: #d97a7a;
+  --err-soft: rgba(217, 122, 122, 0.11);
+  --mut: #8b909c;
+  --mut-soft: rgba(139, 144, 156, 0.1);
+  --sh: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --sh-lg: 0 4px 24px rgba(0, 0, 0, 0.3);
+  --tty-bg: #101116;
+  --tty-line: #22242c;
+  --seg-active: #262933;
+  --seg-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), inset 0 0 0 1px var(--line-hi);
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --body-font: system-ui, "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+
+  /* -- layer 2: semantic aliases consumed by the component rules -- */
+  --surface: var(--panel);
+  --surface-2: var(--bg-raise);
+  --surface-3: var(--panel-hi);
+  --surface-muted: var(--panel-hi);
+  --border: var(--line);
+  --border-strong: var(--line-hi);
+  --text: var(--t1);
+  --text-muted: var(--t2);
+  --text-faint: var(--t3);
+  --accent: var(--ac);
+  --accent-strong: var(--ac-strong);
+  --accent-contrast: #ffffff;
+  --accent-soft: var(--ac-bg);
+  --accent-border: var(--ac-line);
+  --sidebar-bg: var(--bg-side);
+  --sidebar-surface: transparent;
+  --sidebar-hover: var(--panel-hi);
+  --sidebar-border: var(--line);
+  --sidebar-text: var(--t2);
+  --sidebar-text-strong: var(--t1);
+  --ok-fg: var(--ok);
+  --ok-bg: var(--ok-soft);
+  --warn-fg: var(--warn);
+  --warn-bg: var(--warn-soft);
+  --danger-fg: var(--err);
+  --danger-bg: var(--err-soft);
+  --neutral-fg: var(--t2);
+  --neutral-bg: var(--mut-soft);
+  --code-bg: var(--tty-bg);
+  --code-fg: #c2c7d2;
+  --shadow-sm: var(--sh);
+  --shadow-md: var(--sh-lg);
+  --radius: 12px;
+  --radius-sm: 8px;
+  --radius-pill: 999px;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #f7f7f8;
+  --bg-side: #f2f2f4;
+  --bg-raise: #fbfbfc;
+  --panel: #ffffff;
+  --panel-hi: #f5f5f7;
+  --panel-grad: linear-gradient(180deg, #ffffff, #fcfcfd);
+  --line: #e5e6e9;
+  --line-hi: #d4d6db;
+  --t1: #25272d;
+  --t2: #5a5e68;
+  --t3: #6d717b;
+  --ac: #5e6ad2;
+  --ac-strong: #4f5bc4;
+  --sb-thumb: #d0d2d8;
+  --sb-hover: #b4b7c0;
+  --ac-bg: rgba(94, 106, 210, 0.1);
+  --ac-line: rgba(94, 106, 210, 0.35);
+  --ok: #1d8a63;
+  --ok-soft: rgba(29, 138, 99, 0.09);
+  --warn: #966a12;
+  --warn-soft: rgba(150, 106, 18, 0.09);
+  --err: #c04f4f;
+  --err-soft: rgba(192, 79, 79, 0.08);
+  --mut: #666b76;
+  --mut-soft: rgba(102, 107, 118, 0.08);
+  --sh: 0 1px 2px rgba(30, 32, 40, 0.06);
+  --sh-lg: 0 6px 24px rgba(30, 32, 40, 0.08);
+  --tty-bg: #15161b;
+  --tty-line: #2a2c34;
+  --seg-active: #ffffff;
+  --seg-active-shadow: 0 1px 3px rgba(30, 32, 40, 0.12), inset 0 0 0 1px var(--line-hi);
+  color-scheme: light;
+}
+
+/* ============================================================
+   Base
+   ============================================================ */
+* {
+  box-sizing: border-box;
+}
+
+html {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  height: 100%;
+  color: var(--text);
+  background: var(--bg);
+  font: 13.5px/1.65 var(--body-font);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+#root {
+  height: 100%;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 14.5px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.driver-popover.console-guide {
+  --driver-popover-font-family: var(--body-font);
+  width: 358px;
+  max-width: min(358px, calc(100vw - 24px));
+  min-width: 0;
+  padding: 20px 22px 18px;
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--t1);
+  overflow-wrap: anywhere;
+  box-shadow: 0 10px 44px rgb(16 20 42 / 15%), 0 2px 8px rgb(16 20 42 / 10%);
+}
+.console-guide .guide-kicker {
+  color: var(--ac-strong);
+  font: 600 12px/20px var(--body-font);
+  margin: 0 20px 9px 0;
+}
+.console-guide .driver-popover-title { color: var(--t1); font: 600 18px/1.5 var(--body-font); }
+.console-guide .driver-popover-description { color: var(--t2); font: 400 14px/1.77 var(--body-font); margin-top: 7px; }
+.console-guide .driver-popover-close-btn { color: var(--t3); top: 12px; right: 12px; font: 400 22px/1 var(--body-font); }
+.console-guide .driver-popover-footer { margin-top: 17px; align-items: center; }
+.console-guide .driver-popover-progress-text { color: var(--t3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.console-guide .driver-popover-footer-btn {
+  padding: 7px 12px;
+  font: 550 13px/19px var(--body-font);
+  border-radius: 7px;
+  background: var(--ac-strong);
+  border-color: var(--ac-strong);
+  color: var(--panel);
+  text-shadow: none;
+}
+.console-guide .driver-popover-footer-btn:hover { filter: brightness(.94); }
+.console-guide .guide-links { display: flex; flex-wrap: wrap; gap: 6px 13px; margin-top: 9px; }
+.console-guide .guide-links :is(a, button) {
+  color: var(--ac-strong);
+  font: 500 13px/21px var(--body-font);
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 1px 0;
+}
+.console-guide .guide-links :is(a, button):hover { text-decoration: underline; }
+.console-guide :is(a, button):focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
+.console-guide .driver-popover-arrow-side-left { border-left-color: var(--panel); }
+.console-guide .driver-popover-arrow-side-right { border-right-color: var(--panel); }
+.console-guide .driver-popover-arrow-side-top { border-top-color: var(--panel); }
+.console-guide .driver-popover-arrow-side-bottom { border-bottom-color: var(--panel); }
+.repo-picker .repo-existing-project { display: block; font-size: 12px; margin-top: 4px; }
+.project-connection-checks { margin-top: 12px; }
+.project-connection-checks summary, .oauth-login details summary { cursor: pointer; color: var(--ac-strong); }
+.project-connection-checks code { display: block; overflow-wrap: anywhere; }
+.project-connection-checks .project-readiness-items > div { padding-left: 0; }
+
+body{overflow:auto}header,nav,.actions,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{padding:14px 30px;background:var(--bg-raise);border-bottom:1px solid var(--line)}
+button,select{border:1px solid var(--line-hi);padding:4px 12px;border-radius:6px;background:var(--panel)}
+button:hover{background:var(--panel-hi)}summary{cursor:pointer;color:var(--ac-strong)}
+main{max-width:1190px;width:93%;margin:24px auto;display:grid;grid-template-columns:minmax(0,1fr) 358px;gap:25px}
+nav{gap:28px;margin:0 0 14px;border-bottom:1px solid var(--line)}
+nav b,nav span{padding:10px 0}nav b{color:var(--ac-strong);border-bottom:2px solid}
+article{background:var(--panel);padding:16px 22px;border:1px solid var(--line);border-radius:10px;margin-bottom:14px;box-shadow:var(--sh)}
+h1{font-size:20px}h2{font-size:15px}aside{margin-top:100px}small{color:var(--t3);font-size:12px}
+.row{display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:start;gap:8px;margin:0;padding:11px 0;border-bottom:1px solid var(--line)}
+.row p{color:var(--t2)}.row:before{content:"✓";color:var(--ok);font-weight:650}.row.failure:before{content:"!";color:var(--warn)}
+.row.active{background:var(--ac-bg);margin-inline:-12px;padding-inline:12px;border-radius:6px}
+.row button,.link{color:var(--ac-strong);border:none;background:none;padding:0 3px}.actions small,footer button,header select{margin-left:auto}
+details{margin-top:10px}footer{margin-top:16px}.driver-popover-footer-btn{background:var(--ac-strong);color:var(--panel);border:0}
+code{font:12px/1.55 monospace;overflow-wrap:anywhere}[hidden]{display:none!important}
+main{display:block;max-width:1060px}
+summary{font-weight:600;color:var(--text);font-size:14px}
+details{margin-top:0}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px}
+th,td{text-align:left;border-bottom:1px solid var(--line);padding:12px}
+th{background:var(--bg-raise);color:var(--t2);font-weight:500;width:39%}
+th:first-child{width:22%}tr:last-child td{border-bottom:0}
+td span{padding:3px 8px;font-size:12px;border-radius:6px;margin-right:8px;background:var(--bg-raise);color:var(--t3)}
+td [data-state="passed"]{color:var(--ok-fg);background:var(--ok-bg)}
+td [data-state="failed"]{color:var(--danger-fg);background:var(--danger-bg)}
+td [data-state="unauthorized"]{color:var(--ac-strong);background:var(--ac-bg)}
+td code{margin-right:8px}td .link{font-size:12px}
+p{margin-top:10px;font-size:12.5px;color:var(--t2)}
+</style></head><body>
+<header><strong>Dev Agent</strong> <small>Open Design · 合成示例 · 不联网</small>
+<select id="scene" aria-label="场景"><option value="mixed">两端近况</option><option value="empty">尚无记录</option><option value="denied">权限失效</option><option value="closed">未展开</option></select><button id="theme">切换明暗</button></header>
+<main><h1>demo / web　<small>项目 #71</small></h1>
+<nav><span>概览</span><span>项目约定</span><span>设置</span><span>用量</span><b>接入</b></nav>
+<article><div class="actions"><h2>接入状态</h2><small>已接入</small></div>
+<div class="actions"><button>重新检测</button><button class="link">管理接入</button></div></article>
+<article><div class="actions"><h2>▸　首评审就绪</h2><small>4 / 4</small></div></article>
+<article><details id="execution-checks" open><summary>执行端验证</summary>
+<div id="results"><p>每种触发方式取最近 8 个公开任务。各端仅显示最新一条。<span id="unknown">另有 2 条记录无法确定执行端，未归入两列。</span></p>
+<table><thead><tr><th>能力</th><th>Docker</th><th>Substrate</th></tr></thead><tbody></tbody></table>
+<p>评审和计划需回写成功，整理提交需已推送，审批实施还需验证通过。打开任务可查看提交详情和当前可用的重试操作。</p></div>
+<p id="denied" hidden>无法访问项目验证记录。请核对当前账号和项目权限。</p>
+<footer><button id="reload" class="link">重新读取</button><small id="read"></small></footer></details></article>
+<article id="task" hidden><h2>任务详情</h2><p id="reference"></p><button id="back">返回接入</button></article>
+</main>
+<script>
+const get=id=>document.getElementById(id), scene=get("scene"), query=new URLSearchParams(location.search)
+const examples=[["MR 评审","passed","failed"],["生成计划","unauthorized","passed"],["整理提交","passed","unverified"],["审批实施","unverified","failed"]]
+const labels={passed:"通过",failed:"失败",unauthorized:"未获授权",unverified:"缺少证据"}
+function render(){
+  const denied=scene.value==="denied",empty=scene.value==="empty"
+  get("results").hidden=denied
+  get("denied").hidden=!denied
+  get("unknown").hidden=empty
+  get("task").hidden=true
+  get("read").textContent=""
+  get("execution-checks").open=scene.value!=="closed"
+  const tbody=document.querySelector("tbody")
+  tbody.replaceChildren()
+  if (denied) return
+  for (const [index,[name,...endpoints]] of examples.entries()) {
+    const row=tbody.insertRow()
+    row.insertCell().textContent=name
+    endpoints.forEach((status,side)=>{
+      const td=row.insertCell(),badge=document.createElement("span")
+      if(empty)status="unverified"
+      badge.dataset.state=status
+      badge.textContent=labels[status]
+      td.append(badge)
+      if (status==="unverified") return
+      const code=document.createElement("code"),button=document.createElement("button")
+      code.textContent=(side?"c31ad4b":"a98d2f0")+index
+      button.className="link";button.textContent="查看任务"
+      button.onclick=()=>{get("task").hidden=false;get("reference").textContent=(side?"Substrate":"Docker")+" · "+name+" · "+code.textContent+" · 请在任务详情核对可用操作。合成示例不会重跑任务。"}
+      td.append(code,button)
+    })
+  }
+}
+scene.value=query.get("scene")||"mixed"
+document.documentElement.dataset.theme=query.get("theme")==="dark"?"dark":"light"
+scene.onchange=render
+get("theme").onclick=()=>document.documentElement.dataset.theme=document.documentElement.dataset.theme==="dark"?"light":"dark"
+get("back").onclick=()=>get("task").hidden=true
+get("reload").onclick=()=>get("read").textContent="示例已刷新 · 未发起任务"
+render()
+</script></body></html>

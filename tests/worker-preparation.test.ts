@@ -16,6 +16,7 @@ import { createWorkerPreparationDependencies, type Worker, type WorkerPreparatio
 import type { CodeImpactProvider, InterfaceChangeImpactProvider } from "../apps/server/src/ports/review-context.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
+import { taskExecutionEvidence } from "../apps/server/src/task-execution-evidence.ts";
 import { createCodexNativeOAuthCredentialDelivery, createCredentialDeliveryRegistry } from "../apps/server/src/credential-delivery.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { browserTaskArtifactDirCandidates } from "../apps/server/src/runner-options.ts";
@@ -573,6 +574,44 @@ describe("worker-owned task preparation", () => {
     expect(runnerOptions.prompt).not.toContain(redactionFixtureValue);
     expect(taskLogs).not.toContain(redactionFixtureValue);
     expect(runnerOptions.env.AGENT_CAPABILITIES_FILE).toBeUndefined();
+  });
+
+  it.each(["SLASH_FIX", "SLASH_BATCH"] as const)("starts Docker %s --no-plan only on the authorized revision", async trigger => {
+    const store = new InMemoryStore();
+    const actor = { gitlabUserId: 77, username: "driver", email: "driver@example.test" };
+    const head = "a".repeat(40), moved = "c".repeat(40);
+    const direct = (headSha: string, noteId: string) => store.createTask(createReviewInput({
+      trigger, headSha, generation: 1, triggerActor: actor, approvalActor: actor,
+      command: trigger === "SLASH_FIX" ? { kind: "fix", noPlan: true, instruction: "repair" }
+        : { kind: "batch", noPlan: true, raw: "- [ ] repair", items: ["repair"] },
+      payload: { noPlan: { headSha, generation: 1, noteId } }, rerunReason: "mr_fix_no_plan",
+    }));
+    const launches: boolean[] = [];
+    const runner = {
+      ensurePersistentContainer: vi.fn(async () => "ci-agent-mr-123-45"),
+      executePromptInContainer: async (options: ExecutePromptOptions) => {
+        launches.push(options.env?.GITLAB_TOKEN === "synthetic-driver-grant");
+        return 0;
+      },
+    } as unknown as DockerAgentRunner;
+    const worker = await createEnforceWorker(store, { ...createConfig(), codegraphInitEnabled: false }, runner, undefined, {
+      workspaceProvider: { prepareMergeRequest: async () => ({ workspacePath: "/tmp/ci-agent/123-mr-45", headSha: moved }),
+        prepareIssue: vi.fn(), ...createNoopIssuePolicyHooks() },
+      userAuth: { hasWriteScope: user => user.scopes.includes("write_repository"),
+        authenticateUserId: async id => id === actor.gitlabUserId ? { id, username: actor.username, name: "Driver",
+          email: actor.email, scopes: ["api", "write_repository"], accessToken: "synthetic-driver-grant" } : undefined },
+    });
+    const stale = await direct(head, "42");
+    await worker.processTask(stale.id);
+    expect(await store.getTask(stale.id)).toMatchObject({ headSha: head, status: "CANCELLED",
+      errorMessage: expect.stringContaining("--no-plan") });
+    expect(runner.ensurePersistentContainer).not.toHaveBeenCalled();
+    expect(launches).toEqual([]);
+
+    const current = await direct(moved, "43");
+    await worker.processTask(current.id);
+    expect(await store.getTask(current.id)).toMatchObject({ headSha: moved, status: "COMPLETED" });
+    expect(launches).toEqual([true]);
   });
 
   it("retries a pending write task when GitLab actor authentication is temporarily unavailable", async () => {
@@ -2889,14 +2928,16 @@ describe("worker-owned task preparation", () => {
   ])("$name at the issue write boundary", async ({ retrySucceeds }) => {
     vi.useFakeTimers();
     const store = new InMemoryStore();
+    const base = "a".repeat(40), pushed = "b".repeat(40);
     const task = await store.createTask({
       ...createIssueInput(),
       trigger: "ISSUE_PLANNED_IMPLEMENTATION",
       triggerActor: { gitlabUserId: 42, username: "alice", email: "alice@example.test" },
+      payload: { issueAutomation: { intent: "implementation", labels: ["copilot/planned"] } },
     });
     const commitAndPushIssueBranch = vi.fn(async () => ({
       branchName: `ci-agent/issue-7-task-${task.id.slice(0, 8)}`,
-      headSha: "pushed-sha",
+      headSha: pushed,
     }));
     const discardIssueWorkspace = vi.fn(async () => undefined);
     const getWorkspaceChanges = vi.fn(async () => createWorkspaceChanges([" M src/result.ts"]));
@@ -2904,7 +2945,7 @@ describe("worker-owned task preparation", () => {
       prepareMergeRequest: vi.fn(),
       prepareIssue: vi.fn(async () => ({
         workspacePath: "/tmp/ci-agent/123-issue-7",
-        headSha: "issue-sha",
+        headSha: base,
       })),
       commitAndPushIssueBranch,
       getWorkspaceChanges,
@@ -2951,7 +2992,13 @@ describe("worker-owned task preparation", () => {
     vi.stubGlobal("fetch", actorFetch);
     const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
       workspaceProvider,
-      gitlabClient: { createDraftMergeRequest, createIssueNote },
+      gitlabClient: { createDraftMergeRequest, createIssueNote,
+        getMergeRequest: async () => ({ iid: 89, state: "opened", source_project_id: 123, target_project_id: 123,
+          source_branch: `ci-agent/issue-7-task-${task.id.slice(0, 8)}`, target_branch: "main", sha: pushed }),
+        getCommit: async () => ({ id: pushed, parent_ids: [base] }),
+        getBranchHeadSha: async () => pushed,
+        compareRefs: async () => ({ diffs: [{ old_path: "sum.js", new_path: "sum.js" }] }),
+      },
       userAuth: {
         authenticateUserId,
         hasWriteScope: (user) => user.scopes.includes("api") && user.scopes.includes("write_repository"),
@@ -2977,6 +3024,9 @@ describe("worker-owned task preparation", () => {
         expect(discardIssueWorkspace).toHaveBeenCalledTimes(1);
         expect(getWorkspaceChanges).not.toHaveBeenCalled();
         await expect(store.getTask(task.id)).resolves.toMatchObject({ status: "COMPLETED" });
+        const finished = (await store.getTask(task.id))!;
+        expect(taskExecutionEvidence(finished, []).effect).toEqual({ stage: "pushed", source: "source-branch", headSha: pushed });
+        expect(taskExecutionEvidence({ ...finished, issue: { iid: 8 } }, []).effect).toBeUndefined();
       } else {
         expect(commitAndPushIssueBranch).not.toHaveBeenCalled();
         expect(createDraftMergeRequest).not.toHaveBeenCalled();

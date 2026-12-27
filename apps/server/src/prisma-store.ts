@@ -1036,7 +1036,7 @@ export class PrismaTaskStore implements TaskStore {
     const before = filter.before;
     const rows = await this.prisma.auditEvent.findMany({
       where: {
-        taskId: filter.taskId,
+        taskId: filter.taskIds ? { equals: filter.taskId, in: [...filter.taskIds] } : filter.taskId,
         detail: filter.detail,
         projectId: filter.projectId,
         credentialId: filter.credentialId,

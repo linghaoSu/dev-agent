@@ -76,7 +76,7 @@ export async function loadSubstrateApprovedImplementation(
     || artifact.id !== approved.artifactId || artifact.planHash !== approved.planHash || !artifact.approvedAt) {
     throw new Error("Approved plan does not belong to the task and approving GitLab user");
   }
-  const markdown = await readApprovedArchive(artifact.sourcePath).catch(() => undefined);
+  const markdown = await readPlanArchive(artifact.sourcePath).catch(() => undefined);
   if (!markdown) throw new Error("Approved plan source is unavailable or exceeds the native prompt size");
   if (planHash(markdown) !== artifact.planHash) {
     throw new Error("Approved plan source does not match the approved hash");
@@ -118,7 +118,7 @@ export function nativeApprovalBinding(task: Task) {
 
 export type NativeApprovalBinding = ReturnType<typeof nativeApprovalBinding>;
 
-async function readApprovedArchive(path: string): Promise<string | undefined> {
+export async function readPlanArchive(path: string): Promise<string | undefined> {
   const source = await open(path, "r");
   try {
     const info = await source.stat();

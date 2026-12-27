@@ -302,7 +302,12 @@ function withPromptPreferences(payload: unknown, taskId: string, value?: PromptL
 
 export function newTaskIdentity(input: CreateTaskInput) {
   const id = randomUUID();
-  return { id, payload: withPromptPreferences(input.payload, id, input.retryPromptLanguage, input.retryReviewBrowserOff) };
+  let payload = withPromptPreferences(input.payload, id, input.retryPromptLanguage, input.retryReviewBrowserOff);
+  if (payload && typeof payload === "object" && !Array.isArray(payload) && "taskBranchReadback" in payload) {
+    const { taskBranchReadback: _receipt, ...rest } = payload;
+    payload = rest;
+  }
+  return { id, payload };
 }
 
 // Read the current payload under the same lock as the lease. A stale claimant
@@ -1805,6 +1810,8 @@ export interface AuditEventCursor {
 
 export interface AuditEventFilter {
   taskId?: string;
+  /** Restrict a batch read to these tasks. An empty selection yields no events. */
+  taskIds?: readonly string[];
   detail?: string;
   actorGitLabUserId?: number;
   actorUsername?: string;
@@ -3105,6 +3112,7 @@ export class InMemoryStore implements TaskStore {
     const matched = [...this.auditEvents.values()]
       .filter((event) =>
         (filter.taskId === undefined || event.taskId === filter.taskId) &&
+        (filter.taskIds === undefined || (event.taskId !== undefined && filter.taskIds.includes(event.taskId))) &&
         (filter.detail === undefined || event.detail === filter.detail) &&
         (filter.projectId === undefined || event.projectId === filter.projectId) &&
         (filter.credentialId === undefined || event.credentialId === filter.credentialId) &&

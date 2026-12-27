@@ -90,15 +90,23 @@ const taskEvidence = evidence.extend({ taskId: z.string() });
 const receipt = taskEvidence.extend({ pipelineId: z.number().int().positive().safe() })
   .or(taskEvidence.extend({ source: z.literal("playwright") }));
 
-export function previewSummary(taskId: string, payload: unknown) {
+export function readFixPreviewReceipt(taskId: string, payload: unknown) {
   const raw = (payload as { fixPreview?: unknown } | undefined)?.fixPreview;
   const result = receipt.safeParse(raw);
   if (!result.success || result.data.taskId !== taskId) return;
-  const { sha, count } = result.data;
   const facts = publicFixPreview(taskId, raw)?.evidence;
-  if (facts?.failedStage || facts?.reason || facts?.versionMatch === false ||
+  const verified = !(facts?.failedStage || facts?.reason || facts?.versionMatch === false ||
       (facts?.apiRef && (!facts.apiAvailable || facts.fieldsMatch === false || facts.totalMatches === false ||
-      !(facts.fieldsMatch || facts.totalMatches)))) return `预览验证 · 提交 \`${sha}\` 待复验。`;
+      !(facts.fieldsMatch || facts.totalMatches))));
+  return { data: result.data, verified, facts };
+}
+
+export function previewSummary(taskId: string, payload: unknown) {
+  const result = readFixPreviewReceipt(taskId, payload);
+  if (!result) return;
+  const { sha, count } = result.data;
+  const { facts } = result;
+  if (!result.verified) return `预览验证 · 提交 \`${sha}\` 待复验。`;
   const api = facts?.apiAvailable
     ? `接口对照 · 总数${facts.totalMatches ? "相符" : "不可用"}，字段${facts.fieldsMatch ? "相符" : "不可用"}。`
     : "接口对照不可用。";
