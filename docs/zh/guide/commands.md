@@ -20,6 +20,15 @@
 
 这个 MR 已经 `/cancel`，或者已合并、关闭、移除了机器人时，发起任务或操作计划的命令都不会执行，机器人会回一条评论说明原因和恢复办法（`/help` 照常回复），直到再次请求机器人评审。
 
+## 追踪 GitLab 评论
+
+登录 Dev Agent 控制台，在同一站点打开 `/api/projects/123/gitlab-notes/741`。把 `123` 换成 GitLab 项目 ID，`741` 换成评论链接中 `#note_` 后的数字。启用 GitLab 登录时，需要该项目的 Reporter 或更高权限。权限不足或没有留存记录时，接口返回 404。Webhook 令牌校验失败的投递不会留下追踪记录。
+
+- `events` 最多返回最近 60 条记录。按 `createdAt` 和 `result` 查看接收 `received`、命令匹配（如 `matched:plan_revise`）和入队 `queued`。并发冲突导致的暂存记为 `accepted:deferred_transaction_conflict`，补跑记为 `replayed`。未启动任务时，`ignored:unknown_command` 表示命令无法识别，`ignored:developer_access_required` 表示权限不足。
+- 用 `taskId` 对照 `tasks[].id`。`status` 表示执行状态，`statusNoteId` 和 `statusNoteState` 表示 GitLab 状态评论编号和创建进度。`reportStatus` 和 `reportAttempts` 表示结果回写状态和尝试次数。`RETRY_SCHEDULED` 表示等待重试，`REPORTED` 表示回写成功。相关字段会随处理进度出现，追踪记录不含评论原文和凭据。
+
+计划命令显示 `duplicate` 时，原任务已存在。重投原审批评论无法批准后续的新计划。实施失败后，先解决报错，用 `/plan status` 核对当前计划，再用**新评论**发送 `/plan approve` 重试。
+
 ## 一览表
 
 | 命令 | 上下文 | 权限 | 启动任务 | 作用 |
