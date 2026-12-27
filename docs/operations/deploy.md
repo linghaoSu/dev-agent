@@ -60,6 +60,31 @@ Confirm the database and mount paths. Back up PostgreSQL, credentials and persis
 
 Keep historical copies offline. Normal startup can resume queued writes, reports and webhooks. [Check approved MR implementations and project access](./disk-and-images#inspect-an-archived-mr) before deciding what needs manual reconciliation.
 
+### Rehearse a host migration on an isolated receiver
+
+Use a dedicated host and leave the source instance unchanged. Keep its original Control address and Atespace until the original cluster operator reconciles all outstanding runs. Give the receiver its own database, volumes, test credentials, isolated Substrate environment and restricted callback. Never let the rehearsal claim work from the source.
+
+| Item | Procedure |
+| --- | --- |
+| Copy | Bring the verified release tag, manifest, Compose template and non-secret settings. Review host addresses and callbacks. Substitute isolated projects for source projects. |
+| Remount | Prepare the workspace, skill store, browser artifacts and any custom `PROVIDER_AUTH_DIR`. Mount dedicated agent and Substrate credentials and certificates as needed. Check absolute paths and read-only permissions. |
+| Keep separate | Protect the source `deploy/.env`, token encryption key and database backup. Keep production credentials, queues and live volumes outside the rehearsal. [Inspect a recovery copy](./disk-and-images) separately. |
+
+On a clean host run `bash deploy/release.sh guide "$tag"` from the target tag to start only the isolated services. For an existing receiver use a matching Server with receiver checks. Prepare the local release, add-on and Redis images, pause incoming work and back up the receiver. Run these checks.
+
+```bash
+bash deploy/release.sh targets --routes
+bash deploy/release.sh check "$tag" --receiver
+```
+
+Preflight checks release metadata, local images, mounts, the Docker network and migration history. The temporary Server runs with image pulls disabled. It never applies migrations, creates Actors or changes routes. Resolve the single `NEXT` item first, then run `Recheck` to return to read-only preflight. The deployment operator handles configuration and mounts, the cluster operator handles grants, the network operator handles connectivity and the release operator handles versions and images. Outstanding work and migrations take priority with the database and original cluster operators.
+
+To update an existing receiver, `bash deploy/release.sh up "$tag" --receiver` repeats the checks, migrates and starts services on that receiver. Traffic stays on the source. Missing required images, add-on receipts or migration files, outstanding work or migrations, and failed mandatory Control, issuer or review callback checks block startup.
+
+**Traffic cutover**　Enable isolated test traffic on the receiver. Use the same synthetic commit in authorized temporary projects and run a new [draft MR review](../guide/onboarding) on each backend. While signed in to the receiver, read `GET /api/tasks/<id>?expectedBackend=docker` and `GET /api/tasks/<id>?expectedBackend=substrate` for the respective new tasks. Record those IDs and verify the project, MR, commit, actual backend, completion and GitLab writeback. Historical samples, hosted CI receipts, an anonymous 401 and health checks cannot establish that these reviews passed. Keep the source active on any failure or missing evidence. Only after both pass and original work has been reconciled should operators schedule a pause, backup and manual traffic cutover.
+
+For configured review projects, compare the last ordinary Codex initial review's execution receipt with the route for new tasks. When permitted, the check reads the recorded Actor template to compare its images and callback. `CHANGE` can be expected during upgrades. A missing sample, retired template or restricted template access is `UNTESTED`. Control TLS, issuer keys and the anonymous callback are checked from Server only. The cluster operator still verifies worker caches, gateway egress and signed callbacks. Project maintainers confirm browser access and the next task's actual backend. [Inspect individual destinations or routes](./substrate-egress).
+
 ### Prepare core and add-on images together
 
 Append `--prepull` to both tagged commands to pull up to four images concurrently.

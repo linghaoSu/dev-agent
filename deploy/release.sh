@@ -7,10 +7,14 @@ fail() { echo "$*" >&2; exit 1; }
 action=${1:-}
 tag=${2:-}
 prepull=false
+receiver=false
 case "$action:$#" in
   inspect-restore:11) exec bash "$(dirname "$0")/inspect-restore.sh" "${@:2}" ;;
   guide:2|init:2|check:2|up:2) ;;
-  up:3) [[ $3 == --prepull ]] || fail "Expected --prepull."; prepull=true ;;
+  check:3|up:3)
+    if [[ $3 == --receiver ]]; then receiver=true
+    elif [[ $action == up && $3 == --prepull ]]; then prepull=true
+    else fail "Expected --receiver for an existing receiver or --prepull with up."; fi ;;
   upgrade:3|upgrade:4)
     previous=$(realpath -e -- "$3")
     if [[ $# == 4 ]]; then [[ $4 == --prepull ]] || fail "Expected --prepull."; prepull=true; fi ;;
@@ -23,7 +27,7 @@ case "$action:$#" in
   targets:2) [[ $2 == --callback || $2 == --routes ]] || fail "Expected --callback or --routes." ;;
   targets:3) [[ $2 == --review-origin ]] || fail "Expected --review-origin HTTPS_ORIGIN." ;;
   check:1|targets:1|up:1) ;;
-  *) fail "Usage: bash deploy/release.sh guide TAG | init TAG | upgrade TAG PREVIOUS_ENV [--prepull] | connect HOST:PORT ATESPACE CREDENTIAL_DIR [AUTHORITY] | targets [--routes | --callback | --review-origin HTTPS_ORIGIN] | check [TAG] | up [TAG [--prepull]] | nightly [--expect-manifest sha256:DIGEST] | inspect-restore MANIFEST --expect-manifest sha256:DIGEST DUMP PROJECT_ID PROJECT_PATH MR_IID SOURCE_BRANCH TARGET_BRANCH MIRROR" ;;
+  *) fail "Usage: bash deploy/release.sh guide TAG | init TAG | upgrade TAG PREVIOUS_ENV [--prepull] | connect HOST:PORT ATESPACE CREDENTIAL_DIR [AUTHORITY] | targets [--routes | --callback | --review-origin HTTPS_ORIGIN] | check [TAG [--receiver]] | up [TAG [--prepull | --receiver]] | nightly [--expect-manifest sha256:DIGEST] | inspect-restore MANIFEST --expect-manifest sha256:DIGEST DUMP PROJECT_ID PROJECT_PATH MR_IID SOURCE_BRANCH TARGET_BRANCH MIRROR" ;;
 esac
 cd "$(dirname "$0")"
 if [[ $action == init || $action == upgrade ]]; then
@@ -35,6 +39,7 @@ check_upgrade_location() {
   if [[ $here == "$old_dir" || ( $old_dir == */deploy && $here/ == "${old_dir%/*}/"* ) ]]; then
     fail "Keep the previous checkout intact. Prepare the upgrade in a separate directory."
   fi
+  [[ ! -e $old_dir/.nightly/pending ]] || fail "Resolve the interrupted rollout in the previous checkout first."
 }
 if [[ $action == upgrade ]]; then check_upgrade_location "$previous"; fi
 # Compose otherwise prefers exported shell values, including an unrelated DATABASE_URL.
@@ -42,14 +47,43 @@ unset SERVER_IMAGE WEB_IMAGE RUNNER_IMAGE POSTGRES_IMAGE COMPOSE_FILE
 unset POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD DATABASE_URL PUBLIC_BASE_URL WEB_PORT RUNNER_DOCKER_NETWORK
 unset GITLAB_URL GITLAB_FE_PR_TOKEN GITLAB_FE_PR_TOKEN_NAME GITLAB_OAUTH_CLIENT_ID GITLAB_OAUTH_CLIENT_SECRET
 unset GITLAB_USER_TOKEN_ENCRYPTION_KEY GITLAB_WEBHOOK_SECRET
-if [[ $prepull == true || $action == guide ]]; then unset CODEX_RUNNER_IMAGE CLAUDE_RUNNER_IMAGE OPENCODE_RUNNER_IMAGE CODING_AGENT_ADDONS; fi
+if [[ $prepull == true || $receiver == true || $action == guide ]]; then unset CODEX_RUNNER_IMAGE CLAUDE_RUNNER_IMAGE OPENCODE_RUNNER_IMAGE CODING_AGENT_ADDONS; fi
 umask 077
 tmp=$(mktemp -d .release.XXXXXXXX)
 pending=
-trap 'rm -rf -- "$tmp"; if [[ -n ${pending:-} ]]; then rm -f -- "$pending"; fi' EXIT
+receiver_step=version
+finish_release() {
+  local status=$? next
+  rm -rf -- "$tmp"
+  if [[ -n ${pending:-} ]]; then rm -f -- "$pending"; fi
+  # Suggest only the read-only check, including when the operator requested up.
+  if [[ $receiver == true && $status != 0 && -n $receiver_step ]]; then
+    case "$receiver_step" in
+      version) next="[release operator] Verify the tag, checkout and pinned images against the release manifest." ;;
+      configuration) next="[deployment operator] Correct the receiver settings or mounts identified above." ;;
+      authorization) next="[cluster operator] Verify the mounted identity's scoped GetActor access in the original Atespace." ;;
+      control) next="[cluster operator] Check the Control gRPC route and API compatibility with Substrate v1.1.0." ;;
+      network) next="[network operator] Restore access to the failed Docker network or Server destination above." ;;
+      database) next="[database operator] Reconcile outstanding work and migration history with the original operators." ;;
+    esac
+    [[ $tag =~ ^v[0-9][a-zA-Z0-9._-]*$ ]] || tag='"$tag"'
+    printf 'NEXT %s\nRecheck: bash deploy/release.sh check %s --receiver\n' "$next" "$tag" >&2
+  fi
+}
+trap finish_release EXIT
 env_file=.env
 manifest=/dev/null
 repo=linghaoSu/dev-agent
+check_official_pins() {
+  # Limit automatic upgrades to the four unquoted pins written by init.
+  local name key
+  for name in server web runner postgres; do
+    key=${name^^}_IMAGE
+    [[ $(grep -c "^$key=" "$1") == 1 ]] &&
+      grep -Eq "^$key=ghcr[.]io/${repo,,}-$name@sha256:[0-9a-f]{64}$" "$1" ||
+      fail "Keep custom $key settings on the manual upgrade path."
+  done
+}
 if [[ $action == nightly ]]; then
   [[ -f .env && ! -L .env ]] || fail "Initialize an isolated installation first."
 fi
@@ -121,7 +155,7 @@ if [[ $action == guide ]]; then
       [[ $previous == /* && -f $previous ]] || fail "Expected the absolute path to the previous deploy/.env."
       previous=$(realpath -e -- "$previous")
       check_upgrade_location "$previous"
-      [[ ! -e ${previous%/*}/.nightly/pending ]] || fail "Resolve the interrupted rollout in the previous checkout first."
+      check_official_pins "$previous"
       echo "Copy the previous settings with updated pins, review them, run check, then confirm up to switch."
       settings_file=$previous
     fi
@@ -130,6 +164,12 @@ if [[ $action == guide ]]; then
   missing=$(guide_missing "$settings_file") || fail "Check the settings file before continuing."
   if [[ -n $missing ]]; then
     if [[ $settings_file != .env ]]; then
+      # Reject incompatible layouts before asking for private inputs. Only the
+      # offline Compose config sees placeholders for the missing fields.
+      (
+        for field in $missing; do export "$field=missing-for-layout"; done
+        guide_layout "$settings_file"
+      )
       cat -- "$settings_file" > "$tmp/upgrade.env"
       settings_file=$tmp/upgrade.env
       echo "Only this temporary copy will be discarded if you stop before preflight."
@@ -199,18 +239,16 @@ if [[ $action == init ]]; then
   exit 0
 fi
 
-if [[ $action == guide || ( $action == up && -n $tag ) ]]; then
+if [[ $receiver == true || $action == guide || ( $action == up && -n $tag ) ]]; then
+  receiver_step=configuration
   env_file=$tmp/.env
   cat .env > "$env_file"
 elif [[ $action == upgrade || $action == nightly ]]; then
   env_file=$tmp/.env
   cat -- "$previous" > "$env_file"
+  check_official_pins "$env_file"
   for name in server web runner postgres; do
     key=${name^^}_IMAGE
-    # Limit automatic upgrades to the four unquoted pins written by init.
-    [[ $(grep -c "^$key=" "$env_file") == 1 ]] &&
-      grep -Eq "^$key=ghcr[.]io/${repo,,}-$name@sha256:[0-9a-f]{64}$" "$env_file" ||
-      fail "Keep custom $key settings on the manual upgrade path."
     image=$(jq -er ".images.$name" "$manifest")
     sed -i "s|^$key=.*|$key=$image|" "$env_file"
   done
@@ -249,8 +287,8 @@ compose() { docker compose --project-name dev-agent --env-file "$env_file" "$@";
 resolve_settings() {
   if grep -q '^SUBSTRATE_CONFIG_DIR=' "$env_file"; then unset SUBSTRATE_CONFIG_DIR; fi
   # Compose can quote a malformed secret line in a parse error.
-  if [[ $action == guide ]]; then
-    compose config --format json 2>/dev/null || fail "Check deploy/.env syntax, required settings and Compose mounts, then rerun the guide."
+  if [[ $action == guide || $receiver == true ]]; then
+    compose config --format json 2>/dev/null || fail "Deployment operator: check deploy/.env syntax, required settings and Compose mounts."
   else
     compose config --format json
   fi | jq -e --slurpfile release "$manifest" '
@@ -267,7 +305,7 @@ resolve_settings() {
     if ( [.GITLAB_FE_PR_TOKEN, .GITLAB_FE_PR_TOKEN_NAME, .GITLAB_WEBHOOK_SECRET] | any(. == null or . == "") )
     then error("Fill in the GitLab bot token, username and webhook secret in deploy/.env.")
     else {RUNNER_IMAGE, SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE, CODEX_RUNNER_IMAGE, CLAUDE_RUNNER_IMAGE,
-          OPENCODE_RUNNER_IMAGE, CODING_AGENT_ADDONS, REDIS_IMAGE: $redis,
+          OPENCODE_RUNNER_IMAGE, CODING_AGENT_ADDONS, RUNNER_DOCKER_NETWORK, REDIS_IMAGE: $redis,
           CREDENTIAL_MOUNTS: ([.CREDENTIALS_ROOT, .CODEX_HOME, .CLAUDE_CONFIG_DIR, .OPENCODE_CONFIG_DIR,
             .PROVIDER_AUTH_DIR, .WORKSPACE_ROOT] as $targets |
             [$mounts[]? | .target as $target | select(.type == "bind" and
@@ -308,7 +346,66 @@ upgrade_check() {
     return 1
   }
   IFS=$'\t' read -r user db <<< "$database"
-  sh ../scripts/deploy-wait-idle.sh --release-summary "$(jq -er .images.postgres "$manifest")" --user "$user" --db "$db" --env-file "$env_file"
+  sh ../scripts/deploy-wait-idle.sh --release-summary "$(jq -er .images.postgres "$manifest")" --user "$user" --db "$db" --env-file "$env_file" "$@"
+}
+receiver_check() {
+  local role expected old id network blocked=false
+  receiver_step=version
+  # No pull or implicit database initialization on this path, including for Redis.
+  bash pull-release.sh "$manifest" "$tmp/settings.json" "$tmp/prewarm.json" --inspect-only ||
+    fail "BLOCKED [release operator] Prepare the verified local images and cluster add-on receipts before switching."
+  expected=$(jq -er '.REDIS_IMAGE' "$tmp/settings.json")
+  if [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' -- "$expected" 2>/dev/null) != linux/amd64 ]]; then
+    echo "MISSING [release operator] Prepare the configured Redis image for linux/amd64."
+    blocked=true
+  fi
+  for role in redis postgres web docker-capture server; do
+    if [[ $role == docker-capture ]]; then expected=$(jq -er '.images.server' "$manifest")
+    elif [[ $role != redis ]]; then expected=$(jq -er --arg role "$role" '.images[$role]' "$manifest"); fi
+    id=$(compose ps --status running -q "$role" 2>/dev/null) || id=
+    if [[ -z $id ]] || ! old=$(docker inspect --format '{{.Config.Image}}' -- "$id" 2>/dev/null); then
+      echo "UNTESTED [deployment operator] No running $role reference available for comparison."
+      if [[ $role == server || $role == postgres ]]; then
+        if [[ $blocked == false ]]; then receiver_step=configuration; fi
+        blocked=true
+      fi
+    elif [[ $expected == "$old" ]]; then
+      echo "MATCH [deployment operator] $role image reference."
+    else
+      echo "CHANGE [deployment operator] Running $role image reference differs from the candidate."
+    fi
+  done
+  network=$(jq -r '.RUNNER_DOCKER_NETWORK // ""' "$tmp/settings.json")
+  if [[ -n $network ]] && docker network inspect -- "$network" >/dev/null 2>&1; then
+    echo "CHECKED [network operator] Configured Docker runner network exists."
+  else
+    echo "MISSING [network operator] Check RUNNER_DOCKER_NETWORK on the receiver."
+    if [[ $blocked == false ]]; then receiver_step=network; fi
+    blocked=true
+  fi
+  if [[ $blocked == false ]] && jq -e '.LOCAL_POSTGRES != null' "$tmp/settings.json" >/dev/null; then
+    compose run --rm --no-deps --pull never -T -w /app/apps/server server node --import tsx \
+        src/runtime/substrate/check-receiver.ts 2>/dev/null || {
+      case $? in
+        21) receiver_step=configuration ;;
+        22) receiver_step=authorization ;;
+        23) receiver_step=network ;;
+        24) receiver_step=control ;;
+        *) echo "BLOCKED [deployment operator] Receiver report unavailable for this Server version." ;;
+      esac
+      blocked=true
+    }
+  else
+    echo "UNTESTED [deployment operator] Resolve receiver prerequisites before Server network and route checks."
+    if [[ $blocked == false ]]; then receiver_step=database; fi
+    blocked=true
+  fi
+  upgrade_check --receiver || {
+    receiver_step=database
+    fail "BLOCKED [database operator] Idle work, migrations or outstanding runs are unconfirmed."
+  }
+  [[ $blocked == false ]] || fail "Receiver checks failed. No migrations or rollout."
+  receiver_step=configuration
 }
 probe_control() {
   compose run --rm --no-deps -w /app/apps/server -e "SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE=$mount/${pending##*/}" \
@@ -374,7 +471,10 @@ if [[ $action == guide ]]; then
   fi
 fi
 pull_policy=()
-if [[ $prepull == true ]]; then
+if [[ $receiver == true ]]; then
+  receiver_check
+  pull_policy=(--pull never)
+elif [[ $prepull == true ]]; then
   bash pull-release.sh "$manifest" "$tmp/settings.json" "$tmp/prewarm.json" || fail "Release pull failed. No rollout or migration."
   if [[ $action != upgrade ]]; then compose pull redis; fi
   pull_policy=(--pull never)
@@ -393,7 +493,7 @@ if [[ -n $pending ]]; then
   if [[ $action == connect ]]; then exit 0; fi
   cat .env > "$env_file"
 fi
-if [[ -n "$substrate" ]]; then
+if [[ -n "$substrate" && $receiver == false ]]; then
   compose run --rm --no-deps "${pull_policy[@]}" -w /app/apps/server server node --import tsx src/runtime/substrate/check-control.ts --with-egress
 fi
 if [[ $action == upgrade ]]; then
@@ -403,8 +503,12 @@ if [[ $action == upgrade ]]; then
   exit 0
 fi
 if [[ $action == check || $action == guide ]]; then
-  if [[ $action == check && -n $tag ]]; then upgrade_check; fi
+  if [[ $action == check && -n $tag && $receiver == false ]]; then upgrade_check; fi
   echo "Compose preflight passed. No migrations or rollout."
+  if [[ $receiver == true ]]; then
+    echo "NEXT [project maintainer] For a host move, verify fresh Docker and Substrate reviews using isolated receiver data before moving traffic."
+    echo "Historical routes and preflight results do not prove new reviews passed."
+  fi
   if [[ $action == check ]]; then exit 0; fi
   if [[ $backend == Substrate ]]; then
     echo "Review project routes, read-only checkout credentials, worker images and SUBSTRATE_ACTOR_JWT_ISSUER separately."
@@ -429,7 +533,7 @@ if [[ $action == check || $action == guide ]]; then
   pull_images
 fi
 if [[ $action == guide || $action == nightly || ( $action == up && -n $tag ) ]]; then
-  upgrade_check
+  if [[ $receiver == false ]]; then upgrade_check; fi
   check_existing_mounts
   if [[ -e $tmp/prewarm.json ]]; then
     cmp -s "$tmp/prewarm.json" .substrate-prewarm.json || fail "Substrate prewarm receipt changed. Recheck all roles before switching."
@@ -442,6 +546,7 @@ elif [[ $action == nightly ]]; then
   [[ $tag == "v0.0.0-nightly.$(TZ=Asia/Shanghai date +%Y%m%d)" ]] || fail "A new nightly day started during preflight."
   printf '%s\n' "$tag" "$commit" "$digest" > .nightly/pending
 fi
+receiver_step=
 compose up -d --wait "${pull_policy[@]}" postgres redis
 compose run --rm --no-deps "${pull_policy[@]}" server pnpm --filter @ci-agent/server exec prisma migrate deploy
 compose up -d --wait "${pull_policy[@]}"

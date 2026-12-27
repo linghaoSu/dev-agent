@@ -115,6 +115,32 @@ afterEach(async () => {
   await Promise.all(openClients.splice(0).map((client) => client.$disconnect()));
 });
 
+describePrisma("receiver comparison", () => {
+  it("reads only observed receipts for the exact configured project and ignores private questions", async () => {
+    const { receiverSamples } = await import("../apps/server/src/runtime/substrate/check-receiver.ts");
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    const project = { id: 19, pathWithNamespace: "synthetic/target" };
+    const create = async (iid: number, hidden: boolean) => {
+      const task = await store.createTask({ agent: "codex", trigger: "SLASH_REVIEW", project,
+        mergeRequest: { iid, sourceBranch: "feature", targetBranch: "main" }, payload: { runnerSubstrateReview: true } });
+      await db.task.update({ where: { id: task.id }, data: { status: "COMPLETED", startedAt: new Date(1000 * iid), privateReviewQuestion: hidden } });
+      return task.id;
+    };
+    const id = await create(1, false);
+    const receipt = (taskId: string, projectId: number, result: string) => store.createAuditEvent({
+      action: "execution_receipt", source: "system", taskId, projectId, result, detail: "a".repeat(64),
+    });
+    await receipt(id, 20, "substrate");
+    await receipt(await create(2, true), 19, "substrate");
+    expect((await receiverSamples(db, [{ project }])).size).toBe(0);
+    await receipt(id, 19, "docker");
+    expect((await receiverSamples(db, [{ project }])).get(19)?.backend).toBe("docker");
+    expect((await receiverSamples(db, [{ project: { ...project, pathWithNamespace: "renamed/target" } }])).size).toBe(0);
+    expect((await store.getTask(id))?.status).toBe("COMPLETED");
+  });
+});
+
 describePrisma("native Plannotator Actor reservations", () => {
   const actorTemplate = { name: "ci-plannotator-test", atespace: "ci" };
   const scope = { artifactId: randomUUID(), projectId: 7, gitlabUserId: 8, planHash: "a".repeat(64) };

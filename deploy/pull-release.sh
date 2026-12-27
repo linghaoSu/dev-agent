@@ -3,6 +3,8 @@
 set -euo pipefail
 manifest=${1:?Expected the verified manifest}
 settings=${2:?Expected the resolved image settings}
+export INSPECT_RELEASE_ONLY=false
+if [[ ${4:-} == --inspect-only ]]; then INSPECT_RELEASE_ONLY=true; fi
 plan=$(mktemp)
 trap 'rm -f -- "$plan"' EXIT
 
@@ -34,13 +36,20 @@ jq -e --slurpfile release "$manifest" '
        (if .role == "substrateGeminiSession" then
          {labels:{"io.dev-agent.agy-session":"v1","io.dev-agent.agy-cli.version":"1.6.4"}} else {} end)) | sort}
   else error("All release and add-on images must be pinned by digest") end
-' "$settings" > "$plan"
+' "$settings" > "$plan" 2>/dev/null || {
+  echo "Invalid release or add-on settings. Check the roles and pinned image digests." >&2
+  exit 1
+}
 
 # Workers can prewarm at the same time. Only pull immutable, missing Docker references here.
 jq -r '.docker[] | [.key, .value] | @tsv' "$plan" | xargs -r -n 2 -P 4 bash -euc '
   start=$(date +%s%3N)
   image_platform() { docker image inspect --format "{{.Os}}/{{.Architecture}}" "$1" 2>/dev/null; }
   if [[ $(image_platform "$2") != linux/amd64 ]]; then
+    if [[ $INSPECT_RELEASE_ONLY == true ]]; then
+      printf "MISSING [release operator] Prepare %s %s for linux/amd64.\n" "$1" "${2##*@}" >&2
+      exit 1
+    fi
     docker pull --quiet --platform linux/amd64 -- "$2" >/dev/null
     [[ $(image_platform "$2") == linux/amd64 ]]
   fi
