@@ -63,7 +63,7 @@ finish_release() {
       configuration) next="[deployment operator] Correct the receiver settings or mounts identified above." ;;
       authorization) next="[cluster operator] Verify the mounted identity's scoped GetActor access in the original Atespace." ;;
       control) next="[cluster operator] Check the Control gRPC route and API compatibility with Substrate v1.1.0." ;;
-      network) next="[network operator] Restore access to the failed Docker network or Server destination above." ;;
+      network) next="[network operator] Check the failed Docker network or Server route above against the receiver's network policy." ;;
       database) next="[database operator] Reconcile outstanding work and migration history with the original operators." ;;
     esac
     [[ $tag =~ ^v[0-9][a-zA-Z0-9._-]*$ ]] || tag='"$tag"'
@@ -516,7 +516,9 @@ if [[ $action == check || $action == guide ]]; then
     echo "For a fixed source IP use cluster NAT. Preserve /internal/substrate/ and signed headers at Web ingress."
     echo "For browser tasks check the preview and API origins separately, including project-specific rules."
     targets --targets
-    echo "After enabling review ingress, run bash deploy/release.sh targets --callback for an anonymous Server probe."
+    echo "After enabling review ingress, bash deploy/release.sh targets --callback checks Server -> Web ingress only (anonymous HTTPS)."
+    echo "For configured reviews, --receiver requires this probe to pass even when Server and Actor egress differ."
+    echo "Verify Actor -> cluster gateway -> Web ingress separately. Check DNS, TLS and the gateway source IP at ingress."
     echo "Preview a callback change offline with bash deploy/release.sh targets --review-origin HTTPS_ORIGIN."
     echo "Targets and preflight do not verify signed callbacks. Starting Server can reclaim recorded Actors."
   fi
