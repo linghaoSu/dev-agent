@@ -1570,7 +1570,7 @@ export class Worker {
         const files = input.files(taskView);
         const serialized = JSON.stringify(files);
         if (state.persistRedactor.redact(serialized) !== serialized) throw new Error("Native view inputs contain credentials");
-        state.observedRun = undefined;
+        // Optional rounds must not erase a receipt from the main round.
         const receipt = await substrateReview.dispatchViewRound!(taskView, runOwner, view.baseSha, { viewId: view.id, attempt, files }, async () => {
           const { prompt, composition, blockTexts } = buildPromptWithComposition(taskView, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, undefined, undefined, [], {
             projectPrompt, promptLanguage, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile,
@@ -2312,7 +2312,6 @@ export class Worker {
           const { id, containerId: containerName, workspacePath, headSha } = launchTask;
           // The claim uses a fresh UUID for each Worker attempt. Only actual
           // prompt exits count, never the separate auth probe or launch intent.
-          state.observedRun = undefined;
           const onExit = (code: number) => {
             if (Number.isInteger(code) && code >= 0 && code <= 255 && !isRunnerInfrastructureExitCode(code)) {
               state.observedRun = observedRun("docker", id, runOwner, options.executionId ?? "");
