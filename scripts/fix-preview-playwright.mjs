@@ -1,15 +1,61 @@
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 
-function matchesRevision(html, sha) {
+function matchesRevision(html, sha, proof) {
   const markers = [...html.matchAll(/<meta\s+name="ci-commit-sha"\s+content="([a-f0-9]{40})"\s*\/?>/g)];
-  return markers.length === 1 && markers[0][1] === sha;
+  if (markers.length !== 1) {
+    proof.reason = "build_pending";
+    return false;
+  }
+  if (markers[0][1] !== sha) {
+    proof.reason = "version_mismatch";
+    proof.versionMatch = false;
+    return false;
+  }
+  return true;
+}
+
+function statusReason(status) {
+  if (status === 404) return "route_missing";
+  if (status === 401 || status === 403) return "access_denied";
+  if (status === 202) return "build_pending";
+}
+
+// Only the verifier sees the response or business data. The trusted module
+// compares the actual page and API, and returns an aggregate for this attempt.
+async function compareApi(project, page, state, response, proof) {
+  if (response) delete proof.apiMs;
+  if (!response || !response.ok() || response.status() === 202 || await response.finished()) {
+    proof.reason = statusReason(response?.status()) ?? "api_unavailable";
+    throw new Error("API unavailable");
+  }
+  const elapsed = response.request().timing().responseEnd;
+  if (Number.isFinite(elapsed) && elapsed >= 0) proof.apiMs = Math.round(elapsed);
+  proof.apiAvailable = true;
+  if (response.status() === 204) {
+    proof.reason = "empty_data";
+    throw new Error("Empty API response");
+  }
+  const result = await project.compare(page, state, response);
+  if (typeof result?.empty !== "boolean" || Object.keys(result).some(key =>
+      !["empty", "totalMatches", "fieldsMatch"].includes(key) || typeof result[key] !== "boolean")) {
+    throw new Error("Invalid comparison");
+  }
+  if (result.empty) proof.reason = "empty_data";
+  else {
+    if (typeof result.fieldsMatch === "boolean") proof.fieldsMatch = result.fieldsMatch;
+    if (typeof result.totalMatches === "boolean") proof.totalMatches = result.totalMatches;
+    if (result.fieldsMatch === false || result.totalMatches === false) proof.reason = "comparison_failed";
+    else if (result.fieldsMatch !== true && result.totalMatches !== true) proof.reason = "api_unavailable";
+  }
+  if (proof.reason) throw new Error("Comparison failed");
 }
 
 // This process and the project checks live outside the task and its checkout.
-async function verify(browser, project, { projectId, taskId, sourceBranch, iid, previewUrl, sha }, signal, setStage) {
+async function verify(browser, project, { projectId, taskId, sourceBranch, iid, previewUrl, sha }, signal, setStage, proof, expectedStep) {
   if (!Number.isSafeInteger(projectId) || projectId < 1 ||
       typeof taskId !== "string" || !taskId || typeof sourceBranch !== "string" || !sourceBranch ||
       !Number.isSafeInteger(iid) || iid < 1 || !/^[a-f0-9]{40}$/.test(sha) ||
@@ -27,6 +73,20 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
   const within = (url, path) => url.pathname === path || url.pathname.startsWith(path.endsWith("/") ? path : path + "/");
   const allowed = url => url.origin === preview.origin && !url.username && !url.password &&
     !/%(?:25|2f|5c|2e)/i.test(url.pathname) && paths.some(path => within(url, path));
+  const apiPath = project.apiPath?.replace("{iid}", String(iid));
+  if (apiPath !== undefined || project.compare !== undefined) {
+    const location = new URL(apiPath, preview);
+    const index = (project.paths ?? []).findIndex(path => within(location, path));
+    if (typeof project.compare !== "function" || !apiPath || !allowed(location) || index < 0 ||
+        location.href !== preview.origin + apiPath || location.pathname !== apiPath) throw new Error("Invalid API binding");
+    proof.apiRef = index + 1;
+  }
+  const reuseLanding = project.reuseLoginLanding === true;
+  if (reuseLanding && (!revisionPath || !project.login || !apiPath)) throw new Error("Incomplete login landing checks");
+  const steps = [projectId, previewUrl, paths, apiPath, !!project.login];
+  if (reuseLanding) steps.push("login-landing");
+  proof.step = createHash("sha256").update(JSON.stringify(steps)).digest("hex");
+  if (expectedStep !== undefined && expectedStep !== proof.step) throw new Error("Preview changed");
   if (project.authorize && await project.authorize({ projectId, taskId, sourceBranch, iid, previewUrl, sha, signal }) !== true) {
     throw new Error("Preview unavailable");
   }
@@ -46,13 +106,28 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
         maxRedirects: 0, headers: { "cache-control": "no-cache" },
       });
       try {
-        if (probe.status() !== 200 || !matchesRevision(await probe.text(), sha)) return;
+        if (probe.status() !== 200) {
+          proof.reason = statusReason(probe.status()) ?? "navigation_failed";
+          if (proof.reason === "build_pending") return;
+          throw new Error("Revision unavailable");
+        }
+        if (!matchesRevision(await probe.text(), sha, proof)) return;
         matched = true;
       } finally {
         await probe.dispose();
       }
     }
     const page = await context.newPage();
+    let apiResponse, loginFailure;
+    const authenticatedRequests = new WeakSet();
+    let signingIn = false;
+    page.on("response", response => {
+      const url = new URL(response.url());
+      if (!allowed(url)) return;
+      if (signingIn && response.request().isNavigationRequest()) loginFailure = statusReason(response.status());
+      if (url.pathname === apiPath && ["fetch", "xhr"].includes(response.request().resourceType()) &&
+          (!reuseLanding || authenticatedRequests.has(response.request()))) apiResponse = response;
+    });
     // Playwright routes see only the first URL of a redirected navigation.
     // Chromium pauses each hop, including an SSO form submission and its redirects.
     const cdp = await context.newCDPSession(page);
@@ -62,10 +137,15 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
         const url = new URL(request.url), document = !revisionPath && within(url, preview.pathname);
         if (!allowed(url) || (!matched && !document)) denied = true;
         if (!denied && document && responseStatusCode && (responseStatusCode < 300 || responseStatusCode >= 400)) {
-          const { body, base64Encoded } = await cdp.send("Fetch.getResponseBody", { requestId });
-          const html = base64Encoded ? Buffer.from(body, "base64").toString() : body;
-          if (responseStatusCode !== 200 || !matchesRevision(html, sha)) stale = true;
-          else matched = true;
+          if (responseStatusCode !== 200) {
+            proof.reason = statusReason(responseStatusCode) ?? "navigation_failed";
+            stale = true;
+          } else {
+            const { body, base64Encoded } = await cdp.send("Fetch.getResponseBody", { requestId });
+            const html = base64Encoded ? Buffer.from(body, "base64").toString() : body;
+            if (!matchesRevision(html, sha, proof)) stale = true;
+            else matched = true;
+          }
         }
         if (denied || stale || responseErrorReason) {
           await cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
@@ -97,6 +177,7 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
       try {
         const checkRevision = revisionPath === url.pathname && ["fetch", "xhr"].includes(request.resourceType());
         const afterLogin = authenticated;
+        if (reuseLanding && afterLogin && url.pathname === apiPath) authenticatedRequests.add(request);
         response = await route.fetch({ maxRedirects: 0 });
         // A cached shell asset may revalidate during the post-login reload.
         // A 304 has no new destination and still cannot prove a revision below.
@@ -104,7 +185,8 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
           denied = true;
           return await route.abort();
         }
-        if (checkRevision && (response.status() !== 200 || !matchesRevision(await response.text(), sha))) {
+        if (checkRevision && (response.status() !== 200 || !matchesRevision(await response.text(), sha, proof))) {
+          if (response.status() !== 200) proof.reason = statusReason(response.status()) ?? "navigation_failed";
           stale = true;
           return await route.abort();
         }
@@ -120,28 +202,81 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
       if (frame === page.mainFrame() && !allowed(new URL(frame.url()))) denied = true;
     });
     try {
-      await page.goto(previewUrl, { waitUntil: "domcontentloaded" });
+      const landing = await page.goto(previewUrl, { waitUntil: "domcontentloaded" });
+      if (landing && !landing.ok()) {
+        proof.reason = statusReason(landing.status()) ?? "navigation_failed";
+        throw new Error("Navigation failed");
+      }
     } catch (error) {
-      if (stale && !denied) return;
+      if (stale && !denied && ["build_pending", "version_mismatch"].includes(proof.reason)) return;
       throw error;
     }
     if (denied || stale || !matched) throw new Error("Missing preview revision");
-    setStage("login");
-    const state = await project.login?.(page);
+    let state;
+    if (project.login) {
+      setStage("login");
+      apiResponse = undefined;
+      signingIn = true;
+      try {
+        state = await project.login(page);
+        if (loginFailure) throw new Error("Authorization failed");
+      } catch (error) {
+        if (loginFailure) proof.reason = loginFailure;
+        throw error;
+      } finally {
+        signingIn = false;
+      }
+    }
     if (revisionPath && project.login) {
       setStage("navigation");
       authenticated = true;
-      await page.goto(previewUrl, { waitUntil: "domcontentloaded" });
+      // Reuse only the exact SSO return page. We still require a fresh revision request and API comparison below.
+      const current = new URL(page.url());
+      if (!reuseLanding || !allowed(current) || current.pathname !== preview.pathname) {
+        const landing = await page.goto(previewUrl, { waitUntil: "domcontentloaded" });
+        if (landing && !landing.ok()) {
+          proof.reason = statusReason(landing.status()) ?? "navigation_failed";
+          throw new Error("Navigation failed");
+        }
+      }
     }
     setStage("check");
-    const count = await project.check(page, state) ?? 1;
+    let count;
+    try {
+      count = await project.check(page, state) ?? 1;
+    } catch (error) {
+      if (apiResponse && !apiResponse.ok()) {
+        setStage("api");
+        proof.reason = statusReason(apiResponse.status()) ?? "api_unavailable";
+      }
+      throw error;
+    }
+    let comparisonFailed = false;
+    if (apiPath) {
+      setStage("api");
+      try {
+        await compareApi(project, page, state, apiResponse, proof);
+      } catch {
+        comparisonFailed = true;
+      }
+    }
     setStage("revision");
     const url = new URL(page.url());
     if (denied || stale || !allowed(url) || !within(url, preview.pathname) ||
         (revisionPath ? !observed : await page.locator('head meta[name="ci-commit-sha"]').getAttribute("content", { timeout: 3000 }) !== sha)) {
+      delete proof.fieldsMatch;
+      delete proof.totalMatches;
+      if (denied) proof.reason = "binding_changed";
+      else if (stale) proof.reason = proof.versionMatch === false ? "version_mismatch" : "build_pending";
+      else proof.reason = "revision_unknown";
       throw new Error("Invalid preview page");
     }
     if (!Number.isSafeInteger(count) || count < 1) throw new Error("Invalid check count");
+    proof.versionMatch = true;
+    if (comparisonFailed) {
+      setStage("api");
+      throw new Error("API check failed");
+    }
     return { sha, count };
   } finally {
     signal.removeEventListener("abort", close);
@@ -191,6 +326,20 @@ export function previewServer(browser, projects) {
   return createServer(async (request, response) => {
     const controller = new AbortController();
     let stage = "binding";
+    const proof = { v: 1, loginMs: null, pageMs: null, apiMs: null };
+    let since = performance.now();
+    const setStage = next => {
+      const now = performance.now();
+      const key = stage === "login" ? "loginMs" : stage === "browser" ? "browserMs"
+        : ["navigation", "check", "revision"].includes(stage) ? "pageMs" : null;
+      if (key) proof[key] = (proof[key] ?? 0) + Math.round(now - since);
+      since = now;
+      stage = next;
+    };
+    const finish = () => {
+      setStage(stage);
+      response.setHeader("x-preview-proof", JSON.stringify(proof));
+    };
     response.on("close", () => controller.abort());
     try {
       if (request.method !== "POST" || request.url !== "/verify") return response.writeHead(404).end();
@@ -201,12 +350,14 @@ export function previewServer(browser, projects) {
       }
       const input = JSON.parse(body);
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
-      const result = await verify(browser, projects[input.projectId], input, signal, value => { stage = value; });
+      const result = await verify(browser, projects[input.projectId], input, signal, setStage, proof, request.headers["x-preview-step"]);
       signal.throwIfAborted();
+      finish();
       if (!result) return response.writeHead(202).end();
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
     } catch {
       // Playwright and project assertion errors may contain URLs, cookies or API data.
+      finish();
       response.writeHead(422, { "x-preview-stage": stage }).end();
     }
   });

@@ -132,7 +132,7 @@ import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from ".
 import { commitsWithRebase, frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { autoFixFromTaskPayload } from "./auto-fix-payload.ts";
-import { canReadFixPreview, fixPreviewCheck, previewSummary, readFixPreviewMr, verifyFixPreview, type FixPreviewClient } from "./worker-support/fix-preview.ts";
+import { canReadFixPreview, fixPreviewCheck, previewFailureMessage, previewSummary, readFixPreviewMr, verifyFixPreview, type FixPreviewAttempt, type FixPreviewClient } from "./worker-support/fix-preview.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
@@ -2823,23 +2823,25 @@ export class Worker {
         : this.startRunnerCancellationWatcher(task.id, runOwner, wait, () => undefined);
       const signal = AbortSignal.any([runnerAbortController.signal, wait.signal]);
       let confirmed = false;
+      let attempt: FixPreviewAttempt | undefined;
       const proof = await verifyFixPreview(gitlab, {
         projectId: runnableTask.project.id, iid: mr.iid, sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch,
         taskId: task.id, before: runnableTask.headSha, sha, check,
         onConfirmedPush: () => { confirmed = true; },
+        onAttempt: result => { attempt = result; },
       }, signal).catch(async error => {
         // The branch may already have advanced even though preview tests failed.
         if (!signal.aborted) await this.advanceLifecycleHeadAfterPush(latest ?? runnableTask);
         if (confirmed && !signal.aborted && await this.store.setTaskPayloadKeyIfStatus({
-          id: task.id, status: "RUNNING", liveRunOwner: runOwner, key: "fixPreviewRetry", value: { taskId: task.id, sha },
+          id: task.id, status: "RUNNING", liveRunOwner: runOwner, key: "fixPreviewRetry", value: { taskId: task.id, sha, ...attempt },
         })) {
-          throw new Error(`修复已推送至 ${sha}。点击重跑仅复验该提交，不会再次推送。\n${error instanceof Error ? error.message : "预览复验失败。"}`);
+          throw new Error(`修复已推送至 ${sha}。点击重跑仅复验该提交，不会再次推送。\n${previewFailureMessage(error)}`);
         }
         throw error;
       }).finally(stop);
       if (!await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
-        key: "fixPreview", value: proof })) throw new Error("修复任务已结束，未记录预览结果。");
-      await this.store.addLog(task.id, "system", previewSummary(task.id, { fixPreview: proof })!);
+        key: "fixPreview", value: { ...proof, ...attempt } })) throw new Error("修复任务已结束，未记录预览结果。");
+      await this.store.addLog(task.id, "system", previewSummary(task.id, { fixPreview: { ...proof, ...attempt } })!);
       await this.ensureTaskRunnableForCompletion(runnableTask, runOwner);
     }
     const completedTask = runnableTask.mergeRequest

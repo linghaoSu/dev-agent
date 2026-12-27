@@ -496,8 +496,15 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       for await (const chunk of request) body += chunk;
       requests.push({ method: request.method, path: request.url, body: JSON.parse(body) });
       if (scenario === "retry_preview" && requests.length === 1) {
-        response.writeHead(422, { "x-preview-stage": "check" }).end("private");
+        response.writeHead(422, { "x-preview-stage": "api", "x-preview-proof": JSON.stringify({
+          v: 1, step: "a".repeat(64), loginMs: 0, pageMs: 4, apiMs: 1, apiRef: 2, versionMatch: true,
+          apiAvailable: true, reason: "comparison_failed", totalMatches: true, fieldsMatch: false,
+        }) }).end("private");
         return;
+      }
+      if (scenario === "retry_preview") {
+        response.setHeader("x-preview-proof", JSON.stringify({ v: 1, step: "a".repeat(64), loginMs: 0, pageMs: 3, apiMs: 2,
+          apiRef: 2, versionMatch: true, apiAvailable: true, totalMatches: true, fieldsMatch: true }));
       }
       response.end(JSON.stringify({ sha: await head(), count: 2 }));
     });
@@ -645,7 +652,9 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         expect(published).not.toBe(base);
         const failed = await store.getTask(approved.taskId);
         expect(failed, failed?.errorMessage).toMatchObject({ status: "FAILED",
-          payload: { fixPreviewRetry: { taskId: approved.taskId, sha: published } } });
+          payload: { fixPreviewRetry: { taskId: approved.taskId, sha: published, evidence: {
+            failedStage: "api", reason: "comparison_failed", fieldsMatch: false, totalMatches: true,
+          } } } });
         expect(failed?.errorMessage).not.toContain("private");
         const live = await getMergeRequest();
         getMergeRequest.mockResolvedValueOnce({ ...live, diff_refs: { ...live.diff_refs, head_sha: base } });
@@ -693,6 +702,9 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(await git(root, "show", "-s", "--format=%ae", ref)).toBe(approver.email);
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ headSha: await head() });
       if (browser) {
+        if (scenario === "retry_preview") expect(implementation.payload).toMatchObject({
+          fixPreview: { evidence: { retry: true, versionMatch: true, fieldsMatch: true, totalMatches: true } },
+        });
         expect(requests).toEqual([{ method: "POST", path: "/verify", body: { taskId: approved.taskId, projectId: 123, iid: 45,
           sourceBranch: source, sha: await head(), previewUrl: "https://preview.example/project-45/" } }]);
         expect(implementation.payload).toMatchObject({ fixPreview: { taskId: approved.taskId, sha: await head(), source: "playwright", count: 2 } });

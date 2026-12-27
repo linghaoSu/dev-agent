@@ -6,6 +6,7 @@ import type { ReviewPayloadComment } from "@ci-agent/shared";
 import { credentialSourceLabel, operationalStatusLabel, reportNoticeTone, reportTimeLabel, workerPhaseLabel } from "../task-status.ts";
 import { RecordingText } from "./RecordingReference.tsx";
 import { TaskFact } from "./BrowserArtifactsPanel.tsx";
+import { FixPreviewSummary, previewOf } from "./FixPreviewSummary.tsx";
 import { Link, useInRouterContext, useLocation } from "react-router-dom";
 import { AuditTimeline } from "./AuditTimeline.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
@@ -513,12 +514,14 @@ export function TaskSummary({
     );
   }
 
+  const preview = previewOf(task);
   return (
     <div className="task-summary">
       {runtimeContext}
       {relatedLinks}
+      {preview && <FixPreviewSummary key={task.id + preview.current.sha} task={task} preview={preview} locale={locale} />}
       {runtimeDetails}
-      {task.errorMessage ? <div className="notice error">{task.errorMessage}</div> : null}
+      {task.errorMessage && !preview?.current.evidence?.failedStage ? <div className="notice error">{task.errorMessage}</div> : null}
       {extractedComments.length > 0 ? (
         <section className="extracted-comments" aria-label={review.comments}>
           <p className="sec-title">{review.preview}<em>{extractedComments.length}{locale === "en" ? "" : " 条"}</em></p>

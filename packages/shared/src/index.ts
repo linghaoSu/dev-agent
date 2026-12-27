@@ -1,6 +1,7 @@
 export * from "./agent-transcript.ts";
 export * from "./ansi.ts";
 export * from "./command-intent.ts";
+export * from "./fix-preview.ts";
 export * from "./commands.ts";
 export * from "./review-model-failure.ts";
 export * from "./review-payload.ts";
