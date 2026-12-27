@@ -419,10 +419,12 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
       runnerContextReuse: runnerContextReuseDisabled("mr_fix_plan"),
     };
   }
+  let reviewHead: string | undefined;
   if (sourceTask.trigger === "SLASH_REVIEW" && sourceTask.mergeRequest) {
     const lifecycle = await store.getMergeRequestLifecycle(sourceTask.project.id, sourceTask.mergeRequest.iid);
     const headSha = await nativeReviewHead(input, createInput.agent, lifecycle?.headSha);
     if (headSha === null) return unverifiedHead;
+    reviewHead = headSha ?? lifecycle?.headSha;
     if (headSha) {
       createInput.headSha = headSha;
       createInput.generation ??= 1;
@@ -498,6 +500,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   }
   const requested: CreateTaskInput = {
     ...createInput,
+    retryPromptLanguage: retryLanguage(sourceTask, createInput.generation, reviewHead ?? createInput.headSha),
     ...(approvedPlan ? { dedupeSuffix: issueImplementationRetryDedupeSuffix(approvedPlan.artifactId, sourceTask.id) } : {}),
     payload,
     triggerActor: input.actor,
@@ -649,7 +652,6 @@ export function rerunTaskInput(
     ...(isHeadBoundMergeRequestFixTask(sourceTask) && sourceTask.lastReviewedSha ? { lastReviewedSha: sourceTask.lastReviewedSha } : {}),
     ...(generation !== undefined ? { generation } : {}),
     ...(isNoPlanTask(sourceTask) ? { dedupeSuffix: `rerun:${sourceTask.id}` } : {}),
-    retryPromptLanguage: retryLanguage(sourceTask, generation),
     rerunReason: MANUAL_TASK_RERUN_REASON,
   };
 }

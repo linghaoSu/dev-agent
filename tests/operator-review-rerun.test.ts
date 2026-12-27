@@ -122,8 +122,9 @@ describe("operator review rerun API", () => {
   );
 
   it.each([
-    ["review", "MR_ASSIGNED_REVIEW"], ["rerun", "MR_ASSIGNED_REVIEW"], ["rerun", "SLASH_REVIEW"],
-  ] as const)("pins live GitLab HEAD for %s of %s and refuses stale or unverified metadata", async (action, trigger) => {
+    ["review", "MR_ASSIGNED_REVIEW", false], ["rerun", "MR_ASSIGNED_REVIEW", false],
+    ["rerun", "SLASH_REVIEW", false], ["rerun", "SLASH_REVIEW", true],
+  ] as const)("pins live GitLab HEAD for %s of %s (previous language %s) and refuses stale or unverified metadata", async (action, trigger, pinned) => {
     const store = new InMemoryStore();
     const queue = createQueue();
     const head = "a".repeat(40);
@@ -136,7 +137,8 @@ describe("operator review rerun API", () => {
     });
     try {
       const source = await store.createTask(createReviewInput({
-        trigger, headSha: trigger === "SLASH_REVIEW" ? undefined : "f".repeat(40),
+        trigger, headSha: trigger === "SLASH_REVIEW" && !pinned ? undefined : "f".repeat(40),
+        retryPromptLanguage: pinned ? "none" : undefined,
         ...(trigger === "SLASH_REVIEW" ? { command: { kind: "review" as const, scope: "diff" as const } } : {}),
       }));
       await store.updateTask(source.id, { status: "FAILED" });
@@ -151,6 +153,13 @@ describe("operator review rerun API", () => {
       expect(response.statusCode).toBe(200);
       const { taskId } = response.json<{ taskId: string }>();
       expect(await store.getTask(taskId)).toMatchObject({ trigger: "SLASH_REVIEW", generation: 1, headSha: head });
+      if (pinned) {
+        const claimed = await store.claimProcessTask({
+          taskId, now: new Date().toISOString(), claimUntil: new Date(Date.now() + 120000).toISOString(),
+          runOwner: "new-head", workerPhase: "PREPARING", substrateReview: true, promptLanguage: "en",
+        });
+        expect(claimed?.payload).toMatchObject({ taskPromptLanguage: { taskId, value: "en" } });
+      }
       expect((await submit()).json()).toMatchObject({ taskId, deduped: true });
       expect(queue.enqueue).toHaveBeenCalledTimes(1);
     } finally { await app.close(); }
