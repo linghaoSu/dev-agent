@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -29,41 +29,76 @@ const config = {
 const source = { scopeKind: "system" };
 const agent = "addon-agy";
 const writes = [];
-let connected = false, credential, binding, rejected = false;
+const [role, backend] = new URLSearchParams(location.search).get("scenario").split("-");
+const direct = role === "admin" || role === "member";
+let connected = direct, credential, rejected = false;
+let binding = direct ? { id: "binding-1", credentialId: "owned", label: "sample-key", method: "apikey", agent,
+  runnerAgent: agent, verifiedOk: true, verifiedAt: "2026-12-01T00:00:00Z" } : undefined;
+const review = {
+  id: "review-71", trigger: "SLASH_REVIEW", status: "COMPLETED", agent,
+  project: { id: repo.id, pathWithNamespace: repo.pathWithNamespace }, createdAt: "2026-12-01T01:00:00Z",
+  dedupeKey: "review-71", payload: {}, execution: { backend },
+  authSource: { actual: "custom", source: "project", label: "fixture-private", credentialId: "fixture-private" },
+  mergeRequest: { iid: 8, sourceBranch: "topic", targetBranch: "main", title: "Review example" },
+  generation: 2, reportableGeneration: 2, headSha: "a".repeat(40), reportableHeadSha: "a".repeat(40),
+  statusNoteId: "91", reportStatus: "REPORTED",
+};
+const group = { key: "mr:71:8", kind: "mr", iid: 8, project: review.project, title: review.mergeRequest.title,
+  latestTask: review, taskCount: 1, lastActivityAt: review.createdAt, expandable: false };
+let reads = 0, revoked = false;
 let distribution = "highest_quota";
 const checkedModes = new Set();
+let hookMissing = false, bindingDenied = false, siteUnavailable = false;
+const probes = { site: 0, connection: 0, settings: 0, binding: 0 };
 const network = window.fetch.bind(window);
 window.fetch = async (input, options) => {
   const url = new URL(input, location.origin);
   const post = options?.method === "POST";
   switch (url.pathname) {
     case "/api/auth/gitlab/me": return Response.json({
-      user: { id: 42, username: "alice" }, canWrite: true, canManageAgentAuth: false,
+      user: { id: 42, username: "alice" }, canWrite: true, canManageAgentAuth: role === "admin",
       docsUrl: "https://docs.example", codingAgentAddons: [{ id: agent, displayName: "AGY", login: ["apikey"],
         capabilities: { docker: ["review", "implementation", "session"], substrate: ["review"] } }],
     });
-    case "/api/task-groups": return Response.json({ groups: [], statusCounts: { all: 0 } });
+    case "/api/task-groups": {
+      const groups = direct && url.searchParams.get("project") === "71" ? [group] : [];
+      return Response.json({ groups, statusCounts: { all: groups.length, completed: groups.length, running: 0, failed: 0, blocked: 0 } });
+    }
+    case "/api/task-groups/locate": return Response.json({ groupKey: group.key, rowTaskId: review.id, group });
+    case "/api/tasks/review-71": return Response.json({ task: review, logs: [] });
+    case "/api/tasks/review-71/review-receipt":
+      if (options?.cache !== "no-store" || post) throw Error("Receipt must be rechecked without writes or caching");
+      if (++reads === 2) return Response.json({}, { status: 409 });
+      if (revoked) return Response.json({}, { status: 403 });
+      return Response.json({ taskId: review.id, projectId: 71, mergeRequestIid: 8, headSha: review.headSha,
+        generation: 2, noteId: "91" });
     case "/api/project-stars": return Response.json({ projectIds: [] });
     case "/api/approvals": return Response.json({ approvals: [] });
-    case "/api/projects/connected": return Response.json({ projects: [] });
-    case "/api/gitlab/connect-config": return Response.json(config);
+    case "/api/projects/connected": return Response.json({ projects: direct ? [{ projectId: 71, path: repo.pathWithNamespace }] : [] });
+    case "/api/gitlab/connect-config":
+      probes.site++;
+      return siteUnavailable ? Response.json({}, {status:503}) : Response.json(config);
     case "/api/gitlab/projects/connect-candidates": {
       const pattern = url.searchParams.get("pattern");
       return Response.json({ ...config, pattern, projects: pattern.startsWith("absent/") ? [] : [repo], truncated: false });
     }
-    case "/api/gitlab/projects/connect-status": return Response.json({
-      projects: [{ ...repo, status: connected ? "configured" : "unconfigured", botAccessLevel: connected ? 30 : 0,
-        missing: connected ? [] : ["bot_access", "webhook"] }],
+    case "/api/gitlab/projects/connect-status":
+      probes.connection++;
+      return Response.json({
+      projects: [{ ...repo, status: hookMissing ? "partial" : connected ? "configured" : "unconfigured", botAccessLevel: connected ? 30 : 0,
+        missing: hookMissing ? ["note_event"] : connected ? [] : ["bot_access", "webhook"] }],
     });
     case "/api/gitlab/projects/connect":
       connected = true;
       writes.push(JSON.parse(options.body).projectIds);
       return Response.json({ results: [{ ...repo, status: "ok", member: { action: "added" }, hook: { action: "created" } }] });
-    case "/api/projects/71/profile": return Response.json({
-      projectId: 71, projectPath: repo.pathWithNamespace, settings: DEFAULT_PROFILE_SETTINGS, role: "maintainer", rules: [],
+    case "/api/projects/71/profile": return revoked ? Response.json({}, { status: 403 }) : Response.json({
+      projectId: 71, projectPath: repo.pathWithNamespace, settings: DEFAULT_PROFILE_SETTINGS, role: role === "member" ? "reporter" : "maintainer", rules: [],
     });
-    case "/api/projects/71/settings/effective": return Response.json({
-      projectPath: repo.pathWithNamespace, addonReviewBackend: "docker", settings: [
+    case "/api/projects/71/settings/effective":
+      probes.settings++;
+      return Response.json({
+      projectPath: repo.pathWithNamespace, addonReviewBackend: backend ?? "docker", settings: [
         { key: "runPreference.defaultAgent", value: agent, source: { layer: "system" } },
         { key: "credential.binding", value: binding ? { agent, status: "resolved", bindingId: binding.id }
           : { agent, status: "none" }, source: { layer: "project" } },
@@ -97,6 +132,8 @@ window.fetch = async (input, options) => {
         message: credential.verifiedOk ? "验证成功" : "请重试" } });
     case "/api/projects/71/credential-bindings":
       if (!post && binding && location.pathname === "/profile/71/connection") {
+        probes.binding++;
+        if (bindingDenied) return Response.json({}, {status:403});
         checkedModes.add(distribution);
         // The route preview selected binding-1. The list still flags the priority winner.
         return Response.json({ distributionModes: { [agent]: distribution }, bindings: [
@@ -115,6 +152,21 @@ window.fetch = async (input, options) => {
   }
 };
 
+// Driver.js intercepts a guide click on window before it reaches document.
+let clicks = 0, previousClicks = 0, started = performance.now(), visit = direct ? "first" : "setup";
+const stages = [];
+window.addEventListener("click", () => { clicks++; }, true);
+function begin(name) {
+  visit = name;
+  previousClicks = clicks;
+  started = performance.now();
+}
+function mark(stage, outcome = "ready") {
+  const end = performance.now();
+  stages.push({ visit, stage, outcome, clicks: clicks - previousClicks, durationMs: Math.round(end - started) });
+  previousClicks = clicks;
+  started = end;
+}
 createRoot(document.getElementById("fixture")).render(<BrowserRouter><App /></BrowserRouter>);
 const get = selector => document.querySelector(selector);
 const find = (selector, label) => [...document.querySelectorAll(selector)].find(item => item.textContent.includes(label));
@@ -139,12 +191,106 @@ function choose(selector, value) {
   field.value = value;
   field.dispatchEvent(new Event("change", { bubbles: true }));
 }
-try {
+async function followProject(returning = false) {
+  const before = clicks;
+  if (returning) {
+    begin("return");
+    get(".topbar .guide-button").click();
+  }
+  await step("先找到你的项目");
+  mark("open-guide");
+  next();
+  await step("选择一个 GitLab 项目");
+  await wait(() => get(".project-tree a[href='/profile/71']"), "Connected project missing");
+  mark("projects");
+  get(".project-tree a[href='/profile/71']").click();
+  if (role === "admin") {
+    await step("检查这个项目");
+    mark("project-access", "maintainer");
+    next();
+    await step("四项已确认");
+    mark("connection");
+    next();
+  } else {
+    await step("核对项目权限");
+    mark("project-access", "reporter");
+    find(".guide-links button", "核对已有审查").click();
+  }
+  await step("首评回执已核对");
+  mark("existing-receipt", "matched");
+  const summary = get(".console-guide .driver-popover-description").textContent;
+  if (!["审查代次 2", "GitLab 回执 #91", backend === "docker" ? "Docker" : "Substrate",
+    "镜像版本未知", "凭证来源 项目"].every(label => summary.includes(label)) || summary.includes("fixture-private")) {
+    throw Error("Incorrect receipt facts");
+  }
+  return clicks - before;
+}
+async function reviewExistingProject() {
+  let copied;
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: async value => { copied = value; } } });
+  const steps = await followProject();
+  begin("receipt-recovery");
+  find(".guide-links button", "复制回执路径").click();
+  await wait(() => find(".guide-links button", "已复制"), "Cannot copy receipt path");
+  // Let the lifecycle change between the initial read and the finish action.
+  next();
+  await step("尚未确认审查结果");
+  const expired = progress() !== "complete" && !find(".guide-links button", "复制回执路径");
+  mark("receipt", "expired");
+  next();
+  await step("首评回执已核对");
+  mark("receipt", "matched");
+  next();
+  // Finishing writes storage before React commits the new navigation controls.
+  const finished = () => progress() === "complete" && !get(title) && get(".topbar .guide-button")?.textContent === "接入引导";
+  await wait(finished, "Could not complete the guide");
+  function go(path) {
+    history.pushState(null, "", path);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }
+  go("/tasks?scope=all");
+  await wait(() => finished() && get(".queue-empty"), "Guide reopened on its own");
+  const returnSteps = await followProject(true);
+  next();
+  await wait(finished, "Could not complete the second visit");
+  begin("access-recheck");
+  go(copied);
+  await wait(() => find(".tasks-view > .inline-notice.success", "GitLab 回执 #91"), "Linked receipt unavailable");
+  mark("copied-link", "matched");
+  go(copied.replace("receipt=review-71.", "receipt=expired-71."));
+  await wait(() => find(".tasks-view > .inline-notice.warning", "尚未读到原任务"), "Another row verified a stale receipt");
+  mark("copied-link", "wrong-task");
+  revoked = true;
+  go(copied);
+  await wait(() => find(".tasks-view > .inline-notice.warning", "回执可能已过期"), "Copied link bypassed current access");
+  mark("copied-link", "revoked");
+  go("/tasks?scope=all");
+  await wait(() => get(".queue-empty") && !get(".tasks-view > .inline-notice"), "Cannot return to the queue");
+  await wait(finished, "Opening a receipt reset the completed guide");
+  const completed = finished();
+  // Only a deliberate restart should reopen the guide. No prior role is carried over.
+  get(".guide-button").click();
+  await step("先找到你的项目");
+  next();
+  await step("选择一个 GitLab 项目");
+  await wait(() => get(".project-tree a[href='/profile/71']"), "Project row unavailable after revocation");
+  get(".project-tree a[href='/profile/71']").click();
+  await step("核对项目权限");
+  find(".guide-links button", "查看接入申请").click();
+  await step("向维护者申请");
+  const request = get(".driver-popover-description").textContent;
+  mark("project-access", "request-available");
+  await network("/receipt", { method: "POST", body: JSON.stringify({
+    stages, steps, returnSteps, copied, expired, reads, writes, completed, request,
+  }) });
+}
+async function setupProject() {
   await step("先找到你的项目");
   get(".sidebar a[href^='/projects']").click();
   await step("选择一个 GitLab 项目");
   get(".project-connect-button").click();
   await step("搜索要接入的项目");
+  mark("project-search");
   const focused = document.activeElement === get("#repo-pattern");
   type("#repo-pattern", "absent/first");
   await step("没有找到");
@@ -158,6 +304,7 @@ try {
   find(".guide-links button", "查看接入申请").click();
   await step("向维护者申请");
   const firstRequest = get(".driver-popover-description").textContent;
+  mark("project-access", "missing-project");
   type("#repo-pattern", "absent/second");
   await wait(() => find(title, "没有找到") && find(".guide-links button", "查看接入申请"), "changed project");
   find(".guide-links button", "查看接入申请").click();
@@ -183,6 +330,7 @@ try {
   const noEarlyConnect = writes.length === 0;
   get(".repo-confirm .auth-confirm-foot .btn-primary").click();
   await step("逐项查看接入结果");
+  mark("project-access", "connected");
   get(".repo-other-results a").click();
   await step("检查 addon-agy 凭证");
   get(".project-readiness-items a").click();
@@ -206,21 +354,26 @@ try {
   await step("Gemini API Key");
   const privateDraft = !get(".console-guide").textContent.includes("fixture-material") && !progress().includes("fixture-material");
   const noEarlyCreate = writes.length === 1;
+  mark("credential-form", "draft-resumed");
   get(".cred-dialog .auth-confirm-foot .btn-primary").click();
   await wait(() => rejected && get('.cred-dialog [role="alert"]'), "server rejection");
   const clearedAfterFailure = get(".cred-dialog input[type='password']").value === "";
+  mark("credential-create", "storage-refused");
   type(".cred-dialog input[type='password']", "fixture-retry");
   await wait(() => !get(".cred-dialog .auth-confirm-foot .btn-primary").disabled, "retry ready");
   get(".cred-dialog .auth-confirm-foot .btn-primary").click();
   await step("确认这份授权可用");
+  mark("credential-create", "created");
   const verify = '[data-testid="cred-verify-owned"]';
   get(verify).click();
   await wait(() => find('[data-testid="cred-row-owned"] .cred-note', "请重试") &&
     find(title, "确认这份授权可用") && get(verify)?.disabled === false, "failed verify");
+  mark("credential-check", "failed");
   get(verify).click();
   await step("已验证，可以绑定项目");
   await wait(() => !JSON.parse(progress()).verify, "verified checkpoint");
   const persisted = JSON.parse(progress());
+  mark("credential-check", "verified");
   next();
   await step("选中后立即保存");
   const noEarlyBinding = writes.length === 5;
@@ -228,24 +381,61 @@ try {
   await step("检查「当前生效」");
   next();
   await step("四项已确认");
+  mark("bind-project");
+  begin("check-recovery");
   distribution = "weighted_quota";
+  hookMissing = true;
   get(".project-recheck").click();
   await wait(() => checkedModes.has(distribution) && find(".project-review-readiness", "上次验证通过"), "weighted credential");
-  await step("四项已确认");
+  await step("接入尚未完成");
+  const transfer = get('[data-testid="setup-handoff"]').textContent;
+  mark("connection", "missing-webhook-event");
+  const recheckOnly = async expected => {
+    const before = {...probes};
+    get('[data-testid="retry-setup-item"]').click();
+    await step("四项已确认");
+    for(const key of Object.keys(probes)){
+      if(probes[key] !== before[key] + Number(key===expected)) throw Error("Unexpected probe after "+expected+": "+key);
+    }
+    mark(expected, "rechecked-only-this-source");
+  };
+  hookMissing = false;
+  await recheckOnly("connection");
+  bindingDenied = true;
+  get(".project-recheck").click();
+  await wait(() => find('[data-testid="retry-setup-item"]',"凭证"),"binding retry unavailable");
+  mark("binding", "forbidden");
+  bindingDenied = false;
+  await recheckOnly("binding");
+  siteUnavailable = true;
+  get(".project-recheck").click();
+  await wait(() => find('[data-testid="retry-setup-item"]',"站点"),"site retry unavailable");
+  mark("site", "unavailable");
+  siteUnavailable = false;
+  await recheckOnly("site");
   const firstReview = get(".project-first-review a").href;
   next();
   await step("找到对应的审查任务");
-  const awaitingReview = JSON.parse(progress()).page === "review" && location.search.includes("project=71");
+  await wait(() => get(".queue-empty"), "Expected an empty project queue");
+  const awaitingReview = JSON.parse(progress()).page === "review" && location.search.includes("project=71")
+    && Boolean(find(".console-guide", "避免重复发送指令") && find(".guide-links button", "重新检查项目"));
+  mark("review-queue", "no-task");
   await network("/receipt", { method: "POST", body: JSON.stringify({
-    focused, independentSample, noEarlyConnect, noEarlyCreate, retained, privateDraft, persisted, noEarlyBinding, firstReview, awaitingReview, writes,
-    checkedModes: [...checkedModes], firstRequest, secondRequest, clearedAfterFailure,
+    stages, focused, independentSample, noEarlyConnect, noEarlyCreate, retained, privateDraft, persisted, noEarlyBinding, firstReview, awaitingReview, writes,
+    checkedModes: [...checkedModes], firstRequest, secondRequest, clearedAfterFailure, transfer,
   }) });
+}
+try {
+  await (direct ? reviewExistingProject() : setupProject());
 } catch (error) {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: error.message, writes }) });
 }
 `;
 
-it.skipIf(!chrome)("guides the real console without submitting project, credential or binding changes on behalf of the operator", async () => {
+type Stage = { visit: string; stage: string; outcome: string; clicks: number; durationMs: number };
+
+it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substrate", "member-substrate"])(
+  "guides the real console without submitting changes on behalf of the operator (%s)", async scenario => {
   const bundle = await esbuild.build({
     bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
     define: { "import.meta.env.DEV": "false", __CI_AGENT_BUILD_SHA__: JSON.stringify("feed".repeat(10)) },
@@ -275,24 +465,54 @@ it.skipIf(!chrome)("guides the real console without submitting project, credenti
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No onboarding fixture socket");
   const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1440,900",
-    `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/tasks?scope=all`], { stdio: "ignore" });
+    `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/tasks?scope=all&scenario=${scenario}`], { stdio: "ignore" });
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    expect(await Promise.race([
+    const { stages, ...result } = await Promise.race([
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No onboarding receipt")), 25_000); }),
-    ])).toEqual({
+    ]) as Record<string, unknown> & { stages: Stage[] };
+    if (scenario !== "setup") {
+      const first = scenario.startsWith("admin-") ? 4 : 3;
+      expect(result).toEqual({
+        steps: first, returnSteps: first + 1,
+        copied: "/tasks?project=71&task=review-71&receipt=review-71.2." + "a".repeat(40) + ".91",
+        expired: true, reads: 8, writes: [], completed: true, request: "请授予项目 #71 的 Reporter 权限，以便查看审查结果。",
+      });
+      console.info("Existing project to confirmed receipt", scenario, first, "clicks on first visit,", first + 1, "on return");
+    } else expect(result).toEqual({
       focused: true, independentSample: true,
       noEarlyConnect: true, noEarlyCreate: true, retained: true, privateDraft: true, noEarlyBinding: true,
       persisted: { page: "credentials", projectId: "71", agent: "addon-agy" },
       firstReview: "https://gitlab.example/sample/ui/-/merge_requests", awaitingReview: true,
       checkedModes: ["highest_quota", "weighted_quota"],
+      transfer: "项目 #71 · 请维护者核对缺失的 Webhook 配置和最近投递。 /profile/71/connection",
       firstRequest: "请由 Maintainer 核对并接入项目 absent/first。",
       secondRequest: "请由 Maintainer 核对并接入项目 absent/second。",
       clearedAfterFailure: true,
       writes: [[71], "rejected", "create", "verify", "verify", { credentialId: "owned", runnerAgent: "addon-agy" }],
     });
+    const root = process.env.CONSOLE_VISUAL_ARTIFACTS;
+    if (!root) return;
+    const visits = [...new Set(stages.map(row => row.visit))].map(visit => {
+      const observations = stages.filter(row => row.visit === visit);
+      return {
+        visit, clicks: observations.reduce((n, row) => n + row.clicks, 0),
+        durationMs: observations.reduce((n, row) => n + row.durationMs, 0),
+        ...(visit === "first" || visit === "return" ? {
+          slowestAutomaticSteps: [...observations].sort((a, b) => b.durationMs - a.durationMs).slice(0, 2).map(row => row.stage),
+        } : {}),
+        observations,
+      };
+    });
+    await mkdir(path.join(root, "onboarding"), { recursive: true });
+    await writeFile(path.join(root, "onboarding", scenario + ".json"), JSON.stringify({
+      scenario, source: "automated Chromium with synthetic API responses", manualMs: null, newReviewMs: null,
+      scope: scenario === "setup" ? "Console mount to an empty review queue with injected failures"
+        : "First visit from console mount and return from reopening the guide, each to an existing verified receipt",
+      visits,
+    }, null, 2));
   } finally {
     clearTimeout(timer);
     child.kill();

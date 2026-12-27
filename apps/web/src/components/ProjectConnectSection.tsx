@@ -1422,11 +1422,12 @@ function ProjectLink({ item, compact = false, query = "" }: {
   );
 }
 
-export function ProjectConnectionBadge({ status }: { status: ProjectConnectStatus }) {
+export function ProjectConnectionBadge({ status, english }: { status: ProjectConnectStatus; english?: boolean }) {
   return (
     <span className={`st ${STATUS_CLASS[status]}`}>
       <span aria-hidden="true" className="sdot" />
-      {STATUS_LABELS[status]}
+      {english ? { configured: "Configured", partial: "Partially configured", unconfigured: "Not configured", unknown: "Check failed" }[status]
+        : STATUS_LABELS[status]}
     </span>
   );
 }

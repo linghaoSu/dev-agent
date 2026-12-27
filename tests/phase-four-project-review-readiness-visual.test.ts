@@ -17,6 +17,7 @@ const webRoot = path.resolve("apps/web");
 const scenarios = [
   { area: "readiness", name: "connect-results-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-ready-desktop", route: "/projects", width: 1440, height: 900 },
+  { area: "readiness", name: "first-review-ready-desktop-en", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-ready-narrow", route: "/projects", width: 390, height: 844 },
   { area: "readiness", name: "first-review-partial-narrow", route: "/projects", width: 390, height: 844 },
   { area: "readiness", name: "first-review-repair-narrow", route: "/projects", width: 390, height: 844 },
@@ -216,6 +217,32 @@ async function finish() {
           "Repair did not preselect the exact project search");
       }
     }
+    if (scenario.startsWith("first-review-ready-desktop")) {
+      const path = location.href;
+      const checks = find(".project-review-readiness");
+      const state = find(".project-first-review a").href;
+      if (!byText(".sidebar a[href^='/tasks']", "任务") || !byText(".topbar .guide-button", "接入引导") ||
+          !byText(".project-connection-checks", "核对站点、机器人与投递") || checks.lang !== "zh-CN") {
+        throw Error("Chinese guide, navigation and project checks did not agree");
+      }
+      if (scenario.endsWith("-en")) {
+        const account = find(".operator-identity");
+        account.click();
+        await waitFor(() => find('#account-links .console-language'), "Missing console language selector");
+        const language = find('#account-links .console-language');
+        language.value = "en";
+        language.dispatchEvent(new Event("change", { bubbles: true }));
+        await waitFor(() => checks.lang === "en" && byText(".project-connection-checks", "Check site, bot and delivery") &&
+          byText(".topbar .guide-button", "Setup guide") && byText(".sidebar a[href^='/tasks']", "Tasks") &&
+          byText(".project-review-readiness", "Last verification passed"), "Guide and readiness language diverged");
+        account.click();
+        window.dispatchEvent(new Event("languagechange"));
+        await new Promise(requestAnimationFrame);
+        if (location.href !== path || find(".project-review-readiness") !== checks ||
+          find(".project-first-review a")?.href !== state || document.documentElement.lang !== "en" ||
+          /[\u4e00-\u9fff]/.test(find(".pp-page").innerText)) throw Error("Language switch reset or mixed the project checks");
+      }
+    }
     await finish();
   } catch (error) {
     const pattern = find("#repo-pattern");
@@ -281,7 +308,8 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
     } else if (url.pathname.startsWith("/profile/") || url.pathname === "/projects") {
       const scenario = scenarios.find(item => item.route === url.pathname && item.name === url.searchParams.get("visual"));
       const page = scenario
-        ? html.replace("</body>", `<script defer src="/visual-fixture.js" data-scenario="${scenario.name}"></script></body>`)
+        ? html.replace("<head>", '<head><script>Object.defineProperty(navigator, "language", { configurable:true, value:"zh-CN" })</script>')
+          .replace("</body>", `<script defer src="/visual-fixture.js" data-scenario="${scenario.name}"></script></body>`)
         : html;
       response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, page));
     } else {

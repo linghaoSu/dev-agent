@@ -1442,7 +1442,8 @@ export async function confirmReviewReceipt(task: Task, signal: AbortSignal): Pro
   if (!response.ok) return false;
   const receipt = await response.json();
   return receipt?.taskId === task.id && receipt.projectId === task.project.id &&
-    receipt.mergeRequestIid === task.mergeRequest?.iid && receipt.headSha === task.headSha;
+    receipt.mergeRequestIid === task.mergeRequest?.iid && receipt.headSha === task.headSha &&
+    receipt.generation === (task.generation ?? 1) && Boolean(task.statusNoteId) && receipt.noteId === task.statusNoteId;
 }
 
 export async function fetchTaskDetail(taskId: string): Promise<TaskDetail> {

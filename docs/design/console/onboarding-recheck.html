@@ -1,0 +1,293 @@
+<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><title>Dev Agent · 首评复核与缺项转交（合成演示）</title><style>/* ============================================================
+   Dev Agent design tokens
+
+   Layer 1 defines the theme primitives:
+   surfaces, lines, text ramp, accent and status hues.
+   Layer 2 (semantic aliases) maps the primitives onto the names the
+   component rules below already speak, so there is exactly one place
+   to retune a colour.
+   ============================================================ */
+:root {
+  /* -- layer 1: primitives (dark is the default theme) -- */
+  --bg: #0d0e12;
+  --bg-side: #0a0b0e;
+  --bg-raise: #111218;
+  --panel: #16171d;
+  --panel-hi: #1b1d24;
+  --panel-grad: linear-gradient(180deg, #191b22, #15161c);
+  --line: #23252d;
+  --line-hi: #2f323c;
+  --t1: #e8eaee;
+  --t2: #9ba1ad;
+  --t3: #7d8290;
+  --ac: #7c88dd;
+  --ac-strong: #8f9af0;
+  --sb-thumb: #31343e;
+  --sb-hover: #424652;
+  --ac-bg: rgba(124, 136, 221, 0.13);
+  --ac-line: rgba(124, 136, 221, 0.4);
+  --ok: #5cb894;
+  --ok-soft: rgba(92, 184, 148, 0.11);
+  --warn: #d2a24c;
+  --warn-soft: rgba(210, 162, 76, 0.11);
+  --err: #d97a7a;
+  --err-soft: rgba(217, 122, 122, 0.11);
+  --mut: #8b909c;
+  --mut-soft: rgba(139, 144, 156, 0.1);
+  --sh: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --sh-lg: 0 4px 24px rgba(0, 0, 0, 0.3);
+  --tty-bg: #101116;
+  --tty-line: #22242c;
+  --seg-active: #262933;
+  --seg-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), inset 0 0 0 1px var(--line-hi);
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --body-font: system-ui, "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+
+  /* -- layer 2: semantic aliases consumed by the component rules -- */
+  --surface: var(--panel);
+  --surface-2: var(--bg-raise);
+  --surface-3: var(--panel-hi);
+  --surface-muted: var(--panel-hi);
+  --border: var(--line);
+  --border-strong: var(--line-hi);
+  --text: var(--t1);
+  --text-muted: var(--t2);
+  --text-faint: var(--t3);
+  --accent: var(--ac);
+  --accent-strong: var(--ac-strong);
+  --accent-contrast: #ffffff;
+  --accent-soft: var(--ac-bg);
+  --accent-border: var(--ac-line);
+  --sidebar-bg: var(--bg-side);
+  --sidebar-surface: transparent;
+  --sidebar-hover: var(--panel-hi);
+  --sidebar-border: var(--line);
+  --sidebar-text: var(--t2);
+  --sidebar-text-strong: var(--t1);
+  --ok-fg: var(--ok);
+  --ok-bg: var(--ok-soft);
+  --warn-fg: var(--warn);
+  --warn-bg: var(--warn-soft);
+  --danger-fg: var(--err);
+  --danger-bg: var(--err-soft);
+  --neutral-fg: var(--t2);
+  --neutral-bg: var(--mut-soft);
+  --code-bg: var(--tty-bg);
+  --code-fg: #c2c7d2;
+  --shadow-sm: var(--sh);
+  --shadow-md: var(--sh-lg);
+  --radius: 12px;
+  --radius-sm: 8px;
+  --radius-pill: 999px;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #f7f7f8;
+  --bg-side: #f2f2f4;
+  --bg-raise: #fbfbfc;
+  --panel: #ffffff;
+  --panel-hi: #f5f5f7;
+  --panel-grad: linear-gradient(180deg, #ffffff, #fcfcfd);
+  --line: #e5e6e9;
+  --line-hi: #d4d6db;
+  --t1: #25272d;
+  --t2: #5a5e68;
+  --t3: #6d717b;
+  --ac: #5e6ad2;
+  --ac-strong: #4f5bc4;
+  --sb-thumb: #d0d2d8;
+  --sb-hover: #b4b7c0;
+  --ac-bg: rgba(94, 106, 210, 0.1);
+  --ac-line: rgba(94, 106, 210, 0.35);
+  --ok: #1d8a63;
+  --ok-soft: rgba(29, 138, 99, 0.09);
+  --warn: #966a12;
+  --warn-soft: rgba(150, 106, 18, 0.09);
+  --err: #c04f4f;
+  --err-soft: rgba(192, 79, 79, 0.08);
+  --mut: #666b76;
+  --mut-soft: rgba(102, 107, 118, 0.08);
+  --sh: 0 1px 2px rgba(30, 32, 40, 0.06);
+  --sh-lg: 0 6px 24px rgba(30, 32, 40, 0.08);
+  --tty-bg: #15161b;
+  --tty-line: #2a2c34;
+  --seg-active: #ffffff;
+  --seg-active-shadow: 0 1px 3px rgba(30, 32, 40, 0.12), inset 0 0 0 1px var(--line-hi);
+  color-scheme: light;
+}
+
+/* ============================================================
+   Base
+   ============================================================ */
+* {
+  box-sizing: border-box;
+}
+
+html {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  height: 100%;
+  color: var(--text);
+  background: var(--bg);
+  font: 13.5px/1.65 var(--body-font);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+#root {
+  height: 100%;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 14.5px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.driver-popover.console-guide {
+  --driver-popover-font-family: var(--body-font);
+  width: 358px;
+  max-width: min(358px, calc(100vw - 24px));
+  min-width: 0;
+  padding: 20px 22px 18px;
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--t1);
+  overflow-wrap: anywhere;
+  box-shadow: 0 10px 44px rgb(16 20 42 / 15%), 0 2px 8px rgb(16 20 42 / 10%);
+}
+.console-guide .guide-kicker {
+  color: var(--ac-strong);
+  font: 600 12px/20px var(--body-font);
+  margin: 0 20px 9px 0;
+}
+.console-guide .driver-popover-title { color: var(--t1); font: 600 18px/1.5 var(--body-font); }
+.console-guide .driver-popover-description { color: var(--t2); font: 400 14px/1.77 var(--body-font); margin-top: 7px; }
+.console-guide .driver-popover-close-btn { color: var(--t3); top: 12px; right: 12px; font: 400 22px/1 var(--body-font); }
+.console-guide .driver-popover-footer { margin-top: 17px; align-items: center; }
+.console-guide .driver-popover-progress-text { color: var(--t3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.console-guide .driver-popover-footer-btn {
+  padding: 7px 12px;
+  font: 550 13px/19px var(--body-font);
+  border-radius: 7px;
+  background: var(--ac-strong);
+  border-color: var(--ac-strong);
+  color: var(--panel);
+  text-shadow: none;
+}
+.console-guide .driver-popover-footer-btn:hover { filter: brightness(.94); }
+.console-guide .guide-links { display: flex; flex-wrap: wrap; gap: 6px 13px; margin-top: 9px; }
+.console-guide .guide-links :is(a, button) {
+  color: var(--ac-strong);
+  font: 500 13px/21px var(--body-font);
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 1px 0;
+}
+.console-guide .guide-links :is(a, button):hover { text-decoration: underline; }
+.console-guide :is(a, button):focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
+.console-guide .driver-popover-arrow-side-left { border-left-color: var(--panel); }
+.console-guide .driver-popover-arrow-side-right { border-right-color: var(--panel); }
+.console-guide .driver-popover-arrow-side-top { border-top-color: var(--panel); }
+.console-guide .driver-popover-arrow-side-bottom { border-bottom-color: var(--panel); }
+.repo-picker .repo-existing-project { display: block; font-size: 12px; margin-top: 4px; }
+.project-connection-checks { margin-top: 12px; }
+.project-connection-checks summary, .oauth-login details summary { cursor: pointer; color: var(--ac-strong); }
+.project-connection-checks code { display: block; overflow-wrap: anywhere; }
+.project-connection-checks .project-readiness-items > div { padding-left: 0; }
+
+body{overflow:auto}header,nav,.actions,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{padding:14px 30px;background:var(--bg-raise);border-bottom:1px solid var(--line)}
+button,select{border:1px solid var(--line-hi);padding:4px 12px;border-radius:6px;background:var(--panel)}
+button:hover{background:var(--panel-hi)}summary{cursor:pointer;color:var(--ac-strong)}
+main{max-width:1190px;width:93%;margin:24px auto;display:grid;grid-template-columns:minmax(0,1fr) 358px;gap:25px}
+nav{gap:28px;margin:0 0 14px;border-bottom:1px solid var(--line)}
+nav b,nav span{padding:10px 0}nav b{color:var(--ac-strong);border-bottom:2px solid}
+article{background:var(--panel);padding:16px 22px;border:1px solid var(--line);border-radius:10px;margin-bottom:14px;box-shadow:var(--sh)}
+h1{font-size:20px}h2{font-size:15px}aside{margin-top:100px}small{color:var(--t3);font-size:12px}
+.row{display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:start;gap:8px;margin:0;padding:11px 0;border-bottom:1px solid var(--line)}
+.row p{color:var(--t2)}.row:before{content:"✓";color:var(--ok);font-weight:650}.row.failure:before{content:"!";color:var(--warn)}
+.row.active{background:var(--ac-bg);margin-inline:-12px;padding-inline:12px;border-radius:6px}
+.row button,.link{color:var(--ac-strong);border:none;background:none;padding:0 3px}.actions small,footer button,header select{margin-left:auto}
+details{margin-top:10px}footer{margin-top:16px}.driver-popover-footer-btn{background:var(--ac-strong);color:var(--panel);border:0}
+code{font:12px/1.55 monospace;overflow-wrap:anywhere}[hidden]{display:none!important}
+</style></head><body>
+<header><strong>Dev Agent</strong> <small>Open Design · 合成示例 · 不联网</small>
+<select id="scene" aria-label="场景"><option value="webhook">Webhook 缺项</option><option value="bot">机器人权限</option>
+<option value="oauth">回调核对</option><option value="binding">凭证未知</option><option value="member">成员转交</option>
+<option value="review">首评回执</option><option value="expired">回执过期</option></select><button id="theme">切换明暗</button></header>
+<main><div><h1>demo / web　<small>项目 #71</small></h1>
+<nav><span>概览</span><span>项目约定</span><span>设置</span><span>用量</span><b>接入</b></nav>
+<article id="connection"><div class="actions"><h2>接入状态</h2><small id="result"></small></div>
+<div class="actions"><button>重新检测</button><button id="repair">检查并修复接入</button><button class="link">管理接入</button></div></article>
+<article id="ready"><div class="actions"><h2>首评审就绪</h2><small id="count"></small></div>
+<div class="row" id="config"><div><b>机器人与 Webhook</b><p id="configNote"></p></div></div>
+<div class="row" id="credential"><div><b>Codex 凭证</b><p id="credentialNote"></p></div></div>
+<div class="row"><div><b>审查视图（可选）</b><p>开启 · 打开时生成</p></div></div>
+<div class="row" id="site"><div><b>怎么触发评审</b><p id="siteNote"></p></div></div>
+<div class="actions" id="target"><button class="link" id="location"></button><button id="retry">只重查此项</button></div>
+<details id="handoff"><summary>转交缺项</summary><p id="request"></p><button id="copy">复制转交说明</button></details>
+</article>
+<article id="detail"><h2>任务详情　<small>!8 · 审查</small></h2><div class="row"><div><b>提交</b><p><code>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p></div></div>
+<div class="row"><div><b>执行后端</b><p>Substrate</p></div></div><div class="row"><div><b>审查代次</b><p>2</p></div></div>
+<p>凭证来源　项目　 ·　 执行镜像版本未知</p></article></div>
+<aside><div class="driver-popover console-guide"><div class="guide-kicker" id="step"></div><h2 class="driver-popover-title" id="title"></h2>
+<p class="driver-popover-description" id="description"></p><div class="guide-links"><button id="back">返回上一步</button></div>
+<footer><small id="stage"></small><button class="driver-popover-footer-btn" id="next"></button></footer></div></aside></main>
+<script>
+const $=key=>document.getElementById(key), scene=$("scene");
+const scenarios={
+webhook:["Webhook 缺少 Note 事件","打开 GitLab Webhooks","请维护者核对并补齐 Webhook 事件订阅。","请先核对 Note 事件与最近投递记录，再单独重查接入。"],
+bot:["机器人缺少 Developer 权限","打开 GitLab 项目成员","请维护者核对并补齐机器人的 Developer 权限。","请在项目成员中核对机器人权限，再单独重查接入。"],
+oauth:["部署回调地址待核对","打开 GitLab OAuth 应用","请部署管理员核对 OAuth 回调地址。","当前入口与部署公开地址不同。平台无法读回 OAuth 应用注册内容，请人工核对。"],
+binding:["绑定状态暂无法确认","检查项目凭证","请凭证所有者核对项目当前生效的绑定。","暂时无法读取绑定验证结果。重查不触发登录，也不会改动凭证。"],
+member:["需要维护者检查接入","返回项目列表","请由 Maintainer 核对项目接入。","请维护者使用自己的 GitLab 身份检查接入。转交说明不包含令牌。"],
+review:["首评回执已核对","复核并完成引导","","任务与当前 GitLab 提交一致。审查代次 2，回执 #91。完成前将再核对一次。"],
+expired:["需要重新核对","重新核对","","原回执已过期或权限发生变化。请重新核对当前 MR、提交和授权。"]
+};
+function render(){
+const s=scene.value,[title,action,request,description]=scenarios[s],receipt=["review","expired"].includes(s),issue=["bot","webhook","member"].includes(s);
+$("connection").hidden=$("ready").hidden=receipt;$("detail").hidden=!receipt;
+$("configNote").textContent=issue?title:"机器人权限和 Webhook 已就绪";$("credentialNote").textContent=s==="binding"?title:"上次验证通过";$("siteNote").textContent=s==="oauth"?title:"在草稿 MR 评论 /review。";
+$("count").textContent="3 / 4";$("result").textContent=issue?title:"已接入";$("repair").hidden=!["bot","webhook"].includes(s);
+document.querySelectorAll(".row").forEach(row=>row.classList.remove("active","failure"));
+$(issue?"config":s==="binding"?"credential":"site").classList.add("active","failure");
+$("title").textContent=title;$("description").textContent=description;$("next").textContent=$("location").textContent=action;
+$("step").textContent=receipt?"首次审查":"配置项目";$("stage").textContent=receipt?"11 / 11":"4 / 11";$("request").textContent="项目 #71 · "+request+" /profile/71/connection";
+$("handoff").open=s==="member";$("copy").textContent="复制转交说明";$("retry").textContent="只重查此项";
+}
+$("copy").onclick=()=>$("copy").textContent="示例未写入剪贴板";
+$("retry").onclick=()=>$("retry").textContent="示例重查 · 其他项保留";
+$("next").onclick=$("location").onclick=()=>{$("description").textContent="此处仅演示定位。真实操作需要本人授权和最新状态。"};
+$("back").onclick=render;scene.onchange=render;
+const query=new URLSearchParams(location.search);scene.value=query.get("scene")||"webhook";if(!scene.value)scene.value="webhook";
+document.documentElement.dataset.theme=query.get("theme")==="dark"?"dark":"light";
+$("theme").onclick=()=>document.documentElement.dataset.theme=document.documentElement.dataset.theme==="dark"?"light":"dark";render();
+</script></body></html>

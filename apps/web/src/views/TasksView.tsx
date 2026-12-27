@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { TaskDetail } from "../components/TaskDetail.tsx";
+import { LinkedReviewReceipt } from "../components/onboarding/QueueGuide.tsx";
 import { TaskQueuePanel, type QueueProjectScope } from "../components/TaskQueuePanel.tsx";
 import type { AgentLog, ApprovalItem, Task, TaskDetail as TaskDetailData } from "../api.ts";
 import { isExpandableGroup } from "../task-groups.ts";
@@ -59,6 +60,7 @@ export function TasksView({
 
   return (
     <div className="tasks-view">
+      <LinkedReviewReceipt task={detail?.task} />
       <div className={`tasks-body${mobileDetail ? " mobile-detail-open" : ""}`}>
         <TaskQueuePanel
           attention={attention}
