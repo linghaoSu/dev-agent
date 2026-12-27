@@ -512,7 +512,7 @@ describePrisma("Substrate Actor run reservations", () => {
     await expect(models.active(actor)).resolves.toBeUndefined();
   });
 
-  it("leases a completed review only to the current project-bound Session checkout", async () => {
+  it.each(["codex", "addon-agy"] as const)("leases a completed %s review only to the current project-bound Session checkout", async agent => {
     const { sessionPackLease } = await import("../apps/server/src/runtime/substrate/session-pack-lease.ts");
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db), runs = new PrismaActorRunStore(db);
@@ -537,10 +537,18 @@ describePrisma("Substrate Actor run reservations", () => {
       images: { session: "ghcr.io/example/session@sha256:" + "a".repeat(64),
         checkout: "ghcr.io/example/checkout@sha256:" + "b".repeat(64) },
     });
-    const route = { project, gitlabOrigin: "https://fixture.example", templateVersion: version };
-    const source = await tasks.createTask({ agent: "codex", trigger: "SLASH_REVIEW", headSha: targetSha,
+    const role = agent === "addon-agy" ? { agentAddon: "addon-agy" as const } : {};
+    const route = { ...role, project, gitlabOrigin: "https://fixture.example", templateVersion: version };
+    const credential = await tasks.createCredential({ agent, method: agent === "addon-agy" ? "apikey" : "oauth", label: "session-fixture",
+      ownerGitlabUserId: 17, ownerUsername: "tester" });
+    const grant = { credentialId: credential.id, runnerAgent: agent, targetKind: "project" as const,
+      targetRef: String(project.id), boundByUserId: 17 };
+    const original = agent === "addon-agy" ? await tasks.createCredentialBinding(grant) : undefined;
+    const source = await tasks.createTask({ agent, trigger: "SLASH_REVIEW", headSha: targetSha,
       generation: 1, project, mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
-      payload: { runnerSubstrateReview: true } });
+      payload: { runnerSubstrateReview: true, ...(agent === "addon-agy" && { providerResolved: {
+        actual: "custom", gateway: "gemini-apikey", model: "fixture-model", credentialId: credential.id, addonBindingId: original!.id,
+      } }) } });
     const taskId = source.id;
     await db.substrateReviewReceipt.create({ data: { runId: taskId, taskId, targetSha, managerKey: "test-key",
       input: { targetSha, baseSha, targetBranch: "main", repositoryUrl: "https://fixture.example/fixture/secondary.git",
@@ -549,7 +557,7 @@ describePrisma("Substrate Actor run reservations", () => {
     const key = "21:17";
     await db.mergeRequestLifecycle.upsert({ where: { key }, update: {}, create: { key, projectId: 21, mergeRequestIid: 17,
       headSha: targetSha, generation: 1, containerId: "", workspacePath: "", status: "OPEN" } });
-    const open = (gitlabUserId: number) => tasks.createSession(taskId, "codex", undefined, "2100-01-01T00:00:00.000Z", {
+    const open = (gitlabUserId: number) => tasks.createSession(taskId, agent, undefined, "2100-01-01T00:00:00.000Z", {
       owner: { gitlabUserId, gitlabUsername: "tester" }, substrateSource: { headSha: targetSha, generation: 1 },
     });
     const opening = await open(17);
@@ -561,13 +569,20 @@ describePrisma("Substrate Actor run reservations", () => {
     await runs.compareAndSet(sessionId, 0, { state: "starting", actorUid: actor.uid });
     const read = () => sessionPackLease(db, actor, route);
     await expect(read()).resolves.toBeUndefined();
-    const credential = await tasks.createCredential({ agent: "codex", method: "oauth", label: "session-fixture",
-      ownerGitlabUserId: 17, ownerUsername: "tester" });
-    await expect(new SubstrateSessionModelStore(db).stage({ sessionId, taskId, targetSha, gitlabUserId: 17,
-      credentialId: credential.id, model: "fixture-model", authorizedUntil: new Date("2100-01-01T00:00:00Z") })).resolves.toBe(true);
-    const lease = { sessionId, taskId, gitlabUserId: 17, projectId: 21, projectPath: project.pathWithNamespace,
+    const models = new SubstrateSessionModelStore(db);
+    const binding = { ...role, sessionId, taskId, targetSha, gitlabUserId: 17,
+      credentialId: credential.id, model: "fixture-model", authorizedUntil: new Date("2100-01-01T00:00:00Z") };
+    if (agent === "addon-agy") {
+      await expect(models.stage({ ...binding, agentAddon: undefined })).resolves.toBe(false);
+      await expect(models.stage({ ...binding, credentialId: "other" })).resolves.toBe(false);
+      await expect(models.stage({ ...binding, model: "other" })).resolves.toBe(false);
+    }
+    await expect(models.stage(binding)).resolves.toBe(true);
+    expect((await open(17)).id).toBe(sessionId);
+    const lease = { ...role, sessionId, taskId, gitlabUserId: 17, projectId: 21, projectPath: project.pathWithNamespace,
       mergeRequestIid: 17, generation: 1, headSha: targetSha, baseSha, sourceBranch: "topic", targetBranch: "main" };
     await expect(read()).resolves.toEqual(lease);
+    await expect(sessionPackLease(db, actor, { ...route, agentAddon: agent === "addon-agy" ? undefined : "addon-agy" })).resolves.toBeUndefined();
     await expect(sessionPackLease(db, { ...actor, uid: randomUUID() }, route)).resolves.toBeUndefined();
     for (const wrong of [{ project: { ...project, id: 22 } }, { project: { ...project, pathWithNamespace: "other/path" } },
       { gitlabOrigin: "https://other.example" }, { templateVersion: "d".repeat(40) }]) {
@@ -598,15 +613,16 @@ describePrisma("Substrate Actor run reservations", () => {
       if (revoke) allowed = false;
       return { workspacePath, release: () => rm(workspacePath, { recursive: true, force: true }) };
     }) };
+    const authorizeOwner = authorizeChatGptSessionModel(tasks, {
+      authenticateUserId: async id => ({ id, scopes: ["api", "write_repository"], username: "tester", accessToken: "fixture",
+        accessTokenExpiresAt: "2100-01-01T00:00:00Z" }),
+      hasProjectAccess: async (user, id, level) => allowed && user.id === 17 && id === 21 && level === 30,
+    }, agent === "addon-agy" ? "substrate-agy" : "substrate");
     const intake = () => {
       const app = Fastify();
       registerSessionPackIntake(app, { issuer, key: keySource, store: tasks, workspace,
         lease: identity => sessionPackLease(db, identity, route),
-        authorizeOwner: authorizeChatGptSessionModel(tasks, {
-          authenticateUserId: async id => ({ id, scopes: ["api", "write_repository"], username: "tester", accessToken: "fixture",
-            accessTokenExpiresAt: "2100-01-01T00:00:00Z" }),
-          hasProjectAccess: async (user, id, level) => allowed && user.id === 17 && id === 21 && level === 30,
-        }, "substrate"),
+        authorizeOwner,
         gitlab: { getProject: async () => ({ id: 21, path_with_namespace: project.pathWithNamespace }),
           getMergeRequest: async () => mr },
       });
@@ -642,7 +658,70 @@ describePrisma("Substrate Actor run reservations", () => {
     expect(input).toEqual({ runId: sessionId, actorUid: actor.uid, targetSha, baseSha, targetBranch: "main",
       repositoryUrl: "https://fixture.example/fixture/secondary.git" });
     allowed = true;
+    let afterClose: (() => Promise<void>) | undefined;
+    if (agent === "addon-agy") {
+      const { authorizeSubstrateAgySession } = await import("../apps/server/src/runtime/substrate/session-model-gateway.ts");
+      const { authorizeSubstrateClaudeReview } = await import("../apps/server/src/runtime/substrate/review-claude-binding.ts");
+      const { registerSubstrateClaudeGateway } = await import("../apps/server/src/http/gateway-proxy.ts");
+      const { writeCredentialMaterial } = await import("../apps/server/src/credential-storage.ts");
+      const { parseCodingAgentAddons } = await import("../apps/server/src/coding-agent-addons.ts");
+      const config = { credentialsRoot: root, codingAgentAddons: parseCodingAgentAddons(JSON.stringify([{
+        id: agent, displayName: "AGY", operations: ["review"], login: ["apikey"],
+        image: "example.test/docker@sha256:" + "1".repeat(64), substrateGeminiImage: "example.test/review@sha256:" + "2".repeat(64),
+        substrateGeminiSession: { projectId: 21, projectPath: project.pathWithNamespace, image: template.containers[0]!.image },
+      }])) };
+      await writeCredentialMaterial(path.join(root, credential.id), agent, "apiKey", "synthetic-terminal-key");
+      const gateway = Fastify();
+      onTestFinished(() => gateway.close());
+      const upstream = vi.fn<typeof fetch>(async () => Response.json({ candidates: [] }));
+      const agySession = authorizeSubstrateAgySession({
+        config, credentials: tasks, authorizeOwner, verify: substrateActorVerifier(issuer, keySource, SUBSTRATE_SESSION_AUDIENCE),
+        active: async identity => await sessionPackLease(db, identity, route) ? models.active(identity) : undefined,
+      });
+      const authorize = authorizeSubstrateClaudeReview({
+        project, config, store: tasks, verify: substrateActorVerifier(issuer, keySource),
+        receipts: new SubstrateReviewReceipts(db), agySession,
+      });
+      await registerSubstrateClaudeGateway(gateway, { authorize, modelUpstream: { fetch: upstream } });
+      const request = (model = "fixture-model", auth = headers) => gateway.inject({
+        method: "POST", url: `/internal/substrate/claude/v1beta/models/${model}:generateContent`, headers: auth, payload: { contents: [] },
+      });
+      expect((await request()).statusCode).toBe(401);
+      await db.substrateActorRun.update({ where: { runId: sessionId }, data: { sessionBootId: randomUUID() } });
+      expect((await request("other")).statusCode).toBe(403);
+      expect((await request("fixture-model", (await signedReviewActor(actor, SUBSTRATE_REVIEW_AUDIENCE, actorKey)).headers)).statusCode).toBe(401);
+      allowed = false;
+      expect((await request()).statusCode).toBe(401);
+      allowed = true;
+      expect(upstream).not.toHaveBeenCalled();
+      const result = await request();
+      expect(result.statusCode).toBe(200);
+      expect(result.body).not.toContain("synthetic-terminal-key");
+      expect(new Headers(upstream.mock.calls[0]?.[1]?.headers).get("x-goog-api-key")).toBe("synthetic-terminal-key");
+      expect(await tasks.deleteCredentialBinding(original!.id)).toBe(true);
+      expect((await tasks.createCredentialBinding(grant)).id).not.toBe(original!.id);
+      await expect(read()).resolves.toBeUndefined();
+      expect((await request()).statusCode).toBe(401);
+      expect(upstream).toHaveBeenCalledTimes(1);
+      afterClose = async () => {
+        expect((await request()).statusCode).toBe(401);
+        expect(upstream).toHaveBeenCalledTimes(1);
+        const cleanup = vi.fn(async (runId: string) => {
+          const run = (await runs.get(runId))!;
+          return runs.compareAndSet(runId, run.revision, { ...run.progress, state: "released" });
+        });
+        const sweep = createSubstrateActorSweep(db, { cleanup }, actor.atespace, vi.fn());
+        const signal = new AbortController().signal;
+        await sweep(signal);
+        await sweep(signal);
+        expect(cleanup).toHaveBeenCalledTimes(1);
+        expect((await runs.get(sessionId))?.progress.state).toBe("released");
+        expect(await db.$queryRawUnsafe('SELECT 1 FROM "SubstrateSessionModel" WHERE "sessionId" = $1', sessionId)).toEqual([]);
+        expect((await tasks.getCredential(credential.id))?.agent).toBe(agent);
+      };
+    }
     await tasks.closeSession(taskId, sessionId, 17);
+    await afterClose?.();
     await expect(read()).resolves.toBeUndefined();
     await expect(discovery.input(actor)).resolves.toBeUndefined();
     const closed = await app.inject({ url, headers });
@@ -892,10 +971,14 @@ describePrisma("Substrate review intake receipts", () => {
       ownerGitlabUserId: 1, ownerUsername: "tester" });
     const model = gateway === "gemini-apikey" ? "gemini-3.8-flash" : gateway === "claude-apikey" ? "claude-sonnet-4-6" : "gpt-5.4";
     const addon = agent.startsWith("addon-") ? { agentAddon: agent } : {};
+    const binding = addon.agentAddon ? await tasks.createCredentialBinding({
+      credentialId: credential.id, runnerAgent: agent, targetKind: "project", targetRef: String(project.id), boundByUserId: 1,
+    }) : undefined;
     const task = await tasks.createTask({ trigger, agent, project, headSha: sha,
       mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
       payload: { ...(addon.agentAddon ? { runnerSubstrateReview: true } : {}),
-        providerResolved: { actual: "custom", gateway, model, credentialId: credential.id } } });
+        providerResolved: { actual: "custom", gateway, model, credentialId: credential.id,
+          ...(binding ? { addonBindingId: binding.id } : {}) } } });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
     const reviewMode = trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {};
     expect(await receipts.stageInput(task.id, "owner", task.id, { ...reviewMode, targetSha: sha,
@@ -927,6 +1010,31 @@ describePrisma("Substrate review intake receipts", () => {
       await db.agentCredential.update({ where: { id: credential.id }, data: { agent: "addon-pen" } });
       expect(await receipts.modelBinding(actor, project, gateway)).toBeUndefined();
       await db.agentCredential.update({ where: { id: credential.id }, data: { agent } });
+    }
+    if (binding && allowed) {
+      const check = async (valid: boolean) => {
+        expect(Boolean(await receipts.modelBinding(actor, project, gateway))).toBe(valid);
+        expect(Boolean(await receipts.checkoutLease(task.id, actor))).toBe(valid);
+      };
+      expect(await receipts.modelBinding(actor, { ...project, id: 2 }, gateway)).toBeUndefined();
+      expect(await receipts.modelBinding({ ...actor, uid: randomUUID() }, project, gateway)).toBeUndefined();
+      await tasks.updateTask(task.id, { payload: { runnerSubstrateReview: true,
+        providerResolved: { actual: "custom", gateway, model, credentialId: credential.id } } });
+      await check(false);
+      await tasks.updateTask(task.id, { payload: task.payload });
+      const where = { id: binding.id };
+      await db.credentialBinding.update({ where, data: { targetRef: "2" } });
+      await check(false);
+      await db.credentialBinding.update({ where, data: { targetKind: "group", targetRef: "sam" } });
+      await check(false);
+      await db.credentialBinding.update({ where, data: { targetRef: "sample", boundByUserId: 2 } });
+      await check(false);
+      await db.credentialBinding.update({ where, data: { boundByUserId: 1 } });
+      await check(true);
+      await tasks.deleteCredentialBinding(binding.id);
+      await tasks.createCredentialBinding({ credentialId: credential.id, runnerAgent: agent,
+        targetKind: "project", targetRef: String(project.id), boundByUserId: 1 });
+      await check(false);
     }
     const differentGateway = gateway === "claude-apikey" ? "codex-native-oauth" : "claude-apikey";
     expect(await receipts.modelBinding(actor, project, differentGateway)).toBeUndefined();

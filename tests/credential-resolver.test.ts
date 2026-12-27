@@ -248,6 +248,24 @@ describe("resolveCredential explicit selection", () => {
 });
 
 describe("resolveCredential static filtering", () => {
+  it("retains only an eligible binding without reshuffling new requests or bypassing quota and suspension", async () => {
+    const project = { targetKind: "project", targetRef: "9", runnerAgent: "claude" } as const;
+    const saved = binding({ ...project, id: "a" });
+    const other = binding({ ...project, id: "z" });
+    const resolve = (candidate: CredentialBindingWithCredential, retainedBindingId?: string) => harness().resolve({
+      store: {
+        listCredentialBindingsForTargets: async () => [candidate, other],
+        getProjectSettings: async () => ({ credentialDistribution: { claude: "weighted_quota" as const } }),
+      },
+      random: () => 0, retainedBindingId,
+    });
+    expect(expectOk(await resolve(saved)).bindingId).toBe(other.id);
+    expect(expectOk(await resolve(saved, saved.id)).bindingId).toBe(saved.id);
+    expect(await resolve({ ...saved, suspendedFor: ["claude"] }, saved.id)).toMatchObject({ ok: false, reason: "no_binding" });
+    expect(await resolve({ ...saved, exhausted: true }, saved.id)).toMatchObject({ ok: false, reason: "quota_exhausted" });
+    expect(await resolve(saved, "revoked")).toMatchObject({ ok: false, reason: "no_binding" });
+  });
+
   it("checks quota only for otherwise eligible routes and still prefers a usable fallback", async () => {
     const row = { ...binding({ id: "p", targetKind: "project", targetRef: "9" }), exhausted: true };
     expect(await harness({ bindings: [row] }).resolve()).toMatchObject({ ok: false, reason: "quota_exhausted" });

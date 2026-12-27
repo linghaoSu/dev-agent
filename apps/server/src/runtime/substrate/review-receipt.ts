@@ -315,7 +315,20 @@ const reviewOnlyScope = Prisma.sql`(task.agent = 'codex' AND ${ordinaryReviewSco
 const agyProposalScope = Prisma.sql`(task.trigger = 'MR_FIX_PLAN' AND task."agentAddon" = 'addon-agy'
   AND task."payloadJson"->>'agyMrPatch' = 'plan' AND receipt.input->>'outputKind' = 'mr-fix-plan'
   AND task."mergeRequestIid" IS NOT NULL AND task."issueIid" IS NULL)`;
+// Reviews and retained terminals must use the original grant, including after the same key is rebound.
+export function savedAddonBinding(task: Prisma.Sql, credential: Prisma.Sql) {
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM "CredentialBinding" AS binding
+    WHERE binding.id = ${task}."payloadJson"#>>'{providerResolved,addonBindingId}'
+      AND binding."credentialId" = ${credential}.id AND binding."boundByUserId" = ${credential}."ownerGitlabUserId"
+      AND (binding."runnerAgent" IS NULL OR binding."runnerAgent" = ${task}."agentAddon")
+      AND (binding."targetKind" = 'system'
+        OR (binding."targetKind" = 'project' AND binding."targetRef" = ${task}."projectId"::text)
+        OR (binding."targetKind" = 'group' AND binding."targetRef" <> ''
+          AND starts_with(${task}."projectPath", binding."targetRef" || '/'))))`;
+}
 const addonCredentialScope = Prisma.sql`(task.agent = 'addon' AND credential.agent = task."agentAddon"
+  AND ${savedAddonBinding(Prisma.sql`task`, Prisma.sql`credential`)}
   AND (task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW') OR ${agyProposalScope})
   AND ((task."agentAddon" = 'addon-agy' AND credential.method = 'apikey'
       AND task."payloadJson"#>>'{providerResolved,gateway}' = 'gemini-apikey')

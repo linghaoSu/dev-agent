@@ -1,5 +1,6 @@
 import { turnClient } from "./turn-channel.mjs";
 import { spawn } from "node:child_process";
+import { chownSync, mkdtempSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const limit = 1024 * 1024;
@@ -8,13 +9,18 @@ const unknown = { main: "unknown", descendants: "unknown" };
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const isActivity = status => ["active", "idle", "unknown"].includes(status);
 
-export function openPty({ home, resume, modelEnv, startingRevision, persistRootThread, selection = false }) {
-  const program = spawn("/usr/bin/python3", [
-    "/opt/ci-agent/session/docker-session-pty.py", selection ? "--substrate-codex-peer-fd3" : "--substrate-codex-peer",
+export function openPty({ home, resume, agyModel, modelEnv, startingRevision, persistRootThread, selection = false }) {
+  if (agyModel && (resume || selection)) throw new Error("Wrong terminal role");
+  const temporary = agyModel && mkdtempSync("/tmp/dev-agent-agy-session-");
+  if (temporary) chownSync(temporary, 1000, 1000);
+  const command = agyModel ? ["--substrate-agy", "/usr/local/bin/dev-agent-addon", "session", "--model", agyModel] : [
+    selection ? "--substrate-codex-peer-fd3" : "--substrate-codex-peer",
     process.execPath, "/opt/ci-agent/session/codex-native-peer.mjs", ...(selection ? ["--selection-fd3"] : []), ...(resume ? [resume] : []),
-  ], {
-    cwd: "/workspace", uid: 0, gid: 0, stdio: selection ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
-    env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, TERM: "xterm-256color", ...modelEnv },
+  ];
+  const program = spawn("/usr/bin/python3", ["/opt/ci-agent/session/docker-session-pty.py", ...command], {
+    cwd: "/workspace", uid: agyModel ? 1000 : 0, gid: agyModel ? 1000 : 0,
+    stdio: selection ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
+    env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: temporary || home, TERM: "xterm-256color", ...modelEnv },
   });
   const readTurn = selection ? turnClient(program.stdio[3]) : undefined;
   let tail = Buffer.alloc(0);
@@ -29,6 +35,10 @@ export function openPty({ home, resume, modelEnv, startingRevision, persistRootT
 
   function ended(code, signal) {
     stopped = true;
+    if (temporary) {
+      try { rmSync(temporary, { recursive: true, force: true }); }
+      catch { code = 1; }
+    }
     ready.reject(new Error("Session PTY exited before initialization"));
     for (const wait of waiters.values()) wait.reject(new Error("Session PTY exited"));
     control.close();
@@ -120,6 +130,9 @@ export function openPty({ home, resume, modelEnv, startingRevision, persistRootT
     },
     async activity() {
       const observedInput = inputRevision;
+      // AGY has no trusted turn observer. Never suspend or export a turn on
+      // the strength of terminal text or a quiet PTY.
+      if (agyModel) return { ...unknown, sequence, inputRevision, pendingInput: inputQueued || inputUnknown };
       const snapshot = await command("read-activity", {}).catch(() => undefined);
       if (snapshot?.rootThreadId) await persistRootThread(snapshot.rootThreadId);
       return { ...(snapshot?.activity ?? unknown), sequence, inputRevision: observedInput,

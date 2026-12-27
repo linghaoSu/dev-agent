@@ -6,16 +6,18 @@ import { parseArgs } from "node:util";
 
 const google = "https://generativelanguage.googleapis.com";
 const [command, ...args] = process.argv.slice(2);
+const nativeTerminal = command === "session" && process.env.CI_AGENT_AGY_SESSION === "1";
 
 function credentials() {
   const { DEV_AGENT_AUTH_DIR: dir, ANTHROPIC_BASE_URL: gateway, ANTHROPIC_AUTH_TOKEN: token } = process.env;
-  if (dir) {
+  if (dir && !nativeTerminal) {
     const { apiKey } = JSON.parse(readFileSync(join(dir, "auth.json"), "utf8"));
     if (typeof apiKey !== "string" || !/^\S+$/.test(apiKey)) throw new Error();
     return { GEMINI_API_KEY: apiKey, GOOGLE_GEMINI_BASE_URL: google };
   }
-  // Only the native review supervisor supplies a gateway and a non-secret placeholder.
-  if (command !== "run" || token !== "substrate-egress-placeholder" ||
+  // Both native roles receive a non-secret placeholder. The egress policy
+  // authenticates the caller and the server checks its distinct audience.
+  if (dir || (command !== "run" && !nativeTerminal) || token !== "substrate-egress-placeholder" ||
       !/^https:\/\/[a-zA-Z0-9][a-zA-Z0-9.-]*(?::\d+)?\/internal\/substrate\/claude$/.test(gateway)) throw new Error();
   return {
     GEMINI_API_KEY: token, GOOGLE_GEMINI_BASE_URL: gateway,
@@ -83,7 +85,7 @@ try {
     await check(credentials().GEMINI_API_KEY);
   } else if (command === "run" || command === "session") {
     const auth = credentials();
-    const home = mkdtempSync("/tmp/dev-agent-agy-");
+    const home = mkdtempSync(nativeTerminal ? join(process.env.HOME, "agy-") : "/tmp/dev-agent-agy-");
     let frame;
     try { frame = launch(auth, home); }
     finally { rmSync(home, { recursive: true, force: true }); }

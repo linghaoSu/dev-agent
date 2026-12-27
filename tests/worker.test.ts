@@ -160,7 +160,7 @@ describe("Worker", () => {
       const headSha = "a".repeat(40);
       const store = new InMemoryStore();
       const credentialId = await seedEnforceCredential(store, { agent, method });
-      await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
+      const binding = await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
       await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "apiKey", "synthetic-agy-secret");
       await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model } } });
       const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), agent, trigger: "SLASH_REVIEW",
@@ -180,16 +180,50 @@ describe("Worker", () => {
       await worker.processTask(task.id);
       const saved = (await store.getTask(task.id))!;
       expect(executePrompt).not.toHaveBeenCalled();
-      expect(isPinnedSubstrateReview(saved)).toBe(true);
       if (method === "oauth") {
         expect(dispatch).not.toHaveBeenCalled();
-        expect(saved).toMatchObject({ status: "FAILED", errorMessage: "Substrate review requires a scoped model credential" });
+        expect(saved.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
+        expect(providerResolvedFromTask(saved)).toBeUndefined();
       } else {
+        expect(isPinnedSubstrateReview(saved)).toBe(true);
         expect(saved.status, saved.errorMessage).toBe("COMPLETED");
-        expect(providerResolvedFromTask(dispatch.mock.calls[0]![0])).toMatchObject({ actual: "custom", gateway: "gemini-apikey", model, credentialId });
+        expect(providerResolvedFromTask(dispatch.mock.calls[0]![0])).toMatchObject({
+          actual: "custom", gateway: "gemini-apikey", model, credentialId, addonBindingId: binding.id,
+        });
         expect(JSON.stringify([saved.payload, await store.getLogs(task.id)])).not.toContain("synthetic-agy-secret");
       }
     } finally { await rm(credentialsRoot, { recursive: true, force: true }); }
+  });
+
+  it.each(["unbind", "service"] as const)("rechecks the original Docker addon grant after the auth probe (%s)", async change => {
+    const store = new InMemoryStore();
+    const agent = "addon-agy";
+    const credentialId = await seedEnforceCredential(store, { agent, method: "apikey" });
+    const scope = { credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 } as const;
+    const grant = await store.createCredentialBinding(scope);
+    const task = await store.createTask({ ...createStatusInput(), agent });
+    await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model: "gemini-3.8-flash" } } });
+    const config: AppConfig = { ...createConfig(), codingAgentAddons: [{
+      id: agent, displayName: "AGY", login: ["apikey"], image: "example.org/agy@sha256:" + "a".repeat(64),
+    }] };
+    const runner = {
+      checkAuth: vi.fn(async () => {
+        if (change === "service") config.codingAgentAddons![0]!.serviceId = "different";
+        else {
+          await store.deleteCredentialBinding(grant.id);
+          await store.createCredentialBinding(scope);
+        }
+        return 0;
+      }),
+      executePrompt: vi.fn(async () => 0),
+    };
+    const worker = await createEnforceWorker(store, config, runner as unknown as DockerAgentRunner);
+    await worker.processTask(task.id);
+    expect(runner.checkAuth).toHaveBeenCalledOnce();
+    expect(runner.executePrompt).not.toHaveBeenCalled();
+    const saved = (await store.getTask(task.id))!;
+    expect(saved.status).toBe("FAILED");
+    expect(providerResolvedFromTask(saved)).toMatchObject({ credentialId, addonBindingId: grant.id });
   });
 
   it("pins Substrate before an interrupted claim returns and refuses Docker recovery without its dispatcher", async () => {

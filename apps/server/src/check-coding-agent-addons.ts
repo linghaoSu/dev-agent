@@ -39,6 +39,7 @@ function checkRegistry(baseline?: string) {
     console.log(`  Docker: ${docker.join(", ")} | Substrate (requires native route): ${substrate.join(", ") || "none"} | login: ${entry.login.join(", ")}`);
     const unsupported = (operations: readonly string[]) => ADDON_OPERATIONS.filter(op => !operations.includes(op)).join(", ") || "none";
     console.log(`  Unsupported on Docker: ${unsupported(docker)} | Substrate: ${unsupported(substrate)}`);
+    if (entry.substrateGeminiSession) console.log("  AGY terminal declared for one primary project (requires native Sessions)");
   }
 }
 

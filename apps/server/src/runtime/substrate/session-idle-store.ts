@@ -26,7 +26,7 @@ async function lockOpening(tx: Prisma.TransactionClient, opening: SessionOpening
     SELECT "expiresAt"
     FROM "AgentSession" WHERE id = ${opening.sessionId} AND "taskId" = ${opening.taskId}
       AND "createdAt" = ${new Date(opening.openedAt)} AND "gitlabUserId" = ${opening.gitlabUserId}
-      AND agent = 'codex' AND status = 'OPEN' FOR UPDATE
+      AND (agent = 'codex' OR (agent = 'addon' AND "agentAddon" = 'addon-agy')) AND status = 'OPEN' FOR UPDATE
   `);
   if (!session) return;
   const [clock] = await tx.$queryRaw<{ now: Date }[]>(Prisma.sql`SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now`);

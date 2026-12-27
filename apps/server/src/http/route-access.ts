@@ -23,13 +23,14 @@ export async function developerOAuthExpiry(userAuth: Pick<GitLabUserAuth, "authe
       Date.parse(user.accessTokenExpiresAt) > Date.now()) return user.accessTokenExpiresAt;
 }
 
-export function authorizeChatGptSessionModel(store: Pick<TaskStore, "getTask" | "getSession" | "getMergeRequestLifecycle">,
+export function authorizeTerminalModelOwner(store: Pick<TaskStore, "getTask" | "getSession" | "getMergeRequestLifecycle">,
   userAuth: Pick<GitLabUserAuth, "authenticateUserId" | "hasProjectAccess">,
-  lane: "existing" | "substrate" = "existing") {
+  lane: "existing" | "substrate" | "substrate-agy" = "existing") {
   return async ({ taskId, sessionId, gitlabUserId }: { taskId: string; sessionId: string; gitlabUserId: number }) => {
     const [task, opening] = await Promise.all([store.getTask(taskId), store.getSession(taskId)]);
-    if (task?.agent !== "codex" || !task.mergeRequest) return false;
-    const matchingLane = lane === "substrate" ? isPinnedSubstrateReview(task)
+    if (!task?.mergeRequest || task.agent !== (lane === "substrate-agy" ? "addon-agy" : "codex")) return false;
+    if (lane === "substrate-agy" && opening?.agent !== task.agent) return false;
+    const matchingLane = lane !== "existing" ? isPinnedSubstrateReview(task)
       : (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend === undefined;
     if (!matchingLane || opening?.id !== sessionId || opening.gitlabUserId !== gitlabUserId ||
         opening.status !== "OPEN" || !await developerOAuthExpiry(userAuth, gitlabUserId, task.project.id)) return false;
@@ -37,10 +38,13 @@ export function authorizeChatGptSessionModel(store: Pick<TaskStore, "getTask" | 
       store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid), store.getSession(taskId),
     ]);
     return lifecycle?.status === "OPEN" && lifecycle.generation === (task.generation ?? 1) &&
+      (lane !== "substrate-agy" || lifecycle.headSha === task.headSha) &&
       session?.id === sessionId && session.createdAt === opening.createdAt && session.gitlabUserId === gitlabUserId &&
       session.status === "OPEN" && Date.parse(session.expiresAt) > Date.now();
   };
 }
+
+export const authorizeChatGptSessionModel = authorizeTerminalModelOwner;
 
 export interface RouteAccessDeps {
   userAuth: Pick<GitLabUserAuth, "enabled" | "hasProjectAccess">;

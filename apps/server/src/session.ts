@@ -3,12 +3,12 @@ import path from "node:path";
 
 import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL, InteractiveExecutableUnavailableError, RETAINED_CREDENTIAL_OWNER_LABEL, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type InteractiveSessionOptions, type RunnerVolumeMount } from "@ci-agent/runner";
 import { buildRunnerCommand } from "@ci-agent/runner/src/commands.ts";
-import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
+import { createSecretRedactor, isCodingAgentAddon, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { codexStartedThreadId, promoteLatestCodexExecSession } from "./agents/codex/session-history.ts";
 import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./runtime/docker/codex-history-dir.ts";
 import type { AppConfig } from "./config.ts";
-import { addonOperationRefusal } from "./coding-agent-addons.ts";
+import { addonOperationRefusal, agyTerminalImage } from "./coding-agent-addons.ts";
 import type { createDockerSessionCredentialOwner } from "./runtime/docker/credential-reservation.ts";
 import { captureDockerCodexAccess } from "./runtime/docker/native-reply-auth.ts";
 import { rootedDockerTurn } from "./runtime/docker/live-question-note.ts";
@@ -146,6 +146,10 @@ type CodexSessionOAuthGateway = "codex-native-oauth";
 function isOrdinaryCodexMrSession(task: Task): boolean {
   return task.agent === "codex" && Boolean(task.mergeRequest) &&
     (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend === undefined;
+}
+
+function isRetainedAddonTask(task: Task): boolean {
+  return task.trigger !== "SESSION_OPEN" && isCodingAgentAddon(task.agent);
 }
 
 /** 一次 open 只跑一次闸门，产出供「复用比对 / 凭证注入 / 归属盖印」三处共用。 */
@@ -369,8 +373,12 @@ export class SessionManager {
   }
 
   acceptsSubstrateSession(task: Task | undefined): boolean {
-    return isSubstrateSessionSource(task) && this.substrateSessionsAvailable(task.project.id)
-      && this.substrateSessions?.acceptsTask(task) === true;
+    if (!isSubstrateSessionSource(task) || !this.substrateSessionsAvailable(task.project.id) ||
+        !this.substrateSessions?.acceptsTask(task)) return false;
+    if (task.agent === "codex") return true;
+    const model = providerResolvedFromTask(task);
+    return task.agent === "addon-agy" && !!agyTerminalImage(this.config, task.project) &&
+      model?.gateway === "gemini-apikey" && !!model.model && !!model.credentialId && !!model.addonBindingId;
   }
 
   /** 每会话令牌的文件交付句柄，close 时删目录。 */
@@ -379,11 +387,11 @@ export class SessionManager {
   private readonly runnerImageLabels = new Map<string, Record<string, string>>();
 
   /**
-   * Runs the credential gate once per open.
+   * Runs the credential gate on launch and before a retained addon terminal can replay to a new socket.
    *
    * `blocked` (and `retry`, which a session has no queue to honour and so is
-   * degraded to `blocked`) rejects the session. Anything else lets it launch;
-   * only `allowed` produces an injection.
+   * degraded to `blocked`) rejects the session. Retained addon tasks also require
+   * the original binding. Only `allowed` produces an injection.
    *
    * A FAILED LOOKUP (the gate or `resolveCredentialInjection` throwing, e.g. a
    * DB hiccup) is not "no credential" either, but it no longer launches on the
@@ -392,7 +400,12 @@ export class SessionManager {
    * queue, so there is no automatic retry here (the worker retries instead).
    */
   private async resolveSessionCredential(task: Task, signedIn = false): Promise<SessionCredentialResolution> {
-    if (!this.credentialScopeGate) return { outcome: { kind: "skipped", halt: false }, gateRan: false };
+    const retainedAddon = signedIn && isRetainedAddonTask(task);
+    const saved = retainedAddon ? providerResolvedFromTask(task) : undefined;
+    if (!this.credentialScopeGate) {
+      if (retainedAddon) throw sessionCredentialLookupError(task.agent);
+      return { outcome: { kind: "skipped", halt: false }, gateRan: false };
+    }
     let outcome: CredentialScopeGateOutcome;
     // The try ends the moment an outcome exists, never around the branches
     // below: a `blocked` outcome must be able to throw its denial without this
@@ -401,6 +414,7 @@ export class SessionManager {
       const gated = await this.credentialScopeGate({
         task,
         retryCount: credentialScopeRetryCountOf(task),
+        ...(saved?.addonBindingId ? { retainedBindingId: saved.addonBindingId } : {}),
       });
       // Sessions are a one-shot path with no queue: a retry the caller cannot
       // honour must become a hard denial rather than silently continue.
@@ -421,6 +435,13 @@ export class SessionManager {
       await this.store.addLog(task.id, "system", outcome.logLine).catch(() => undefined);
       await this.store.createAuditEvent(credentialAuditToStoreInput(outcome.audit)).catch(() => undefined);
       throw new SessionCredentialDeniedError(outcome.errorMessage, outcome.comment);
+    }
+    if (retainedAddon) {
+      if (outcome.kind !== "allowed" || !saved?.addonBindingId || saved.addonBindingId !== outcome.resolution.bindingId ||
+          saved.credentialId !== outcome.resolution.credentialId) {
+        const message = "扩展任务的原凭证绑定已失效，请确认授权后重新触发任务";
+        throw new SessionCredentialDeniedError(message, message);
+      }
     }
     if (outcome.kind !== "allowed") return { outcome, gateRan: true };
     const method = outcome.resolution.method;
@@ -977,7 +998,9 @@ export class SessionManager {
 
   private async performOpen(task: Task, user?: AuthenticatedGitLabUser, source?: "gitlab"): Promise<SessionOpenResult> {
     const refusal = addonOperationRefusal(this.config, task.agent, "SESSION_OPEN", isPinnedSubstrateReview(task) ? "substrate" : "docker");
-    if (refusal) throw new SessionActionError("session_unavailable", 409, refusal);
+    if (refusal && !(task.agent === "addon-agy" && this.acceptsSubstrateSession(task))) {
+      throw new SessionActionError("session_unavailable", 409, refusal);
+    }
     if (user || isPinnedSubstrateReview(task)) {
       if (!user || !this.oauthEnabled() || !(this.acceptsSubstrateSession(task) || isDockerSessionSource(task))) {
         throw new SessionActionError("session_unavailable", 503, "OAuth Sessions are unavailable for this task");
@@ -1548,12 +1571,17 @@ export class SessionManager {
         }
       }
       try {
+        if (isRetainedAddonTask(task) && (this.processes.has(taskId) || this.starts.has(taskId))) {
+          await this.resolveSessionCredential({ ...task, approvalActor: undefined,
+            triggerActor: actorIdentityFromOAuth(userOrToken, this.config.gitlabUrl) }, true);
+        }
         await this.ensureOAuthProcess(taskId, userOrToken, attachedSession);
       } catch (error) {
         // The credential denial is the one startup failure a user can act on,
         // so it gets its own close code instead of the generic 1011 the route
         // falls back to.
         if (error instanceof SessionCredentialDeniedError) {
+          this.authorizations.get(taskId)?.sockets.delete(socket);
           socket.close(4409, error instanceof SessionProxyTokenIssueError ? error.closeReason : error.reason);
           return;
         }
@@ -1820,6 +1848,13 @@ export class SessionManager {
         const launchTask = { ...task, approvalActor: undefined, triggerActor: actorIdentityFromOAuth(user, this.config.gitlabUrl) };
         const credential = await this.resolveSessionCredential(launchTask, true);
         const model = providerResolvedFromTask(task);
+        if (task.agent === "addon-agy") {
+          if (credential.outcome.kind !== "allowed" || credential.outcome.resolution.method !== "apikey" ||
+              credential.injection?.method !== "apikey" || model?.gateway !== "gemini-apikey" || !model.model || !model.credentialId) {
+            throw new SessionProxyTokenIssueError("custom");
+          }
+          return { credentialId: model.credentialId, model: model.model };
+        }
         if (credential.outcome.kind !== "allowed" || credential.oauthGateway !== "codex-native-oauth" ||
           model?.gateway !== "codex-native-oauth" || !model.model) throw new SessionProxyTokenIssueError("custom");
         return { credentialId: credential.outcome.resolution.credentialId, model: model.model, effort: model.modelEffort };

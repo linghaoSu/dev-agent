@@ -868,6 +868,7 @@ export interface AgentCredentialRecord {
   /** Present only for runner-native (`apikey` / `oauth`) credentials. */
   agent?: AgentName;
   addonServiceId?: string;
+  addonLoginMethod?: string;
   method: CredentialMethod;
   label: string;
   ownerGitlabUserId: number;
@@ -920,7 +921,7 @@ export interface CredentialBindingRecord {
 export interface CredentialBindingWithCredential extends CredentialBindingRecord {
   exhausted?: boolean;
   quota?: import("@ci-agent/shared").CredentialQuota;
-  credential: CredentialSummary & Pick<AgentCredentialRecord, "addonServiceId">;
+  credential: CredentialSummary & Pick<AgentCredentialRecord, "addonServiceId" | "addonLoginMethod">;
 }
 
 export type CreateCredentialInput =
@@ -3899,7 +3900,7 @@ export class InMemoryStore implements TaskStore {
   async findSubstrateMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
     return (await this.listTasks())
       .filter(task => task.project.id === projectId && task.mergeRequest?.iid === mergeRequestIid &&
-        task.headSha === headSha && (task.generation ?? 1) === generation && isSubstrateSessionSource(task))
+        task.headSha === headSha && (task.generation ?? 1) === generation && task.agent === "codex" && isSubstrateSessionSource(task))
       .sort((left, right) => right.startedAt!.localeCompare(left.startedAt!) || right.id.localeCompare(left.id))[0];
   }
 
@@ -4409,7 +4410,8 @@ export class InMemoryStore implements TaskStore {
             weeklyPercent: credential.reserveQuotaWeeklyPercent,
           }) ? { exhausted: true } : {}),
           ...(credential.quota ? { quota: credential.quota } : {}),
-          credential: { ...toCredentialSummary(credential), addonServiceId: credential.addonServiceId },
+          credential: { ...toCredentialSummary(credential), addonServiceId: credential.addonServiceId,
+            addonLoginMethod: credential.addonLoginMethod },
         }] : [];
       });
   }
@@ -7141,7 +7143,11 @@ export function matchesDockerSessionWorkspace(task: Task, lifecycle: MergeReques
 }
 
 export function isSubstrateSessionSource(task: Task | undefined): task is Task {
-  return Boolean(task && task.agent === "codex" && task.status === "COMPLETED" && task.mergeRequest && task.startedAt &&
+  const source = task?.mergeRequest?.sourceProject;
+  const agyReview = task?.agent === "addon-agy" && !task.privateReviewQuestion && !task.workspacePath &&
+    (task.trigger === "SLASH_REVIEW" || task.trigger === "MR_ASSIGNED_REVIEW") &&
+    (!source || (source.id === task.project.id && source.pathWithNamespace === task.project.pathWithNamespace));
+  return Boolean(task && (task.agent === "codex" || agyReview) && task.status === "COMPLETED" && task.mergeRequest && task.startedAt &&
     /^[a-f0-9]{40}$/.test(task.headSha ?? "") && isPinnedSubstrateReview(task) && !task.containerId && !task.runnerExecution &&
     (!task.runOwner || Date.parse(task.runClaimUntil ?? "") <= Date.now()));
 }

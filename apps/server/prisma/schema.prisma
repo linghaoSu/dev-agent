@@ -617,6 +617,8 @@ model AgentCredential {
   agent             String?
   /// Immutable optional authorization scope of a coding agent addon. Null retains the legacy ID-only scope.
   addonServiceId    String?
+  /// New addon OAuth rows remember their original login path. Null preserves legacy OAuth rows.
+  addonLoginMethod  String?
   method            String
   /// Alphanumeric/dash/underscore, <= 32 chars; never written into GitLab notes.
   label             String

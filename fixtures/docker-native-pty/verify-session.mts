@@ -490,6 +490,10 @@ async function verifyAgySession(address: string, owner: string, other: string) {
   assert.equal((await again.closed)[0], 4403);
   assert.equal((await store.getSession(task.id))?.status, "CLOSED");
   assert.equal(hasContainer(container), false);
+  assert.equal(sessions.hasActiveProcess(task.id), false);
+  assert.equal(sessions.hasPendingProcess(task.id), false);
+  assert.equal((await store.getCredential(credentialId))?.agent, agent);
+  assert.equal((await attach(address, task.id, owner).closed)[0], 4404);
   console.log("AGY WebTTY rejected another user, preserved the CLI PID and start time on reconnect, and removed its container and temporary HOME");
 }
 
