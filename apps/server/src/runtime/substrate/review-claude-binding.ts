@@ -12,6 +12,7 @@ export type ReviewApiKeyGateway = "claude-apikey" | "gemini-apikey";
 export function authorizeSubstrateClaudeReview(input: {
   project: { id: number; pathWithNamespace: string };
   verify: ReturnType<typeof substrateActorVerifier>;
+  agySession?: ReturnType<typeof import("./session-model-gateway.ts").authorizeSubstrateAgySession>;
   receipts: Pick<SubstrateReviewReceipts, "modelBinding">;
   store: Pick<AgentCredentialStore, "getCredential">;
   config: Pick<AppConfig, "credentialsRoot" | "codingAgentAddons">;
@@ -19,7 +20,7 @@ export function authorizeSubstrateClaudeReview(input: {
 }) {
   return async (token: string, gateway: ReviewApiKeyGateway = "claude-apikey") => {
     const actor = await input.verify(token);
-    if (!actor) return;
+    if (!actor) return gateway === "gemini-apikey" ? input.agySession?.(token) : undefined;
     const bound = () => input.receipts.modelBinding(actor, input.project, gateway, input.additional,
       gateway === "gemini-apikey" && agyPatchRole(input.config, "addon-agy", "MR_FIX_PLAN", input.project) === "plan");
     const binding = await bound();
@@ -41,7 +42,7 @@ export function authorizeSubstrateClaudeReview(input: {
     if (!apiKey) return;
     const isActive = async () => {
       const current = await bound();
-      return current?.runId === binding.runId && current?.credentialId === binding.credentialId && current?.model === binding.model
+      return current?.runId === binding.runId && current.taskId === binding.taskId && current.credentialId === binding.credentialId && current.model === binding.model
         && current?.agentAddon === binding.agentAddon && (!binding.agentAddon || addonStillAuthorized());
     };
     if (!await isActive()) return;

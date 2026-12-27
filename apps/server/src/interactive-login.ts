@@ -239,6 +239,9 @@ export class InteractiveLoginManager {
     if (isCodingAgentAddon(agent) && !codingAgentAddon(this.deps.config, agent)?.login.includes("interactive")) {
       throw new InteractiveLoginError(400, "该 Agent 不支持交互登录", "method_not_supported");
     }
+    if (isCodingAgentAddon(agent) && credential.addonLoginMethod === "json") {
+      throw new InteractiveLoginError(409, "该凭证通过 JSON 导入，请新建凭证进行交互授权", "method_not_supported");
+    }
     const existing = this.sessions.get(credential.id);
     if (existing) {
       throw new InteractiveLoginError(409, "该凭证已有正在进行的登录会话", "login_in_progress");

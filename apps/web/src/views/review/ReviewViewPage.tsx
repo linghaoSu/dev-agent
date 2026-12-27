@@ -727,6 +727,17 @@ function ReviewWorkspace({
     [backend, compared],
   );
   const lazy = useLazyLines(fetcher);
+  // Token ids are local to the displayed file and comparison. The interactive
+  // lookup route takes full-view token ids only, so it cannot be a fallback here.
+  const symbolReads = useMemo<Pick<ReviewViewBackend, "definition" | "references" | "referenceSource">>(() => {
+    if (!compared) return backend;
+    const ends = { fromSha: compared.fromSha, toSha: compared.toSha };
+    return {
+      definition: request => backend.definition({ ...request, comparison: ends }),
+      references: (request, retry) => backend.references({ ...request, comparison: ends }, retry),
+      referenceSource: request => backend.referenceSource({ ...request, comparison: ends }),
+    };
+  }, [backend, compared]);
   // §18.8.22 the hover card's「本次新增 / 修改 / 删除」reads the whole MR's diff, also in a comparison: the index's
   // definition lines are on the view's head and base. Lines fetched for the page fill an omitted diff (§13.4).
   const changeFiles = useMemo(
@@ -1144,9 +1155,29 @@ function ReviewWorkspace({
   const shownUnitId = unit?.unitId ?? placeholder?.unit.unitId;
   // §13.11 back from a jump: this entry remembers where the reader was.
   const routerLocation = useLocation();
-  const jumpReturn = returnOf(routerLocation.state);
+  const positionScope = JSON.stringify([data.currentUser?.username, view.projectId, view.id, view.viewTaskId,
+    diff.baseSha, diff.headSha, diff.startSha]);
+  const jumpReturn = returnOf(routerLocation.state, positionScope);
   const targetFileId = useRouteTarget({ mainRef, index, route, searchParams, unitId: shownUnitId, omitted, lazy, linedHunk: lines.linedHunk, expandedTrivia, expandTrivia, foldClosed, openFold, holdScroll: jumpReturn !== null });
-  useJumpRestore(mainRef, jumpReturn, routerLocation.key);
+  const returnFile = jumpReturn?.anchor?.fileId;
+  const returnHunk = jumpReturn?.anchor?.hunkId;
+  const returnKind = jumpReturn?.anchor?.kind;
+  const needHover = hoverFiles.need;
+  useEffect(() => {
+    if (returnFile && returnKind === "token") needHover(returnFile);
+  }, [returnFile, returnKind, needHover]);
+  const restoredKey = useRef<string | null>(null);
+  useEffect(() => {
+    const key = positionScope + routerLocation.key;
+    if (restoredKey.current === key) return;
+    restoredKey.current = key;
+    if (!returnFile) return;
+    if (omitted) lazy.need(returnFile);
+    if (foldClosed(returnHunk ?? null, returnFile)) openFold(returnHunk ?? null, returnFile);
+    const ref = returnHunk && index.hunkById.get(returnHunk);
+    if (ref && isFolded(ref.hunk, expandedTrivia)) expandTrivia(ref.hunk.hunkId);
+  });
+  const saveDiscussion = useJumpRestore(mainRef, jumpReturn, routerLocation.key, positionScope);
 
   // Keep the URL on what is shown: a placeholder whose group finished moves to the group's first unit.
   // A URL without `?unit=` is the landing page (§15.1.3), which a refresh never moves, so nothing else is pinned.
@@ -1372,7 +1403,7 @@ function ReviewWorkspace({
           selectedFileId={targetFileId ?? null}
           tab={route.view === "files" ? "files" : "units"}
           filesOnly={filesOnly?.state ?? null}
-          versionSwitch={<VersionSwitch comparison={comparison} fileCount={diff.files.length} full={fullDiff} loading={compareLoad.load.kind === "pending"} since={since} />}
+          versionSwitch={<VersionSwitch beforeChange={saveDiscussion} comparison={comparison} fileCount={diff.files.length} full={fullDiff} loading={compareLoad.load.kind === "pending"} since={since} />}
           {...(comparison ? { fileHref: (fileId: string) => comparisonFileSearch(comparison, fileId) } : {})}
           view={view}
           viewed={viewed}
@@ -1387,7 +1418,7 @@ function ReviewWorkspace({
         )}
         {floating && !fullscreen ? <SidebarEdge onLeave={float.scheduleClose} onOpen={float.show} open={float.open} /> : null}
         <main className={dragging ? "rv-main rv-selecting" : "rv-main"} id="rv-main" ref={mainRef} tabIndex={-1}>
-          <JumpReturnBar />
+          <JumpReturnBar canForward={Boolean(jumpReturn?.anchor)} scope={positionScope} />
           <ViewBanners data={data} filesOnly={progressRoute ? null : (filesOnly?.state ?? null)} />
           <div className="rv-main-inner">
             {(privateDialog || (!comparison && data.currentUser && view.status === "READY" && view.viewTaskId && data.diff?.headSha === view.headSha)) && <>
@@ -1591,7 +1622,10 @@ function ReviewWorkspace({
           </div>
         </main>
         <HoverCardLayer
-          context={{ viewId: view.id, componentDoc: backend.componentDoc, definition: backend.definition, references: backend.references, referenceSource: backend.referenceSource, lookup: backend.lookup, files: diff.files, index, page, depth, numbers, units: content.units, projectUrl, headSha: view.headSha, baseSha: diff.baseSha, changeFiles }}
+          key={positionScope}
+          context={{ viewId: view.id, positionScope, componentDoc: backend.componentDoc, definition: symbolReads.definition,
+            references: symbolReads.references, referenceSource: symbolReads.referenceSource, ...(!comparison && { lookup: backend.lookup }),
+            files: diff.files, index, page, depth, numbers, units: content.units, projectUrl, headSha: diff.headSha, baseSha: diff.baseSha, changeFiles }}
           controller={hoverCard}
           hover={hoverFiles}
           scrollRoot={mainRef}

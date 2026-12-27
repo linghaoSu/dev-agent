@@ -778,6 +778,8 @@ export interface CredentialView {
   /** Already resolved to operator text by the server; never index a code table on it here. */
   verificationText?: string;
   disabledReason?: string;
+  disabledReasonText?: string;
+  interactiveLoginBlocked?: boolean;
   /** Migration output that cannot verify itself; the console disables its 验证 button. */
   readOnlyMigrated?: boolean;
   /** A copilot row whose device flow never completed: no material, nothing to verify. */
@@ -1773,6 +1775,8 @@ export interface ReviewViewDefinitionRequest {
   side: "new" | "old";
   token: number;
   symbol?: string;
+  /** File and token ids belong to this saved comparison when present. */
+  comparison?: { fromSha: string; toSha: string };
   /** Explicit lines (「向上 / 向下加载 50 行」); without them the server picks the window. */
   start?: number;
   end?: number;
@@ -1788,9 +1792,7 @@ export class DefinitionUnavailableError extends ApiError {
 
 /** §18.8.14 the source of a definition, for the peek panel. */
 export async function getReviewViewDefinition(id: string, request: ReviewViewDefinitionRequest): Promise<ReviewViewDefinitionSource> {
-  // Built by hand: this module keeps clear of URL-parameter helpers (tests/auth-boundary.test.ts).
-  const parts = [`fileId=${encodeURIComponent(request.fileId)}`, `side=${request.side}`, `token=${Math.trunc(request.token)}`];
-  if (request.symbol !== undefined) parts.push(`symbol=${encodeURIComponent(request.symbol)}`);
+  const parts = definitionQuery(request);
   if (request.start !== undefined && request.end !== undefined) parts.push(`start=${Math.trunc(request.start)}`, `end=${Math.trunc(request.end)}`);
   const response = await fetch(`/api/review-views/${viewPath(id, `/definition?${parts.join("&")}`)}`, { credentials: "same-origin" });
   if (!response.ok) {
@@ -1812,15 +1814,16 @@ export async function getReviewViewDefinition(id: string, request: ReviewViewDef
 /** §18.8.18 404 `references_unavailable`: why a token has no references to list. */
 export class ReferencesUnavailableError extends ApiError {
   constructor(readonly reason: ReviewViewReferencesUnavailable) {
-    super(404, reason === "old_side" ? "删除行不提供引用" : reason === "not_current" ? "历史版本不提供类型信息" : "没有定义位置");
+    super(404, reason === "old_side" || reason === "missing_index" ? "没有匹配该提交的引用索引" : reason === "not_current" ? "历史版本不提供类型信息" : "没有定义位置");
     this.name = "ReferencesUnavailableError";
   }
 }
 
 /** The definition route's query (`fileId`, `side`, `token`, `symbol`), built by hand (tests/auth-boundary.test.ts). */
-function definitionQuery(request: Pick<ReviewViewDefinitionRequest, "fileId" | "side" | "token" | "symbol">): string[] {
+function definitionQuery(request: ReviewViewDefinitionRequest): string[] {
   const parts = [`fileId=${encodeURIComponent(request.fileId)}`, `side=${request.side}`, `token=${Math.trunc(request.token)}`];
   if (request.symbol !== undefined) parts.push(`symbol=${encodeURIComponent(request.symbol)}`);
+  if (request.comparison) parts.push(`from=${encodeURIComponent(request.comparison.fromSha)}`, `to=${encodeURIComponent(request.comparison.toSha)}`);
   return parts;
 }
 
@@ -1832,14 +1835,14 @@ async function referencesFailure(response: Response): Promise<never> {
     body = undefined;
   }
   const reason = (body as { reason?: unknown } | undefined)?.reason;
-  if (response.status === 404 && (body as { error?: unknown } | undefined)?.error === "references_unavailable" && (reason === "no_def" || reason === "old_side" || reason === "not_current")) {
+  if (response.status === 404 && (body as { error?: unknown } | undefined)?.error === "references_unavailable" && (reason === "no_def" || reason === "old_side" || reason === "missing_index" || reason === "not_current")) {
     throw new ReferencesUnavailableError(reason);
   }
   throw new ApiError(response.status, commentErrorMessage(response.status, body));
 }
 
 /** §18.8.18 who uses the definition of a token (or a symbol it reaches), for the peek's「引用」tab. */
-export async function getReviewViewReferences(id: string, request: Pick<ReviewViewDefinitionRequest, "fileId" | "side" | "token" | "symbol">, retry = false): Promise<ReviewViewReferences> {
+export async function getReviewViewReferences(id: string, request: ReviewViewDefinitionRequest, retry = false): Promise<ReviewViewReferences> {
   // §18.8.18 `retry`: the reader asked again (「稍后重试」) — an on-demand fallback that failed runs once more.
   const query = [...definitionQuery(request), ...(retry ? ["retry=1"] : [])];
   const response = await fetch(`/api/review-views/${viewPath(id, `/references?${query.join("&")}`)}`, { credentials: "same-origin" });
@@ -1857,7 +1860,7 @@ export async function getReviewViewComponentDoc(id: string, key: string): Promis
 /** §18.8.18 the source around one place (by path and line, one of the definition's places) of its references. */
 export async function getReviewViewReferenceSource(
   id: string,
-  request: Pick<ReviewViewDefinitionRequest, "fileId" | "side" | "token" | "symbol" | "start" | "end"> & { path: string; line: number },
+  request: ReviewViewDefinitionRequest & { path: string; line: number },
 ): Promise<ReviewViewDefinitionSource> {
   const parts = [...definitionQuery(request), `path=${encodeURIComponent(request.path)}`, `line=${Math.trunc(request.line)}`];
   if (request.start !== undefined && request.end !== undefined) parts.push(`start=${Math.trunc(request.start)}`, `end=${Math.trunc(request.end)}`);

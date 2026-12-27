@@ -112,6 +112,44 @@ describe("first unsigned native slash review", () => {
   });
 });
 
+describe("verified review attribution", () => {
+  it.each(["docker", "substrate"])("traces each %s requester on the joined task and keeps a new head independent", async backend => {
+    const store = new InMemoryStore();
+    const app = await createServerApp({
+      config: ownCredentialSetup({ ...createConfig(), webhookSecret: "test-token" }),
+      store, queue: createQueue(), runner: {} as DockerAgentRunner,
+      launchGate: { preflight: async () => ({ admit: true, payload: {} }), resolvePreferredAgent: async () => undefined },
+      nativeReviewScope: () => backend === "substrate",
+    });
+    const post = async (id: number, user: number, head: string) => {
+      const payload = reviewNotePayload("/review --agent codex");
+      payload.object_attributes!.id = id;
+      payload.merge_request!.last_commit = { id: head };
+      payload.user = { id: user, username: "requester-" + user };
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload });
+      expect(response.statusCode).toBe(200);
+      return response.json<{ taskId: string; deduped?: boolean }>();
+    };
+    try {
+      const a = "a".repeat(40), b = "b".repeat(40);
+      const first = await post(741, 7, a);
+      expect((await post(742, 8, a))).toMatchObject({ taskId: first.taskId, deduped: true });
+      const second = await post(743, 9, b);
+      expect(second.taskId).not.toBe(first.taskId);
+      expect((await post(742, 8, b)).taskId).toBe(first.taskId);
+      expect(await store.listTasks()).toHaveLength(2);
+      expect((await store.getTask(first.taskId))?.triggerActor?.gitlabUserId).toBe(7);
+      for (const [note, gitlabUserId, taskId] of [[741, 7, first.taskId], [742, 8, first.taskId], [743, 9, second.taskId]] as const) {
+        const trace = await app.inject({ method: "GET", url: `/api/projects/123/gitlab-notes/${note}` });
+        expect(trace.json().events).toContainEqual(expect.objectContaining({ gitlabUserId, taskId }));
+      }
+      const audit = JSON.stringify(await store.listAuditEvents({ actions: ["gitlab_note"] }));
+      expect(audit).not.toContain("requester-");
+      expect(audit).not.toContain("/review");
+    } finally { await app.close(); }
+  });
+});
+
 describe("authenticated native MR review", () => {
   it.each(["/review", "/review --agent codex", "assignment"])("pins the delivered HEAD for %s and reaches the native Worker without opening a Docker workspace", async command => {
     const store = new InMemoryStore();
@@ -458,8 +496,15 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       for await (const chunk of request) body += chunk;
       requests.push({ method: request.method, path: request.url, body: JSON.parse(body) });
       if (scenario === "retry_preview" && requests.length === 1) {
-        response.writeHead(422, { "x-preview-stage": "check" }).end("private");
+        response.writeHead(422, { "x-preview-stage": "api", "x-preview-proof": JSON.stringify({
+          v: 1, step: "a".repeat(64), loginMs: 0, pageMs: 4, apiMs: 1, apiRef: 2, versionMatch: true,
+          apiAvailable: true, reason: "comparison_failed", totalMatches: true, fieldsMatch: false,
+        }) }).end("private");
         return;
+      }
+      if (scenario === "retry_preview") {
+        response.setHeader("x-preview-proof", JSON.stringify({ v: 1, step: "a".repeat(64), loginMs: 0, pageMs: 3, apiMs: 2,
+          apiRef: 2, versionMatch: true, apiAvailable: true, totalMatches: true, fieldsMatch: true }));
       }
       response.end(JSON.stringify({ sha: await head(), count: 2 }));
     });
@@ -607,7 +652,9 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         expect(published).not.toBe(base);
         const failed = await store.getTask(approved.taskId);
         expect(failed, failed?.errorMessage).toMatchObject({ status: "FAILED",
-          payload: { fixPreviewRetry: { taskId: approved.taskId, sha: published } } });
+          payload: { fixPreviewRetry: { taskId: approved.taskId, sha: published, evidence: {
+            failedStage: "api", reason: "comparison_failed", fieldsMatch: false, totalMatches: true,
+          } } } });
         expect(failed?.errorMessage).not.toContain("private");
         const live = await getMergeRequest();
         getMergeRequest.mockResolvedValueOnce({ ...live, diff_refs: { ...live.diff_refs, head_sha: base } });
@@ -655,6 +702,9 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(await git(root, "show", "-s", "--format=%ae", ref)).toBe(approver.email);
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ headSha: await head() });
       if (browser) {
+        if (scenario === "retry_preview") expect(implementation.payload).toMatchObject({
+          fixPreview: { evidence: { retry: true, versionMatch: true, fieldsMatch: true, totalMatches: true } },
+        });
         expect(requests).toEqual([{ method: "POST", path: "/verify", body: { taskId: approved.taskId, projectId: 123, iid: 45,
           sourceBranch: source, sha: await head(), previewUrl: "https://preview.example/project-45/" } }]);
         expect(implementation.payload).toMatchObject({ fixPreview: { taskId: approved.taskId, sha: await head(), source: "playwright", count: 2 } });

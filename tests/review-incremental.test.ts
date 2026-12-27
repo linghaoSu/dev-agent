@@ -43,7 +43,7 @@ afterEach(() => {
 
 const lines = (count: number) => Array.from({ length: count }, (_, index) => `export const v${index + 1} = ${index + 1};`).join("\n") + "\n";
 
-function repo() {
+function repo(unindexedCaller = false) {
   dir = mkdtempSync(path.join(tmpdir(), "review-incremental-"));
   const cwd = dir;
   const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -59,6 +59,7 @@ function repo() {
   // The MR changes ten lines of a.ts and one of b.ts; the push after the review changes a.ts line 5 again.
   const changed = (text: string, values: Record<number, string>) => Object.entries(values).reduce((acc, [n, value]) => acc.replace(`v${n} = ${n};`, `v${n} = ${value};`), text);
   const many = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [index + 1, `${(index + 1) * 10}`]));
+  if (unindexedCaller) writeFileSync(path.join(cwd, "legacy.cjs"), 'module.exports = require("./a.ts").v5;\n');
   const base = commit({ "a.ts": lines(40), "b.ts": lines(40) });
   const reviewed = commit({ "a.ts": changed(lines(40), many), "b.ts": changed(lines(40), { 20: "200" }) });
   const head = commit({ "a.ts": changed(lines(40), { ...many, 5: "51" }) });
@@ -68,6 +69,7 @@ function repo() {
 const index = new CodeIndex({
   version: CODE_INDEX_VERSION,
   files: {
+    "b.ts": { hash: "b", symbols: [{ id: "b.ts#v20", kind: "value", line: 20, end: 20 }], edges: [] },
     "a.ts": { hash: "a", symbols: [{ id: "a.ts#v5", kind: "value", line: 5, end: 5 }], edges: [] },
     "c.ts": { hash: "c", symbols: [{ id: "c.ts#use", kind: "function", line: 1, end: 3 }], edges: [{ from: "c.ts#use", to: "a.ts#v5", kind: "call", line: 2 }] },
   },
@@ -77,6 +79,7 @@ const index = new CodeIndex({
 const previousIndex = new CodeIndex({
   version: CODE_INDEX_VERSION,
   files: {
+    "b.ts": index.data.files["b.ts"]!,
     "a.ts": { hash: "a", symbols: [{ id: "a.ts#gone", kind: "function", line: 20, end: 22 }, { id: "a.ts#Shape", kind: "type", line: 30, end: 30 }], edges: [] },
     "d.ts": { hash: "d", symbols: [{ id: "d.ts#old", kind: "function", line: 1, end: 3 }], edges: [{ from: "d.ts#old", to: "a.ts#gone", kind: "call", line: 2 }] },
     "e.ts": { hash: "e", symbols: [{ id: "e.ts#user", kind: "function", line: 1, end: 3 }], edges: [{ from: "e.ts#user", to: "a.ts#Shape", kind: "type", line: 1 }] },
@@ -86,8 +89,9 @@ const previousIndex = new CodeIndex({
 const enabled = { ...DEFAULT_REVIEW_INCREMENTAL_CONFIG, enabled: true, maxChangedRatio: 0.5 };
 
 describe("§19.6.2 incremental re-review", () => {
-  it.each([true, false])("runs a native update through an authenticated MR push (intake-only: %s)", async fullUpdateOnly => {
-    const { cwd, base, reviewed, head } = repo();
+  it.each(["intake-only", "indexed", "missing caller"])("runs a native update through an authenticated MR push (%s)", async mode => {
+    const fullUpdateOnly = mode === "intake-only";
+    const { cwd, base, reviewed, head } = repo(mode === "missing caller");
     const project = { id: 7, pathWithNamespace: "fixture/review" };
     const mergeRequest = { iid: 11, title: "Scoped review", sourceBranch: "topic", targetBranch: "main" };
     const store = new InMemoryStore();
@@ -176,6 +180,12 @@ describe("§19.6.2 incremental re-review", () => {
       writeFileSync(fixtureIndex, gzipSync(JSON.stringify(previousIndex.data)));
       await indexes.save(project.id, reviewed, fixtureIndex);
       expect(await indexes.has(project.id, head)).toBe(false);
+      if (mode === "missing caller") {
+        // Reuse an ordinary index from an earlier checkout. Its absent script
+        // has no entry (not even a note), and both index files load cleanly.
+        writeFileSync(fixtureIndex, gzipSync(JSON.stringify(index.data)));
+        await indexes.save(project.id, head, fixtureIndex);
+      }
       const impact = codeImpactProvider(indexes);
       const snapshot = vi.spyOn(impact, "snapshot");
       const reportSuccess = vi.fn(async () => undefined);
@@ -192,13 +202,13 @@ describe("§19.6.2 incremental re-review", () => {
       expect(completed?.payload).toMatchObject({ providerResolved: { gateway: "codex-native-oauth",
         credentialId: credentials.codex?.id, model } });
       const reviewDecision = (await store.getLogs(taskId)).find(log => log.message.startsWith("增量重审："))?.message;
-      if (fullUpdateOnly) {
-        expect(reviewDecision).toContain("隔离取源");
+      if (fullUpdateOnly || mode === "missing caller") {
+        expect(reviewDecision).toContain(fullUpdateOnly ? "隔离取源" : "代码索引未覆盖 legacy.cjs");
         expect(incrementalReviewMarkerOf(completed?.payload)).toBeUndefined();
         expect(staged).toMatchObject({ baseSha: base, targetSha: head, reviewMode: "updated" });
         expect(staged?.prompt).not.toContain("the previous review covered");
-        expect(fetchMergeRequestCommits).not.toHaveBeenCalled();
-        expect(snapshot).not.toHaveBeenCalled();
+        expect(fetchMergeRequestCommits).toHaveBeenCalledTimes(fullUpdateOnly ? 0 : 1);
+        expect(snapshot).toHaveBeenCalledTimes(fullUpdateOnly ? 0 : 1);
         expect(indexStart).not.toHaveBeenCalled();
       } else {
         expect(incrementalReviewMarkerOf(completed?.payload), reviewDecision).toEqual({ fromHeadSha: reviewed });
@@ -311,7 +321,8 @@ describe("§19.6.2 incremental re-review", () => {
     expect(await decideIncrementalReview({ ...range, readGitEvidence: async () => ({ ancestor: false }) })).toMatchObject({ kind: "full" });
     expect(build).not.toHaveBeenCalled();
     const result = await decideIncrementalReview({ ...range,
-      readGitEvidence: async () => ({ ancestor: true, incremental: diff(reviewed), full: diff(base) }) });
+      readGitEvidence: async () => ({ ancestor: true, incremental: diff(reviewed), full: diff(base),
+        sources: { head: ["a.ts", "b.ts"], previous: ["a.ts", "b.ts"] } }) });
     expect(result).toMatchObject({ kind: "incremental", scope: { affected: [{ path: "c.ts" }] } });
     expect(build).toHaveBeenCalledTimes(1);
     expect((await store.load(1, head))?.data).toEqual(index.data);
@@ -324,6 +335,27 @@ describe("§19.6.2 incremental re-review", () => {
     expect(rebuilt.ok).toBe(true);
     expect(await store.load(1, head)).toBeUndefined();
 
+  });
+
+  it("checks both fixed Git trees before narrowing, even when the checkout no longer contains the caller", async () => {
+    const { cwd, git, base, reviewed, head } = repo(true);
+    rmSync(path.join(cwd, "legacy.cjs"));
+    const input = { config: enabled, task: { trigger: "MR_UPDATED_REVIEW" as const, headSha: head }, cwd,
+      baseSha: base, previous: { headSha: reviewed, streak: 0, findings: [] } };
+    const codeImpact = codeImpactSnapshotOf(index, previousIndex);
+    expect(await decideIncrementalReview({ ...input, codeImpact })).toMatchObject({
+      kind: "full", reason: expect.stringContaining("当前提交的代码索引未覆盖 legacy.cjs"),
+    });
+    const coveredHead = new CodeIndex({ ...index.data, files: { ...index.data.files,
+      "legacy.cjs": { hash: "x", symbols: [{ id: "legacy.cjs#use", kind: "function", line: 1, end: 1 }], edges: [] },
+    } }, head);
+    expect(await decideIncrementalReview({ ...input, codeImpact: codeImpactSnapshotOf(coveredHead, previousIndex) })).toMatchObject({
+      kind: "full", reason: expect.stringContaining("上轮提交的代码索引未覆盖 legacy.cjs"),
+    });
+    expect(await decideIncrementalReview({ ...input, codeImpact, git: async args => {
+      if (args[0] === "ls-tree") throw new Error("fixture timeout");
+      return git(...args);
+    } })).toMatchObject({ kind: "full", reason: expect.stringContaining("无法核对") });
   });
 
   it("reviews it all when off, not an update, without a previous review or index, after a force push, or when too much changed", async () => {
@@ -349,6 +381,19 @@ describe("§19.6.2 incremental re-review", () => {
     // Either side's index missing: the users of what changed cannot be found reliably (!254 review).
     expect(await reason({ codeImpact: codeImpactSnapshotOf(index, undefined) })).toBe("上次审查的提交没有代码索引，无法可靠找出受影响的调用方");
     expect(await reason({ codeImpact: codeImpactSnapshotOf(undefined, previousIndex) })).toBe("当前 head 没有代码索引，无法可靠找出受影响的调用方");
+    const incomplete = new CodeIndex({ ...index.data, files: { ...index.data.files,
+      "unread.ts": { hash: "x", symbols: [], edges: [], note: "no tsconfig" },
+    } }, head);
+    expect(await reason({ codeImpact: codeImpactSnapshotOf(incomplete, previousIndex) })).toContain("当前提交的代码索引覆盖不完整");
+    expect(await reason({ codeImpact: codeImpactSnapshotOf(index, incomplete) })).toContain("上轮提交的代码索引覆盖不完整");
+    const many = new CodeIndex({ ...index.data, files: { ...index.data.files,
+      "other.ts": { hash: "x", symbols: [{ id: "other.ts#second", kind: "function", line: 1, end: 3 }],
+        edges: [{ from: "other.ts#second", to: "a.ts#v5", kind: "call", line: 2 }] },
+    } }, head);
+    expect(await reason({ config: { ...enabled, affectedMaxFiles: 1 }, codeImpact: codeImpactSnapshotOf(many, previousIndex) }))
+      .toContain("受影响的调用方超过 1 个文件");
+    expect(await reason({ config: { ...enabled, affectedMaxFiles: 2 }, codeImpact: codeImpactSnapshotOf(many, previousIndex) }))
+      .toBe("incremental");
     git("checkout", "-q", "--orphan", "other");
     writeFileSync(path.join(cwd, "a.ts"), "x\n");
     git("add", "-A");

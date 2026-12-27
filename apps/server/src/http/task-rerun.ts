@@ -30,7 +30,7 @@ import type { ActorIdentity, AgentName, ReviewScope, SlashCommand, Task, Trigger
 import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-plan.ts";
 
 import { isPinnedSubstrateReview, payloadWithRunnerRoute } from "../runner-route.ts";
-import { canReadFixPreview, fixPreviewCheck, previewSummary, verifyFixPreview } from "../worker-support/fix-preview.ts";
+import { canReadFixPreview, fixPreviewCheck, previewFailureMessage, previewSummary, verifyFixPreview, type FixPreviewAttempt } from "../worker-support/fix-preview.ts";
 import { isRecoverableReportStatus } from "../worker-support/misc.ts";
 import { hasCommitsPublication } from "../runtime/substrate/rebase-publication.ts";
 
@@ -338,14 +338,21 @@ async function retryPublishedPreview(input: NativeReviewRerunDeps & { config: Ap
   if (!plan.approved || !check || !canReadFixPreview(gitlab)) {
     return { statusCode: 409, body: { error: "无法读取当前预览配置或审批记录，未重新执行修复" } };
   }
+  let attempt: FixPreviewAttempt | undefined;
+  let failure: string | undefined;
   const proof = await verifyFixPreview(gitlab, {
     projectId: task.project.id, iid: mr.iid, sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch,
     taskId: task.id, before: task.headSha, sha, check, singleAttempt: true,
-  }, AbortSignal.timeout(90_000)).catch(() => undefined);
-  if (!proof) return { statusCode: 409, body: { error: "预览尚未通过，请核对最新部署与页面后重试。未重新推送" } };
+    previous: marker, onAttempt: result => { attempt = result; },
+  }, AbortSignal.timeout(90_000)).catch(error => { failure = previewFailureMessage(error); });
+  if (!proof) {
+    if (attempt) await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "FAILED", key: "fixPreviewRetry",
+      value: { taskId: task.id, sha, ...attempt } });
+    return { statusCode: 409, body: { error: `${failure}未重新推送。` } };
+  }
   const current = await checkNativeMrPlan(input, false, sha);
   if ("statusCode" in current) return current;
-  const saved = await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "FAILED", key: "fixPreview", value: proof });
+  const saved = await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "FAILED", key: "fixPreview", value: { ...proof, ...attempt } });
   const now = new Date().toISOString();
   if (!saved || !await store.updateTaskIfStatus(task.id, "FAILED", {
     status: "COMPLETED", completedAt: now, errorMessage: "", reportableHeadSha: sha, reportableGeneration: task.generation,

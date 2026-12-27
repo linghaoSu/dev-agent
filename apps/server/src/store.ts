@@ -8,7 +8,7 @@ import type { DockerLiveTurnNoteInput } from "./runtime/docker/live-question-not
 import { isDeepStrictEqual } from "node:util";
 import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
 import { publicMrQuestionDedupeSuffix, publicMrQuestionFromTask } from "./review-question/public-task.ts";
-import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
+import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, PROJECT_CAPACITY_WAIT_KEY, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
 import { isReportFailureStatus } from "./worker-support/report-status.ts";
 import { taskPromptLanguage } from "./prompt-language.ts";
 
@@ -278,8 +278,16 @@ export interface ClaimProcessTaskInput {
   preserveDockerRetainedPhase?: boolean;
   /** Agent dispatch only. Lanes have no runner selection. */
   substrateReview?: boolean;
+  /** Set only by the deployment's agent worker. Recovery never waits for its own slot. */
+  projectCapacity?: { limit: number; excludedTriggers: TriggerType[]; retryAt: string; attempts: number };
   promptLanguage?: PromptLanguage;
   now: string;
+}
+
+export function projectCapacityDelay(taskId: string, payload: unknown, capacity: NonNullable<ClaimProcessTaskInput["projectCapacity"]>) {
+  const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { webhook: payload };
+  const { retryAt, attempts } = capacity;
+  return { processAfter: retryAt, payload: { ...record, [PROJECT_CAPACITY_WAIT_KEY]: { taskId, retryAt, attempts } } };
 }
 
 function withPromptLanguage(payload: unknown, taskId: string, value: PromptLanguage) {
@@ -294,20 +302,27 @@ export function newTaskIdentity(input: CreateTaskInput) {
 
 // Read the current payload under the same lock as the lease. A stale claimant
 // must not change an expired RUNNING task from Docker to Substrate or vice versa.
-export function processClaimRoute(input: ClaimProcessTaskInput, status: string, payload: unknown): { payload?: unknown } | undefined {
+export function processClaimRoute(input: ClaimProcessTaskInput, status: string, payload: unknown): { payload?: unknown; processAfter?: undefined } | undefined {
   if (input.substrateReview === undefined) return {};
   const pinned = isPinnedSubstrateReview({ payload });
   if (pinned !== input.substrateReview && (pinned || status !== "PENDING" || savedRunnerRoute({ payload }))) return undefined;
   const newRoute = input.substrateReview && status === "PENDING";
   const newLanguage = !taskPromptLanguage({ id: input.taskId, payload }) && input.promptLanguage;
-  if (!newRoute && !newLanguage) return {};
+  const wasWaiting = payload && typeof payload === "object" && Object.hasOwn(payload, PROJECT_CAPACITY_WAIT_KEY);
+  if (!newRoute && !newLanguage && !wasWaiting) return {};
+  const resumed = wasWaiting ? { processAfter: undefined } : {};
+  if (wasWaiting) {
+    const cleaned = { ...payload as Record<string, unknown> };
+    delete cleaned[PROJECT_CAPACITY_WAIT_KEY];
+    payload = cleaned;
+  }
   if (newLanguage) payload = withPromptLanguage(payload, input.taskId, newLanguage);
-  if (!newRoute) return { payload };
+  if (!newRoute) return { payload, ...resumed };
   const nativePayload = payloadWithSubstrateReview(payload);
   delete nativePayload[SUBSTRATE_WORKER_WAIT_KEY];
   delete nativePayload.substrateVisualVerification;
   delete nativePayload.substrateVisualVerificationTrigger;
-  return { payload: nativePayload };
+  return { payload: nativePayload, ...resumed };
 }
 
 // MR plans and write commands copy Docker's retained location before the
@@ -868,6 +883,7 @@ export interface AgentCredentialRecord {
   /** Present only for runner-native (`apikey` / `oauth`) credentials. */
   agent?: AgentName;
   addonServiceId?: string;
+  addonLoginMethod?: string;
   method: CredentialMethod;
   label: string;
   ownerGitlabUserId: number;
@@ -920,7 +936,7 @@ export interface CredentialBindingRecord {
 export interface CredentialBindingWithCredential extends CredentialBindingRecord {
   exhausted?: boolean;
   quota?: import("@ci-agent/shared").CredentialQuota;
-  credential: CredentialSummary & Pick<AgentCredentialRecord, "addonServiceId">;
+  credential: CredentialSummary & Pick<AgentCredentialRecord, "addonServiceId" | "addonLoginMethod">;
 }
 
 export type CreateCredentialInput =
@@ -3013,7 +3029,8 @@ export class InMemoryStore implements TaskStore {
     const existing = Array.from(this.tasks.values()).find(
       (task) =>
         task.dedupeKey === dedupeKey &&
-        (task.status === "PENDING" || task.status === "RUNNING"),
+        (task.status === "PENDING" || task.status === "RUNNING") &&
+        (reviewNoteId === undefined || canJoinReviewNote(input, task)),
     );
     if (existing) {
       if (reviewNoteId !== undefined) this.appendLog(existing, "gitlab", gitLabJoinedReviewNoteMessage(reviewNoteId));
@@ -3658,6 +3675,16 @@ export class InMemoryStore implements TaskStore {
     }
     const route = processClaimRoute(input, task.status, task.payload);
     if (!route) return undefined;
+    const capacity = input.projectCapacity;
+    if (capacity && task.status === "PENDING") {
+      const running = [...this.tasks.values()].filter(other =>
+        other.status === "RUNNING" && other.project.id === task.project.id && !other.privateReviewQuestion &&
+        !capacity.excludedTriggers.includes(other.trigger));
+      if (running.length >= capacity.limit) {
+        this.tasks.set(task.id, { ...task, ...projectCapacityDelay(task.id, task.payload, capacity) });
+        return undefined;
+      }
+    }
     const lifecycle = input.substrateReview && task.mergeRequest && !this.dockerRetainedExecutions.has(task.id)
       ? this.mergeRequestLifecycles.get(makeMergeRequestLifecycleKey(task.project.id, task.mergeRequest.iid))
       : undefined;
@@ -3899,7 +3926,7 @@ export class InMemoryStore implements TaskStore {
   async findSubstrateMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
     return (await this.listTasks())
       .filter(task => task.project.id === projectId && task.mergeRequest?.iid === mergeRequestIid &&
-        task.headSha === headSha && (task.generation ?? 1) === generation && isSubstrateSessionSource(task))
+        task.headSha === headSha && (task.generation ?? 1) === generation && task.agent === "codex" && isSubstrateSessionSource(task))
       .sort((left, right) => right.startedAt!.localeCompare(left.startedAt!) || right.id.localeCompare(left.id))[0];
   }
 
@@ -4409,7 +4436,8 @@ export class InMemoryStore implements TaskStore {
             weeklyPercent: credential.reserveQuotaWeeklyPercent,
           }) ? { exhausted: true } : {}),
           ...(credential.quota ? { quota: credential.quota } : {}),
-          credential: { ...toCredentialSummary(credential), addonServiceId: credential.addonServiceId },
+          credential: { ...toCredentialSummary(credential), addonServiceId: credential.addonServiceId,
+            addonLoginMethod: credential.addonLoginMethod },
         }] : [];
       });
   }
@@ -7011,6 +7039,22 @@ export function gitLabJoinedReviewNoteMessage(noteId: number): string {
   return `${GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX}${noteId}`;
 }
 
+// A verified note can arrive before Docker resolves its checkout. Keep the legacy no-head
+// key, but do not join different known revisions. Replays of the same note were handled first.
+type ReviewRevision = { headSha?: string | null; rerunReason?: string | null; payload: unknown };
+function reviewRevision(task: ReviewRevision) {
+  if (task.headSha) return task.headSha;
+  if (task.rerunReason !== GITLAB_REVIEW_NOTE_RERUN_REASON) return;
+  const commit = (task.payload as GitLabWebhookPayload | undefined)?.merge_request?.last_commit;
+  const head = commit?.id ?? commit?.sha;
+  return typeof head === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head) ? head : undefined;
+}
+
+export function canJoinReviewNote(input: CreateTaskInput, existing: ReviewRevision): boolean {
+  const requested = reviewRevision(input), active = reviewRevision(existing);
+  return !requested || !active || requested === active;
+}
+
 function dedupeHeadKey(input: CreateTaskInput): string {
   if (verifiedGitLabReviewNoteId(input) !== undefined) return "no-head";
   if (input.trigger === "MR_REVIEW_FOLLOWUP" && input.dedupeSuffix) {
@@ -7142,7 +7186,11 @@ export function matchesDockerSessionWorkspace(task: Task, lifecycle: MergeReques
 }
 
 export function isSubstrateSessionSource(task: Task | undefined): task is Task {
-  return Boolean(task && task.agent === "codex" && task.status === "COMPLETED" && task.mergeRequest && task.startedAt &&
+  const source = task?.mergeRequest?.sourceProject;
+  const agyReview = task?.agent === "addon-agy" && !task.privateReviewQuestion && !task.workspacePath &&
+    (task.trigger === "SLASH_REVIEW" || task.trigger === "MR_ASSIGNED_REVIEW") &&
+    (!source || (source.id === task.project.id && source.pathWithNamespace === task.project.pathWithNamespace));
+  return Boolean(task && (task.agent === "codex" || agyReview) && task.status === "COMPLETED" && task.mergeRequest && task.startedAt &&
     /^[a-f0-9]{40}$/.test(task.headSha ?? "") && isPinnedSubstrateReview(task) && !task.containerId && !task.runnerExecution &&
     (!task.runOwner || Date.parse(task.runClaimUntil ?? "") <= Date.now()));
 }

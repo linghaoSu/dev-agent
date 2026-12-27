@@ -1,5 +1,5 @@
 import { isCodingAgentAddon } from "@ci-agent/shared";
-import { codingAgentAddon, configuredAgents } from "../coding-agent-addons.ts";
+import { addonCredentialIssue, addonCredentialMessages, codingAgentAddon, configuredAgents } from "../coding-agent-addons.ts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
@@ -131,6 +131,7 @@ export interface CredentialView {
   disabledReason?: string;
   /** `disabledReason` rendered for operators; the console must not print the raw enum. */
   disabledReasonText?: string;
+  interactiveLoginBlocked?: boolean;
   /** Migration-produced row that cannot verify itself; the console must disable its 验证 button. */
   readOnlyMigrated?: boolean;
   /**
@@ -225,6 +226,19 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
   const { store, config, userAuth } = deps;
   const requireOwner = createCredentialOwnerGate(deps);
 
+  // Deployment compatibility is a live projection. A rollback restores access without writing the account.
+  const currentView = (row: AgentCredentialRecord, bindings?: number): CredentialView => {
+    const view = toCredentialView(row, bindings);
+    const reason = row.disabledReason === undefined && addonCredentialIssue(config, row);
+    if (reason) {
+      delete view.verifiedOk;
+      view.disabledReason = reason;
+      view.disabledReasonText = addonCredentialMessages[reason];
+    }
+    if (row.addonLoginMethod === "json") view.interactiveLoginBlocked = true;
+    return view;
+  };
+
   const requireUser = (request: FastifyRequest): AuthenticatedGitLabUser => {
     if (!userAuth.enabled) {
       throw new CredentialRouteError(503, "凭证管理需要配置 GitLab OAuth", "oauth_required");
@@ -248,7 +262,7 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
           store.listCredentialBindingsByCredential(row.id).then((items) => items.length),
           enrichCodexQuotaPlanType(row, config, store),
         ]);
-        return { ...toCredentialView(row, bindingCount), ...(quota ? { quota } : {}) };
+        return { ...currentView(row, bindingCount), ...(quota ? { quota } : {}) };
       }));
       return { credentials };
     }));
@@ -275,10 +289,11 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       // auth-source card's display rule — a copilot row serves every agent, and
       // an older row still wins when the newest is excluded at evaluation time,
       // so both are rows whose deletion an operator must be warned about.
-      const systemBound = systemFallbackCandidateIds(await store.listCredentialBindingsByTarget("system"));
+      const systemBound = systemFallbackCandidateIds((await store.listCredentialBindingsByTarget("system"))
+        .filter(binding => !addonCredentialIssue(config, binding.credential)));
       return {
         credentials: (await store.listAllCredentials()).map((row) => ({
-          ...toCredentialView(row),
+          ...currentView(row),
           systemBound: systemBound.has(row.id),
         })),
       };
@@ -313,7 +328,7 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       if (!credential) throw new CredentialRouteError(404, "凭证不存在", "not_found");
       if (credential.disabledReason === undefined) {
         // Idempotent: repeating the call must not manufacture a second audit row.
-        return toCredentialView(credential);
+        return currentView(credential);
       }
       // Only the sweep's two reasons clear. `migration_owner_missing` means the
       // row has ownerGitlabUserId=0 / "unknown", so clearing it produces a
@@ -337,7 +352,7 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       if (!updated) throw new CredentialRouteError(404, "凭证不存在", "not_found");
       await audit(deps, user, "credential_update", id, "reenable");
       deps.credentialCache?.invalidateOwner(updated.ownerGitlabUserId);
-      return toCredentialView(updated);
+      return currentView(updated);
     }));
 
   fastify.post("/api/credentials", async (request, reply) =>
@@ -357,7 +372,11 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       // directory of plaintext secrets behind when the insert fails — an
       // orphan row is far cheaper than an orphan secret.
       const created = await store.createCredential({
-        ...(body.kind === "native" ? { agent: body.agent, addonServiceId: codingAgentAddon(config, body.agent)?.serviceId } : {}),
+        ...(body.kind === "native" ? {
+          agent: body.agent, addonServiceId: codingAgentAddon(config, body.agent)?.serviceId,
+          ...(isCodingAgentAddon(body.agent) && body.method === "oauth"
+            ? { addonLoginMethod: body.source === "interactive" ? "interactive" : "json" } : {}),
+        } : {}),
         method: body.method,
         label: body.label,
         ownerGitlabUserId: user.id,
@@ -401,7 +420,7 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       // `result` carries enum segments only — a user-supplied label has no
       // place in a log read this widely.
       await audit(deps, user, "credential_create", created.id, `${body.method}:${body.agent}${body.source === "interactive" ? ":interactive" : ""}`);
-      return reply.code(201).send(toCredentialView(record));
+      return reply.code(201).send(currentView(record));
     }));
 
   fastify.post("/api/provider-models", async (request, reply) =>
@@ -481,7 +500,7 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       if (!updated) throw new CredentialRouteError(404, "凭证不存在", "not_found");
       await audit(deps, user, "credential_update", credential.id, auditParts.join(","));
       return {
-        ...toCredentialView(updated, (await store.listCredentialBindingsByCredential(updated.id)).length),
+        ...currentView(updated, (await store.listCredentialBindingsByCredential(updated.id)).length),
         ...(updated.quota ? { quota: updated.quota } : {}),
       };
     }));

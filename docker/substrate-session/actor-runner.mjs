@@ -142,8 +142,14 @@ let startupPhase = "binding";
 
 async function run() {
   const bootstrapOrigin = process.env.CI_AGENT_SESSION_ORIGIN;
+  const agy = process.env.CI_AGENT_AGY_SESSION === "1";
+  if (agy && !bootstrapOrigin) throw new Error("AGY terminal requires a signed bootstrap");
   const raw = bootstrapOrigin ? await requestSessionBinding(bootstrapOrigin) : await waitForBinding();
   const fixed = verifyBinding(raw);
+  if (raw.agentAddon !== (agy ? "addon-agy" : undefined) ||
+    (agy && [raw.glab, raw.resume, raw.instructions, raw.turnSelectionVersion].some(value => value !== undefined))) {
+    throw new Error("Wrong Session role");
+  }
   const selection = turnSelectionEnabled(bootstrapOrigin, raw);
   startupPhase = "home";
   const homeInfo = await lstat(home);
@@ -155,17 +161,21 @@ async function run() {
     cwd: "/workspace", uid: 0, gid: 0, timeout: 5000, env: { PATH: "/usr/bin:/bin", HOME: home },
   });
   if (stdout.trim() !== headSha) throw new Error("Wrong Session workspace revision");
-  let ownedRoot = await loadOwnedRoot(actorUid, sessionId, headSha);
+  let ownedRoot = agy ? undefined : await loadOwnedRoot(actorUid, sessionId, headSha);
   if (resume !== undefined && resume !== ownedRoot) throw new Error("Session thread was not observed in this Actor");
-  if (bootstrapOrigin && !ownedRoot) await installSessionInstructions(home, raw.instructions);
+  if (!agy && bootstrapOrigin && !ownedRoot) await installSessionInstructions(home, raw.instructions);
   const glabEnv = await provisionGlabConfig(raw.glab);
   startupPhase = "terminal";
-  const pty = openPty({ home, selection, resume: ownedRoot, startingRevision: inputRevision,
+  const pty = openPty({ home, agyModel: agy ? model : undefined, selection, resume: ownedRoot, startingRevision: inputRevision,
     async persistRootThread(rootThreadId) {
       if (rootThreadId === ownedRoot) return;
       await storeOwnedRoot({ actorUid, sessionId, headSha, rootThreadId });
       ownedRoot = rootThreadId;
-    }, modelEnv: {
+    }, modelEnv: agy ? {
+      CI_AGENT_AGY_SESSION: "1", ANTHROPIC_BASE_URL: origin + "/internal/substrate/claude",
+      ANTHROPIC_AUTH_TOKEN: "substrate-egress-placeholder", SSL_CERT_FILE: "/run/ci-agent-trust/roots.pem",
+      NODE_EXTRA_CA_CERTS: "/run/ci-agent-trust/roots.pem",
+    } : {
     CI_AGENT_SUBSTRATE_MODEL_ORIGIN: origin, CI_AGENT_SUBSTRATE_MODEL: model, CI_AGENT_SUBSTRATE_MODEL_EFFORT: effort ?? "",
     CODEX_CA_CERTIFICATE: "/run/ci-agent-trust/roots.pem", CODEX_API_KEY: "substrate-egress-placeholder",
     SSL_CERT_FILE: "/run/ci-agent-trust/roots.pem",

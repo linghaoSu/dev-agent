@@ -10,6 +10,8 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
+import { taskForOperatorApi } from "../apps/server/src/http/operator-api.ts";
+import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { buildIssueRunnerContextReuse, buildMergeRequestRunnerContextReuse, rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
 import type { GitLabReporter, ReviewReportOutcome } from "../apps/server/src/reporter.ts";
@@ -35,7 +37,7 @@ import { writeCredentialMaterial } from "../apps/server/src/credential-storage.t
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { encryptCustomProviderSecret } from "../apps/server/src/custom-provider.ts";
 import { resetMirrorDegradedForTests } from "../apps/server/src/run-preference.ts";
-import { providerResolvedFromTask } from "../apps/server/src/provider-config.ts";
+import { payloadWithoutProviderPreResolved, providerResolvedFromTask } from "../apps/server/src/provider-config.ts";
 import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { createWorkerPreparationDependencies, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { WorkspaceProvider, type PublishVerifiedRebaseInput } from "../apps/server/src/workspace.ts";
@@ -155,6 +157,56 @@ async function checkPlanInboxAfterPush(store: InMemoryStore, task: Task, backend
 }
 
 describe("Worker", () => {
+  it("backs off one project, lets another run and survives cancellation, a lost timer and duplicate deliveries", async () => {
+    const store = new InMemoryStore();
+    const input = createStatusInput();
+    const active = await store.createTask({ ...input, dedupeSuffix: "active" });
+    const cancelled = await store.createTask({ ...input, dedupeSuffix: "cancelled" });
+    const next = await store.createTask({ ...input, dedupeSuffix: "next", payload: { projectId: 456, projectConcurrency: 99 } });
+    const other = await store.createTask({ ...input, project: { id: 456, pathWithNamespace: "other/project" } });
+    await store.claimProcessTask({ taskId: active.id, runOwner: "active", workerPhase: "EXECUTING",
+      now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString() });
+    const executePrompt = vi.fn(async () => 0);
+    const enqueueTask = vi.fn(async () => undefined).mockRejectedValueOnce(new Error("queue unavailable"));
+    const worker = await createEnforceWorker(store, { ...createConfig(), taskQueueProjectConcurrency: 1 },
+      { executePrompt } as unknown as DockerAgentRunner, undefined, { enqueueTask });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      // A duplicate delivery saw RUNNING immediately before the owner returned the task to the queue.
+      vi.spyOn(store, "getTask").mockResolvedValueOnce({ ...next, status: "RUNNING" });
+      await worker.processTask(next.id);
+      const delayed = (await store.getTask(next.id))!;
+      const firstDelay = Date.parse(delayed.processAfter!) - Date.now();
+      expect(firstDelay).toBeGreaterThanOrEqual(1_600);
+      expect(firstDelay).toBeLessThanOrEqual(2_400);
+      expect(taskForOperatorApi(delayed)).toMatchObject({ status: "PENDING", waitingReason: "project_capacity" });
+      expect(taskForOperatorApi(delayed).payload).not.toHaveProperty("projectCapacityWait");
+      expect(payloadWithoutProviderPreResolved(delayed.payload)).not.toHaveProperty("projectCapacityWait");
+      const restore = vi.fn(async () => undefined);
+      await reconcileProcessTasks({ store, queue: { enqueue: restore } });
+      expect(restore).toHaveBeenCalledWith(next.id, { delayMs: firstDelay });
+      await worker.processTask(cancelled.id);
+      expect(await cancelTaskIfActive(cancelled.id, store)).toBe(true);
+      expect(taskForOperatorApi((await store.getTask(cancelled.id))!).waitingReason).toBeUndefined();
+      await worker.processTask(other.id);
+      expect(await store.getTask(other.id)).toMatchObject({ status: "COMPLETED" });
+      vi.setSystemTime(new Date(delayed.processAfter!));
+      await worker.processTask(next.id);
+      const second = (await store.getTask(next.id))!;
+      expect(Date.parse(second.processAfter!) - Date.now()).toBeGreaterThan(firstDelay);
+      expect(executePrompt).toHaveBeenCalledOnce();
+      expect(await cancelTaskIfActive(active.id, store)).toBe(true);
+      vi.setSystemTime(new Date(second.processAfter!));
+      await Promise.all([worker.processTask(cancelled.id), worker.processTask(active.id),
+        worker.processTask(next.id), worker.processTask(next.id)]);
+      expect(executePrompt).toHaveBeenCalledTimes(2);
+      const completed = (await store.getTask(next.id))!;
+      expect(completed.status).toBe("COMPLETED");
+      expect(taskForOperatorApi(completed).waitingReason).toBeUndefined();
+      expect((await store.getTask(cancelled.id))?.status).toBe("CANCELLED");
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(["apikey", "oauth"] as const)("pins the agy review model only for its scoped API key (%s)", async method => {
     const credentialsRoot = await mkdtemp(path.join(tmpdir(), "agy-review-"));
     try {
@@ -163,7 +215,7 @@ describe("Worker", () => {
       const headSha = "a".repeat(40);
       const store = new InMemoryStore();
       const credentialId = await seedEnforceCredential(store, { agent, method });
-      await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
+      const binding = await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
       await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "apiKey", "synthetic-agy-secret");
       await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model } } });
       const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), agent, trigger: "SLASH_REVIEW",
@@ -183,16 +235,50 @@ describe("Worker", () => {
       await worker.processTask(task.id);
       const saved = (await store.getTask(task.id))!;
       expect(executePrompt).not.toHaveBeenCalled();
-      expect(isPinnedSubstrateReview(saved)).toBe(true);
       if (method === "oauth") {
         expect(dispatch).not.toHaveBeenCalled();
-        expect(saved).toMatchObject({ status: "FAILED", errorMessage: "Substrate review requires a scoped model credential" });
+        expect(saved.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
+        expect(providerResolvedFromTask(saved)).toBeUndefined();
       } else {
+        expect(isPinnedSubstrateReview(saved)).toBe(true);
         expect(saved.status, saved.errorMessage).toBe("COMPLETED");
-        expect(providerResolvedFromTask(dispatch.mock.calls[0]![0])).toMatchObject({ actual: "custom", gateway: "gemini-apikey", model, credentialId });
+        expect(providerResolvedFromTask(dispatch.mock.calls[0]![0])).toMatchObject({
+          actual: "custom", gateway: "gemini-apikey", model, credentialId, addonBindingId: binding.id,
+        });
         expect(JSON.stringify([saved.payload, await store.getLogs(task.id)])).not.toContain("synthetic-agy-secret");
       }
     } finally { await rm(credentialsRoot, { recursive: true, force: true }); }
+  });
+
+  it.each(["unbind", "service"] as const)("rechecks the original Docker addon grant after the auth probe (%s)", async change => {
+    const store = new InMemoryStore();
+    const agent = "addon-agy";
+    const credentialId = await seedEnforceCredential(store, { agent, method: "apikey" });
+    const scope = { credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 } as const;
+    const grant = await store.createCredentialBinding(scope);
+    const task = await store.createTask({ ...createStatusInput(), agent });
+    await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model: "gemini-3.8-flash" } } });
+    const config: AppConfig = { ...createConfig(), codingAgentAddons: [{
+      id: agent, displayName: "AGY", login: ["apikey"], image: "example.org/agy@sha256:" + "a".repeat(64),
+    }] };
+    const runner = {
+      checkAuth: vi.fn(async () => {
+        if (change === "service") config.codingAgentAddons![0]!.serviceId = "different";
+        else {
+          await store.deleteCredentialBinding(grant.id);
+          await store.createCredentialBinding(scope);
+        }
+        return 0;
+      }),
+      executePrompt: vi.fn(async () => 0),
+    };
+    const worker = await createEnforceWorker(store, config, runner as unknown as DockerAgentRunner);
+    await worker.processTask(task.id);
+    expect(runner.checkAuth).toHaveBeenCalledOnce();
+    expect(runner.executePrompt).not.toHaveBeenCalled();
+    const saved = (await store.getTask(task.id))!;
+    expect(saved.status).toBe("FAILED");
+    expect(providerResolvedFromTask(saved)).toMatchObject({ credentialId, addonBindingId: grant.id });
   });
 
   it("pins Substrate before an interrupted claim returns and refuses Docker recovery without its dispatcher", async () => {

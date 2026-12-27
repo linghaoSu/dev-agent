@@ -805,6 +805,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       const unsignedReviewHead = unsignedReviewNote?.head;
       const verifiedReviewNote = command.kind === "review" && (webhookAuthenticated || unsignedReviewHead !== undefined) &&
         payload.object_attributes?.system !== true && gitLabWebhookNoteId(payload) !== undefined;
+      if (verifiedReviewNote && payload.user?.id) reply.verifiedReviewer?.(payload.user.id);
       const reviewHead = requireNativeHead && webhookAuthenticated ? authenticatedReviewHead : unsignedReviewHead;
       if (requireNativeHead && !reviewHead) {
         fastify.log.warn({ projectId: project.id, mergeRequestIid: mergeRequest.iid,

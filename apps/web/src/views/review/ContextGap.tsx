@@ -67,7 +67,8 @@ export interface RevealRequest {
   line: number;
 }
 
-let pendingReveal: (RevealRequest & { nonce: number }) | null = null;
+type PendingReveal = RevealRequest & { nonce: number; signal: AbortSignal };
+let pendingReveal: PendingReveal | null = null;
 let revealNonce = 0;
 const revealListeners = new Set<() => void>();
 const subscribeReveal = (listener: () => void) => {
@@ -83,10 +84,15 @@ const currentReveal = () => pendingReveal;
  * scroll there. The request waits until such a gap mounts (the files view
  * loading the file after a navigation), and is replaced by the next one.
  */
-export function requestReveal(request: RevealRequest): void {
-  revealNonce += 1;
-  pendingReveal = { ...request, nonce: revealNonce };
+export function requestReveal(request: RevealRequest): () => void {
+  const nonce = ++revealNonce;
+  const controller = new AbortController();
+  pendingReveal = { ...request, nonce, signal: controller.signal };
   for (const listener of revealListeners) listener();
+  return () => {
+    controller.abort();
+    takeReveal(nonce);
+  };
 }
 
 function takeReveal(nonce: number): void {
@@ -131,7 +137,7 @@ export function ContextGap({
   };
 
   const reveal = useSyncExternalStore(subscribeReveal, currentReveal);
-  const [revealed, setRevealed] = useState<RevealRequest | null>(null);
+  const [revealed, setRevealed] = useState<PendingReveal | null>(null);
   const barRef = useRef<HTMLTableRowElement>(null);
   // No GitLab login (or no OAuth on this deployment): the lines route would answer 401.
   // A truncated file's tail is not offered at all (no buttons, so no reason either).
@@ -184,7 +190,7 @@ export function ContextGap({
   // §18.8.14: a reveal for a line of this gap expands to it (in reads of 200 lines), then (once the rows are drawn) scrolls there.
   const [farLine, setFarLine] = useState<number | null>(null);
   useEffect(() => {
-    if (!reveal || reveal.fileId !== file.fileId || spec.side !== "new") return;
+    if (!reveal || reveal.signal.aborted || reveal.fileId !== file.fileId || spec.side !== "new") return;
     const last = state.end ?? spec.end;
     if (reveal.line < spec.start || (last !== null && reveal.line > last)) return;
     takeReveal(reveal.nonce);
@@ -213,6 +219,7 @@ export function ContextGap({
   useEffect(() => {
     if (!revealed || state.loading) return;
     const frame = window.requestAnimationFrame(() => {
+      if (revealed.signal.aborted) return;
       const row = rowShowing(filePath(file), revealed.line) ?? barRef.current;
       row?.scrollIntoView({ block: "center" });
       flashRow(row);

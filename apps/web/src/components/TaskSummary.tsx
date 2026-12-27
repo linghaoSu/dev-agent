@@ -3,9 +3,10 @@ import { taskMessages, useTaskMessages, type TaskLocale } from "./task-i18n.ts";
 import type { TaskGroupRowReviewView, TaskPreferenceField } from "@ci-agent/shared";
 import type { ReviewPayloadComment } from "@ci-agent/shared";
 
-import { credentialSourceLabel, operationalStatusLabel, reportNoticeTone, reportTimeLabel, workerPhaseLabel } from "../task-status.ts";
+import { credentialSourceLabel, operationalStatusLabel, reportNoticeTone, reportTimeLabel, taskWaitReason, workerPhaseLabel } from "../task-status.ts";
 import { RecordingText } from "./RecordingReference.tsx";
 import { TaskFact } from "./BrowserArtifactsPanel.tsx";
+import { FixPreviewSummary, previewOf } from "./FixPreviewSummary.tsx";
 import { Link, useInRouterContext, useLocation } from "react-router-dom";
 import { AuditTimeline } from "./AuditTimeline.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
@@ -320,14 +321,14 @@ export function TaskSummary({
   const modelFact = modelFactFor(task, observedModels ?? parseObservedModels(logs), locale);
   const targetUrl = task.mergeRequest?.webUrl ?? task.issue?.webUrl;
   const reviewOwnerId = reviewViewOwnerTaskId(task);
-  const waitingForWorker = task.waitingReason === "substrate_worker_ready";
+  const waiting = taskWaitReason(task);
   const facts = [
     task.headSha ? { label: "Head", value: task.headSha.slice(0, 12) } : null,
     typeof task.generation === "number" ? { label: runtime.generation, value: String(task.generation) } : null,
     task.lastReviewedSha ? { label: runtime.reviewed, value: task.lastReviewedSha.slice(0, 12) } : null,
     task.trigger === "MR_REVIEW_VIEW" ? { label: runtime.type, value: review.view } : null,
     task.trigger === "MR_REVIEW_VIEW_COMPARE" ? { label: runtime.type, value: review.compare } : null,
-    waitingForWorker ? { label: runtime.stage, value: operationalStatusLabel(task, locale) }
+    waiting ? { label: runtime.stage, value: operationalStatusLabel(task, locale) }
       : task.workerPhase ? { label: runtime.stage, value: workerPhaseLabel(task.workerPhase, locale) } : null,
     // opencode's record exists only to carry the requested model: it keeps its
     // own per-provider credentials, so "原生凭证" would mislabel a task whose
@@ -359,7 +360,7 @@ export function TaskSummary({
   const runtimeContext = (
     <>
       {/* Design's ".stage-track": the worker's three phases, current one lit. */}
-      {task.workerPhase && !waitingForWorker ? <StageTrack phase={task.workerPhase} /> : null}
+      {task.workerPhase && !waiting ? <StageTrack phase={task.workerPhase} /> : null}
 
       {/* Branch / project context strip — the identity itself lives in the panel head. */}
       <div className="branch-strip">
@@ -513,12 +514,14 @@ export function TaskSummary({
     );
   }
 
+  const preview = previewOf(task);
   return (
     <div className="task-summary">
       {runtimeContext}
       {relatedLinks}
+      {preview && <FixPreviewSummary key={task.id + preview.current.sha} task={task} preview={preview} locale={locale} />}
       {runtimeDetails}
-      {task.errorMessage ? <div className="notice error">{task.errorMessage}</div> : null}
+      {task.errorMessage && !preview?.current.evidence?.failedStage ? <div className="notice error">{task.errorMessage}</div> : null}
       {extractedComments.length > 0 ? (
         <section className="extracted-comments" aria-label={review.comments}>
           <p className="sec-title">{review.preview}<em>{extractedComments.length}{locale === "en" ? "" : " 条"}</em></p>

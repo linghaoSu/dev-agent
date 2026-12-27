@@ -286,6 +286,12 @@ describe("credentialStatus", () => {
 });
 
 describe("disabledReasonText", () => {
+  it("explains incompatible addon sign-in without offering to overwrite a JSON import", () => {
+    const state = credentialStatus(row({ verifiedOk: true, disabledReason: "addon_login_changed",
+      disabledReasonText: "登录方式已变更，请重新授权" }));
+    expect(state).toEqual({ tone: "off", text: "登录方式已变更，请重新授权" });
+    expect(interactiveLoginBlockReason(row({ method: "oauth", interactiveLoginBlocked: true }))).toContain("新建凭证");
+  });
   it("names the known reasons and keeps an unknown one visible", () => {
     expect(disabledReasonText("migration_owner_missing")).toBe("迁移时未找到归属用户");
     expect(disabledReasonText("owner_blocked")).toBe("归属用户已被封禁");

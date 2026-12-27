@@ -24,6 +24,14 @@ const reportStatusUnionMatchesServer: ReportStatus extends ExactReportStatus
 void reportStatusUnionMatchesServer;
 
 describe("web report status presentation", () => {
+  it("shows the scheduler's reason only while a task is actually waiting for that slot", () => {
+    const task = makeWebTask({ status: "PENDING", waitingReason: "project_capacity" });
+    expect(operationalStatusLabel(task)).toBe("等待项目并发名额");
+    expect(operationalStatusLabel(task, "en")).toBe("Waiting for a project slot");
+    expect(operationalStatusLabel({ ...task, status: "RUNNING" })).not.toContain("名额");
+    expect(operationalStatusLabel({ ...task, status: "CANCELLED" })).not.toContain("名额");
+  });
+
   it("keeps the web API status union aligned with the Stage 14 report outbox", () => {
     const statuses: ReportStatus[] = [
       "PENDING",

@@ -12,6 +12,7 @@ interface BootDependencies {
   capabilitySecret: Buffer;
   store: Pick<SubstrateSessionBootStore, "bind">;
   launch(binding: BoundSessionBoot): Promise<{
+    agentAddon?: "addon-agy";
     origin: string;
     model: string;
     effort?: string;

@@ -73,6 +73,8 @@ export interface AppConfig {
   runnerVersions?: Partial<Record<AgentName, string>>;
   redisUrl?: string;
   taskQueueConcurrency?: number;
+  /** Deployment-wide cap per project for new agent claims. Unset preserves the original queue. */
+  taskQueueProjectConcurrency?: number;
   workspaceRoot: string;
   defaultBranch: string;
   runnerBackend?: RunnerBackend;
@@ -843,6 +845,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     }),
     redisUrl: env.REDIS_URL,
     taskQueueConcurrency: parsePositiveInteger(env.TASK_QUEUE_CONCURRENCY, 1),
+    taskQueueProjectConcurrency: parseProjectConcurrency(env.TASK_QUEUE_PROJECT_CONCURRENCY),
     workspaceRoot: env.WORKSPACE_ROOT ?? "/tmp/ci-agent-workspaces",
     defaultBranch: env.DEFAULT_BRANCH ?? "main",
     runnerBackend,
@@ -1289,6 +1292,15 @@ function parsePositiveInteger(value: string | undefined, fallback: number): numb
   }
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseProjectConcurrency(value: string | undefined): number | undefined {
+  const raw = value?.trim();
+  if (!raw) return undefined;
+  if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+    throw new Error("TASK_QUEUE_PROJECT_CONCURRENCY must be a positive integer or blank");
+  }
+  return Number(raw);
 }
 
 function parseWorkspaceBusyConfig(env: NodeJS.ProcessEnv): WorkspaceBusyConfig {

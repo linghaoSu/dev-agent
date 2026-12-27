@@ -52,8 +52,8 @@ function claimCleanup(db: ReaperDb, candidate: CleanupCandidate): Promise<string
   return db.$transaction(async tx => {
     const { runId, taskId, sessionId, revision, state } = candidate;
     // Session opening and input use this same lock order before a runtime row is changed.
-    const [task] = await tx.$queryRaw<{ status: string }[]>(Prisma.sql`
-      SELECT status::text AS status FROM "Task" WHERE id = ${taskId} FOR UPDATE
+    const [task] = await tx.$queryRaw<{ status: string; agentAddon: string | null }[]>(Prisma.sql`
+      SELECT status::text AS status, "agentAddon" FROM "Task" WHERE id = ${taskId} FOR UPDATE
     `);
     if (sessionId) {
       const [opening] = await tx.$queryRaw<{ active: boolean }[]>(Prisma.sql`
@@ -79,6 +79,11 @@ function claimCleanup(db: ReaperDb, candidate: CleanupCandidate): Promise<string
         AND ("sessionTeardownUntil" IS NULL OR "sessionTeardownUntil" <= (clock_timestamp() AT TIME ZONE 'UTC'))
       RETURNING state::text AS state
     `);
+    if (claimed && sessionId && task?.agentAddon === "addon-agy") {
+      // Closing the opening immediately invalidates both model and pack
+      // access. Retire only this opening's persisted binding on cleanup.
+      await tx.substrateSessionModel.deleteMany({ where: { sessionId, taskId } });
+    }
     return claimed?.state;
   });
 }

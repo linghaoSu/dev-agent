@@ -30,6 +30,7 @@ Open `/api/projects/123/gitlab-notes/741` on the Dev Agent console host while si
 
 - `events` contains up to 60 recent entries. Check `createdAt` and `result` for `received`, a match such as `matched:plan_revise`, then `queued`. A parked delivery shows `accepted:deferred_transaction_conflict` and later `replayed`. Reasons such as `ignored:unknown_command` and `ignored:developer_access_required` explain why no task started.
 - Follow `taskId` to the corresponding `tasks[].id`. The task's `status` describes execution. `statusNoteId` and `statusNoteState` track the GitLab status comment. `reportStatus` and `reportAttempts` track result delivery. `RETRY_SCHEDULED` means a retry is pending, while `REPORTED` confirms delivery. Fields appear as work progresses. The trace omits comment text and credentials.
+- Verified `/review` comments can share an active task for the same MR revision and agent. Check `events[].gitlabUserId` for the requester of each comment. The original task owner stays the same. A new comment on a different known commit gets a separate task. Redelivering an existing comment still points to its original task.
 
 For a plan command, `duplicate` means the original task already exists. Redelivering its comment cannot approve a later plan. After a failed implementation, resolve the error, check `/plan status` and review the current plan. To retry, post `/plan approve` in a **new comment**.
 

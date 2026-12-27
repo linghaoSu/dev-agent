@@ -75,22 +75,30 @@ node scripts/fix-preview-playwright.mjs /run/ci-agent-fix-preview/check.sock /pr
 
 运维人员可参照以下合成示例编写检查模块。只开放必需的同源路径。可增加 `async login(page)`，在首次版本匹配后建立短期测试会话。输入凭据前核对准确的登录地址。限制复验机只访问受信域，关闭跟踪记录，不打印会话数据。
 
-并发复验共享同一检查模块。页面引用和接口响应应保存在单次复验内部。例如在 `login(page)` 内创建 `const state = { seen: 0 }`，用当前页面的响应监听器统计目标接口的请求次数，再返回该对象。即使主应用重新加载，也只有这一次的 `check(page, state)` 能收到它。原先只接收 `page` 的检查仍然可用。失败时任务只显示出错阶段，请在复验机上排查对应步骤，避免把浏览器数据写入任务。
+并发复验共享同一检查模块。页面引用和接口响应应保存在单次复验内部。例如在 `login(page)` 内创建 `const state = { seen: 0 }`，用当前页面的响应监听器统计目标接口的请求次数，再返回该对象。即使主应用重新加载，也只有这一次的检查与对照回调能收到它。原先只接收 `page` 的检查仍然可用。失败时任务显示出错阶段和固定原因，请在复验机上排查对应步骤，避免把浏览器数据写入任务。
 
 ```js
-import assert from "node:assert/strict"
-
 export default {
   123: {
     previewUrl: "https://preview.example/project-{iid}/",
     paths: ["/api/items/"],
+    apiPath: "/api/items/",
     async check(page) {
       const response = page.waitForResponse(r => new URL(r.url()).pathname === "/api/items/")
       await page.getByRole("button", { name: "Filter" }).click()
-      const items = await (await response).json()
-      assert.ok(items.length)
-      assert.deepEqual(await page.getByRole("listitem").allTextContents(), items.map(item => item.name))
-      return 2
+      await response
+      await page.getByTestId("results-ready").waitFor()
+      return 1
+    },
+    async compare(page, state, response) {
+      const { items, total } = await response.json()
+      const names = await page.getByRole("listitem").allTextContents()
+      const shown = await page.getByTestId("total").textContent()
+      return {
+        empty: items.length === 0,
+        fieldsMatch: names.length === items.length && names.every((name, i) => name === items[i].name),
+        ...(Number.isSafeInteger(total) && { totalMatches: shown === String(total) }),
+      }
     },
   },
 }
@@ -98,7 +106,19 @@ export default {
 
 共用主应用入口时，把版本标记放在子应用 HTML 中，并在检查模块的项目配置中增加 `revisionPath: "/ui/project-{iid}/"`。复验进程先匿名访问该同源路径，禁止跟随重定向。登录后重新打开入口页面，要求页面通过 fetch 或 XHR 从同一路径加载版本匹配的子应用 HTML。筛选和接口断言放在重新打开页面后执行的检查函数里。只加载了主应用无法通过复验。
 
-每次尝试前，服务端重新读取推送后的源分支和 MR。页面版本缺失或滞后会继续等待，最多十分钟，期间不调用 `login`。复验进程每轮使用独立浏览器上下文，阻止第三方请求，每次导航重定向前核对路径。越界导航、提交变化或断言失败会导致任务失败。复验机只返回匹配的 SHA 和通过的检查数。检查成功且未显式返回数量时计为一项。
+如果单点登录会直接返回同一预览路径，可在项目检查模块中设置 `reuseLoginLanding: true`，省去重复导航。需要同时配置 `revisionPath`、`login`、`apiPath` 和 `compare`。让 `login` 在浏览器提交回跳导航时返回，例如 `await page.waitForURL(目标地址判断函数, { waitUntil: "commit" })`。在 `check` 中等待页面就绪并核对业务数据。只有登录后重新发起的版本请求和接口请求可以通过检查。返回其他已允许的路径时仍会重新打开预览页。
+
+每次尝试前，服务端重新读取推送后的源分支和 MR。页面版本缺失或滞后会继续等待，最多十分钟，期间不调用 `login`。复验进程每轮使用独立浏览器上下文，阻止第三方请求，每次导航重定向前核对路径。越界导航、提交变化或断言失败会导致任务失败。成功回执沿用匹配的 SHA 和检查数。检查成功且未显式返回数量时计为一项。
+
+### 在任务概览核对预览结果
+
+需要核对业务接口时，在可信检查模块中同时配置 `apiPath` 和 `compare`。路径必须位于同源 `paths` 授权范围内，允许使用 `{iid}`，不含查询参数。完成 `check` 后，复验进程将本轮最后一条路径精确匹配的 fetch 或 XHR 响应交给 `compare(page, state, response)`。请保留原有页面断言，并在页面更新后再读取结果。
+
+回调只返回布尔值。`empty` 表示接口数据是否为空。能核对哪些内容就返回对应的 `fieldsMatch` 或 `totalMatches`，例如接口未返回总数时省略 `totalMatches`。两项均无法核对、数据为空、接口不可用或任一结果不符时，复验失败。就绪检查会再次确认页面版本。响应内容、业务值和登录信息始终留在复验机。
+
+任务概览展示批准版本、修复提交、预览版本和对照结果。`API #2` 表示匹配授权路径列表的第二项。点击「定位失败步骤」查看原任务的耗时。排队从任务创建计至首次启动，预览准备包含本轮等待构建的时间，接口请求和页面加载可能重叠。未执行与实际耗时为零分开显示。旧验证器或流水线未上报的细项显示为不可用。
+
+构建尚未就绪或版本不符时，等对应提交部署后再点击「仅复验预览」。如果收到 404、访问被拒或数据为空，请分别核对授权路径、测试权限或样例数据。新版会核对原任务的预览目标和检查范围，变化时停止复验。
 
 复验器按需启动 Chromium。每次请求使用独立上下文，断开连接或达到两分钟上限时关闭。所有上下文关闭且空闲一分钟后，复验器释放浏览器进程。其他进行中的复验可继续执行。
 

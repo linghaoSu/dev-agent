@@ -26,6 +26,7 @@
 
 - `events` 最多返回最近 60 条记录。按 `createdAt` 和 `result` 查看接收 `received`、命令匹配（如 `matched:plan_revise`）和入队 `queued`。并发冲突导致的暂存记为 `accepted:deferred_transaction_conflict`，补跑记为 `replayed`。未启动任务时，`ignored:unknown_command` 表示命令无法识别，`ignored:developer_access_required` 表示权限不足。
 - 用 `taskId` 对照 `tasks[].id`。`status` 表示执行状态，`statusNoteId` 和 `statusNoteState` 表示 GitLab 状态评论编号和创建进度。`reportStatus` 和 `reportAttempts` 表示结果回写状态和尝试次数。`RETRY_SCHEDULED` 表示等待重试，`REPORTED` 表示回写成功。相关字段会随处理进度出现，追踪记录不含评论原文和凭据。
+- 同一 MR、提交和 Agent 上的多条已验证 `/review` 评论可以共用排队或执行中的任务。用 `events[].gitlabUserId` 查看每条评论的发起人，原任务归属不变。已知提交不同时，新评论单独建任务。重投原评论仍关联原任务。
 
 计划命令显示 `duplicate` 时，原任务已存在。重投原审批评论无法批准后续的新计划。实施失败后，先解决报错，用 `/plan status` 核对当前计划，再用**新评论**发送 `/plan approve` 重试。
 

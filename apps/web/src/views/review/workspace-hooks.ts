@@ -299,7 +299,7 @@ export function useRouteTarget({
     fold.current.seenKey = targetKey;
     const closedChanged = fold.current.closed !== closed;
     fold.current.closed = closed;
-    if (holdScroll && isNew) return;
+    if (holdScroll) return;
     if (closed) {
       if (isNew) {
         fold.current.awaiting = true;
