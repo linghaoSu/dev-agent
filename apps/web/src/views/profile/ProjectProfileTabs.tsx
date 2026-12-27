@@ -101,8 +101,9 @@ export function ProjectUsageTab({ projectId }: { projectId: number }) {
   );
 }
 
-export function ProjectConnectionTab({ projectId, status, setStatus }: {
+export function ProjectConnectionTab({ projectId, status, setStatus, canConfigure }: {
   projectId: number;
+  canConfigure: boolean;
   status: ProjectConnectPreviewItem | null | undefined;
   setStatus: (status: ProjectConnectPreviewItem | null | undefined) => void;
 }) {
@@ -135,17 +136,18 @@ export function ProjectConnectionTab({ projectId, status, setStatus }: {
             </>
           )}
         <div className="pp-card-foot">
-          <button className="text-button" type="button" disabled={status === undefined}
+          <button className="text-button project-recheck" type="button" disabled={status === undefined}
             onClick={recheck}>重新检测</button>
           {status?.status === "unconfigured" || status?.status === "partial" ? (
-            <button className="text-button" type="button" onClick={() => setFixOpen(true)}>检查并修复接入</button>
+            <button className="text-button project-repair" type="button" onClick={() => setFixOpen(true)}>检查并修复接入</button>
           ) : null}
           <Link className="text-button" state={{ settingsReturn: { pathname: `/profile/${projectId}/connection` } }}
             to="/projects/manage#project-connection">管理接入</Link>
         </div>
         {fixOpen && <ProjectConnectPicker initialProjectId={projectId} onClose={() => { setFixOpen(false); recheck(); }} />}
       </section>
-      <ProjectReviewReadiness connection={status} key={revision} projectId={projectId} />
+      <ProjectReviewReadiness connection={status} key={revision} projectId={projectId}
+        guideRecheck={canConfigure && !fixOpen ? recheck : undefined} />
     </>
   );
 }

@@ -5,6 +5,8 @@ import { KeyRound, MoreHorizontal, Plus } from "lucide-react";
 import { reportIssueUrl } from "../../task-diagnostics.ts";
 import { useCallback, useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction, type SyntheticEvent } from "react";
 import { InlineNotice } from "../ui/inline-notice.tsx";
+import { GuideButton, useGuide } from "../onboarding/Guide.tsx";
+import { AuthorizationGuide, FormGuide, PersonalGuide, RowGuide, suggestedCredential } from "../onboarding/CredentialGuide.tsx";
 
 import {
   ApiError,
@@ -513,6 +515,9 @@ export function MyCredentialsSection({
   onUnauthorized?: (error: unknown) => void;
 }) {
   const [credentials, setCredentials] = useState<CredentialView[]>([]);
+  const guide = useGuide();
+  const addons = useContext(CodingAgentAddons);
+  const [focusedCredential, setFocusedCredential] = useState<string>();
   const [listState, setListState] = useState<"loading" | "error" | "loaded">("loading");
   const [listError, setListError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -580,6 +585,16 @@ export function MyCredentialsSection({
     setDialogOpen(false);
   }, []);
 
+  const openDialog = () => {
+    if (guide) {
+      const agent = guide.agent ?? "codex";
+      const method = addons.find(item => item.id === agent)?.login[0]
+        ?? (interactiveCreateBlockReason(agent) ? "apikey" : "interactive");
+      setDialog(withDialogKind({ ...credentialDialogInitialState(), agent }, method === "json" ? "oauth" : method));
+    } else setDialog(credentialDialogReset);
+    setDialogOpen(true);
+  };
+
   // The pending row exists from the first request. Even cancellation needs a list refresh.
   const closeCopilot = useCallback(async () => {
     copilotAttempt.current += 1;
@@ -613,6 +628,7 @@ export function MyCredentialsSection({
       return;
     }
     setCopilot({ flow, error: null, done: false });
+    setFocusedCredential(flow.credentialId);
     await reload();
     let intervalMs = flow.intervalSeconds * 1000;
     const deadline = Date.now() + flow.expiresInSeconds * 1000;
@@ -645,6 +661,7 @@ export function MyCredentialsSection({
   if (oauthMissing) {
     return (
       <section className="settings-section cred-section" data-testid="my-credentials">
+        {guide && <PersonalGuide canWrite={false} unavailable open={openDialog} />}
         <div className="settings-label">
           <h3>我的凭证</h3>
         </div>
@@ -663,6 +680,7 @@ export function MyCredentialsSection({
   const existingLabels = credentials.map((row) => row.label);
 
   const runVerify = async (credential: CredentialView) => {
+    setFocusedCredential(credential.id);
     setVerifying((busy) => withVerifying(busy, credential.id));
     // Clear the previous diagnosis first, so a new verdict is never paired
     // with a stale probe output.
@@ -696,6 +714,7 @@ export function MyCredentialsSection({
   };
 
   const runInteractiveLogin = async (credential: CredentialView) => {
+    setFocusedCredential(credential.id);
     // Marked pending before the request, so a double click cannot produce a
     // second 201; the server's own placeholder is what makes that guarantee.
     setLoginStarting((busy) => withVerifying(busy, credential.id));
@@ -716,6 +735,7 @@ export function MyCredentialsSection({
 
   const finishInteractiveLogin = async (credential: CredentialView) => {
     setLogin(null);
+    setVerifying((busy) => withVerifying(busy, credential.id));
     setRowNotice((map) => ({
       ...map,
       [credential.id]: { tone: "ok", text: "登录会话已结束，正在刷新验证状态…" },
@@ -723,6 +743,7 @@ export function MyCredentialsSection({
     // The verdict is produced server-side after the container stops, so the
     // reload is what surfaces it rather than the DELETE response.
     await reload();
+    setVerifying((busy) => withoutVerifying(busy, credential.id));
     const verdict = (await readLoginVerdict(credential.id)) ?? undefined;
     setRowNotice((map) => ({
       ...map,
@@ -766,6 +787,7 @@ export function MyCredentialsSection({
         ...(state.source === "interactive" ? { source: "interactive" as const } : {}),
       });
       closeDialog();
+      setFocusedCredential(created.id);
       await reload();
       // The empty row is only useful once logged in, so the container starts
       // straight away; a failed start leaves the row with its 交互登录 button.
@@ -805,8 +827,14 @@ export function MyCredentialsSection({
     }
   };
 
+  const showGuide = guide && !dialogOpen && !login && !copilot && !auditRow && !pendingDelete && !reserveEditing
+    && !verifying.size && !loginStarting.size && listState !== "loading";
+  const guidedRow = guide && showGuide && listState === "loaded" && canWrite
+    ? suggestedCredential(credentials, guide.agent, focusedCredential ?? guide.credentialId) : undefined;
+
   return (
     <section className="settings-section cred-section" data-testid="my-credentials">
+      {showGuide && !guidedRow && <PersonalGuide canWrite={canWrite} unavailable={listState === "error"} open={openDialog} />}
       <div className="settings-label cred-head">
         <h3>我的凭证</h3>
         <span className="cred-count">
@@ -816,10 +844,7 @@ export function MyCredentialsSection({
           <button
             className="btn btn-primary"
             data-testid="cred-new"
-            onClick={() => {
-              setDialog(credentialDialogReset);
-              setDialogOpen(true);
-            }}
+            onClick={openDialog}
             type="button"
           >
             <Plus aria-hidden="true" size={14} />新建凭证
@@ -861,6 +886,7 @@ export function MyCredentialsSection({
           <CredentialRow
             canWrite={canWrite}
             credential={row}
+            guideNew={guidedRow === row ? openDialog : undefined}
             detail={probeDetail[row.id]}
             key={row.id}
             notice={rowNotice[row.id]}
@@ -902,6 +928,8 @@ export function MyCredentialsSection({
           session={login.session}
         />
       ) : null}
+      {login && <AuthorizationGuide device={false} />}
+      {copilot && <AuthorizationGuide device />}
       {auditRow ? (
         <CredentialAuditDrawer
           bindingCount={auditRow.bindingCount}
@@ -953,6 +981,7 @@ export function MyCredentialsSection({
 export function CredentialRow({
   canWrite = true,
   credential,
+  guideNew,
   detail,
   loggingIn = false,
   notice,
@@ -967,6 +996,7 @@ export function CredentialRow({
 }: {
   canWrite?: boolean;
   credential: CredentialView;
+  guideNew?: () => void;
   detail?: string;
   loggingIn?: boolean;
   notice?: { tone: "ok" | "warn" | "err"; text: string };
@@ -1067,6 +1097,7 @@ export function CredentialRow({
       className={`cred-row${status.tone === "off" ? " off" : ""}`}
       data-testid={`cred-row-${credential.id}`}
     >
+      {guideNew && <RowGuide row={credential} primary={primaryAction} open={guideNew} />}
       <div className="cred-main">
         <span aria-hidden="true" className="credential-type-icon"><KeyRound size={14} /></span>
         <span className="credential-name-block">
@@ -1224,7 +1255,9 @@ export function CredentialDialog({
 
   return (
     <dialog className="cred-dialog" data-testid="cred-dialog" onCancel={cancel} ref={dialogRef}>
+      {!locked && <FormGuide agent={state.agent} kind={kind} />}
       <h4>新建凭证</h4>
+      <GuideButton resumeOnly />
       <p className="cred-note">
         {gitlabUsername ? `当前身份 @${gitlabUsername}。` : ""}凭证名称只在控制台显示。
       </p>
@@ -1597,6 +1630,7 @@ export function CopilotDeviceDialog({
   return (
     <dialog className="cred-dialog cred-device" data-testid="cred-copilot-dialog" onCancel={onClose} ref={dialogRef}>
       <h4>连接 GitHub Copilot</h4>
+      <GuideButton resumeOnly />
       {state.done ? (
         <p className="cred-note ok" data-testid="cred-copilot-done">已连接，凭证已保存。</p>
       ) : state.flow ? (
