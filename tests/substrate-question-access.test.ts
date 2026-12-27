@@ -12,6 +12,9 @@ import { responseStream } from "./helpers/codex-responses-fixture.mjs";
 import type { Task } from "../packages/shared/src/types.ts";
 import { parseReviewQuestionImages } from "../apps/server/src/review-question-images.ts";
 import { createSubstrateQuestionAccess } from "../apps/server/src/modules/review-view/substrate-question-access.ts";
+import { createDockerQuestionResponsesGrants } from "../apps/server/src/modules/review-view/docker-question-responses.ts";
+import { encodeHistory } from "../apps/server/src/modules/review-view/question-history.ts";
+import { estimateProfileTokens } from "../packages/shared/src/project-profile.ts";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -51,11 +54,7 @@ async function fixture(method: "apikey" | "oauth", turns?: ReturnType<typeof cre
     new Response("synthetic output", { headers: { "content-type": method === "oauth" ? "text/event-stream; charset=UTF-8" : "application/json" } }));
   const membership = vi.fn(async () => 40);
   const getAuthorization = vi.fn(async () => ({ bearer: "synthetic-access", accountId: "synthetic-account" }));
-  const resolver = createSubstrateQuestionAccess({
-    config: { credentialsRoot: root }, getAuthorization, modelUpstream: { fetch },
-    store: { getTask: async () => task, getCredential: async () => credential,
-      listCredentialBindingsForTargets: async () => [{ id: "binding", credentialId: credential.id, credential,
-        targetKind: "project", targetRef: "1001", boundByUserId: 42, boundAt: "", runnerAgent: "codex" }] },
+  const evidenceAccess = {
     userAuth: { authenticateUserId: async () => user },
     gitlabForUser: () => ({
       getProject: async () => ({ id: 1001, path_with_namespace: "group/project" }),
@@ -64,6 +63,12 @@ async function fixture(method: "apikey" | "oauth", turns?: ReturnType<typeof cre
       listMergeRequestDiffVersions: async () => [version], getMergeRequestDiffVersion: async () => version,
     }),
     projectAccess: membership,
+  };
+  const resolver = createSubstrateQuestionAccess({
+    ...evidenceAccess, config: { credentialsRoot: root }, getAuthorization, modelUpstream: { fetch },
+    store: { getTask: async () => task, getCredential: async () => credential,
+      listCredentialBindingsForTargets: async () => [{ id: "binding", credentialId: credential.id, credential,
+        targetKind: "project", targetRef: "1001", boundByUserId: 42, boundAt: "", runnerAgent: "codex" }] },
     credentialGitLab: { getUser: async () => ({ state: "active" }), getProjectMemberAll: async () => ({ access_level: 40 }),
       getGroupMemberAll: async () => undefined },
   }, turns);
@@ -77,8 +82,54 @@ async function fixture(method: "apikey" | "oauth", turns?: ReturnType<typeof cre
   const refusal = vi.fn();
   const record = vi.fn(async () => true);
   const send = (body: unknown = payload) => resolver.responses(binding, body, current, consume, controller.signal, refusal, record);
-  return { resolver, fetch, send, refusal, record, current, consume, controller, payload, input, user, task, getAuthorization, binding, membership, credential, version };
+  return { resolver, fetch, send, refusal, record, current, consume, controller, payload, input, user, task, getAuthorization, binding, membership, credential, version, evidenceAccess };
 }
+
+it("binds Docker and Substrate to the same compact private follow-up without losing the selected line or open issue", async () => {
+  const f = await fixture("apikey");
+  const latest = { question: "Which branch?", answer: "The new branch uses a deadline." };
+  const background = { question: "Earlier explanation?", answer: "background ".repeat(1350) };
+  const open = { question: "Can a timed out write be retried? " + "界".repeat(600), answer: null };
+  const rows = [latest, background, open].map((turn, i) => ({
+    ...turn, id: String(i), parent: i === 2 ? null : String(i + 1),
+  }));
+  const history = encodeHistory("follow", "0", rows)!;
+  // The previous contiguous prefix filled the budget before reaching the open question.
+  const prefix = JSON.stringify([background, latest]);
+  expect(Buffer.byteLength(prefix)).toBeLessThanOrEqual(16 * 1024);
+  expect(Buffer.byteLength(JSON.stringify([open, background, latest]))).toBeGreaterThan(16 * 1024);
+  const binding = { ...f.binding, inputSha256: null, history, questionId: "follow",
+    selection: { ...f.binding.selection, replyToQuestionId: "0" } };
+  const prompt = (history: string) => f.resolver.prompt({ ...binding, history }, f.current, f.controller.signal);
+  const before = (await prompt(prefix))!;
+  const after = (await prompt(history))!;
+  expect(after.prompt).toContain("selected-side");
+  expect(after.prompt).toContain(latest.answer);
+  expect(after.prompt).toContain(open.question);
+  expect(after.prompt).toContain('"omittedTurnsBefore":1');
+  expect(after.prompt).not.toMatch(/old-side|other.ts|background|not-sent|synthetic-key/);
+  const measure = (text: string) => ({ utf8Bytes: Buffer.byteLength(text), estimatedTokens: estimateProfileTokens(text) });
+  const sizes = { before: measure(before.prompt), after: measure(after.prompt) };
+  expect(sizes.after.utf8Bytes).toBeLessThan(sizes.before.utf8Bytes);
+  expect(sizes.after.estimatedTokens).toBeLessThan(sizes.before.estimatedTokens);
+
+  const docker = createDockerQuestionResponsesGrants({
+    ...f.evidenceAccess, getTask: async () => ({ ...f.task, payload: { runnerRoute: "docker" } }),
+    grants: { load: async () => binding, issue: vi.fn(), revoke: vi.fn() },
+  });
+  const verify = (inputSha256: string) => docker.verifyClaim(binding, {
+    backend: "docker", taskId: f.task.id, attemptId: "local", imageId: "sha256:" + "a".repeat(64),
+    containerId: "b".repeat(64), inputSha256,
+  });
+  expect(await verify(after.inputSha256)).toBe(true);
+  expect(await verify(before.inputSha256)).toBe(false);
+  // Neither adapter may reuse the prompt after the pinned file changes.
+  f.version.diffs[0]!.diff += "-changed";
+  expect(await verify(after.inputSha256)).toBe(false);
+  expect(await f.resolver.prompt({ ...binding, inputSha256: after.inputSha256 }, f.current, f.controller.signal)).toBeUndefined();
+  expect(f.fetch).not.toHaveBeenCalled();
+  console.log("Synthetic private review prompt comparison", JSON.stringify(sizes));
+});
 
 describe("private Substrate evidence-only Responses authority", () => {
   it.each(["oauth", "apikey"] as const)("binds %s only to the selected side, reviewed snapshot and frozen destination", async method => {

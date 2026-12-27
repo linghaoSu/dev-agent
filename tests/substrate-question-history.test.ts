@@ -36,3 +36,24 @@ it("rejects missing and cyclic ancestry and stops at eight turns", () => {
   expect(JSON.parse(encodeHistory("root", "0", chain.slice(0, 8))!)).toHaveLength(8);
   expect(encodeHistory("root", "0", [{ ...chain[0]!, parent: "root" }])).toBeUndefined();
 });
+
+it("keeps the direct answer and interrupted questions, marking gaps after validating the whole chain", () => {
+  const latest = { id: "4", parent: "3", question: "我问的是新代码。", answer: "只看新增行。" };
+  const omitted = { id: "3", parent: "2", question: "Background?", answer: "答".repeat(5300) };
+  const interrupted = { id: "2", parent: "1", question: "Do we retry? " + "界".repeat(200), answer: null };
+  const earliest = { id: "1", parent: null, question: "Does it time out?", answer: null };
+  const rows = [latest, omitted, interrupted, earliest];
+  const text = encodeHistory("5", "4", rows)!;
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16 * 1024);
+  expect(JSON.parse(text)).toEqual([
+    { question: earliest.question, answer: null },
+    { question: interrupted.question, answer: null },
+    { omittedTurnsBefore: 1, question: latest.question, answer: latest.answer },
+  ]);
+  // A missing or expired intermediate row must block the entire follow-up.
+  expect(encodeHistory("5", "4", [latest, interrupted, earliest])).toBeUndefined();
+  expect(encodeHistory("5", "4", [latest, omitted, { ...interrupted, parent: "5" }])).toBeUndefined();
+  expect(encodeHistory("5", "4", [{ ...latest, answer: "答".repeat(6000) }, ...rows.slice(1)])).toBeUndefined();
+  const short = rows.map(row => row === omitted ? { ...row, answer: "Yes" } : row);
+  expect(encodeHistory("5", "4", short)).toBe(JSON.stringify(short.map(({ question, answer }) => ({ question, answer })).reverse()));
+});
