@@ -4,7 +4,7 @@
 
 在独立的 Linux amd64 主机上安装 Docker Engine、Compose v2、Buildx、Git、Bash、curl、jq 和 OpenSSL。Server 能访问宿主 Docker socket。用反向代理提供 HTTPS 和 WebSocket 转发，默认 Web 端口仅绑定到本机。先准备 GitLab OAuth 应用和机器人账号，权限见[部署配置](../guide/getting-started.md#准备-gitlab-权限与部署配置)。
 
-从[官方发布](https://github.com/linghaoSu/dev-agent/releases)中选一个支持 `guide` 命令且包含 `deployment-manifest.json` 的标签。引导使用 Linux 的 `flock` 避免与日版更新同时运行。设置 `tag` 后执行以下命令。
+打开含 `deployment-manifest.json` 的[官方发布页](https://github.com/linghaoSu/dev-agent/releases)。复制说明里的 `tag=…` 赋值命令，使用该标签附带的手册。旧版请先核对对应检出目录支持哪些命令。引导使用 Linux 的 `flock` 避免与日版更新同时运行。设置 `tag` 后在空目录执行以下命令。
 
 ```bash
 git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.com/linghaoSu/dev-agent.git dev-agent &&
@@ -114,6 +114,30 @@ Compose 主机按完整引用去重准备 Docker 镜像，重试时复用本机�
 **Compose release installation** 使用合成回环仓库，串行、并行各测五轮冷缓存拉取，按共享层摘要配对。任务摘要列出总耗时、GET 响应字节数与失败率，`release-pulls-serial` 和 `release-pulls-parallel` 制品保留共享层每次 GET 的耗时。五组都成功、并行均更快且传输量未增加，并在目标网络复现后再采用并行方式，否则保持原策略。
 
 ## 运维手册
+
+| 操作 | 最短路径 | 核验依据 |
+| --- | --- | --- |
+| 首装 | 在对应标签的检出目录运行 `bash deploy/release.sh guide "$tag"`。选择执行端，输入 `new`，在本机私下补齐缺项，依次输入 `check` 和 `up`。 | Server 与 Web 均返回 HTTP 200。另行核对[草稿 MR 首评](../guide/onboarding.md)。 |
+| 同机升级 | 备份并排空任务，在新标签的独立检出目录运行引导，输入旧配置路径。若有缺项，仅补齐临时副本中列出的字段。 | 遇到不兼容布局或未完成的更新时停止。确认旧配置未变、挂载一致后再输入 `up`。 |
+| 部署失败 | 暂停流量，保留原实例和中断记录。先核对镜像、迁移和未结任务。 | 切回镜像无法还原数据。先[离线核对备份](./disk-and-images.md)，取得批准并隔离演练后再恢复。 |
+| 项目路由 | 在已部署目录运行 `bash deploy/release.sh targets --routes`，逐项核对评审、实施和会话配置。 | 路由输出只预览配置，再用[新任务核对真实执行端](./substrate-egress.md)。 |
+
+在 **Compose release installation** 中查找同一日版标签、提交和清单摘要对应的 `published-guide` 成功记录。该作业在干净主机使用合成 GitLab 设置安装 Docker 版本。日版接收作业另行核验双端评审。**Compose release rollback** 使用固定版本和隔离快照。跳过的步骤仍待验证，人工独立走查需单独记录。
+
+### 替换旧示例
+
+| 旧示例 | 现行入口 |
+| --- | --- |
+| `GITLAB_TOKEN`、`BOT_USERNAME` | `GITLAB_FE_PR_TOKEN`、`GITLAB_FE_PR_TOKEN_NAME` |
+| `MR_REVIEW_TRIGGER_FIELD`、`PLANNOTATOR_ANNOTATION_MODE` | `MR_REVIEW_TRIGGER`、`PLANNOTATOR_MODE` |
+| `CODEX_BIN`、`CLAUDE_BIN`、`OPENCODE_BIN` | `CODEX_EXECUTABLE`、`CLAUDE_EXECUTABLE`、`OPENCODE_EXECUTABLE`。对应宿主机变量的 `_BIN_HOST` 后缀也要改为 `_EXECUTABLE_HOST`。 |
+| `REVIEW_VIEW_MAX_CHANGED_LINES`、`REVIEW_VIEW_MAX_FILES` | 用 `REVIEW_VIEW_BATCH_MAX_CHANGED_LINES` 和 `REVIEW_VIEW_BATCH_MAX_FILES` 设置整理批次大小。 |
+| AX 路由与 `TASK_CONTROL_ENABLED` | 先核销历史执行，再移除旧开关，配置 Docker 或[原生 Substrate](./substrate-external.md)。 |
+| Selenium 会话 | [迁移到 Playwright](./browser-preview.md#migration)。旧会话无法续接。 |
+| Cursor 选择项 | 改用受支持的 Agent，迁移前先核对并处理历史记录。 |
+| 用 `PUT /api/auth-sources/:agent` 写入 API Key 或 OAuth | 由所有者在控制台[验证凭证并绑定](./auth.md)。 |
+
+### 延伸阅读
 
 - [认证与凭证](./auth)
 - [磁盘、镜像和回滚](./disk-and-images)

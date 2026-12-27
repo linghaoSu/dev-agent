@@ -11,6 +11,7 @@ on:
       - deploy/docker-compose.yml
       - deploy/examples/substrate-external.compose.yml
       - scripts/github-release-manifest.sh
+      - scripts/github-prerelease.sh
       - scripts/deploy-wait-idle.sh
       - fixtures/compose-release/**
       - tests/helpers/ax-mtls-fixture.ts
@@ -41,6 +42,9 @@ jobs:
       attestations: read
     env:
       NIGHTLY_TAG: ${{ inputs.nightly-tag }}
+    outputs:
+      commit: ${{ steps.published.outputs.commit }}
+      manifest: ${{ steps.published.outputs.manifest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,6 +56,7 @@ jobs:
           path: baseline
           persist-credentials: false
       - name: Verify the published nightly and its signed Substrate image
+        id: published
         env:
           GH_TOKEN: ${{ github.token }}
           SUBSTRATE_ADDON_SIGNER_WORKFLOW: .github/workflows/ci-and-release.yml
@@ -61,6 +66,13 @@ jobs:
           [[ "$NIGHTLY_TAG" =~ ^v0\.0\.0-nightly\.[0-9]{8}$ ]]
           bash deploy/nightly-release.sh "$NIGHTLY_TAG" > "$RUNNER_TEMP/selection"
           read -r commit digest < "$RUNNER_TEMP/selection"
+          echo '### Independent manual walkthrough' >> "$GITHUB_STEP_SUMMARY"
+          echo 'No independent operator walkthrough is recorded by these automated jobs.' >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$commit" == "$GITHUB_SHA" ]]; then
+            printf 'commit=%s\nmanifest=%s\n' "$commit" "$digest" >> "$GITHUB_OUTPUT"
+          else
+            echo "Archived tag $NIGHTLY_TAG has a different commit. Its guide was not executed." >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             test "$commit" = "$GITHUB_SHA"
             test "$NIGHTLY_TAG" = "v0.0.0-nightly.$(TZ=Asia/Shanghai date +%Y%m%d)"
@@ -83,6 +95,97 @@ jobs:
           path: ${{ runner.temp }}/nightly-receipt.json
           retention-days: 30
           if-no-files-found: error
+
+  published-guide:
+    needs: nightly
+    if: ${{ needs.nightly.outputs.commit == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    env:
+      tag: ${{ inputs.nightly-tag }}
+      digest: ${{ needs.nightly.outputs.manifest }}
+    steps:
+      - name: Follow the public tag on a fresh host without installer overrides
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $RUNNER_ENVIRONMENT == github-hosted && $tag =~ ^v0\.0\.0-nightly\.[0-9]{8}$ ]]
+          test -z "$(docker ps -aq --filter label=com.docker.compose.project=dev-agent)"
+          test -z "$(docker volume ls -q --filter label=com.docker.compose.project=dev-agent)"
+          # Only fixed stage names and timings go into the automated sample.
+          stages="$RUNNER_TEMP/guide-stages.jsonl"
+          : > "$stages"
+          checkpoint() {
+            local now
+            now=$(date +%s%3N)
+            printf '{"stage":"%s","status":"%s","durationMs":%d,"elapsedMs":%d}\n' \
+              "$stage" "${2:-passed}" "$((now-entered))" "$((now-start))" >> "$stages"
+            entered=$now
+            stage=$1
+          }
+          finish_sample() {
+            local result=$?
+            if [[ -n $stage ]]; then checkpoint '' failed; fi
+            jq -s --arg tag "$tag" --arg sha "$GITHUB_SHA" --arg manifest "$digest" \
+              '{source:"automated-clean-docker-guide",tag:$tag,commit:$sha,manifestDigest:$manifest,
+                stages:.,toHealthyMs:([.[] | select(.stage=="check-and-start" and .status=="passed")][0].elapsedMs),
+                manualMs:null,liveReviewMs:null}' "$stages" > "$RUNNER_TEMP/published-guide.json"
+            jq -r '"### Automated clean Docker installation (ms)", "",
+              "| Stage | Result | Duration |", "|---|---|---:|",
+              (.stages[] | "| \(.stage) | \(.status) | \(.durationMs) |"),
+              "", (if .toHealthyMs then "Both services passed health checks \(.toHealthyMs) ms after opening the release notes."
+                else "Both health checks have yet to pass." end), "Manual and live review times are unmeasured."' \
+              "$RUNNER_TEMP/published-guide.json" >> "$GITHUB_STEP_SUMMARY"
+            exit "$result"
+          }
+          stage=release-notes
+          start=$(date +%s%3N)
+          entered=$start
+          trap finish_sample EXIT
+          curl -qfsS --max-time 30 "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$tag" |
+            jq -er --arg tag "$tag" 'select(.tag_name == $tag and .draft == false) | .body' > "$RUNNER_TEMP/release-notes"
+          grep -Fq "\`tag=$tag\`" "$RUNNER_TEMP/release-notes"
+          for locale in '' zh/; do
+            grep -Fq "(https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/${locale}operations/deploy.md)" "$RUNNER_TEMP/release-notes"
+          done
+          checkpoint checkout-and-manifest
+          git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.com/linghaoSu/dev-agent.git dev-agent
+          cd dev-agent
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          curl -qfsSL --proto '=https' --max-time 60 "https://github.com/linghaoSu/dev-agent/releases/download/$tag/deployment-manifest.json" -o "$RUNNER_TEMP/release.json"
+          test "sha256:$(sha256sum < "$RUNNER_TEMP/release.json" | cut -d' ' -f1)" = "$digest"
+          checkpoint initialize
+          printf 'docker\nnew\n\n' | bash deploy/release.sh guide "$tag"
+          test "$(stat -c %a deploy/.env)" = 600
+          for role in server web runner postgres; do
+            grep -Fxq "${role^^}_IMAGE=$(jq -er --arg role "$role" '.images[$role]' "$RUNNER_TEMP/release.json")" deploy/.env
+          done
+          checkpoint synthetic-settings
+          sed -i 's|^GITLAB_URL=.*|GITLAB_URL=https://gitlab.example.invalid|;s/^GITLAB_OAUTH_CLIENT_.*=$/&fixture/;s/^GITLAB_FE_PR_TOKEN.*=$/&fixture/' deploy/.env
+          original=$(sha256sum deploy/.env)
+          checkpoint check-and-start
+          printf 'docker\ncheck\nup\n' | bash deploy/release.sh guide "$tag" |
+            awk '/Server healthy[.] Web HTTP 200[.]$/ { healthy=1 } { print } END { if (!healthy) exit 1 }'
+          checkpoint routes
+          bash deploy/release.sh targets --routes
+          checkpoint receiver
+          bash deploy/release.sh check "$tag" --receiver
+          test "$(sha256sum deploy/.env)" = "$original"
+          checkpoint ''
+          {
+            echo "### Public installation from [$tag](https://github.com/linghaoSu/dev-agent/releases/tag/$tag)"
+            echo "Commit \`$GITHUB_SHA\` and manifest \`$digest\`."
+            echo "Verified a clean Docker guide installation, Server and Web health, project route listing and receiver preflight."
+            echo "Synthetic GitLab settings only. Live grants, signed callbacks and manual operation remain unverified."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: published-guide-${{ inputs.nightly-tag }}
+          path: ${{ runner.temp }}/published-guide.json
+          if-no-files-found: warn
+          retention-days: 30
 
   pull-comparison:
     if: ${{ !inputs.nightly-tag }}

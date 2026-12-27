@@ -53,6 +53,8 @@ case "$action" in
       name="Nightly ${RELEASE_TAG##*.}"
       body="Daily test build from $sha. Deploy by the immutable image references in deployment-manifest.json."
     fi
+    guides="https://github.com/$repo/blob/$RELEASE_TAG/docs"
+    body+=$'\n\n'"\`tag=$RELEASE_TAG\` · [Deployment and recovery]($guides/operations/deploy.md) · [部署与恢复]($guides/zh/operations/deploy.md)"
     releases=$(gh api --paginate "repos/$repo/releases" |
       jq -cs --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)]')
     count=$(jq length <<< "$releases")

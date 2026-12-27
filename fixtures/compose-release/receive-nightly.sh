@@ -43,7 +43,10 @@ test "$containers" = "$(compose ps -q | sort)"
 test "$before" = "$(sha256sum deploy/.env deploy/.nightly/current)"
 test ! -e deploy/.nightly/pending
 
-review nightly
+review nightly | awk -v timings="$RUNNER_TEMP/nightly-task-ms" \
+  '/^synthetic-task-ms (docker|substrate) [0-9]+$/ { print $2, $3 > timings } { print }'
+task_ms=$(jq -Ren '[inputs | split(" ") | {key:.[0],value:(.[1] | tonumber)}] |
+  select((map(.key) | sort) == ["docker","substrate"]) | from_entries' < "$RUNNER_TEMP/nightly-task-ms")
 test "$(tasks | wc -l)" = 2
 results=$(sql "SELECT jsonb_object_agg(\"payloadJson\"->>'runnerRoute', status) FROM \"Task\"
   WHERE \"headSha\" = '$revision' AND \"payloadJson\"->>'runnerRoute' IN ('docker', 'substrate')")
@@ -51,8 +54,8 @@ results=$(sql "SELECT jsonb_object_agg(\"payloadJson\"->>'runnerRoute', status) 
 jq -n --arg event "$GITHUB_EVENT_NAME" --arg run "$GITHUB_RUN_ID" --arg activated "$activated" --argjson results "$results" \
   --argjson previous "$previous" --slurpfile candidate "$RUNNER_TEMP/candidate-review.json" \
   --arg tag "$NIGHTLY_TAG" --arg commit "$commit" --arg manifest "$digest" --arg fixture "$revision" \
-  --arg docker "$(sed -n 's/^RUNNER_IMAGE=//p' deploy/.env)" --arg substrate "$(cat "$RUNNER_TEMP/nightly.image")" \
+  --arg docker "$(sed -n 's/^RUNNER_IMAGE=//p' deploy/.env)" --arg substrate "$(cat "$RUNNER_TEMP/nightly.image")" --argjson ms "$task_ms" \
   '{event:$event, runId:$run, activatedAt:$activated, tag:$tag, commit:$commit, manifestDigest:$manifest,
     previousImages:$previous, candidate:$candidate[0], sameDayRetry:"skipped",
-    firstTasks:{fixtureCommit:$fixture, docker:$docker, substrate:$substrate,
+    firstTasks:{fixtureCommit:$fixture, docker:$docker, substrate:$substrate, syntheticDurationMs:$ms,
     status:$results, finding:"sum.js:1 Sum subtracts"}}' > "$RUNNER_TEMP/nightly-receipt.json"

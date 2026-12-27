@@ -4,7 +4,7 @@
 
 Use a dedicated Linux amd64 host with Docker Engine, Compose v2, Buildx, Git, Bash, curl, jq and OpenSSL. The server has access to the host Docker socket. Terminate TLS and forward WebSockets at a reverse proxy. The Web port defaults to host loopback. Prepare the [GitLab OAuth app and bot](../guide/getting-started.md#prepare-gitlab-access-and-deployment-settings) before starting.
 
-Set `tag` to an [official release](https://github.com/linghaoSu/dev-agent/releases) that includes the `guide` command and a `deployment-manifest.json` asset. The guide uses Linux `flock` to coordinate with nightly updates. Run these commands in a fresh directory.
+Open an [official release](https://github.com/linghaoSu/dev-agent/releases) with `deployment-manifest.json`. Copy the `tag=…` assignment from its notes and use the manual linked from that same tag. For an older release, check which commands exist in its checkout. The guide uses Linux `flock` to coordinate with nightly updates. Run these commands in a fresh directory.
 
 ```bash
 git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.com/linghaoSu/dev-agent.git dev-agent &&
@@ -114,6 +114,30 @@ For the optional AGY terminal, record the exact `substrateGeminiSession.image` d
 **Compose release installation** pairs five cold runs per strategy by shared layer digest on a synthetic loopback registry. The job summary reports total time, GET response bytes and failure rates. The `release-pulls-serial` and `release-pulls-parallel` artifacts include each shared-layer GET duration. Keep the existing strategy unless all five pairs succeed with faster pulls and no extra transfer, and the deployment network confirms the gain.
 
 ## Operator handbook
+
+| Procedure | Short path | Evidence to check |
+| --- | --- | --- |
+| First installation | In the tagged checkout run `bash deploy/release.sh guide "$tag"`. Choose a backend, enter `new`, fill in missing fields privately, then enter `check` and `up`. | Server and Web both return HTTP 200. Verify a [draft MR review](../guide/onboarding.md) separately. |
+| Same-host upgrade | Back up and drain, then run the guide from a separate checkout of the new tag. Enter the old settings path. If prompted, complete only the missing fields on the temporary copy. | Stop on an incompatible layout or interrupted rollout. Check that the original settings are unchanged and compare mounts before confirming `up`. |
+| Failed deployment | Pause traffic. Preserve the original instance and any pending rollout record. Check images, migrations and outstanding work before retrying. | Reverting images cannot restore data. [Inspect an offline backup](./disk-and-images.md), get approval and rehearse in isolation before recovery. |
+| Project routing | Run `bash deploy/release.sh targets --routes` from the installed checkout. Compare review, implementation and session routes. | Check the [actual backend on a new task](./substrate-egress.md). The route listing is a configuration preview. |
+
+In **Compose release installation**, look for a successful `published-guide` job with the same nightly tag, commit and manifest digest. It exercises a clean Docker install with synthetic GitLab settings. The nightly receiver tests both review backends separately. **Compose release rollback** uses fixed releases and isolated snapshots. A skipped job leaves that path unverified. Independent manual walkthroughs need a separate record.
+
+### Replace retired examples
+
+| Older example | Current entry point |
+| --- | --- |
+| `GITLAB_TOKEN`, `BOT_USERNAME` | `GITLAB_FE_PR_TOKEN`, `GITLAB_FE_PR_TOKEN_NAME` |
+| `MR_REVIEW_TRIGGER_FIELD`, `PLANNOTATOR_ANNOTATION_MODE` | `MR_REVIEW_TRIGGER`, `PLANNOTATOR_MODE` |
+| `CODEX_BIN`, `CLAUDE_BIN`, `OPENCODE_BIN` | `CODEX_EXECUTABLE`, `CLAUDE_EXECUTABLE`, `OPENCODE_EXECUTABLE`. Replace each `_BIN_HOST` suffix with `_EXECUTABLE_HOST` too. |
+| `REVIEW_VIEW_MAX_CHANGED_LINES`, `REVIEW_VIEW_MAX_FILES` | Use `REVIEW_VIEW_BATCH_MAX_CHANGED_LINES` and `REVIEW_VIEW_BATCH_MAX_FILES` to size batches. |
+| AX routing and `TASK_CONTROL_ENABLED` | Remove the retired controls and configure Docker or [native Substrate](./substrate-external.md). Reconcile existing runs first. |
+| Selenium sessions | [Migrate to Playwright](./browser-preview.md#migration). Existing sessions cannot resume. |
+| Cursor selection | Choose a supported agent and reconcile Cursor records before migration. |
+| API key or OAuth writes to `PUT /api/auth-sources/:agent` | Have the owner [verify and bind the credential](./auth.md) in the console. |
+
+### Further reading
 
 - [Authentication and credentials](./auth)
 - [Disk, images, and rollback](./disk-and-images)

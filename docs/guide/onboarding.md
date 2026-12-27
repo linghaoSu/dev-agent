@@ -69,3 +69,24 @@ If there's no task, check the command, bot access and webhook delivery before tr
 :::
 
 Return to the original console to [connect your repository](./connect-repository.md) or [manage credentials](./credentials.md).
+
+## Record a first review on a clean installation
+
+Use a disposable host with no prior deployment, a clean browser profile and an approved test project. Follow the [installation guide](../operations/deploy.md) for the chosen tag. Record the tag, backend, role and cache state. Keep names, tokens, private URLs and service logs out of the record.
+
+| Checkpoint | Hands-on / waiting time | Actions and recovery |
+| --- | --- | --- |
+| Open the release notes, initialize, check and start | — / — | Confirm both Server and Web return HTTP 200. On failure, follow the failed prerequisite in the guide before retrying. |
+| Sign in and locate the project | — / — | Clear filters. If the project is missing, check the account and send the guide’s access request to the maintainer. |
+| Check the bot, webhook and agent | — / — | Have the responsible maintainer or credential owner correct the failed item. Recheck that item on **Connection**. |
+| Request one draft review and confirm its GitLab reply | — / — | Stop if no task appears. Check delivery before resubmitting. Match the MR, commit and backend with the reply. |
+| Return with the same account and reopen the receipt | — / — | Check access again. A read-only member can check an existing result or request access without submitting a review. |
+
+Record clicks, errors and the recovery entry point for the first visit and return separately, for administrators and members. Leave unobserved cells blank. Within each comparable first-run sample, rank completed steps by hands-on plus waiting time. For the two longest, repeat the same input after a fix and compare the error, recovery actions and time. An incomplete run establishes the stopping point only.
+
+### Automated samples
+
+Keep these GitHub Actions samples separate from the manual record. They use different hosts and synthetic inputs.
+
+- **Compose release installation** → `published-guide-<tag>/published-guide.json` measures a clean Docker install from release notes to both health checks. Routes and receiver checks follow. The separate `nightly-receipt.json` reports synthetic Docker and Substrate task times after upgrade under `firstTasks.syntheticDurationMs`.
+- **CI and release images** → `console-visual-artifacts/onboarding/` records desktop actions against synthetic responses. Compare the same role and backend on both visits. The setup case records the failing check and its recovery. A missing sample or skipped job leaves that path unverified.
