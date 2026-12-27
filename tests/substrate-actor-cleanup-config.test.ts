@@ -56,12 +56,12 @@ describe("Substrate Actor cleanup opt-in", () => {
       const port = await new Promise<number>((resolve, reject) => {
         server.bindAsync("127.0.0.1:0", tls, (error, port) => error ? reject(error) : resolve(port));
       });
-      const probe = (authority: string | undefined, review?: object, discover = false) => {
+      const probe = (authority: string | undefined, review?: object, discover = false, guide = false) => {
         writeFileSync(file("config.json"), JSON.stringify({ ...cleanup, address: "127.0.0.1:" + port, authority, review,
           atespace: discover ? undefined : cleanup.atespace,
           caFile: file("ca.crt"), certFile: file("client.crt"), keyFile: file("client.key") }));
         const mode = discover ? "--discover-atespace" : "--with-egress";
-        return promisify(execFile)(process.execPath, ["--import", "tsx", "src/runtime/substrate/check-control.ts", mode], {
+        return promisify(execFile)(process.execPath, ["--import", "tsx", "src/runtime/substrate/check-control.ts", mode, ...(guide ? ["--guide"] : [])], {
           cwd: "apps/server", env: { PATH: process.env.PATH, SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE: file("config.json") },
           timeout: 15_000,
         });
@@ -87,8 +87,9 @@ describe("Substrate Actor cleanup opt-in", () => {
         gitlabCredentialUri: "ate-secret://k8s.io/demo/gitlab/read", images: { codex: "a", manager: "b", checkout: "c" },
       })).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("SUBSTRATE_ACTOR_JWT_ISSUER") });
       getStatus = grpc.status.PERMISSION_DENIED;
-      await expect(probe(cleanup.authority)).rejects.toMatchObject({
+      await expect(probe(cleanup.authority, undefined, false, true)).rejects.toMatchObject({
         code: 1,
+        stdout: `Control 127.0.0.1:${port} · Atespace ${cleanup.atespace}\n`,
         stderr: "Substrate GetActor failed (PERMISSION_DENIED). Check the selected Atespace and grant scoped GetActor permission to this identity.\n",
       });
       expect(seen).toEqual(Array(3).fill([cleanup.authority, cleanup.atespace]));

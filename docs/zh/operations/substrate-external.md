@@ -22,6 +22,10 @@ Dev Agent 的 Control 客户端按 [v1.1.0 发布协议](https://github.com/agen
 
 新连接会调用 [ListAtespaces](https://github.com/agent-substrate/substrate/blob/16a64bfcacc70d0c151d3a4be810fe87632f34a5/api/ateapi/v1/ateapi.proto#L2095-L2107) 请求两条记录，只有一条有效结果且没有续页时才带出名称。未授权、接口未实现或无法唯一确定时，直接填写已授权的 Atespace，无需扩大列举权限。输入 `connect` 后先核对 GetActor 权限再保存。已有连接会跳过发现步骤。
 
+引导显示 Control 地址、Atespace 和只读挂载目录 `/run/secrets/substrate`。宿主机私有路径请在本机核对 `SUBSTRATE_CONFIG_DIR`。探测失败时，按提示排查后输入 `retry` 可在本轮引导中复用输入。新连接也可输入 `edit` 重新填写，保存前需再次输入 `connect`。已有连接重试时只复查。修改过 `deploy/.env` 后请重新运行引导。
+
+若在保存 `config.json` 后中断，保留该文件，私下核对原 Control、Atespace 和凭据引用。按下文说明在 `deploy/.env` 中补齐匹配的 `SUBSTRATE_CONFIG_DIR` 和 `COMPOSE_FILE`，跳过安装样例文件的步骤，再运行 `bash deploy/release.sh check "$tag"`。若已启用覆盖文件但缺少 `config.json`，请从备份恢复原私有文件。
+
 分步执行时，`init` 后先填好 GitLab 配置，再从仓库根目录传入 TLS 地址、获授权的 Atespace 和凭据目录。
 
 ```bash

@@ -34,6 +34,7 @@ case "$url" in
     jq '{sha:.commit}' "$NIGHTLY_FIXTURE/manifest" > "$output"
     echo 200 ;;
   https://github.com/linghaoSu/dev-agent/releases/download/v0.0.0-nightly."$day"/deployment-manifest.json)
+    if [[ -n ${manifest_error:-} ]]; then echo "$manifest_error"; exit 22; fi
     cp "$NIGHTLY_FIXTURE/manifest" "$output" ;;
   http://127.0.0.1:8080/) echo "${health:-200}" ;;
   *) exit 1 ;;
@@ -102,9 +103,19 @@ case "$*" in
   compose*" run --rm --no-deps server pnpm --filter @ci-agent/server exec prisma migrate deploy")
     echo migrate >> "$NIGHTLY_FIXTURE/guide-events" ;;
   compose*"check-control.ts --discover-atespace")
+    if [[ -f "$NIGHTLY_FIXTURE/discovery-interruption" ]]; then rm "$NIGHTLY_FIXTURE/discovery-interruption"; exit 1; fi
     if [[ -n ${deny_discovery:-} ]]; then exit 1; fi
     if [[ -z ${no_listing:-} ]]; then echo demo; fi ;;
-  compose*"check-control.ts"*) [[ -z ${deny_control:-} ]] ;;
+  compose*"check-control.ts"*"--guide")
+    if [[ -f "$NIGHTLY_FIXTURE/deny-once" ]]; then
+      rm "$NIGHTLY_FIXTURE/deny-once"
+      echo 'Substrate GetActor failed (PERMISSION_DENIED).' >&2
+      exit 1
+    fi
+    [[ -z ${deny_control:-} ]] ;;
+  compose*"check-control.ts"*)
+    if [[ -n ${track_probe:-} ]]; then echo probe >> "$NIGHTLY_FIXTURE/guide-events"; fi
+    [[ -z ${deny_control:-} ]] ;;
   compose*"check-egress.ts --targets")
     echo "Server -> Control  gateway.example.invalid:443 (TLS gRPC)"
     if [[ -n ${change_settings:-} ]]; then echo "# changed" >> .env; fi ;;
@@ -127,6 +138,13 @@ substrate_addon=registry.example.invalid/ink-review@sha256:$(printf '%064d' 2)
 printf "CODING_AGENT_ADDONS='[{\"id\":\"addon-ink\",\"displayName\":\"Ink\",\"login\":[\"apikey\"],\"image\":\"%s\",\"substrateAnthropicImage\":\"%s\"}]'\n" \
   "$docker_addon" "$substrate_addon" >> deploy/.env
 cp deploy/.env initial
+# Reuse a synthetic host layout for same-host upgrades and receiver checks.
+cp deploy/docker-compose.yml original-compose
+sed -i "s|/opt/fe-agent|$PWD/receiver-data|g" deploy/docker-compose.yml
+"$docker_bin" compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml config --format json |
+  jq '{mounts:[.services.server.volumes[] | {Source:.source,Destination:.target,Type:.type}],redis:.services.redis.image}' > receiver-layout
+mkdir -p receiver-data
+while read -r source; do mkdir -p "$source"; done < <(jq -r --arg root "$PWD/receiver-data/" '.mounts[].Source | select(startswith($root))' receiver-layout)
 publish() {
   local commit=$(printf '%040d' "$day") pin=$(printf '%064d' "$day")
   jq -n --arg tag "v0.0.0-nightly.$day" --arg commit "$commit" --arg pin "$pin" '
@@ -324,6 +342,16 @@ if guide docker "$PWD/damaged" check up; then exit 1; fi
 grep -Fq 'Restore the original database and secret settings' guide.log
 test ! -e deploy/.env
 
+if bash deploy/release.sh upgrade "v0.0.0-nightly.$day" "$PWD/private-fixture-missing" > upgrade.log 2>&1; then exit 1; fi
+grep -Fq 'previous settings file exists and is readable' upgrade.log
+if grep -Fq 'private-fixture' upgrade.log; then exit 1; fi
+cp previous invalid
+printf "\nBROKEN='private-fixture\n" >> invalid
+if bash deploy/release.sh upgrade "v0.0.0-nightly.$day" "$PWD/invalid" > upgrade.log 2>&1; then exit 1; fi
+grep -Fq 'check deploy/.env syntax' upgrade.log
+if grep -Fq 'private-fixture' upgrade.log; then exit 1; fi
+test ! -e deploy/.env
+
 # Simulate editing the upgrade copy while the guide waits for confirmation.
 sed '/^GITLAB_OAUTH_CLIENT_SECRET=/d' previous > incomplete
 cp incomplete untouched
@@ -336,6 +364,12 @@ grep -Fq 'interrupted rollout in the previous checkout' guide.log
 cmp prior/deploy/.env untouched
 test ! -e deploy/.env
 rm prior/deploy/.nightly/pending
+mkdir -p prior/next/deploy
+cp deploy/release.sh prior/next/deploy/
+if bash prior/next/deploy/release.sh upgrade "v0.0.0-nightly.$day" "$PWD/prior/deploy/.env" > guide.log 2>&1; then exit 1; fi
+grep -Fq 'separate directory' guide.log
+test ! -e prior/next/deploy/.env
+cmp prior/deploy/.env untouched
 printf '\nCREDENTIALS_ROOT_HOST=./private\n' >> prior/deploy/.env
 cp prior/deploy/.env before-layout
 if guide docker "$PWD/prior/deploy/.env" ''; then exit 1; fi
@@ -362,6 +396,11 @@ printf 'check\n\n' >&7
 exec 7>&-
 wait "$guide_pid"
 cmp incomplete untouched
+test "$(grep -c 'Upgrade preview: previous settings file' guide.log)" = 1
+grep -Fq 'File comparison outside the four pins: changed.' guide.log
+grep -Eq 'unknown -> [1-9][0-9]*\. Verify prior mounts manually' guide.log
+grep -Fq 'Service rollback:' guide.log
+grep -Fq 'Switching images does not undo migrations.' guide.log
 grep -Fxq 'GITLAB_OAUTH_CLIENT_SECRET=private-fixture' deploy/.env
 grep -Fxq 'TASK_QUEUE_CONCURRENCY=3' deploy/.env
 grep -Fxq "CUSTOM_OPTION='private-fixture'" deploy/.env
@@ -371,9 +410,38 @@ test ! -e guide-events
 rm deploy/.env
 guide docker "$PWD/previous" check ''
 cmp previous original
+grep -Fq 'No Server container to compare' guide.log
 if grep -Eq 'GITLAB_OAUTH_|GITLAB_FE_PR_TOKEN|private-fixture' guide.log; then exit 1; fi
 grep -Fx "SERVER_IMAGE=$(jq -r .images.server manifest)" deploy/.env
 rm deploy/.env
+# A removed Server cannot supply the old mount metadata. Never let a one-off
+# container recreate an absent credential or workspace bind as an empty directory.
+cp previous disconnected
+mkdir -m 700 saved-connection
+echo 'COMPOSE_FILE=docker-compose.yml:examples/substrate-external.compose.yml' >> disconnected
+echo "SUBSTRATE_CONFIG_DIR=$PWD/saved-connection" >> disconnected
+echo "CREDENTIALS_ROOT_HOST=$PWD/private-fixture" >> disconnected
+cp disconnected saved-disconnected
+if track_probe=1 bash deploy/release.sh upgrade "v0.0.0-nightly.$day" "$PWD/disconnected" > guide.log 2>&1; then exit 1; fi
+grep -Fq 'Missing credential or workspace directory' guide.log
+if grep -Fq 'private-fixture' guide.log; then exit 1; fi
+cmp disconnected saved-disconnected
+test ! -e private-fixture
+test ! -e deploy/.env
+rmdir receiver-data/workspaces
+if guide docker "$PWD/previous" check up; then exit 1; fi
+grep -Fq 'Missing credential or workspace directory' guide.log
+cmp previous original
+test ! -e deploy/.env
+test ! -e guide-events
+# Leave the directory missing for a real first-install path.
+if manifest_error=404 guide 1 new ''; then exit 1; fi
+grep -Fq 'Copy the tag from a published release' guide.log
+if manifest_error=000 guide 1 new ''; then exit 1; fi
+grep -Fq 'Check DNS, the proxy and TLS trust' guide.log
+if manifest_error=403 guide 1 new ''; then exit 1; fi
+grep -Fq 'Restore anonymous access' guide.log
+test ! -e deploy/.env
 guide 1 new ''
 test "$(stat -c %a deploy/.env)" = 600
 if guide docker check up; then exit 1; fi
@@ -427,16 +495,30 @@ cmp configured deploy/.env
 test ! -e guide-events
 
 # A staged replacement checks the installed stack without pulling or migrating.
-cp deploy/docker-compose.yml original-compose
-sed -i "s|/opt/fe-agent|$PWD/receiver-data|g" deploy/docker-compose.yml
-"$docker_bin" compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml config --format json |
-  jq '{mounts:[.services.server.volumes[] | {Source:.source,Destination:.target,Type:.type}],redis:.services.redis.image}' > receiver-layout
+mkdir receiver-data/workspaces
 jq .mounts receiver-layout > live-mounts
-mkdir -p receiver-data
-while read -r source; do mkdir -p "$source"; done < <(jq -r --arg root "$PWD/receiver-data/" '.[] | .Source | select(startswith($root))' live-mounts)
 jq -er .redis receiver-layout >> pulled
 cp pulled prepared-images
 cp events before-receiver
+
+# Use the same Server mount metadata as the receiver. Staging must not change the running stack.
+mv deploy/.env pre-inspection
+sed -E "s/@sha256:[0-9a-f]{64}/@sha256:$seed/" previous > private-fixture-old
+cp private-fixture-old saved-old
+live_server=1 db_running=1 bash deploy/release.sh upgrade "v0.0.0-nightly.$day" "$PWD/private-fixture-old" > upgrade.log 2>&1
+target=$(jq -er '.images.server | split("@")[1]' manifest)
+test "$(grep -Ec "^  (SERVER|WEB|RUNNER|POSTGRES) sha256:$seed -> $target$" upgrade.log)" = 4
+grep -Fq 'File comparison outside the four pins: unchanged.' upgrade.log
+grep -Eq '^  ([1-9][0-9]*) -> \1, added=0\.$' upgrade.log
+grep -Fq 'Required recovery point before switching:' upgrade.log
+grep -Fq 'Record its time and SHA-256.' upgrade.log
+grep -Fq 'Database rollback requires restoring the pre-upgrade backup in isolation.' upgrade.log
+if grep -Eq 'private-fixture|receiver-data|CUSTOM_OPTION|ghcr[.]io' upgrade.log || grep -Fq "$PWD" upgrade.log; then exit 1; fi
+cmp private-fixture-old saved-old
+cmp events before-receiver
+test ! -e guide-events
+mv pre-inspection deploy/.env
+
 receiver() {
   live_server=1 db_running=1 bash deploy/release.sh "$1" "v0.0.0-nightly.$day" --receiver > receiver.log 2>&1
 }
@@ -496,12 +578,32 @@ grep -Fq 'Web returned HTTP 503' guide.log
 rm guide-events
 mkdir -m 700 credentials
 echo fixture-token > credentials/token
+cp credentials/token original-token
+connection=(2 check 'gateway.example.invalid:443 control.example.invalid' "$PWD/credentials")
+# An interruption can leave a saved connection without the Compose overlay.
+echo '{"example":"private-fixture"}' > credentials/config.json
+cp credentials/config.json saved-config
+if guide "${connection[@]}" connect up; then exit 1; fi
+grep -Fq 'finish the manual connection' guide.log
+if grep -Fq 'private-fixture' guide.log; then exit 1; fi
+cmp saved-config credentials/config.json
+cmp configured deploy/.env
+rm credentials/config.json
+echo "SUBSTRATE_CONFIG_DIR=$PWD/credentials" >> deploy/.env
+if guide 2 check up; then exit 1; fi
+grep -Fq 'no external Compose override' guide.log
+cp configured deploy/.env
+echo 'COMPOSE_FILE=docker-compose.yml:examples/substrate-external.compose.yml' >> deploy/.env
+if guide 2 check up; then exit 1; fi
+grep -Fq 'Restore the original SUBSTRATE_CONFIG_DIR' guide.log
+cp configured deploy/.env
 if deny_discovery=1 guide 2 check control.example.invalid:443 "$PWD/credentials" connect up; then exit 1; fi
 grep -Fq 'approved certificate DNS name after host:port' guide.log
 if grep -Eq 'Verified TLS|fixture-token' guide.log; then exit 1; fi
 test ! -e credentials/config.json
 cmp configured deploy/.env
-guide 2 check control.example.invalid:443 "$PWD/credentials" connect ''
+guide 2 check control.example.invalid:443 "$PWD/absent" edit control.example.invalid:443 "$PWD/credentials" connect ''
+grep -Fq 'existing absolute private credential directory' guide.log
 grep -Fq 'Verified TLS for control.example.invalid' guide.log
 jq -e '.authority == "control.example.invalid" and .atespace == "demo"' credentials/config.json >/dev/null
 rm credentials/config.json
@@ -510,14 +612,21 @@ guide 2 check 192.0.2.1:443 "$PWD/credentials" control.example.invalid ''
 grep -Fq 'No certificate DNS name follows from an IP' guide.log
 grep -Fq 'Verified TLS for control.example.invalid' guide.log
 test ! -e credentials/config.json
-connection=(2 check 'gateway.example.invalid:443 control.example.invalid' "$PWD/credentials")
 guide "${connection[@]}" ''
 grep -Fq 'Control returned one Atespace (demo)' guide.log
 if no_listing=1 deny_control=1 guide "${connection[@]}" demo connect up; then exit 1; fi
 grep -Fq 'No unique Atespace' guide.log
 cmp configured deploy/.env
 test ! -e credentials/config.json
-guide "${connection[@]}" connect ''
+touch discovery-interruption deny-once
+no_listing=1 guide "${connection[@]}" retry demo connect retry connect ''
+grep -Fq 'Control discovery failed' guide.log
+grep -Fq 'PERMISSION_DENIED' guide.log
+grep -Fq 'SUBSTRATE_CONFIG_DIR -> /run/secrets/substrate' guide.log
+if grep -Fq "$PWD/credentials" guide.log; then exit 1; fi
+cmp original-token credentials/token
+test "$(grep -c '^SUBSTRATE_CONFIG_DIR=' deploy/.env)" = 1
+test -z "$(find credentials -name '.config.*' -print -quit)"
 jq -e '.atespace == "demo" and .authority == "control.example.invalid" and .tokenFile' credentials/config.json >/dev/null
 grep -Fq 'Server -> Control' guide.log
 grep -Fq '/internal/substrate/' guide.log
@@ -526,6 +635,15 @@ grep -Fq 'Actor -> cluster gateway -> Web ingress' guide.log
 grep -Fq -- '--receiver requires this probe' guide.log
 bash deploy/release.sh targets --routes | grep -Fq 'Configured Codex routes'
 bash deploy/release.sh targets --callback | grep -Fq 'Anonymous callback rejected'
+cp deploy/.env before-recheck
+cp credentials/config.json saved-config
+touch deny-once
+guide substrate check retry ''
+grep -Fq 'recheck the saved connection' guide.log
+grep -Fq 'Compose preflight passed' guide.log
+cmp before-recheck deploy/.env
+cmp saved-config credentials/config.json
+cmp original-token credentials/token
 if db_running=1 db_counts='0|1|0|0' guide substrate check up; then exit 1; fi
 grep -Fq 'close open sessions' guide.log
 db_running=1 unreleased=2 guide substrate check ''

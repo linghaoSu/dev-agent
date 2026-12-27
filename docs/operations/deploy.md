@@ -50,11 +50,21 @@ git clone --depth 1 --branch "${tag:?Set tag to the new release}" https://github
 
 `upgrade` copies the previous settings, replaces the four official image pins written by `init`, and performs the tagged preflight before creating a new mode-0600 `deploy/.env`. It preserves keys, absolute mounts and external routes. It refuses to overwrite an existing file. For custom images, relative mounts or private Compose files, use the manual steps below. Untagged `check` and `up` honor custom images and skip the release comparison.
 
+When you supply the previous settings file to `upgrade` or `guide`, the preview compares its four configured image digests with the verified release. It flags text changes outside those pins, including edits to a temporary copy. Compare changes to Compose defaults separately. The mount counts compare the existing Server container with the candidate Compose configuration. `unknown` means the old mount metadata was unavailable. Check the original paths privately before proceeding.
+
+Keep a recovery record with the release references. The installer does not create or verify backups.
+
+1. **Before switching**, pause traffic and drain work. Verify a PostgreSQL snapshot and record its time and SHA-256. Save the corresponding settings, keys and persistent directories.
+2. **To roll back services**, verify the previous release can use the current schema and data before restoring its images, settings and mounts.
+3. **After migration**, preserve a second snapshot before recovery. Switching images cannot reverse database changes. To restore the previous database state, rehearse the pre-upgrade backup in isolation. [Reconcile later writes and revoked access](./disk-and-images#confirm-the-recovery-point-and-scope) and verify service health and task receipts before reopening traffic.
+
 Run `bash deploy/release.sh check "$tag"` on the deployment host to see counts of pending/running tasks, open sessions, pending hover backfills and unfinished Prisma migrations. This read-only check uses the bundled PostgreSQL service and prints no project or task details. Finish or resolve each item before switching. A migration that has already rolled back is excluded.
 
 `upgrade` can stage settings while work drains. The guide, tagged `up` and `nightly` check again immediately before switching services. Keep new work paused throughout. A new installation with no existing database volume proceeds normally. For a stopped database with an existing volume, start the old PostgreSQL service and recheck. For an external or custom database, verify the same conditions manually before the untagged steps.
 
 Use a separate checkout outside the previous one. When a Server container exists, the installer compares its credential and workspace bind mounts with the proposed Compose settings before running a probe or switching. A missing directory or changed mount stops the upgrade. Restore the original mount or review a planned relocation manually. Confirm that the expected credentials are present. The check reads mount metadata only.
+
+After `docker compose down`, the original mount locations may be unavailable. When you supply the previous settings to `guide` or `upgrade`, the installer checks that each proposed credential and workspace directory exists before probing Control. Compare the locations privately against your backup. Restore missing mounts before retrying. Creating empty directories can hide missing credentials. A new installation can still initialize its directories.
 
 Confirm the database and mount paths. Back up PostgreSQL, credentials and persistent directories, pause new work and drain tasks and sessions. From the new checkout run `bash deploy/release.sh up "$tag"`. Keep the previous checkout for rollback. Verify schema compatibility or restore the database backup before returning to the previous release. Manage external Substrate upgrades [separately](./substrate-external).
 
