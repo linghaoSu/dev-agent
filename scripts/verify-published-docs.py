@@ -48,8 +48,15 @@ def verify(site):
             urljoin(home, route)
             for route in ("guide/getting-started.html", "operations/deploy.html", "development/")
         }
-        required_links = {home: destinations | {overview}, overview: destinations}
-        for location in (home, overview, *sorted(destinations)):
+        connect = urljoin(home, "guide/connect-repository.html")
+        example = urljoin(home, "guide/onboarding.html")
+        required_links = {
+            home: destinations | {overview},
+            overview: destinations,
+            connect: {example},
+            example: {connect, urljoin(home, "guide/credentials.html")},
+        }
+        for location in (*required_links, *sorted(destinations)):
             with urlopen(location, timeout=10) as response:
                 if identity(response.geturl()) != identity(location):
                     raise ValueError(f"{location}: redirected outside its expected route")
