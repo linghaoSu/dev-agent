@@ -94,6 +94,10 @@ For a shared application shell, put the marker in the child application's HTML. 
 
 The worker reads the pushed branch and MR again before each attempt. A missing or stale marker keeps verification pending for up to ten minutes without calling `login`. The verifier uses a fresh browser context, blocks third-party requests and checks each navigation redirect against the permitted paths. An out-of-scope navigation, changed head or failed check fails the task. Only the matching SHA and positive check count return to the server. A successful check with no explicit return counts as one.
 
+The verifier launches Chromium on demand. Each request owns a new context. Closing the connection or reaching the two-minute limit closes that context. After one minute without a context the verifier stops Chromium. Concurrent checks can finish independently.
+
+Only the trusted server may write to the Unix socket. It checks project access, source branch, MR and commit before requesting a check. For a narrower trial, add an optional `authorize({ projectId, iid, taskId, sourceBranch, sha, previewUrl, signal })` to the operator-owned module. Return `true` only for a matching active grant. The verifier checks it before opening a context. The abort signal expires with the request. Keep any grant lookup outside the checkout.
+
 ## Migrate to Playwright and read historical recordings {#migration}
 
 Task browsers use Playwright exclusively. Selenium sessions cannot be resumed or re-enabled after upgrading.
