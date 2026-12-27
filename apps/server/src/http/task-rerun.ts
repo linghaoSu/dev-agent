@@ -191,12 +191,15 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
     ...(instruction ? { instruction } : {}),
   };
   const explicit = explicitLaunchFromSourceTask(sourceTask, options.agent ? { agent: options.agent } : {});
+  const basePayload = payloadWithoutProviderPreResolved(payloadWithoutProviderResolved(sourceTask.payload));
+  const launchPayload = isRecord(basePayload) ? { ...basePayload, ...buildRerunProviderRequest(sourceTask, explicit) } : basePayload;
   const preflight = await preflightLaunch(input.launchGate, {
     project: sourceTask.project,
     mergeRequest: sourceTask.mergeRequest,
     agent,
     trigger: "SLASH_REVIEW",
     explicit,
+    payload: launchPayload,
     // A rerun re-runs the same failure with the same CLI: its agent comes from
     // the source task or the operator's override, never from the preference
     // layer. `explicit` already pins the normal case; the lock also covers
@@ -209,16 +212,13 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
     return { statusCode: 409, body: deniedLaunchBody(preflight) };
   }
 
-  const basePayload = payloadWithoutProviderPreResolved(payloadWithoutProviderResolved(sourceTask.payload));
   const reservation = await store.tryCreateTask({
     trigger: "SLASH_REVIEW",
     project: sourceTask.project,
     mergeRequest: sourceTask.mergeRequest,
     agent,
     command,
-    payload: isRecord(basePayload)
-      ? { ...basePayload, ...buildRerunProviderRequest(sourceTask, explicit), ...preflight.payload }
-      : basePayload,
+    payload: isRecord(launchPayload) ? { ...launchPayload, ...preflight.payload } : launchPayload,
     triggerActor: input.actor,
     approvalActor: sourceTask.approvalActor,
     generation,
@@ -441,6 +441,8 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     sourceTask,
     input.options?.agent ? { agent: input.options.agent } : {},
   );
+  const launchPayload = isRecord(createInput.payload)
+    ? { ...createInput.payload, ...buildRerunProviderRequest(sourceTask, explicit) } : createInput.payload;
   // Before tryCreateTask and before retryIssuePlanArtifactImplementation: a
   // denial here must not leave an artifact bound to a task that was refused.
   const preflight = await preflightLaunch(input.launchGate, {
@@ -450,7 +452,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     agent: createInput.agent,
     trigger: createInput.trigger,
     explicit,
-    payload: createInput.payload,
+    payload: launchPayload,
     // Same rule as the review rerun: the rerun's agent is inherited from the
     // source task, never re-resolved from the preference layer. The lock
     // covers the legacy empty-agent rows `explicit` cannot pin.
@@ -461,9 +463,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   if (!preflight.admit) {
     return { statusCode: 409, body: deniedLaunchBody(preflight) };
   }
-  const payload = isRecord(createInput.payload)
-    ? { ...createInput.payload, ...buildRerunProviderRequest(sourceTask, explicit), ...preflight.payload }
-    : createInput.payload;
+  const payload = isRecord(launchPayload) ? { ...launchPayload, ...preflight.payload } : launchPayload;
   if (legacyPlan || nativePlanOrWrite(sourceTask)) {
     // Keep the locked CLI at the launch gate. An agent-only echo isn't a provider override.
     const fresh = providerPreResolvedFromTask({ payload: preflight.payload });

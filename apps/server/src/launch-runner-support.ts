@@ -1,8 +1,13 @@
-import type { MergeRequestRef, ProjectRef, TriggerType } from "@ci-agent/shared";
+import { isCodingAgentAddon, type AgentName, type MergeRequestRef, type ProjectRef, type TriggerType } from "@ci-agent/shared";
 
+import { addonOperationRefusal } from "./coding-agent-addons.ts";
+import type { AppConfig } from "./config.ts";
 import type { BackendSupport } from "./ports/task-handler.ts";
+import { isPinnedSubstrateReview } from "./runner-route.ts";
+import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
 
 export interface LaunchRunnerSupportInput {
+  agent?: AgentName;
   trigger: TriggerType;
   project: ProjectRef;
   mergeRequest?: MergeRequestRef;
@@ -11,3 +16,23 @@ export interface LaunchRunnerSupportInput {
 }
 
 export type LaunchRunnerSupport = (input: LaunchRunnerSupportInput) => Promise<BackendSupport>;
+
+export function createAddonRunnerSupport(
+  config: Pick<AppConfig, "codingAgentAddons" | "integrationParams">,
+  dispatcher?: SubstrateReviewDispatcher,
+): LaunchRunnerSupport {
+  return async input => {
+    if (!isCodingAgentAddon(input.agent)) return { status: "supported" };
+    const scope = { ...input, agent: input.agent, payload: input.payload };
+    const native = isPinnedSubstrateReview(scope) || dispatcher?.requiresAddonRoute(scope);
+    const reason = addonOperationRefusal(config, input.agent, input.trigger, native ? "substrate" : "docker");
+    if (reason) return { status: "rejected", reason };
+    if (native && !dispatcher?.forTask(scope).supportsScope(scope)) {
+      return { status: "rejected", reason: "当前项目或任务上下文不支持此扩展的 Substrate 评审，请检查原生评审配置和续接选项。" };
+    }
+    if (native && Object.keys(config.integrationParams ?? {}).length) {
+      return { status: "rejected", reason: "Substrate 扩展评审无法注入当前部署的集成环境变量，请联系部署管理员。" };
+    }
+    return { status: "supported" };
+  };
+}

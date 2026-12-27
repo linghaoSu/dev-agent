@@ -1,7 +1,6 @@
-import { configuredAgents, codingAgentAddon } from "./coding-agent-addons.ts";
+import { addonCapabilities, configuredAgents, codingAgentAddon } from "./coding-agent-addons.ts";
 import { runnerImageForAgent } from "./runner-options.ts";
-import type { AddonLoginMethod } from "@ci-agent/shared";
-import type { AgentName, Task } from "@ci-agent/shared";
+import type { AddonCapabilities, AddonLoginMethod, AgentName, Task } from "@ci-agent/shared";
 
 import type { AppConfig } from "./config.ts";
 import type { DefaultAgentState } from "./default-agent.ts";
@@ -24,6 +23,7 @@ export interface RunnerStatus {
   id: AgentName;
   displayName: string;
   login?: AddonLoginMethod[];
+  capabilities?: AddonCapabilities;
   state: RunnerState;
   isDefault: boolean;
   /** In-flight (PENDING or RUNNING) tasks currently assigned to this runner. */
@@ -66,7 +66,7 @@ const IN_FLIGHT_STATUSES = new Set(["PENDING", "RUNNING"]);
 export function getRunnerStatuses(
   config: AppConfig,
   tasks: RunnerTask[] = [],
-  options: { defaultAgentSelection?: DefaultAgentState; readOnly?: boolean } = {},
+  options: { defaultAgentSelection?: DefaultAgentState; readOnly?: boolean; nativeReviewEnabled?: boolean } = {},
 ): RunnerStatusResponse {
   const activeCounts = new Map<string, number>();
   for (const task of tasks) {
@@ -86,7 +86,7 @@ export function getRunnerStatuses(
       return {
         id,
         displayName: addon?.displayName ?? DISPLAY_NAMES[id],
-        ...(addon ? { login: addon.login } : {}),
+        ...(addon ? { login: addon.login, capabilities: addonCapabilities(addon, options.nativeReviewEnabled === true) } : {}),
         state: isDefault || activeTaskCount > 0 ? "active" : "idle",
         isDefault,
         activeTaskCount,

@@ -20,6 +20,22 @@ CODING_AGENT_ADDONS='[{"id":"addon-ink","serviceId":"ink-public","displayName":"
 2. 按终端提示完成设备授权，或粘贴密钥、JSON。粘贴后点击「验证」。交互登录结束后平台会自动验证。
 3. 在项目、群组或系统设置里给对应的 Agent 绑定凭证。可在运行偏好中选定 Agent 和模型，也可以使用 `/review --agent addon-ink`。移除 addon 前先切换默认 Agent，等待执行中的任务结束。
 
+### 限定扩展可执行的操作
+
+首次试跑可在该扩展条目中加入 `"operations":["review"]`，只启用评审。旧配置省略 `operations` 时保留 Docker 原有的三项操作。显式声明时至少选一项，不能重复。
+
+| 操作 | Docker | Substrate |
+| --- | --- | --- |
+| `review` | 评审、只读审查视图和画像任务 | 指派首评和 `/review`，需要兼容的固定摘要镜像和原生模型网关 |
+| `implementation` | 修复计划、Issue 计划、仓库写入、变基和提交整理 | 扩展暂不支持 |
+| `session` | 交互终端和会话问答 | 扩展暂不支持 |
+
+需要实施时改为 `"operations":["review","implementation"]`。GitLab 权限、凭证、审批和提交版本检查仍按原流程执行。`login` 单独控制新登录方式，变更列表会保留已有绑定。切换授权域请更新 `serviceId`。AGY 只接受 `apikey`。
+
+运行中的服务通过 `/api/runners` 和 `/api/auth/gitlab/me` 返回每个扩展的 `login`、`capabilities.docker` 和 `capabilities.substrate`。在有权访问的项目中，读取 `/api/projects/:projectId/settings/effective` 的 `addonReviewBackend` 来确定首评适用哪一列。字段缺失时路由尚未确认。其他操作可能使用不同的后端。已声明的能力仍需匹配的凭证绑定和模型。
+
+操作不受支持时，服务会在建任务前返回 `runner_environment_unsupported`。可根据命令回执中的原因核对部署配置。显式选择的扩展不会被替换，已选定的原生操作也不会自动切到 Docker。
+
 ### 预检、升级与回退
 
 提前准备好已审核的服务端镜像，导出环境变量 `SERVER_IMAGE`、候选 `CODING_AGENT_ADDONS` 和可选的 `DEFAULT_AGENT`。关闭容器网络，在不挂载凭证目录的情况下运行预检。
@@ -29,7 +45,7 @@ docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AG
   -w /app/apps/server "$SERVER_IMAGE" node --import tsx src/check-coding-agent-addons.ts
 ```
 
-预检复用启动时的解析规则，按从 0 开始的数组下标报告 Docker 和可选的 Substrate 评审配置，并提示是否已声明授权范围。镜像缺失或摘要无效、ID 重复、登录方式不支持等问题会一起列出，退出码为 1。预检不会运行适配器、发起登录或读写凭证。请在隔离的 CI 中另行核实镜像发布者、镜像可用性和适配器可执行文件。
+离线预检复用启动时的解析规则，按从 0 开始的数组下标报告声明的操作、登录方式和授权范围。Substrate 一列假设已启用原生路由。镜像缺失或摘要无效、ID 重复、操作或登录方式不支持等问题会一起列出，退出码为 1。预检不会运行适配器、发起登录或读写凭证。请在隔离的 CI 中另行核实镜像发布者、镜像可用性和适配器可执行文件。
 
 管理员可用 `serviceId` 标记授权域，例如某个租户或签发方。它以小写字母开头，后面可接最多 62 个小写字母、数字、点或短横线。旧配置未声明时，已有凭证仍按扩展 ID 匹配。镜像摘要无法判断服务身份是否改变，切换服务时务必更新扩展 ID 或授权域。
 

@@ -349,7 +349,7 @@ export async function queueAssignedMergeRequestReview(input: TaskCreationDeps & 
   const trigger: TriggerType = previousHeadSha && previousHeadSha !== payloadHeadSha
     ? "MR_UPDATED_REVIEW"
     : "MR_ASSIGNED_REVIEW";
-  // The one creation path whose store reservation runs before any preflight:
+  // The one creation path whose store reservation runs before credential preflight:
   // ask the gate for the effective agent up front so the reserved row is
   // created with the agent that will actually run (enforce obeys preference
   // rows; every other mode returns undefined and the default applies).
@@ -400,6 +400,18 @@ export async function queueAssignedMergeRequestReview(input: TaskCreationDeps & 
   const heldClosed = existingLifecycle?.status === "CLOSED" && liveVerdict !== "reopen" && (
     liveVerdict === "keep" || timeMs(lifecycleEventTime) <= timeMs(existingLifecycle.closedAt) + 1
   );
+  const refusal = await input.launchGate?.runnerRefusal?.({
+    project, mergeRequest, agent, trigger, explicit: {}, lockAgent: true, triggerActor, headSha: payloadHeadSha,
+  });
+  if (refusal) {
+    // A rejected review must not leave a fix running against a superseded head.
+    await interruptWorkOnMergeRequestPush(input, input.payload);
+    await input.store.createAuditEvent({
+      actor: triggerActor, action: "assign_review", source: "gitlab", result: "runner_environment_unsupported",
+      detail: refusal.noteText, projectId: project.id, mergeRequestIid: mergeRequest.iid,
+    }).catch(() => undefined);
+    return deniedLaunchBody(refusal);
+  }
   const reservation = await input.store.reserveMergeRequestReviewTask({
     trigger,
     project,
@@ -520,7 +532,7 @@ export async function queueAssignedMergeRequestReview(input: TaskCreationDeps & 
       input.statusReporter,
       input.runner,
       {
-        errorMessage: "Credential scope denied before launch",
+        errorMessage: reviewPreflight.runnerUnsupported ? reviewPreflight.noteText : "Credential scope denied before launch",
         writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS,
       },
     );

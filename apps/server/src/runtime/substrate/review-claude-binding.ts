@@ -26,11 +26,12 @@ export function authorizeSubstrateClaudeReview(input: {
     const credential = await input.store.getCredential(binding.credentialId);
     if (!credential || credential.disabledReason !== undefined) return;
     const dir = credentialServerDir(input.config, credential.storageDir ?? credential.id);
+    const addonStillAuthorized = () => !addonCredentialIssue(input.config, credential)
+      && isCodingAgentAddon(binding.agentAddon)
+      && substrateAddonGateway(codingAgentAddon(input.config, binding.agentAddon))?.gateway === gateway;
     let apiKey: string | undefined;
     if (isCodingAgentAddon(binding.agentAddon)) {
-      const addon = codingAgentAddon(input.config, binding.agentAddon);
-      if (credential.agent !== binding.agentAddon || addonCredentialIssue(input.config, credential) ||
-          substrateAddonGateway(addon)?.gateway !== gateway ||
+      if (credential.agent !== binding.agentAddon || !addonStillAuthorized() ||
           (credential.method !== "apikey" && !(gateway === "claude-apikey" && credential.method === "oauth"))) return;
       apiKey = await readAddonApiKey(dir);
     } else if (gateway === "claude-apikey" && credential.agent === "claude" && credential.method === "apikey" && !binding.agentAddon) {
@@ -39,7 +40,8 @@ export function authorizeSubstrateClaudeReview(input: {
     if (!apiKey) return;
     const isActive = async () => {
       const current = await bound();
-      return current?.runId === binding.runId && current?.credentialId === binding.credentialId && current?.model === binding.model && current?.agentAddon === binding.agentAddon;
+      return current?.runId === binding.runId && current?.credentialId === binding.credentialId && current?.model === binding.model
+        && current?.agentAddon === binding.agentAddon && (!binding.agentAddon || addonStillAuthorized());
     };
     if (!await isActive()) return;
     return { apiKey, credentialId: binding.credentialId, model: binding.model, isActive };

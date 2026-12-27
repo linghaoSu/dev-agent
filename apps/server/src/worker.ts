@@ -1,6 +1,6 @@
 import { credentialServerDir } from "./credential-dirs.ts";
 import { isCodingAgentAddon } from "@ci-agent/shared";
-import { addonCredentialIssue, codingAgentAddon, substrateAddonGateway } from "./coding-agent-addons.ts";
+import { addonCredentialIssue, addonOperationRefusal, codingAgentAddon, substrateAddonGateway } from "./coding-agent-addons.ts";
 import { readAddonApiKey } from "./credential-storage.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -277,7 +277,7 @@ export interface WorkerPreparationDependencies {
   workspaceProvider?: WorkerWorkspaceProvider;
   substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher,
     "forTask" | "supportsViewGeneration" | "dispatchViewRound" | "skillStore" | "usesPlaywright" | "previewOriginFor" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes" | "fullUpdateOnly"
-    | "requiresInitialReview" | "requiresViewTask" | "requiresRebase" | "requiresUpdatedReview" | "requiresProjectChangeNotice" | "requiresPlan"
+    | "requiresInitialReview" | "requiresAddonRoute" | "requiresViewTask" | "requiresRebase" | "requiresUpdatedReview" | "requiresProjectChangeNotice" | "requiresPlan"
     | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
@@ -833,7 +833,9 @@ export class Worker {
     }
     const pinnedSubstrate = isPinnedSubstrateReview(task);
     const nativeReview = this.preparation.substrateReview?.forTask?.(task) ?? this.preparation.substrateReview;
-    const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !savedRunnerRoute(task)
+    const selectRoute = task.status === "PENDING" && !savedRunnerRoute(task);
+    const nativeAddon = selectRoute && this.preparation.substrateReview?.requiresAddonRoute?.(task);
+    const substrateReview = pinnedSubstrate || nativeAddon || (selectRoute
       && (agentHandler ? (nativeReview?.requiresProjectChangeNotice?.(task) || nativeReview?.requiresViewTask?.(task) || (agentHandler.runAgent && nativeReview?.supportsViewGeneration?.(task)) || (task.trigger === "MR_REVIEW_VIEW_COMPARE" && nativeReview?.supports(task))) : (nativeReview?.requiresInitialReview?.(task) || nativeReview?.requiresRebase?.(task) || nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task) || nativeReview?.requiresApprovedMrImplementation?.(task) || nativeReview?.requiresApprovedIssueImplementation?.(task)
         || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task)))))
       ? nativeReview : undefined;
@@ -950,6 +952,9 @@ export class Worker {
       );
     }
     state.startupCompleted = true;
+    // The adapter declaration may have changed while the task was queued.
+    const refusal = addonOperationRefusal(this.config, runningTask.agent, runningTask.trigger, admitted.substrateReview ? "substrate" : "docker");
+    if (refusal) throw new Error(refusal);
     // Same-MR mutual exclusion must exist BEFORE preparation: the shared
     // persistent container is inspected and possibly recreated inside
     // prepareMergeRequestTask, while the workspace lease is only acquired

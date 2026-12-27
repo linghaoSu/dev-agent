@@ -610,6 +610,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
             return commandReply.send(await handleSubstrateMrSessionCommand({
               payload, action: command.action, publicBaseUrl: config.publicBaseUrl, projectId: project.id, mergeRequestIid: mergeRequest.iid,
               requestedAgent: command.action === "open" ? command.agent : undefined, webhookAuthenticated, webhookDecisionConfig,
+              codingAgentAddons: config.codingAgentAddons,
               store, sessions, gitlabClient, gitlabUserClientFactory, userAuth,
             }));
           } finally {
@@ -758,6 +759,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         agent,
         trigger,
         explicit,
+        payload: providerRequest,
         ...(preflightHead ? { headSha: preflightHead } : {}),
         // And a session-bound askAgent is obey-proof for the same reason it is
         // not explicit: it is a resolution, but one whose continuity the

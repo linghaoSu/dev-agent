@@ -10,12 +10,13 @@ export interface RunnerRouteDeps {
   store: ServerAppDependencies["store"];
   defaultAgentSelection: ServerAppDependencies["defaultAgentSelection"];
   filterByProjectAccess: RouteAccess["filterByProjectAccess"];
+  nativeReviewEnabled: boolean;
   /** Whether the caller may change agent auth; a non-manager sees the overview read-only. */
   isAgentAuthManager(request: FastifyRequest): boolean;
 }
 
 export function registerRunnerRoutes(fastify: FastifyInstance, {
-  config, store, defaultAgentSelection, filterByProjectAccess, isAgentAuthManager,
+  config, store, defaultAgentSelection, filterByProjectAccess, isAgentAuthManager, nativeReviewEnabled,
 }: RunnerRouteDeps): void {
   // Runner overview for the settings page. Deliberately exposes only
   // image/version/state and the default-agent selection — never any config.ts
@@ -30,6 +31,7 @@ export function registerRunnerRoutes(fastify: FastifyInstance, {
     ),
     {
       defaultAgentSelection: defaultAgentSelection?.snapshot(),
+      nativeReviewEnabled,
       readOnly: !defaultAgentSelection || !isAgentAuthManager(request),
     },
   );

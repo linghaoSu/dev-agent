@@ -3,6 +3,7 @@ import type { ReviewLaunchPlan } from "../apps/server/src/runtime/substrate/revi
 import { parseAgentTranscript, type Task } from "../packages/shared/src/index.ts";
 import { describe, expect, it, vi } from "vitest";
 import type { CodingAgentAddon } from "../apps/server/src/coding-agent-addons.ts";
+import { createAddonRunnerSupport } from "../apps/server/src/launch-runner-support.ts";
 
 import { REVIEW_VIEW_COMPARE_INPUT_DIR, REVIEW_VIEW_COMPARE_INPUT_FILE } from "../apps/server/src/prompt-contract.ts";
 import { captureNativeViewExplanation } from "../apps/server/src/runtime/substrate/view-explanation-input.ts";
@@ -299,6 +300,39 @@ describe("opt-in native Substrate review dispatcher", () => {
     expect(disabled.requiresInitialReview(slash)).toBe(true);
     expect(disabled.supports(slash)).toBe(false);
     expect(dispatcher.supports({ ...task, agent: "addon-pen" })).toBe(false);
+  });
+
+  it.each([
+    ["addon-ink", "substrateAnthropicImage"],
+    ["addon-agy", "substrateGeminiImage"],
+  ] as const)("checks the same %s request on Docker and native project routes without switching agent", async (agent, field) => {
+    const entry: CodingAgentAddon = { id: agent, displayName: "Ink", image: "example.org/cli@sha256:" + "a".repeat(64), login: ["apikey"] };
+    const native: CodingAgentAddon = { ...entry, [field]: "example.org/review@sha256:" + "b".repeat(64) };
+    const { dispatcher, start } = fixture({ codingAgentAddons: [native], modelProvider: "codex-native-oauth",
+      allowApprovedMrImplementation: true, allowUpdatedReview: true, allowMrFixPlan: true });
+    const config = { codingAgentAddons: [native] };
+    const docker = createAddonRunnerSupport(config);
+    const substrate = createAddonRunnerSupport(config, dispatcher);
+    const slash = { ...task, agent, trigger: "SLASH_REVIEW" as const, payload: { providerRequest: { agent } } };
+    for (const support of [docker, substrate]) {
+      expect(await support(slash)).toEqual({ status: "supported" });
+      expect(await support({ ...task, agent })).toEqual({ status: "supported" });
+      expect(await support({ ...task, agent: "addon-removed" })).toMatchObject({ status: "rejected" });
+    }
+    for (const trigger of ["MR_UPDATED_REVIEW", "MR_FIX_PLAN", "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", "SLASH_FIX"] as const) {
+      const request = { ...task, agent, trigger };
+      expect(await docker(request)).toEqual({ status: "supported" });
+      expect(await substrate(request)).toMatchObject({ status: "rejected", reason: expect.stringContaining("Substrate") });
+      expect(await substrate({ ...request, project: { ...project, id: 17 } })).toEqual({ status: "supported" });
+      expect(request.agent).toBe(agent);
+    }
+    const missing = createAddonRunnerSupport({ codingAgentAddons: [entry] }, dispatcher);
+    expect(await missing(slash)).toMatchObject({ status: "rejected", reason: expect.stringContaining("镜像") });
+    const integrated = createAddonRunnerSupport({ ...config, integrationParams: { API_TEST_URL: "synthetic" } }, dispatcher);
+    expect(await integrated(slash)).toMatchObject({ status: "rejected", reason: expect.stringContaining("集成环境") });
+    expect(await substrate({ ...slash, payload: { providerRequest: { agent, credentialId: "untrusted" } } }))
+      .toMatchObject({ status: "rejected", reason: expect.stringContaining("上下文") });
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("allows only a matching explicit agent on a native slash review", () => {
