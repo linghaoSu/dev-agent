@@ -16,7 +16,7 @@ import { buildProviderRequest, preflightLaunch, type PreflightResult, type TaskL
 import { explicitFromCommand, noteIdFromPayload, enqueueWithQueuedStatusNote, messageFromError, type TaskCreationDeps } from "./task-enqueue.ts";
 import { markPlanActionNote, isPlanAnnotationPending, buildPlanArchiveUrl } from "./plan-archive.ts";
 import { resolveMergeRequestHeadSha, mergeRequestWithDetails } from "./merge-request-review.ts";
-import { attachReservedPlanStatusNote, canResumeApproval, planChainAgent, replayedPlanApproval, takePlanStatusNote, taskPlanContext } from "./plan-chain.ts";
+import { attachReservedPlanStatusNote, canResumeApproval, replayedPlanApproval, takePlanStatusNote, taskPlanContext } from "./plan-chain.ts";
 import { agentFromCommand } from "./slash-commands.ts";
 import { buildMergeRequestRunnerContextReuse, contextAfterClearMarker } from "./task-rerun.ts";
 import { planReviewUrl } from "../plan-artifacts.ts";
