@@ -153,19 +153,26 @@ describe("authenticated native MR review", () => {
         payload.object_attributes!.id = 417;
         payload.merge_request!.last_commit = { id: headSha };
       }
-      const request = { method: "POST" as const, url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload };
+      const request = { method: "POST" as const, url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload: {
+        ...payload, runnerRoute: "docker", runnerSubstrateReview: false, runnerContextReuse: { inheritContext: true },
+        providerRequest: { agent: "addon-uninstalled" }, providerPreResolved: { agent: "claude" }, providerResolved: { actual: "custom" },
+      } };
       expect((await app.inject({ ...request, headers: { "x-gitlab-token": "invalid" } })).statusCode).toBe(401);
       const response = await app.inject(request);
       const body = response.json<{ status: string; taskId: string }>();
       expect(response.statusCode).toBe(200);
       expect(body.status).toBe("queued");
       expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
+      const queued = await store.getTask(body.taskId);
+      for (const field of ["runnerRoute", "runnerSubstrateReview", "runnerContextReuse", "providerPreResolved", "providerResolved"]) {
+        expect(queued?.payload).not.toHaveProperty(field);
+      }
       if (assigned) {
-        expect(await store.getTask(body.taskId)).toMatchObject({ headSha, generation: 1, trigger: "MR_ASSIGNED_REVIEW", agent: "codex" });
+        expect(queued).toMatchObject({ headSha, generation: 1, trigger: "MR_ASSIGNED_REVIEW", agent: "codex" });
+        expect(queued?.payload).not.toHaveProperty("providerRequest");
       } else {
         const explicit = command === "/review" ? undefined : { agent: "codex" };
         expect(preflight).toHaveBeenCalledWith(expect.objectContaining({ headSha, trigger: "SLASH_REVIEW", explicit: explicit ?? {} }));
-        const queued = await store.getTask(body.taskId);
         expect(queued).toMatchObject({ headSha, generation: 1, trigger: "SLASH_REVIEW", agent: "codex" });
         expect((queued?.payload as { providerRequest?: unknown })?.providerRequest).toEqual(explicit);
 
