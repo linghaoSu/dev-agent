@@ -2760,10 +2760,10 @@ describe("Worker", () => {
     const hook = preparation.reviewLifecycle!.hooks.find(h => h.onReviewStarted)!;
     const begin = hook.onReviewStarted!;
     const observed = vi.fn();
-    vi.spyOn(hook, "onReviewStarted").mockImplementation(async (ctx, ports) => {
+    hook.onReviewStarted = async (ctx, ports) => {
       observed(await lifecycle());
       return begin(ctx, ports);
-    });
+    };
     await worker.processTask(task.id);
     if (!current) {
       expect((await store.getTask(task.id))?.errorMessage).toContain("no longer matches");
