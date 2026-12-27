@@ -536,7 +536,7 @@ export interface ApprovalItem {
 export type ReviewScope = "diff" | "full";
 
 export interface TaskRerunResult {
-  status: "queued" | "running";
+  status: "queued" | "running" | "verified";
   taskId: string;
   deduped?: boolean;
 }

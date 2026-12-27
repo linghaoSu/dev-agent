@@ -45,6 +45,8 @@ set -eu
 case "$*" in
   --config*"buildx imagetools inspect "*) ;;
   compose*"config --format json"|compose*"config --no-path-resolution --format json") exec "$docker_bin" "$@" ;;
+  compose*"ps --all -q server") if [[ -n ${live_server:-} ]]; then echo existing-server; fi ;;
+  "inspect --format {{json .Mounts}} -- existing-server") cat "$NIGHTLY_FIXTURE/live-mounts" ;;
   compose*"ps --status running -q postgres")
     if [[ -n ${db_running:-} ]]; then echo postgres; fi ;;
   "volume ls -q --filter name=^dev-agent_postgres-data$")
@@ -54,23 +56,28 @@ case "$*" in
     [[ ${existing_volume:-} == empty ]] ;;
   compose*"exec -T postgres psql "*"SET default_transaction_read_only = on"*"to_regclass"*)
     if [[ -n ${db_error:-} ]]; then echo 'private-fixture' >&2; exit 1; fi
-    echo "${db_schema:-1|1|1|1}" ;;
+    echo "${db_schema:-1|1|1|1|1}" ;;
   compose*"exec -T postgres psql "*"SET default_transaction_read_only = on"*"count(*)"*"rolled_back_at IS NULL"*)
     [[ "$*" != *projectId* && "$*" != *" t.id"* ]]
-    if [[ -n ${new_work:-} && -f "$NIGHTLY_FIXTURE/guide-events" ]]; then echo '1|0|0|0'
-    else echo "${db_counts:-0|0|0|0}"; fi ;;
+    if [[ -n ${unreleased:-} ]]; then [[ "$*" == *"SubstrateActorRun"*"state <> 'released'"* ]]; fi
+    if [[ -n ${new_work:-} && -f "$NIGHTLY_FIXTURE/guide-events" ]]; then echo '1|0|0|0|0'
+    else echo "${db_counts:-0|0|0|0}|${unreleased:-0}"; fi ;;
   "pull "*)
     echo "${!#}" >> "$NIGHTLY_FIXTURE/pulled"
     [[ ${!#} != "${missing:-}" ]] ;;
-  "image inspect "*) echo linux/amd64 ;;
-  compose*"pull redis") ;;
+  "image inspect "*)
+    [[ ${!#} != "${missing:-}" ]] && grep -Fxq "${!#}" "$NIGHTLY_FIXTURE/pulled" || exit 1
+    echo linux/amd64 ;;
+  compose*"pull redis") if [[ -n ${receipt_changed:-} ]]; then echo '{}' > .substrate-prewarm.json; fi ;;
   compose*"up "*"--pull never"*) echo up >> "$NIGHTLY_FIXTURE/events" ;;
   compose*"run "*"--pull never"*"prisma migrate deploy") echo migrate >> "$NIGHTLY_FIXTURE/events" ;;
   compose*" pull") echo pull >> "$NIGHTLY_FIXTURE/guide-events" ;;
   compose*" up -d --wait postgres redis"|compose*" up -d --wait") echo up >> "$NIGHTLY_FIXTURE/guide-events" ;;
   compose*" run --rm --no-deps server pnpm --filter @ci-agent/server exec prisma migrate deploy")
     echo migrate >> "$NIGHTLY_FIXTURE/guide-events" ;;
-  compose*"check-control.ts --discover-atespace") if [[ -z ${no_listing:-} ]]; then echo demo; fi ;;
+  compose*"check-control.ts --discover-atespace")
+    if [[ -n ${deny_discovery:-} ]]; then exit 1; fi
+    if [[ -z ${no_listing:-} ]]; then echo demo; fi ;;
   compose*"check-control.ts"*) [[ -z ${deny_control:-} ]] ;;
   compose*"check-egress.ts --targets")
     echo "Server -> Control  gateway.example.invalid:443 (TLS gRPC)"
@@ -120,16 +127,42 @@ publish
 echo ' ' >> manifest
 reject 'digest mismatch'
 publish
+if bash deploy/release.sh nightly --expect-manifest "sha256:$seed" > log 2>&1; then exit 1; fi
+grep -Fq 'Published nightly differs from the verified candidate' log
+cmp initial deploy/.env
+test ! -e events
 for image in "$(jq -r .images.runner manifest)" "$docker_addon"; do
   missing=$image reject 'No rollout or migration'
   cmp initial deploy/.env
   test ! -e events
   test ! -e deploy/.nightly/pending
 done
+: > pulled
 rm deploy/.substrate-prewarm.json
 reject 'Require deploy/.substrate-prewarm.json'
+diff -u <({ jq -r '.images[]' manifest; echo "$docker_addon"; } | sort) <(sort pulled)
 jq --arg image "$substrate_addon" '{tag,commit,workers:{"worker-a":[$image],"worker-b":[]}}' manifest > deploy/.substrate-prewarm.json
 reject 'Require deploy/.substrate-prewarm.json'
+publish
+receipt_changed=1 reject 'prewarm receipt changed'
+test "$(wc -l < pulled)" == 5
+
+# Identical Docker pins pull once. Swapping two cluster roles must fail even with the same digests.
+gemini=registry.example.invalid/agy-review@sha256:$(printf '%064d' 3)
+jq -n --arg docker "$docker_addon" --arg ink "$substrate_addon" --arg agy "$gemini" '
+  {CODING_AGENT_ADDONS: ([{id:"addon-ink",image:$docker,substrateAnthropicImage:$ink},
+     {id:"addon-agy",image:$docker,substrateGeminiImage:$agy}]|tojson)}' > plan
+jq --arg ink "$substrate_addon" --arg agy "$gemini" '
+  {tag,commit,workers:{"worker-a":[{addon:"addon-agy",role:"substrateGeminiImage",image:$agy},
+    {addon:"addon-ink",role:"substrateAnthropicImage",image:$ink}]}}' manifest > good
+prepare_roles() { (cd deploy && bash pull-release.sh ../manifest ../plan); }
+jq '.workers["worker-a"] |= (.[0].image as $first | .[0].image = .[1].image | .[1].image = $first)' good > deploy/.substrate-prewarm.json
+if prepare_roles; then exit 1; fi
+jq '.workers["worker-a"] |= map(.image)' good > deploy/.substrate-prewarm.json
+if prepare_roles; then exit 1; fi
+cp good deploy/.substrate-prewarm.json
+prepare_roles
+test "$(wc -l < pulled)" == 5
 test ! -e events
 cmp initial deploy/.env
 publish
@@ -143,6 +176,9 @@ for day in 20270101 20270102 20270103; do
   run
   grep -Fx "v0.0.0-nightly.$day" deploy/.nightly/current
   grep -Fx "RUNNER_IMAGE=$(jq -r .images.runner manifest)" deploy/.env
+  if bash deploy/release.sh nightly --expect-manifest "sha256:$seed" > log 2>&1; then exit 1; fi
+  grep -Fq 'Running nightly differs from the verified candidate' log
+  bash deploy/release.sh nightly --expect-manifest "$(jq -r '.[0].assets[0].digest' releases)" | grep -Fq 'Already deployed'
   run
   grep -F 'Already deployed' log
   diff -u <({ jq -r '.images[]' manifest; echo "$docker_addon"; } | sort) <(sort pulled)
@@ -170,14 +206,55 @@ if guide docker "$PWD/previous" check up; then exit 1; fi
 grep -Fq 'custom runner images' guide.log
 test ! -e deploy/.env
 sed -i '/^CODING_AGENT_ADDONS=/d' previous
+printf "\nTASK_QUEUE_CONCURRENCY=3\nCUSTOM_OPTION='private-fixture'\n" >> previous
+cp previous deploy/old.env
+if guide docker "$PWD/deploy/old.env" check up; then exit 1; fi
+grep -Fq 'separate directory' guide.log
+cmp previous deploy/old.env
+test ! -e deploy/.env
 cp previous original
 cp previous relative
 echo 'CREDENTIALS_ROOT_HOST=./private' >> relative
 if guide docker "$PWD/relative" check up; then exit 1; fi
 grep -Fq 'relative mounts' guide.log
 test ! -e deploy/.env
+sed '/^GITLAB_USER_TOKEN_ENCRYPTION_KEY=/d' previous > damaged
+if guide docker "$PWD/damaged" check up; then exit 1; fi
+grep -Fq 'Restore the original database and secret settings' guide.log
+test ! -e deploy/.env
+
+# Simulate editing the upgrade copy while the guide waits for confirmation.
+sed '/^GITLAB_OAUTH_CLIENT_SECRET=/d' previous > incomplete
+cp incomplete untouched
+mkfifo answers
+GITLAB_OAUTH_CLIENT_SECRET=unrelated bash deploy/release.sh guide "v0.0.0-nightly.$day" < answers > guide.log 2>&1 &
+guide_pid=$!
+exec 7>answers
+printf 'docker\n%s\n' "$PWD/incomplete" >&7
+for attempt in {1..100}; do
+  if grep -Fq 'Type check' guide.log; then break; fi
+  sleep 0.1
+done
+grep -Fxq 'GITLAB_OAUTH_CLIENT_SECRET' guide.log
+if grep -Eq 'GITLAB_OAUTH_CLIENT_ID|GITLAB_FE_PR_TOKEN|private-fixture|unrelated' guide.log; then exit 1; fi
+staged=(deploy/.release.*/upgrade.env)
+test "${#staged[@]}" = 1
+test "$(stat -c %a "${staged[0]}")" = 600
+echo 'GITLAB_OAUTH_CLIENT_SECRET=private-fixture' >> "${staged[0]}"
+printf 'check\n\n' >&7
+exec 7>&-
+wait "$guide_pid"
+cmp incomplete untouched
+grep -Fxq 'GITLAB_OAUTH_CLIENT_SECRET=private-fixture' deploy/.env
+grep -Fxq 'TASK_QUEUE_CONCURRENCY=3' deploy/.env
+grep -Fxq "CUSTOM_OPTION='private-fixture'" deploy/.env
+if grep -Fq 'private-fixture' guide.log; then exit 1; fi
+test ! -e "${staged[0]}"
+test ! -e guide-events
+rm deploy/.env
 guide docker "$PWD/previous" check ''
 cmp previous original
+if grep -Eq 'GITLAB_OAUTH_|GITLAB_FE_PR_TOKEN|private-fixture' guide.log; then exit 1; fi
 grep -Fx "SERVER_IMAGE=$(jq -r .images.server manifest)" deploy/.env
 rm deploy/.env
 guide 1 new ''
@@ -185,6 +262,16 @@ test "$(stat -c %a deploy/.env)" = 600
 if guide docker check up; then exit 1; fi
 sed -Ei 's/^(GITLAB_[A-Z_]+)=$/&private-fixture/' deploy/.env
 cp deploy/.env configured
+echo "CREDENTIALS_ROOT_HOST=$PWD/private-fixture" >> deploy/.env
+"$docker_bin" compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml config --format json |
+  jq '[.services.server.volumes[] | {Source:.source,Destination:.target,Type:.type}]' > live-mounts
+if live_server=1 guide docker check up; then exit 1; fi
+grep -Fq 'Missing credential or workspace directory' guide.log
+if grep -Fq 'private-fixture' guide.log; then exit 1; fi
+cp configured deploy/.env
+if live_server=1 guide docker check up; then exit 1; fi
+grep -Fq 'mounts changed' guide.log
+test ! -e guide-events
 echo 'CREDENTIALS_ROOT_HOST=./private' >> deploy/.env
 if guide docker check up; then exit 1; fi
 grep -Fq 'relative mounts' guide.log
@@ -209,8 +296,12 @@ grep -Fq 'Start the existing PostgreSQL service' guide.log
 if db_running=1 db_error=1 guide docker check up; then exit 1; fi
 grep -Fq 'Cannot verify the Compose database' guide.log
 if grep -Fq 'private-fixture' guide.log; then exit 1; fi
-db_running=1 db_schema='0|0|0|0' guide docker check ''
+db_running=1 db_schema='0|0|0|0|0' guide docker check ''
 grep -Fq 'Fresh database' guide.log
+db_running=1 db_schema='1|1|1|1|0' guide docker check ''
+if grep -Fq 'unreleased Substrate runs' guide.log; then exit 1; fi
+db_running=1 unreleased=2 guide docker check ''
+grep -Fq '2 unreleased Substrate runs. Keep the original Control address and Atespace' guide.log
 if db_running=1 db_counts='0|1|0|0' guide docker check up; then exit 1; fi
 grep -Fq 'close open sessions' guide.log
 if db_running=1 db_counts='0|0|0|1' bash deploy/release.sh check "v0.0.0-nightly.$day" > guide.log 2>&1; then exit 1; fi
@@ -233,7 +324,21 @@ grep -Fq 'Web returned HTTP 503' guide.log
 rm guide-events
 mkdir -m 700 credentials
 echo fixture-token > credentials/token
-connection=(2 check gateway.example.invalid:443 "$PWD/credentials" control.example.invalid)
+if deny_discovery=1 guide 2 check control.example.invalid:443 "$PWD/credentials" connect up; then exit 1; fi
+grep -Fq 'approved certificate DNS name after host:port' guide.log
+if grep -Eq 'Verified TLS|fixture-token' guide.log; then exit 1; fi
+test ! -e credentials/config.json
+cmp configured deploy/.env
+guide 2 check control.example.invalid:443 "$PWD/credentials" connect ''
+grep -Fq 'Verified TLS for control.example.invalid' guide.log
+jq -e '.authority == "control.example.invalid" and .atespace == "demo"' credentials/config.json >/dev/null
+rm credentials/config.json
+cp configured deploy/.env
+guide 2 check 192.0.2.1:443 "$PWD/credentials" control.example.invalid ''
+grep -Fq 'No certificate DNS name follows from an IP' guide.log
+grep -Fq 'Verified TLS for control.example.invalid' guide.log
+test ! -e credentials/config.json
+connection=(2 check 'gateway.example.invalid:443 control.example.invalid' "$PWD/credentials")
 guide "${connection[@]}" ''
 grep -Fq 'Control returned one Atespace (demo)' guide.log
 if no_listing=1 deny_control=1 guide "${connection[@]}" demo connect up; then exit 1; fi
@@ -248,6 +353,8 @@ bash deploy/release.sh targets --routes | grep -Fq 'Configured Codex routes'
 bash deploy/release.sh targets --callback | grep -Fq 'Anonymous callback rejected'
 if db_running=1 db_counts='0|1|0|0' guide substrate check up; then exit 1; fi
 grep -Fq 'close open sessions' guide.log
+db_running=1 unreleased=2 guide substrate check ''
+grep -Fq '2 unreleased Substrate runs. Keep the original Control address and Atespace' guide.log
 if guide docker check up; then exit 1; fi
 if change_settings=1 guide substrate check up; then exit 1; fi
 grep -Fq 'deploy/.env changed' guide.log

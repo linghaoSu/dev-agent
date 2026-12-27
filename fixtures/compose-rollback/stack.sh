@@ -27,6 +27,18 @@ compose() { (cd deploy && docker compose --project-name dev-agent --env-file .en
 sql() { compose exec -T postgres psql -XAt -v ON_ERROR_STOP=1 -U ci_agent -d ci_agent -c "$1"; }
 migrations() { sql 'SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL'; }
 tasks() { sql "SELECT id FROM \"Task\" WHERE status = 'COMPLETED' ORDER BY id"; }
+active_stack() {
+  sha256sum deploy/.env
+  compose ps -q | sort
+  migrations
+  tasks
+}
+check_baseline() {
+  test "$(active_stack)" = "$baseline_state"
+  verify_images
+  compose exec -T server curl -qfsS --noproxy '*' --max-time 10 -o /dev/null http://127.0.0.1:8787/healthz
+  curl -qfsS --noproxy '*' --max-time 10 -o /dev/null http://127.0.0.1:8080/
+}
 verify_images() {
   local service key image
   for service in postgres web server docker-capture; do

@@ -162,33 +162,40 @@ release_counts() {
     echo "No existing Compose database volume. Startup will initialize the database."
     return 0
   fi
-  schema=$(psql_ro "$schema_sql || '|' || (to_regclass('\"AgentSession\"') IS NOT NULL)::int
-    || '|' || (to_regclass('_prisma_migrations') IS NOT NULL)::int") || return 2
+  schema=$(psql_ro "$schema_sql, (to_regclass('\"AgentSession\"') IS NOT NULL)::int,
+    (to_regclass('_prisma_migrations') IS NOT NULL)::int, (to_regclass('\"SubstrateActorRun\"') IS NOT NULL)::int") || return 2
   case "$schema" in
-    '0|0|0|0') echo "Fresh database. Startup will apply the initial migrations."; return 0 ;;
-    [01]'|'[01]'|'[01]'|1') ;;
+    '0|0|0|0|0') echo "Fresh database. Startup will apply the initial migrations."; return 0 ;;
+    [01]'|'[01]'|'[01]'|1|'[01]) ;;
     *) return 2 ;;
   esac
-  tasks=0 sessions=0 hover=0
-  case "$schema" in 1*) tasks="(SELECT count(*) FROM \"Task\" WHERE $active_task)" ;; esac
-  case "$schema" in ?'|1|'*) hover="(SELECT count(*) FROM \"ReviewViewHoverIndex\" WHERE status = 'pending')" ;; esac
-  case "$schema" in *'|1|1') sessions="(SELECT count(*) FROM \"AgentSession\" WHERE status = 'OPEN')" ;; esac
+  IFS='|' read -r has_task has_hover has_session _ has_actors <<EOF
+$schema
+EOF
+  tasks=0 sessions=0 hover=0 actors=0
+  if [ "$has_task" = 1 ]; then tasks="(SELECT count(*) FROM \"Task\" WHERE $active_task)"; fi
+  if [ "$has_hover" = 1 ]; then hover="(SELECT count(*) FROM \"ReviewViewHoverIndex\" WHERE status = 'pending')"; fi
+  if [ "$has_session" = 1 ]; then sessions="(SELECT count(*) FROM \"AgentSession\" WHERE status = 'OPEN')"; fi
+  if [ "$has_actors" = 1 ]; then actors="(SELECT count(*) FROM \"SubstrateActorRun\" WHERE state <> 'released')"; fi
   counts=$(psql_ro "SET statement_timeout = '5s'; SELECT $tasks, $sessions, $hover,
-    (SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL)") || return 2
-  IFS='|' read -r tasks sessions hover migrations <<EOF
+    (SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL), $actors") || return 2
+  IFS='|' read -r tasks sessions hover migrations actors <<EOF
 $counts
 EOF
-  for count in "$tasks" "$sessions" "$hover" "$migrations"; do
+  for count in "$tasks" "$sessions" "$hover" "$migrations" "$actors"; do
     case "$count" in ''|*[!0-9]*) return 2 ;; esac
   done
   echo "Upgrade check: $tasks pending/running tasks, $sessions open sessions, $hover pending hover backfills, $migrations unfinished migrations."
+  if [ "$actors" != 0 ]; then
+    echo "$actors unreleased Substrate runs. Keep the original Control address and Atespace until all runs are reconciled."
+  fi
   if [ "$tasks$sessions$hover" != 000 ]; then
     echo "Pause new work, wait for tasks and backfills to finish and close open sessions before switching."
   fi
   if [ "$migrations" != 0 ]; then
     echo "Wait for migrations to finish or reconcile failed migrations before switching."
   fi
-  [ "$counts" = '0|0|0|0' ]
+  [ "$tasks$sessions$hover$migrations" = 0000 ]
 }
 
 if [ "$release_summary" = 1 ]; then

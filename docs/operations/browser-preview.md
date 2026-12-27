@@ -49,7 +49,13 @@ Use a trusted pipeline definition to fix the deployment target and checks. Have 
 
 Use same-project MRs, individually named unsharded jobs and pipelines on the source SHA. Both verification modes reject a commit with no file changes against the approved revision. Leaving the setting unset keeps the usual behavior. Direct `--no-plan` runs are unaffected.
 
+### Resume verification after a push
+
+When GitLab confirms the new MR head, the source branch and the changed files, a failed check leaves the task failed. Wait for the deployment and failure report to finish. Select **Retry preview only** in the task. This checks the published revision once, without starting a coding agent, approving the plan again or pushing another commit. An older preview stays failed. A different MR head, generation or approval requires a fresh check of the current plan. On success, the same task reports the verified revision and test count.
+
 ### Run Playwright outside the branch pipeline
+
+To pilot this on one MR, add a positive numeric `mergeRequestIid` to that project's socket policy. The source branch must still match. Other MRs keep their normal behavior. Omit the field to apply the branch check to the whole project.
 
 For an authenticated check, use a dedicated test branch with restricted write access and a verifier on a trusted host. This alternative works without a GitLab browser job. Configure each project for one mode. Only the exact listed source branches may start approved implementations in this mode.
 
@@ -93,6 +99,10 @@ export default {
 For a shared application shell, put the marker in the child application's HTML. Add `revisionPath: "/ui/project-{iid}/"` to the project in the checks module. The verifier probes that exact same-origin path anonymously without following redirects. After login it reopens the entry page, which must load matching HTML from that path via fetch or XHR. Keep filtering and API assertions in the check so they run after the reload. The shell alone cannot pass.
 
 The worker reads the pushed branch and MR again before each attempt. A missing or stale marker keeps verification pending for up to ten minutes without calling `login`. The verifier uses a fresh browser context, blocks third-party requests and checks each navigation redirect against the permitted paths. An out-of-scope navigation, changed head or failed check fails the task. Only the matching SHA and positive check count return to the server. A successful check with no explicit return counts as one.
+
+The verifier launches Chromium on demand. Each request owns a new context. Closing the connection or reaching the two-minute limit closes that context. After one minute without a context the verifier stops Chromium. Concurrent checks can finish independently.
+
+Only the trusted server may write to the Unix socket. It checks project access, source branch, MR and commit before requesting a check. For a narrower trial, add an optional `authorize({ projectId, iid, taskId, sourceBranch, sha, previewUrl, signal })` to the operator-owned module. Return `true` only for a matching active grant. The verifier checks it before opening a context. The abort signal expires with the request. Keep any grant lookup outside the checkout.
 
 ## Migrate to Playwright and read historical recordings {#migration}
 

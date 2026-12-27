@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { loadConfig } from "../apps/server/src/config.ts";
-import { previewSummary, verifyFixPreview } from "../apps/server/src/worker-support/fix-preview.ts";
+import { fixPreviewCheck, parseFixPreviewChecks, previewSummary, verifyFixPreview } from "../apps/server/src/worker-support/fix-preview.ts";
 
 const before = "a".repeat(40), sha = "b".repeat(40);
 const check = { deployJob: "deploy", playwrightJob: "browser" };
@@ -46,6 +46,21 @@ it("accepts distinct jobs or a trusted browser on a project and MR specific HTTP
   for (const bad of [{ "17/9": check }, { 17: { ...check, playwrightJob: "deploy" } }, { 17: { ...check, token: "private" } }]) {
     expect(() => load(bad)).toThrow(/^MR_FIX_PREVIEW_CHECKS requires [^\n]+project ID$/);
   }
+});
+
+it("limits a trial policy to its own MR and does not poll during a manual retry", async () => {
+  const policy = { ...preview, mergeRequestIid: input.iid };
+  const checks = parseFixPreviewChecks(JSON.stringify({ 17: policy }));
+  expect(fixPreviewCheck(checks, 17, 9)).toEqual(policy);
+  expect(fixPreviewCheck(checks, 17, 10)).toBeUndefined();
+  expect(fixPreviewCheck(checks, 17)).toBeUndefined();
+  expect(() => parseFixPreviewChecks(JSON.stringify({ 17: { ...policy, mergeRequestIid: 0 } }))).toThrow();
+  const client = fixture();
+  await expect(verifyFixPreview(client, { ...input, check: policy, iid: 10 }, client.controller.signal)).rejects.toThrow("独立源分支");
+  expect(client.getMergeRequest).not.toHaveBeenCalled();
+  client.listPipelineJobsWithArtifacts.mockResolvedValueOnce([deploy, { ...browser, status: "pending" }]);
+  await expect(verifyFixPreview(client, { ...input, singleAttempt: true }, client.controller.signal)).rejects.toThrow("尚未就绪");
+  expect(client.listPipelineJobsWithArtifacts).toHaveBeenCalledOnce();
 });
 
 it("rejects untrusted branches and empty commits before checking the preview", async () => {
