@@ -81,8 +81,9 @@ const interactions = String.raw`
   check(popup.hidden, 'empty selection');
 `;
 
-it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS)("renders desktop Open Design review chat selections without a live account", async () => {
-  const source = await readFile("docs/design/console/review-agent-chat.html", "utf8");
+it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS).each(["review-agent-chat", "task-preview-evidence"])(
+  "renders the desktop Open Design %s without a live account", async name => {
+  const source = await readFile(`docs/design/console/${name}.html`, "utf8");
   const page = source.replace("<script>", `<script>window.visualErrors=[];window.addEventListener("error",e=>visualErrors.push(e.message+" on "+e.lineno));</script><script>`);
   const profile = await mkdtemp(join(tmpdir(), "review-chat-"));
   let complete!: () => void;
@@ -102,6 +103,23 @@ it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS)("renders desktop Ope
   const exit = once(child, "exit");
   try {
     await Promise.race([ready, exit.then(() => { throw new Error("Browser exited before fixture loaded"); })]);
+    if (name === "task-preview-evidence") {
+      for (const [scene, action, expected] of [
+        ["failure", "locate", 'by("times").open && document.activeElement === by("failure") && by("preview").textContent === "不符"'],
+        ["rechecked", "retry", 'by("retry").hidden && by("state").textContent === "页面与接口相符" && !by("previous").hidden && by("commit").textContent === by("preview").textContent'],
+        ["partial", "partial", 'by("state").textContent === "已记录部分证据" && by("fields").textContent === "未确认"'],
+        ["queue", "waiting", 'by("state").textContent === "等待项目并发名额" && by("evidence").hidden'],
+      ]) {
+        const check = `(async () => {
+          const by = id => document.getElementById(id);
+          await document.fonts.ready;
+          (by("${action}") || document.querySelector('[data-state="${action}"]')).click();
+          return !window.visualErrors.length && document.documentElement.scrollWidth <= innerWidth && (${expected});
+        })()`;
+        await captureConsoleVisual(profile, origin, "task-preview-design", `${scene}.png`, undefined, { width: 1440, height: 900, check });
+      }
+      return;
+    }
     for (const [scene, palette] of [["selection","light"],["pinned","dark"],["context","dark"],["left","light"]]) {
       const check = `(async()=>{
         try {
