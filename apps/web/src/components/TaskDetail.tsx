@@ -186,6 +186,10 @@ export function TaskDetail({
   const autoFollowKey = `${selectedTask.id}-${selectedTask.status}`;
   const taskTitle = getTaskTitle(selectedTask) ?? selectedTask.project.pathWithNamespace;
   const run = provenanceTask ?? selectedTask;
+  const published = run.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && run.payload !== null &&
+    typeof run.payload === "object" && ("fixPreviewRetry" in run.payload || "fixPreview" in run.payload);
+  const rerunLabel = published ? (rerunInProgress ? text.verifyingPreview : text.retryPreview)
+    : (rerunInProgress ? text.starting : text.rerun);
   // Automatic reviews can omit the slash command. View-generation and
   // comparison tasks have their own summaries, even under the same MR.
   const reviewOverview = isTerminalStatus(run.status) && (
@@ -251,9 +255,9 @@ export function TaskDetail({
           </div>
           <div className="detail-actions">
             <ReviewViewAction task={run} view={reviewView} child={reviewChild} />
-            {canRerunTask(selectedTask) ? (
+            {canRerunTask(selectedTask) && (!published || run.status === "FAILED") ? (
               <>
-                <select
+                {!published && <select
                   aria-label={text.runner}
                   className="agent-select rerun-agent-select"
                   disabled={rerunInProgress}
@@ -264,16 +268,16 @@ export function TaskDetail({
                   <option value="codex">Codex</option>
                   <option value="claude">Claude Code</option>
                   <option value="opencode">opencode</option>
-                </select>
+                </select>}
                 <button
-                  aria-label={rerunInProgress ? text.starting : text.rerun}
+                  aria-label={rerunLabel}
                   className="text-button"
                   disabled={rerunInProgress}
-                  onClick={() => onRerunTask(selectedTask, rerunAgent !== selectedTask.agent ? rerunAgent : undefined)}
+                  onClick={() => onRerunTask(selectedTask, !published && rerunAgent !== selectedTask.agent ? rerunAgent : undefined)}
                   type="button"
                 >
                   <RotateCw size={15} />
-                  <span>{rerunInProgress ? text.starting : text.rerun}</span>
+                  <span>{rerunLabel}</span>
                 </button>
               </>
             ) : !isTerminalStatus(selectedTask.status) ? (
