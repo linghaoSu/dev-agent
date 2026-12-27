@@ -556,7 +556,7 @@ describe("POST /api/credentials", () => {
     probeExit = 0;
     const update = store.updateCredential.bind(store);
     let concurrent: unknown;
-    const publication = vi.spyOn(store, "updateCredential").mockImplementationOnce(async (id, patch, guard) => {
+    const publication = vi.spyOn(store, "updateCredential").mockImplementationOnce(async (id, patch, guard?: Parameters<typeof update>[2]) => {
       // The file is linked, but this login has not yet committed its fingerprint.
       expect(await readFile(account, "utf8")).toBe(original);
       const verify = await app.inject({ method: "POST", url: `/api/credentials/${credentialId}/verify`, headers });
