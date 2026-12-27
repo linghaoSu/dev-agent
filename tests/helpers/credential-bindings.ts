@@ -61,9 +61,11 @@ export async function bindingApp(options: BindingAppOptions = {}) {
   const gitlabUserClientFactory = vi.fn(() => gitlab);
   const appConfig = config(options.overrides);
   const userAuth = new GitLabUserAuth(appConfig, store);
-  // The routes read these two off the shared instance; the rest of the OAuth
-  // login path stays real so the session cookie is produced normally.
-  Object.assign(userAuth, { projectAccessLevel, groupAccessLevel });
+  const projectAccessWithPath = async (user: { id: number }, projectId: string) => ({
+    level: await projectAccessLevel(user, projectId),
+    path: (await gitlab.getProject(projectId)).path_with_namespace,
+  });
+  Object.assign(userAuth, { projectAccessLevel, projectAccessWithPath, groupAccessLevel });
   const app = await createEnforceServerAppWithoutCredentials({
     config: appConfig,
     store,

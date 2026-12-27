@@ -67,14 +67,13 @@ export interface CredentialBindingRoutesDeps {
     TaskStore,
     | "updateCredential"
     | "listCredentialBindingsForTargets"
-    | "getKnownProjectPath"
     | "getProjectSettings"
     | "updateProjectSettings"
     | "listGroupSettings"
     | "updateGroupSettings"
   >>;
   config: Pick<AppConfig, "codingAgentAddons" | "gitlabUrl" | "agentAuthManagerUsers"> & Partial<Pick<AppConfig, "credentialsRoot">>;
-  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "groupAccessLevel">;
+  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "projectAccessWithPath" | "groupAccessLevel">;
   /** Caller-scoped client, used only for the project display snapshot. */
   gitlabUserClientFactory: (accessToken: string) => CredentialBindingGitLab;
   copilotCatalog?: (
@@ -215,12 +214,16 @@ export function registerCredentialBindingRoutes(
     }
     if (scope === "project") {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
-      const level = admin && request.method === "DELETE" ? undefined : requireLevel(await userAuth.projectAccessLevel(user, projectId));
+      // Inherited bindings include owner and quota details. A task path or
+      // display snapshot may still name the old group after a transfer.
+      const access = request.method === "GET" ? await userAuth.projectAccessWithPath(user, projectId) : undefined;
+      const level = admin && request.method === "DELETE" ? undefined
+        : requireLevel(access?.level ?? await userAuth.projectAccessLevel(user, projectId));
       const canManageOthers = admin || (level !== undefined && level >= MAINTAINER_ACCESS);
       return {
         user,
         target: { targetKind: "project", targetRef: projectId, auditProjectId: Number(projectId),
-          canPrioritize: canManageOthers },
+          projectPath: access?.path, canPrioritize: canManageOthers },
         canUnbindOthers: canManageOthers,
       };
     }
@@ -314,14 +317,8 @@ export function registerCredentialBindingRoutes(
 
     const inheritedFallbacks: Partial<Record<AgentName, InheritedFallbackLayer[]>> = {};
     if (isSharedFallbackTarget(target.targetKind) && store.listCredentialBindingsForTargets) {
-      let resolvedProjectPath = target.projectPath;
-      if (target.targetKind === "project" && !resolvedProjectPath && target.targetRef) {
-        resolvedProjectPath = (store.getKnownProjectPath && /^\d+$/.test(target.targetRef)
-          ? await store.getKnownProjectPath(Number(target.targetRef)).catch(() => undefined)
-          : undefined) ?? await projectLabel(deps, user, target.targetRef);
-      }
       const ancestorGroupPaths = target.targetKind === "project"
-        ? (resolvedProjectPath ? groupPathsOf(resolvedProjectPath) : [])
+        ? (target.projectPath ? groupPathsOf(target.projectPath) : [])
         : (target.targetRef ? groupPathsOf(target.targetRef) : []);
       const ancestorTargets: Array<{ targetKind: "group" | "system"; targetRef?: string }> = [
         ...ancestorGroupPaths.map((path) => ({ targetKind: "group" as const, targetRef: path })),

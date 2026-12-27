@@ -31,6 +31,7 @@ const portsFor = (store: InMemoryStore, copilot?: Parameters<typeof modelCredent
 const REVIEW_CREDENTIAL_ID = "cred-review-copilot";
 async function seedReviewCredential(store: InMemoryStore): Promise<void> {
   await store.createCredential({ id: REVIEW_CREDENTIAL_ID, method: "copilot", label: "review-copilot", ownerGitlabUserId: 42, ownerUsername: "alice", encryptedMaterial: new Uint8Array([1]) });
+  await store.createCredentialBinding({ credentialId: REVIEW_CREDENTIAL_ID, targetKind: "project", targetRef: "7", boundByUserId: 42 });
 }
 
 /** project-profile-design §2.2.8 / §2.2.10: the output-side filter. */

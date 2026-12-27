@@ -23,13 +23,16 @@ interface Options {
   store?: InMemoryStore;
   resolveScopeCredential?: (...args: never[]) => Promise<unknown>;
   projectPath?: (...args: never[]) => Promise<string>;
+  verifiedPath?: string;
   addonReviewBackend?: SettingsEffectiveRoutesDeps["addonReviewBackend"];
 }
 
 async function app(options: Options = {}) {
   const store = options.store ?? new InMemoryStore();
   const oauth = options.oauth ?? true;
-  const projectAccessLevel = vi.fn(async () => options.access ?? DEVELOPER);
+  const projectAccessWithPath = vi.fn(async () => ({
+    level: options.access ?? DEVELOPER, path: options.verifiedPath ?? "org/team/app",
+  }));
   const fastify = Fastify();
   fastify.addHook("preHandler", async (request) => {
     if (oauth && options.user !== null) {
@@ -47,14 +50,14 @@ async function app(options: Options = {}) {
   registerSettingsEffectiveRoutes(fastify, {
     store,
     config,
-    userAuth: { enabled: oauth, projectAccessLevel } as never,
+    userAuth: { enabled: oauth, projectAccessWithPath },
     moduleSettings: [reviewViewEffectiveSettings({ store, config })],
     addonReviewBackend: options.addonReviewBackend,
     ...(options.resolveScopeCredential ? { resolveScopeCredential: options.resolveScopeCredential as never } : {}),
     ...(options.projectPath ? { projectPath: options.projectPath as never } : {}),
   });
   await fastify.ready();
-  return { fastify, store, projectAccessLevel };
+  return { fastify, store, projectAccessWithPath };
 }
 
 const get = (fastify: Awaited<ReturnType<typeof app>>["fastify"], projectId = "7") =>
@@ -79,11 +82,11 @@ describe("access", () => {
   });
 
   it("needs Developer on the project, asking GitLab about the project in the URL", async () => {
-    const { fastify, projectAccessLevel } = await app({ access: REPORTER });
+    const { fastify, projectAccessWithPath } = await app({ access: REPORTER });
     const response = await get(fastify);
     expect(response.statusCode).toBe(403);
     expect(response.json().code).toBe("forbidden");
-    expect(projectAccessLevel).toHaveBeenCalledWith(expect.objectContaining({ username: "alice" }), "7");
+    expect(projectAccessWithPath).toHaveBeenCalledWith(expect.objectContaining({ username: "alice" }), "7");
   });
 
   it("answers 503 when GitLab cannot say, rather than guessing", async () => {
@@ -95,13 +98,13 @@ describe("access", () => {
     expect((await get((await app()).fastify)).statusCode).toBe(200);
     const manager = await app({ access: REPORTER, managers: ["alice"], user: { scopes: ["api", "write_repository"] } });
     expect((await get(manager.fastify)).statusCode).toBe(200);
-    expect(manager.projectAccessLevel).not.toHaveBeenCalled();
+    expect(manager.projectAccessWithPath).not.toHaveBeenCalled();
   });
 
   it("is open on a deployment without OAuth, like the other settings routes", async () => {
-    const { fastify, projectAccessLevel } = await app({ oauth: false });
+    const { fastify, projectAccessWithPath } = await app({ oauth: false });
     expect((await get(fastify)).statusCode).toBe(200);
-    expect(projectAccessLevel).not.toHaveBeenCalled();
+    expect(projectAccessWithPath).not.toHaveBeenCalled();
   });
 
   it("rejects a project id that is not a positive integer", async () => {
@@ -117,7 +120,8 @@ describe("response", () => {
     const store = await seededStore();
     const denied = await app({ store, addonReviewBackend, access: REPORTER });
     expect((await get(denied.fastify)).statusCode).toBe(403);
-    const { fastify } = await app({ store, addonReviewBackend });
+    const { fastify, projectAccessWithPath } = await app({ store, addonReviewBackend });
+    projectAccessWithPath.mockResolvedValueOnce({ level: DEVELOPER, path: "" });
     expect((await get(fastify, "8")).json()).not.toHaveProperty("addonReviewBackend");
     expect(addonReviewBackend).not.toHaveBeenCalled();
     const result = await get(fastify);
@@ -165,10 +169,10 @@ describe("response", () => {
     expect(byKey.get("profile.harvestEnabled")).toMatchObject({ value: false, source: { layer: "default" } });
   });
 
-  it("does not consult group layers for a project no task has recorded a path for", async () => {
+  it("does not consult group layers without OAuth or a recorded project path", async () => {
     const store = new InMemoryStore();
     await store.updateGroupSettings("org", { reviewViewMode: "on" });
-    const { fastify } = await app({ store });
+    const { fastify } = await app({ store, oauth: false });
     const body = (await get(fastify)).json();
     expect(body.projectPath).toBeNull();
     expect(body.settings.find((setting: { key: string }) => setting.key === "reviewView.mode")).toMatchObject({
@@ -285,9 +289,9 @@ describe("credential source (credential.binding)", () => {
     expect(binding((await get(failing.fastify)).json())).toMatchObject({ value: { status: "unavailable", reason: "access_check_unavailable" } });
   });
 
-  it("stays unresolved for a project no task has recorded a path for", async () => {
+  it("stays unresolved without OAuth or a recorded project path", async () => {
     const resolveScopeCredential = vi.fn(async () => winning);
-    const { fastify } = await app({ resolveScopeCredential });
+    const { fastify } = await app({ resolveScopeCredential, oauth: false });
     const body = (await get(fastify)).json();
     expect(resolveScopeCredential).not.toHaveBeenCalled();
     expect(body.unresolved).toContainEqual({ key: "credential.binding", reason: "取不到项目路径（没有任务记录过，也没能向 GitLab 查到），群组层无从判断" });
@@ -361,7 +365,8 @@ describe("slot skills (skills.roles / skills.extra)", () => {
   });
 });
 
-describe("project path of a project no task has run in", () => {
+describe("project ancestry", () => {
+  const manager = { managers: ["alice"], user: { scopes: ["api", "write_repository"] } };
   const groupOn = async () => {
     const store = new InMemoryStore();
     await store.updateGroupSettings("org", { reviewViewMode: "on" });
@@ -371,22 +376,39 @@ describe("project path of a project no task has run in", () => {
 
   it("asks GitLab with the caller's token, and consults the group layers it names", async () => {
     const projectPath = vi.fn(async () => "org/team/app");
-    const { fastify } = await app({ store: await groupOn(), projectPath });
+    const { fastify } = await app({ store: await groupOn(), projectPath, ...manager });
     const body = (await get(fastify)).json();
     expect(projectPath).toHaveBeenCalledWith(expect.objectContaining({ username: "alice", accessToken: ACCESS_TOKEN }), "7", expect.any(AbortSignal));
     expect(body).toMatchObject({ projectPath: "org/team/app", projectPathSource: "gitlab" });
     expect(reviewView(body)).toMatchObject({ value: true, source: { layer: "group", groupPath: "org" } });
   });
 
-  it("prefers the path a task recorded, without asking GitLab", async () => {
+  it("reads member settings and credential routing through the current group after a transfer", async () => {
+    const store = await seededStore();
+    await store.updateGroupSettings("org/team", { reviewViewIgnoreRules: [
+      { match: { kind: "glob", pattern: "dist/**" }, action: "ignore", note: "Old group note" },
+    ] });
+    const resolveScopeCredential = vi.fn(async () => ({ ok: false, reason: "no_binding", retryable: false, exclusions: [] }));
+    const member = await app({ store, verifiedPath: "elsewhere/app", resolveScopeCredential });
+    const response = await get(member.fastify);
+    expect(response.json()).toMatchObject({ projectPath: "elsewhere/app", projectPathSource: "gitlab" });
+    expect(response.body).not.toContain("Old group note");
+    expect(resolveScopeCredential).toHaveBeenCalledWith("claude", { targetKind: "project", targetRef: "7" }, "elsewhere/app");
+    expect(member.projectAccessWithPath).toHaveBeenCalledTimes(1);
+    member.projectAccessWithPath.mockResolvedValueOnce({ level: "unavailable", path: "" });
+    expect((await get(member.fastify)).statusCode).toBe(503);
+    expect(resolveScopeCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it("still lets a manager use the recorded path without a GitLab membership check", async () => {
     const projectPath = vi.fn(async () => "elsewhere/app");
-    const { fastify } = await app({ store: await seededStore(), projectPath });
+    const { fastify } = await app({ store: await seededStore(), projectPath, ...manager });
     expect((await get(fastify)).json()).toMatchObject({ projectPath: "org/team/app", projectPathSource: "task" });
     expect(projectPath).not.toHaveBeenCalled();
   });
 
   it("answers without the group layers when GitLab fails, or is too slow", async () => {
-    const failing = await app({ store: await groupOn(), projectPath: async () => { throw new Error("gitlab down"); } });
+    const failing = await app({ store: await groupOn(), projectPath: async () => { throw new Error("gitlab down"); }, ...manager });
     const failed = (await get(failing.fastify)).json();
     expect(failed).toMatchObject({ projectPath: null, projectPathSource: null });
     expect(reviewView(failed)).toMatchObject({ value: false, source: { layer: "system" } });
@@ -395,6 +417,7 @@ describe("project path of a project no task has run in", () => {
     try {
       let signal: AbortSignal | undefined;
       const slow = await app({
+        ...manager,
         store: await groupOn(),
         projectPath: ((_user: unknown, _projectId: string, given: AbortSignal) => { signal = given; return new Promise<string>(() => undefined); }) as never,
       });
@@ -415,4 +438,3 @@ describe("project path of a project no task has run in", () => {
     expect(projectPath).not.toHaveBeenCalled();
   });
 });
-

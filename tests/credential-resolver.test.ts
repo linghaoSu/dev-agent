@@ -81,19 +81,21 @@ function harness(options: HarnessOptions = {}) {
   };
   const getProjectMemberAll = vi.fn(memberLookup);
   const getGroupMemberAll = vi.fn(memberLookup);
+  const getProject = vi.fn(async () => ({ id: 9, path_with_namespace: "a/b/proj" }));
   let clock = 1_000_000;
   const base: ResolveCredentialInput = {
     agent: "claude",
     projectId: 9,
     projectPath: "a/b/proj",
     store: { listCredentialBindingsForTargets },
-    gitlab: { getUser, getProjectMemberAll, getGroupMemberAll },
+    gitlab: { getUser, getProject, getProjectMemberAll, getGroupMemberAll },
     cache: createCredentialResolverCache(),
     now: () => clock,
   };
   return {
     listCredentialBindingsForTargets,
     getUser,
+    getProject,
     getProjectMemberAll,
     getGroupMemberAll,
     cache: base.cache,
@@ -614,6 +616,24 @@ describe("bindingStillValid", () => {
 });
 
 describe("resolveCredential fail-closed traversal", () => {
+  it("checks current ancestry once across inherited layers and never widens scope on an unverifiable project", async () => {
+    const app = harness({ bindings: [
+      binding({ id: "old", targetKind: "group", targetRef: "a/b" }),
+      binding({ id: "parent", targetKind: "group", targetRef: "a" }),
+      binding({ id: "system", targetKind: "system" }),
+    ] });
+    app.getProject.mockResolvedValueOnce({ id: 9, path_with_namespace: "a/b-moved/proj" });
+    expect(expectOk(await app.resolve()).bindingId).toBe("parent");
+    expect(app.getProject).toHaveBeenCalledTimes(1);
+    expect(app.getGroupMemberAll).toHaveBeenCalledWith("a", 7);
+    expect(app.getGroupMemberAll).not.toHaveBeenCalledWith("a/b", 7);
+    app.getProject.mockResolvedValueOnce({ id: 99, path_with_namespace: "a/b/proj" });
+    expect(await app.resolve()).toMatchObject({ ok: false, reason: "access_check_unavailable", retryable: true });
+    app.getProject.mockRejectedValueOnce(statusError(502));
+    expect(await app.resolve()).toMatchObject({ ok: false, reason: "access_check_unavailable", retryable: true });
+    expect(expectOk(await app.resolve()).bindingId).toBe("old");
+  });
+
   it("allows the parent group when GitLab confirms project membership is absent", async () => {
     const app = harness({
       bindings: [
@@ -861,6 +881,7 @@ describe("resolveCredential load distribution, reserve floor, and parent-group f
     };
 
     const gitlab = {
+      getProject: async () => ({ id: 42, path_with_namespace: "fe/team/web" }),
       getUser: async (id: number) => ({ id, state: "active" }),
       getProjectMemberAll: async () => ({ access_level: 30 }),
       getGroupMemberAll: async () => ({ access_level: 30 }),

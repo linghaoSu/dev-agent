@@ -180,6 +180,7 @@ export function createModulePorts(deps: ModulePortsDeps): ModulePorts {
     settings: settingsReadPort({ store: deps.store }),
     modelCredentials: modelCredentialPort({
       store: deps.store,
+      ...(deps.gitlabBot ? { gitlab: deps.gitlabBot } : {}),
       ...(deps.copilot ? { copilot: deps.copilot } : {}),
       ...(deps.encryptionKey ? { encryptionKey: deps.encryptionKey } : {}),
     }),

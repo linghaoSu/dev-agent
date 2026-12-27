@@ -5,7 +5,7 @@
 // the port through modelCredentialsOf gets a clear error when a hand-built ModulePorts lacks it.
 import { randomBytes } from "node:crypto";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { loadConfig } from "../apps/server/src/config.ts";
 import { encryptCustomProviderSecret } from "../apps/server/src/custom-provider.ts";
@@ -90,14 +90,36 @@ describe("selectEmbeddingCredential: the order of the three sources", () => {
     });
   });
 
-  it("without a setting, takes the credential the latest review ran with, over the bindings", async () => {
+  it("without a setting, prefers the latest review while it has a current grant", async () => {
     const store = new InMemoryStore();
     await copilot(store, "cred-review");
     await gateway(store, "cred-bound");
     await review(store, { actual: "copilot", credentialId: "cred-review" });
     await bind(store, "cred-bound", { targetKind: "project", targetRef: String(PROJECT) });
+    const binding = await store.createCredentialBinding({ credentialId: "cred-review", targetKind: "system", boundByUserId: 42 });
 
     expect(await select(store)).toEqual({ credential: { kind: "copilot", credentialId: "cred-review", label: "cred-review" } });
+    await store.deleteCredentialBinding(binding.id);
+    expect(await select(store)).toMatchObject({ credential: { credentialId: "cred-bound" } });
+  });
+
+  it("uses live group grants after a transfer even with an older review, preserving a personal setting", async () => {
+    const store = new InMemoryStore();
+    await copilot(store, "previous");
+    await copilot(store, "current");
+    await copilot(store, "personal");
+    await review(store, { actual: "copilot", credentialId: "previous" });
+    await bind(store, "previous", { targetKind: "group", targetRef: "fe" });
+    await bind(store, "current", { targetKind: "group", targetRef: "next" });
+    const gitlab = { getProject: vi.fn(async () => ({ id: PROJECT, path_with_namespace: "next/app" })) };
+    const port = modelCredentialPort({ store, gitlab });
+    expect(await port.resolveEmbeddingCredential(PROJECT)).toMatchObject({ credential: { credentialId: "current" } });
+    gitlab.getProject.mockResolvedValueOnce({ id: 8, path_with_namespace: "fe/app" });
+    expect((await port.resolveEmbeddingCredential(PROJECT)).credential).toBeUndefined();
+    gitlab.getProject.mockRejectedValueOnce(new Error("unavailable"));
+    expect((await port.resolveEmbeddingCredential(PROJECT)).credential).toBeUndefined();
+    expect(await port.resolveEmbeddingCredential(PROJECT, "personal")).toMatchObject({ credential: { credentialId: "personal" } });
+    expect(gitlab.getProject).toHaveBeenCalledTimes(3);
   });
 
   it("no longer takes the deployment-level Copilot link a review ran on: the bindings decide (1.5 R2)", async () => {
@@ -127,10 +149,11 @@ describe("selectEmbeddingCredential: the order of the three sources", () => {
     await gateway(store, "cred-project");
     await bind(store, "cred-system", { targetKind: "system" });
     await bind(store, "cred-group", { targetKind: "group", targetRef: "fe" });
-    expect(await select(store)).toMatchObject({ credential: { credentialId: "cred-group" } });
+    const gitlab = { getProject: async () => ({ id: PROJECT, path_with_namespace: "fe/app" }) };
+    expect(await selectEmbeddingCredential({ store, gitlab }, PROJECT)).toMatchObject({ credential: { credentialId: "cred-group" } });
 
     await bind(store, "cred-project", { targetKind: "project", targetRef: String(PROJECT) });
-    expect(await select(store)).toMatchObject({ credential: { credentialId: "cred-project" } });
+    expect(await selectEmbeddingCredential({ store, gitlab }, PROJECT)).toMatchObject({ credential: { credentialId: "cred-project" } });
   });
 
   it("skips bound credentials that cannot embed", async () => {

@@ -543,6 +543,7 @@ function resolverFor(deps: CredentialGateDependencies, retainedBindingId?: strin
       store: deps.store,
       gitlab: deps.gitlab,
       cache: deps.cache,
+      refreshMembership: true,
       ...(deps.now ? { now: deps.now } : {}),
       ...(deps.logger ? { logger: deps.logger } : {}),
     });
