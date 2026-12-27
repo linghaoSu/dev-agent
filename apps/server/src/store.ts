@@ -1670,6 +1670,8 @@ export const AUDIT_ACTIONS = [
   "task_superseded",
   "phase_entered",
   "runner_auth_checked",
+  "execution_receipt",
+  "execution_failure",
   "credential_create",
   "credential_update",
   "credential_delete",

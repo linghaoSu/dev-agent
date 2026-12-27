@@ -178,10 +178,9 @@ it("retries an approved Issue in a clean Docker workspace and creates one Draft"
         timeoutMs: taskTimeout(env.mode, "completion"),
         label: `${trigger} ${status}`,
       });
-      const task = await server.getTask(finished.id);
-      const payload = task.payload as { runnerRoute?: string; runnerSandbox?: unknown };
-      expect(payload.runnerRoute ?? "docker").toBe("docker");
-      expect(payload.runnerSandbox).toBeUndefined();
+      const task = await server.getTask(finished.id, "docker");
+      expect(task.execution).toMatchObject({ backend: "docker", runId: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      expect(task.payload).not.toHaveProperty("runnerSandbox");
       expect(task.workspacePath).toBeTruthy();
       return task;
     }

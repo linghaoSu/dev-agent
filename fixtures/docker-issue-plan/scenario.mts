@@ -13,6 +13,7 @@ import { readBrowserArtifacts, type BrowserArtifactsPreview } from "../../apps/s
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { hasIsolatedReviewArtifacts } from "../../apps/server/src/docker-playwright-preview.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
+import { taskExecutionEvidence } from "../../apps/server/src/task-execution-evidence.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { competingProbe } from "./competing-probe.mts";
 import { nativeCredentialKey } from "../../apps/server/src/runtime/native-credential-key.ts";
@@ -733,7 +734,7 @@ async function verifyIssuePlan() {
     assert.equal(basename(initial.workspacePath), `${initial.project.id}-issue-${initial.issue.iid}-${initial.id}`);
     step = "verify-plan-route-and-report";
     assert.equal(initial.reportStatus, "REPORTED");
-    assert([undefined, "docker"].includes(savedRunnerRoute(initial)));
+    assert.equal(taskExecutionEvidence(initial, await store.listAuditEvents({ taskId: initial.id })).backend, "docker");
     step = "verify-plan-persisted-workspace-observation";
     const observation = extractLatestIssuePlanWorkspaceChanges(await store.getLogs(initial.id));
     const fileName = ISSUE_PLAN_WORKSPACE_OBSERVATION.fileName;
@@ -940,7 +941,7 @@ async function verifyDockerRebase() {
   assert.equal(task.trigger, dockerCommits ? "CI_COMMITS" : "CI_REBASE");
   assert.equal(task.status, "COMPLETED");
   step = "docker-rebase-placement";
-  assert([undefined, "docker"].includes(savedRunnerRoute(task)));
+  assert.equal(taskExecutionEvidence(task, await store.listAuditEvents({ taskId: task.id })).backend, "docker");
   assert(task.containerId);
   const containerImage = execFileSync("docker", ["container", "inspect", "--format", "{{.Image}}", task.containerId], {
     encoding: "utf8",
