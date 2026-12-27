@@ -162,6 +162,20 @@ jq '.workers["worker-a"] |= map(.image)' good > deploy/.substrate-prewarm.json
 if prepare_roles; then exit 1; fi
 cp good deploy/.substrate-prewarm.json
 prepare_roles
+terminal=registry.example.invalid/agy-terminal@sha256:$(printf '%064d' 4)
+jq --arg image "$terminal" '.CODING_AGENT_ADDONS |= (fromjson |
+  .[1] += {operations:["review"],substrateGeminiSession:{projectId:17,projectPath:"demo/sample",image:$image}} | tojson)' plan > next
+mv next plan
+if prepare_roles; then exit 1; fi
+jq --arg image "$terminal" '.workers["worker-a"] += [{addon:"addon-agy",role:"substrateGeminiSession",image:$image,
+  labels:{"io.dev-agent.agy-session":"v1","io.dev-agent.agy-cli.version":"1.6.4"}}]' good > good-terminal
+jq '.workers["worker-a"][2].labels["io.dev-agent.agy-cli.version"]="0.0.0"' good-terminal > deploy/.substrate-prewarm.json
+if prepare_roles; then exit 1; fi
+cp good-terminal deploy/.substrate-prewarm.json
+prepare_roles
+jq '.CODING_AGENT_ADDONS |= (fromjson | .[1].operations=["session"] | tojson)' plan > next
+mv next plan
+if prepare_roles; then exit 1; fi
 test "$(wc -l < pulled)" == 5
 test ! -e events
 cmp initial deploy/.env

@@ -78,7 +78,13 @@ The Compose host prepares each distinct Docker pin once and reuses a local `linu
 {"tag":"v0.0.0-nightly.20270101","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","workers":{"worker-a":[{"addon":"addon-ink","role":"substrateAnthropicImage","image":"registry.example.invalid/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}}
 ```
 
-The receiver checks the release tag, commit and all addon IDs, role fields (`substrateAnthropicImage` or `substrateGeminiImage`) and digests for every listed worker. Single-role deployments also accept a legacy list of image references. If the receipt is missing, incomplete or changes before activation, the running version stays in place. Retry after the operator confirms readiness. The operator owns the worker inventory and receipt integrity. The Compose host never pulls cluster references. External Substrate role upgrades and routing remain separate.
+The receiver checks the release tag, commit and all addon IDs, role fields (`substrateAnthropicImage`, `substrateGeminiImage` or `substrateGeminiSession`) and digests for every listed worker. Single-role deployments also accept a legacy list of image references. If the receipt is missing, incomplete or changes before activation, the running version stays in place. Retry after the operator confirms readiness. The operator owns the worker inventory and receipt integrity. The Compose host never pulls cluster references. External Substrate role upgrades and routing remain separate.
+
+For the optional AGY terminal, record the exact `substrateGeminiSession.image` digest and these two verified image labels in each worker’s role entry. A review image cannot stand in for a terminal.
+
+```json
+{"addon":"addon-agy","role":"substrateGeminiSession","image":"registry.example.org/agy-terminal@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","labels":{"io.dev-agent.agy-session":"v1","io.dev-agent.agy-cli.version":"1.6.4"}}
+```
 
 **Compose release installation** pairs five cold runs per strategy by shared layer digest on a synthetic loopback registry. The job summary reports total time, GET response bytes and failure rates. The `release-pulls-serial` and `release-pulls-parallel` artifacts include each shared-layer GET duration. Keep the existing strategy unless all five pairs succeed with faster pulls and no extra transfer, and the deployment network confirms the gain.
 

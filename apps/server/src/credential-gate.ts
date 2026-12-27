@@ -136,6 +136,7 @@ export interface CredentialScopeGateInput {
 export type CredentialScopeGateRunner = (input: {
   task: Task;
   retryCount: number;
+  retainedBindingId?: string;
 }) => Promise<CredentialScopeGateOutcome>;
 
 /** 凭证闸门允许的自动重试次数；超过即落 BLOCKED。 */
@@ -527,7 +528,7 @@ export interface CredentialGateDependencies {
   logger?: { warn(obj: unknown, msg: string): void };
 }
 
-function resolverFor(deps: CredentialGateDependencies) {
+function resolverFor(deps: CredentialGateDependencies, retainedBindingId?: string) {
   return (
     input: Pick<
       ResolveCredentialInput,
@@ -536,6 +537,7 @@ function resolverFor(deps: CredentialGateDependencies) {
   ) =>
     resolveCredential({
       ...input,
+      ...(retainedBindingId !== undefined ? { retainedBindingId } : {}),
       codingAgentAddons: deps.config.codingAgentAddons,
       ...(deps.config.agentAuthManagerUsers ? { agentAuthManagerUsers: deps.config.agentAuthManagerUsers } : {}),
       store: deps.store,
@@ -551,14 +553,13 @@ function actorlessOf(deps: CredentialGateDependencies, task: Task): boolean {
 }
 
 export function createCredentialScopeGateRunner(deps: CredentialGateDependencies): CredentialScopeGateRunner {
-  const resolve = resolverFor(deps);
-  return ({ task, retryCount }) =>
+  return ({ task, retryCount, retainedBindingId }) =>
     runCredentialScopeGate({
       task,
       publicBaseUrl: deps.config.publicBaseUrl,
       actorless: actorlessOf(deps, task),
       retryCount,
-      resolve,
+      resolve: resolverFor(deps, retainedBindingId),
       ...(deps.copilotRoute ? { copilotRoute: deps.copilotRoute } : {}),
     });
 }

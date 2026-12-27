@@ -29,9 +29,13 @@ For a first review, add `"operations":["review"]` to the addon entry. Omit `oper
 | --- | --- | --- |
 | `review` | Reviews, read-only review views and profile tasks | Initial assigned MR reviews and `/review` with a compatible pinned image and native model gateway |
 | `implementation` | Fix and Issue plans, changes to the repository, rebase and commit commands | Unavailable for addons |
-| `session` | Interactive terminals and session questions | Unavailable for addons |
+| `session` | Interactive terminals and session questions | AGY initial reviews can use a separate project terminal role. Other addons do not support native sessions. |
 
-To enable implementation later, set `"operations":["review","implementation"]`. Existing GitLab access, credential, approval and revision checks still apply. The adapter's `login` list controls new sign-ins separately. Changing that list keeps existing bindings. Use `serviceId` when changing the authorization domain. AGY accepts only `apikey`.
+To enable implementation later, set `"operations":["review","implementation"]`. Existing GitLab access, credential, approval and revision checks still apply. AGY accepts only `apikey`.
+
+Changing `displayName`, reordering `login` or adding a login method keeps matching credentials usable. Removing the method used to authorize a credential or changing `serviceId` blocks that credential on Docker and Substrate. **My credentials** shows when you need to create, authorize and bind a replacement. A JSON import cannot be overwritten by an interactive login. Restoring the matching configuration makes the original binding eligible again.
+
+Apply the nullable login-method migration before upgrading Server and Worker. Older OAuth credentials do not distinguish JSON import from interactive login. They remain eligible while either OAuth method is enabled in the same authorization domain. When switching to an incompatible protocol for an existing installation, change `serviceId` or assign a new addon ID so those legacy rows also require fresh authorization.
 
 The running server returns each addon's `login`, `capabilities.docker` and `capabilities.substrate` from `/api/runners` and `/api/auth/gitlab/me`. For a project you can access, check `addonReviewBackend` in `/api/projects/:projectId/settings/effective` to select the applicable review column. An absent value means the route is unknown. Other operations can have different routes. A declared capability still requires an eligible binding and model.
 
@@ -67,12 +71,12 @@ The offline check uses the startup parser. It lists declared operations, login m
 To compare with an existing registry during an upgrade, add `-i` to `docker run` and append `--previous-stdin < previous.json` to the command. The check flags removed adapters and changed service identities before credential reuse. The optional `serviceId` names an authorization domain, such as a specific tenant or issuer. Use a lowercase letter followed by up to 62 lowercase letters, digits, periods or hyphens. Only the administrator can declare it. Existing credentials without this field still match deployments that omit it. A digest cannot identify a change of service within an image. Update the ID or scope whenever the service changes.
 
 1. For a compatible upgrade, save both reviewed pins, drain tasks and login sessions, and keep `addon-ink` and `ink-public` unchanged. Change only the image pins. Run the preflight and restart all replicas together. Check the same owner's binding and permissions on a synthetic Docker and Substrate review.
-2. To roll back the adapter, drain again, restore the saved pins and repeat the same checks. Leave the nullable credential column in place. Older Server binaries ignore the scope, so drain and disable affected addons before reverting to such a Server.
+2. If the new adapter fails its readiness probe, drain again and restore both saved image digests. Keep the addon ID, service ID and login protocol unchanged. Verify the original credential, then repeat both reviews with the same binding. An unavailable adapter leaves the previous verification result intact. Leave the nullable credential columns in place. Older Server binaries ignore the scope, so drain and disable affected addons before reverting to such a Server.
 3. For a new service, prefer a fresh addon ID. Changing `ink-public` to `ink-private`, adding the scope to a legacy ID or removing it blocks credentials from the previous scope. In **My credentials**, create a new entry, authorize it, verify it and bind it to the intended projects or groups. Confirm the old entry is unused before revoking it.
 
 To rehearse an adapter rollback, run the [addon workflow](https://github.com/linghaoSu/dev-agent/actions/workflows/docker-coding-agent-addon.yml) and open the **agy** job. It builds the adapter from `e657d562` and the selected revision with the same AGY CLI (1.6.4). The adapter files and image digests must differ. Check the baseline, upgrade and rollback logs for the same owner, credential, system binding and review commit. Each phase reconnects to one disposable PostgreSQL database and checks that another manager cannot bind the owner's credential. Changing only `serviceId` must block verification, rebinding, Docker credential injection and Substrate gateway access. The job runs the CLI and native supervisor in isolated containers with synthetic GitLab identities, actor authentication and Gemini responses.
 
-The **Synthetic AGY adapter verification** job summary lists enabled and refused operations per backend and phase. Docker enables implementation only during the upgrade and runs AGY on a disposable copy of `sum.js`. The job checks the corrected addition and a one-line replacement in the Git diff. After restoring the original `serviceId`, it confirms access on both backends before the owner deletes the test credential. The job checks that the binding and credential directory disappear and both backends refuse reuse. Revoking a key at Google is a separate operation.
+The **Synthetic AGY adapter verification** job summary lists enabled and refused operations per backend and phase. Docker enables implementation only during the upgrade and runs AGY on a disposable copy of `sum.js`. The job checks the corrected addition and a one-line replacement in the Git diff. It simulates a missing adapter on the final probe, restores both previous images and verifies the original account and binding. Changing the service invalidates an active model grant and prompts the owner to authorize again. After restoring the original `serviceId`, the job confirms access on both backends before the owner deletes the test credential. It checks that the binding and credential directory disappear and both backends refuse reuse. Revoking a key at Google is a separate operation.
 
 ### Check gateway connectivity after an upgrade
 
@@ -116,7 +120,7 @@ docker buildx build -f docker/substrate-coding-agent-addon.Dockerfile \
   --build-arg ADDON_IMAGE="$ADDON_DIGEST" --tag "$REVIEW_IMAGE" --push .
 ```
 
-Set `substrateAnthropicImage` to the resulting digest. Missing support blocks the configured native MR review. For Gemini, use the Antigravity adapter below. Substrate addons do not support arbitrary credential forwarding, native addon sessions, browser tasks or write operations. The [synthetic adapter](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon) exercises both runner contracts in CI without a live upstream or cluster.
+Set `substrateAnthropicImage` to the resulting digest. Missing support blocks the configured native MR review. For Gemini, use the Antigravity adapter below. A review image alone grants no terminal, publication or credential forwarding permissions. The [synthetic adapter](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon) exercises both runner contracts in CI without a live upstream or cluster.
 
 ### Google Antigravity CLI (agy)
 
@@ -140,6 +144,34 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 3. Comment `/review --agent addon-agy` on a test MR. Check the backend, model and actual review result in task details.
 
 Docker uses the selected credential for batch tasks and interactive terminals. Batch tasks use `accept-edits`. Operations requiring further approvals may be unavailable. Native Substrate supports assigned reviews and `/review` with the native model gateway enabled. The Actor receives a placeholder. The server checks the project, Actor, task, model and lease before forwarding to Google. Allow HTTPS egress to `generativelanguage.googleapis.com:443` from Docker and the native gateway. The Actor does not need direct Google access.
+
+#### Open an AGY terminal from an initial review
+
+Native AGY terminals are off by default. Enable GitLab OAuth and native Sessions on the primary project. Its pinned Session checkout image must support `--checkout-pack-v1`. Keep the existing AGY review image and verified Gemini binding. Build the separate terminal image in isolated CI.
+
+```bash
+docker buildx build --platform linux/amd64 -f docker/agy-addon.Dockerfile --target substrate-session \
+  --build-arg RUNNER_IMAGE="$SUBSTRATE_CODEX_RUNNER_DIGEST" --tag "$AGY_TERMINAL_TAG" --push .
+```
+
+Add these fields to `addon-agy`, substituting the project's exact ID, path and terminal image digest. Preflight the registry and restart the server and workers together.
+
+```json
+{
+  "operations": ["review"],
+  "substrateGeminiSession": {
+    "projectId": 17,
+    "projectPath": "fixture/agy",
+    "image": "registry.example.org/agy-terminal@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+}
+```
+
+Open **Terminal** from a completed assigned or slash review of the current same-project MR revision. Sign in with GitLab write scope and Developer access. Only the owner can reconnect to that live CLI. The server checks the saved model and key binding throughout the session. The Actor receives a bounded checkout with no Git remote, no publication grant and only a placeholder for the API key. Local edits are temporary. Closing revokes access immediately and schedules Actor cleanup. A closed or expired session cannot resume its process.
+
+On both Docker and Substrate, opening or reconnecting to a review terminal requires the review's original credential binding to remain eligible. Removing it and binding the same key again creates a new grant. Run a fresh review if the original grant is missing or revoked. Substrate also checks that grant before checkout, terminal boot and model access. Close running Docker terminals before revoking access to stop their existing processes.
+
+This role is independent of `approvedMrPatch`. To disable it, close open terminals and remove `substrateGeminiSession`. Docker terminals use the existing `session` operation. To allow Docker terminals alongside reviews, use `"operations":["review","session"]` only on deployments without `approvedMrPatch`.
 
 #### Let AGY propose one line for approval
 
@@ -170,7 +202,7 @@ Use the [isolated addon workflow](https://github.com/linghaoSu/dev-agent/blob/ma
 | Verify the Docker account | Start the selected credential's login session. The adapter writes its account file and verification runs automatically. | The fixture creates a credential through the API and verifies it with `auth check`. In the console, enter the key and choose **Verify**. |
 | Check the native review | Use `substrateAnthropicImage`. The adapter must produce an `apiKey` for that gateway. | Use `substrateGeminiImage`. The fixture checks the selected Gemini model and gateway request. |
 
-The AGY job also opens the packaged CLI in Docker WebTTY with networking disabled. It checks that another user cannot attach, the owner reconnects to the same CLI process and closing the session removes the disposable container and its private temporary home. This check sends no model prompt.
+The AGY job also opens the packaged CLI in Docker WebTTY and in the native Session image with networking disabled. It checks that another user or invalid session cannot attach, reconnecting preserves the CLI process, and closing removes the temporary home. These checks send no model prompt.
 
 The [Ink job](https://github.com/linghaoSu/dev-agent/actions/runs/51967314197/job/160673940997) took about 73 seconds from synthetic workspace setup to the second review result. The [AGY job](https://github.com/linghaoSu/dev-agent/actions/runs/51967314197/job/160673941293) took about 57 seconds over the same interval. These single-run timings include different image builds. Both jobs use a placeholder in the native runner. They exercise local containers without a live cluster, external sign-in or human interaction.
 

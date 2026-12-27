@@ -28,9 +28,13 @@ CODING_AGENT_ADDONS='[{"id":"addon-ink","serviceId":"ink-public","displayName":"
 | --- | --- | --- |
 | `review` | 评审、只读审查视图和画像任务 | 指派首评和 `/review`，需要兼容的固定摘要镜像和原生模型网关 |
 | `implementation` | 修复计划、Issue 计划、仓库写入、变基和提交整理 | 扩展暂不支持 |
-| `session` | 交互终端和会话问答 | 扩展暂不支持 |
+| `session` | 交互终端和会话问答 | AGY 首评可使用下文的独立项目终端角色。其他扩展暂不支持原生会话。 |
 
-需要实施时改为 `"operations":["review","implementation"]`。GitLab 权限、凭证、审批和提交版本检查仍按原流程执行。`login` 单独控制新登录方式，变更列表会保留已有绑定。切换授权域请更新 `serviceId`。AGY 只接受 `apikey`。
+需要实施时改为 `"operations":["review","implementation"]`。GitLab 权限、凭证、审批和提交版本检查仍按原流程执行。AGY 只接受 `apikey`。
+
+修改 `displayName`、调整 `login` 顺序或添加登录方式，原有匹配凭证仍可用。移除凭证采用的登录方式或变更 `serviceId` 后，Docker 和 Substrate 都会拒绝使用该凭证。「我的凭证」会提示新建凭证、重新授权并绑定。新导入的 JSON 凭证不能用交互登录覆盖。恢复匹配配置后，原绑定可以再次使用。
+
+升级 Server 和 Worker 前先应用新增可空登录方式字段的迁移。旧版 OAuth 凭证未区分 JSON 导入和交互登录。在同一授权域内，只要保留任一 OAuth 入口，就继续兼容这些旧凭证。已有部署切换到不兼容的协议时，请同步更换 `serviceId` 或扩展 ID，让旧凭证也必须重新授权。
 
 运行中的服务通过 `/api/runners` 和 `/api/auth/gitlab/me` 返回每个扩展的 `login`、`capabilities.docker` 和 `capabilities.substrate`。在有权访问的项目中，读取 `/api/projects/:projectId/settings/effective` 的 `addonReviewBackend` 来确定首评适用哪一列。字段缺失时路由尚未确认。其他操作可能使用不同的后端。已声明的能力仍需匹配的凭证绑定和模型。
 
@@ -68,12 +72,12 @@ docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AG
 **Synthetic AGY adapter verification** 作业摘要按阶段列出 Docker 和原生监督器已启用与明确拒绝的操作。仅升级阶段为 Docker 增加实施能力。验收使用合成身份和模拟响应，真实上游和集群需另行验证。
 
 1. 兼容升级前保存两端已审核的镜像摘要，等待任务和登录会话结束。保留 `addon-ink` 和 `ink-public`，仅换镜像摘要。预检后同步重启各副本，用同一份合成评审在 Docker 和 Substrate 上核对原凭证所有者、绑定和权限。
-2. 回退适配器时再次排空任务和会话，恢复原摘要并重复核对。保留可空的凭证字段。旧版服务端无法识别授权域，若要回退到该版本，先排空并停用受影响的扩展。
+2. 若新版适配器预检失败，再次排空任务和会话，恢复两端原镜像摘要。保持扩展 ID、授权域和登录协议不变。验证原凭证，再用原绑定重复两端评审。适配器不可用时会保留上次凭证验证结果。保留可空的凭证字段。旧版服务端无法识别授权域，若要回退到该版本，先排空并停用受影响的扩展。
 3. 切换服务时优先分配全新的扩展 ID。若将 `ink-public` 改为 `ink-private`，或在旧 ID 上新增、移除授权域，原授权域的凭证将无法使用。在「我的凭证」中新建凭证，重新授权并验证，再绑定到需要的项目或群组。确认旧凭证已停用后撤销旧授权。
 
 在 GitHub Actions 运行[扩展演练](https://github.com/linghaoSu/dev-agent/actions/workflows/docker-coding-agent-addon.yml)，打开 **agy** 作业。作业用相同的 AGY CLI（1.6.4）分别构建 `e657d562` 和所选版本的适配器，要求适配器文件和镜像摘要都不同。核对基线、升级、回退三轮记录中的所有者、凭证、系统绑定及评审提交是否一致。每轮重新连接同一个临时 PostgreSQL 数据库，并检查另一名管理员无法绑定该凭证。随后仅更换 `serviceId`，验证旧凭证无法通过验证、重新绑定、注入 Docker 或访问 Substrate 网关。演练在隔离容器中运行 CLI 和原生监督器，使用合成 GitLab 身份、模拟 Actor 认证和 Gemini 响应。
 
-升级时，Docker 还会运行 AGY 修改临时副本中的 `sum.js`。作业检查加法结果，并确认 Git 差异中只替换了一行。恢复原 `serviceId` 后，先确认两端都能使用原凭证，再由所有者删除测试凭证。作业检查绑定和凭证目录均已清除，并确认两端都拒绝再次使用该凭证。撤销 Google 侧密钥需要另行操作。
+升级时，Docker 还会运行 AGY 修改临时副本中的 `sum.js`。作业检查加法结果，并确认 Git 差异中只替换了一行。最后一次预检会模拟缺少适配器，随后恢复两端原镜像，验证原账号和绑定。切换授权域时，正在使用的模型授权也应失效，并提示用户重新授权。恢复原 `serviceId` 后，先确认两端都能使用原凭证，再由所有者删除测试凭证。作业检查绑定和凭证目录均已清除，并确认两端都拒绝再次使用该凭证。撤销 Google 侧密钥需要另行操作。
 
 ### 适配器约定
 
@@ -102,7 +106,7 @@ docker buildx build -f docker/substrate-coding-agent-addon.Dockerfile \
   --build-arg ADDON_IMAGE="$ADDON_DIGEST" --tag "$REVIEW_IMAGE" --push .
 ```
 
-将产物摘要填入 `substrateAnthropicImage`。已指定原生评审的项目缺少兼容配置时会阻止这次 MR 评审。Gemini 请使用下文的 Antigravity 适配器。Substrate 扩展不支持任意凭证透传、原生 addon 终端、浏览器任务和写入操作。[合成适配器](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon) 在 CI 中验证两种 Runner 的接口，无需真实上游或集群。
+将产物摘要填入 `substrateAnthropicImage`。已指定原生评审的项目缺少兼容配置时会阻止这次 MR 评审。Gemini 请使用下文的 Antigravity 适配器。单独配置评审镜像不会授予终端、发布或凭证透传权限。[合成适配器](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon) 在 CI 中验证两种 Runner 的接口，无需真实上游或集群。
 
 ### Google Antigravity CLI (agy)
 
@@ -125,7 +129,35 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 2. 在项目或群组中为 `addon-agy` 绑定该凭证，在运行偏好中指定 Gemini API 模型 ID，例如 `gemini-3.8-flash`。推理强度单独填写，例如 `high`。模型还需对该密钥开放。
 3. 在测试 MR 上评论 `/review --agent addon-agy`。检查任务详情的执行后端、模型和实际评审结果。
 
-Docker 通过当前凭证调用 Gemini API，支持批量任务和交互终端。批量任务使用 `accept-edits`，需要额外批准的操作可能无法执行。原生 Substrate 仅支持指派评审与 `/review`，需启用原生模型网关。Actor 只拿到占位值，服务端核对项目、Actor、任务、模型和租约后向 Google 发送请求。Docker 运行环境和原生网关需要允许到 `generativelanguage.googleapis.com:443` 的 HTTPS 出站连接。无需为 Actor 放开 Google 直连。
+Docker 通过当前凭证调用 Gemini API，支持批量任务和交互终端。批量任务使用 `accept-edits`，需要额外批准的操作可能无法执行。原生 Substrate 的指派评审与 `/review` 需启用原生模型网关。Actor 只拿到占位值，服务端核对项目、Actor、任务、模型和租约后向 Google 发送请求。Docker 运行环境和原生网关需要允许到 `generativelanguage.googleapis.com:443` 的 HTTPS 出站连接。无需为 Actor 放开 Google 直连。
+
+#### 从 AGY 首评进入终端
+
+原生 AGY 终端默认关闭。为主项目配置 GitLab OAuth 和原生会话，确保固定的会话检出镜像支持 `--checkout-pack-v1`。保留已有的 AGY 评审镜像和验证通过的 Gemini 绑定。在隔离 CI 中单独构建终端镜像。
+
+```bash
+docker buildx build --platform linux/amd64 -f docker/agy-addon.Dockerfile --target substrate-session \
+  --build-arg RUNNER_IMAGE="$SUBSTRATE_CODEX_RUNNER_DIGEST" --tag "$AGY_TERMINAL_TAG" --push .
+```
+
+在 `addon-agy` 条目中加入以下字段，用主项目的精确 ID、完整路径和终端镜像摘要替换示例值。预检配置并同步重启服务端和 Worker。
+
+```json
+{
+  "operations": ["review"],
+  "substrateGeminiSession": {
+    "projectId": 17,
+    "projectPath": "fixture/agy",
+    "image": "registry.example.org/agy-terminal@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+}
+```
+
+在源和目标属于同一项目的 MR 上，打开当前提交已完成的指派首评或 `/review` 任务，选择「终端」。使用具备 GitLab 写入授权和项目 Developer 权限的账号登录。只有会话所有者可以重新连接原进程。服务端会持续核对评审使用的模型和凭证绑定。Actor 只拿到受限的项目副本与密钥占位值，副本没有 Git 远端，也没有发布授权。本地修改是临时的。关闭后授权立即失效，执行器随后由后台回收。过期或已关闭的会话不能续接原进程。
+
+Docker 和 Substrate 在启动或重连评审终端时，都要求评审使用的原凭据绑定仍然可用。解绑后即使重新绑定同一密钥，也会产生新的授权。原绑定缺失或已撤销时，请重新发起评审。Substrate 在交付项目副本、启动终端和访问模型前也会核对原授权。撤销 Docker 授权前，请先关闭正在运行的终端以停止原进程。
+
+此角色独立于 `approvedMrPatch`。停用时，先关闭终端再移除 `substrateGeminiSession`。Docker 终端沿用已有的 `session` 操作。若要同时启用 Docker 评审和终端，仅在未设置 `approvedMrPatch` 的部署上使用 `"operations":["review","session"]`。
 
 #### 让 AGY 提出一行修改并交给审批人确认
 
@@ -171,7 +203,7 @@ HTTP 2xx、401、404 或 405 仅说明 HTTPS 可达。失败时核对 DNS、证�
 | 验证 Docker 账号 | 启动指定凭证的登录会话。适配器写入账号文件后自动验证。 | 演练通过 API 创建合成凭证并执行 `auth check`。实际使用时，在控制台输入密钥并选择「验证」。 |
 | 核对原生评审 | 配置 `substrateAnthropicImage`。适配器须生成可供该网关使用的 `apiKey`。 | 配置 `substrateGeminiImage`。演练会检查所选 Gemini 模型和网关请求。 |
 
-AGY 作业还会在禁网的 Docker 容器中通过 WebTTY 打开镜像内的 CLI，检查另一位用户无法接入、所有者重连后仍使用原进程，以及关闭会话后容器和专用临时主目录一并移除。这一步不会向模型发送提示词。
+AGY 作业还会禁用网络，分别通过 Docker WebTTY 和原生会话镜像打开 CLI。检查其他用户或错误会话无法接入、重连后仍使用原进程，以及关闭后专用临时主目录被移除。这些检查不会向模型发送提示词。
 
 从开始创建合成工作区到第二个后端返回评审结果，[Ink 作业](https://github.com/linghaoSu/dev-agent/actions/runs/51967314197/job/160673940997)约 73 秒，[AGY 作业](https://github.com/linghaoSu/dev-agent/actions/runs/51967314197/job/160673941293)约 57 秒。两次单轮记录包含各自的镜像构建。原生运行器均使用占位令牌。演练在隔离容器中完成，未连接真实集群，未进行外部登录或人工操作。
 

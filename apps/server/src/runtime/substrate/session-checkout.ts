@@ -22,6 +22,7 @@ export class SubstrateSessionCheckoutStore {
       JOIN "SubstrateReviewReceipt" AS review ON review."runId" = task."substrateReviewRunId"
         AND review."taskId" = task.id AND review."targetSha" = task."headSha"
       WHERE run."actorUid" = ${actor.uid} AND run."actorName" = ${actor.name} AND run.atespace = ${actor.atespace}
+        AND opening.agent = task.agent AND opening."agentAddon" IS NOT DISTINCT FROM task."agentAddon"
         AND run.state IN ('starting', 'running') AND opening.status = 'OPEN' AND opening."gitlabUserId" > 0
         AND opening."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC')
         AND review."managerKey" IS NOT NULL AND review.result->>'status' = 'completed'

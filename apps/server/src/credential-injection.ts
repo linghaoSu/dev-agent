@@ -120,7 +120,7 @@ export interface ResolveCredentialInjectionInput {
   codexNativeOAuthGateway?: boolean;
   claudeApiKeyGateway?: boolean;
   getCredential: (id: string) => Promise<{ agent?: AgentName; method: CredentialMethod; storageDir?: string; id?: string;
-    addonServiceId?: string; disabledReason?: string } | undefined>;
+    addonServiceId?: string; addonLoginMethod?: string; disabledReason?: string } | undefined>;
 }
 
 /**

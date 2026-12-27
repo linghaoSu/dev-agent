@@ -7,6 +7,10 @@ import { AGENT_NAMES } from "./default-agent.ts";
 import { triggerTraits } from "./trigger-traits.ts";
 
 const pinnedImage = z.string().regex(/^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$/);
+const scopedProject = z.object({
+  projectId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  projectPath: z.string().regex(/^[a-zA-Z0-9_-][\w.-]*(?:\/[a-zA-Z0-9_-][\w.-]*)+$/),
+}).strict();
 const addon = z.object({
   id: z.custom<CodingAgentAddonId>(isCodingAgentAddon),
   serviceId: z.string().regex(/^[a-z][a-z0-9.-]{0,62}$/).optional(),
@@ -14,10 +18,8 @@ const addon = z.object({
   image: pinnedImage,
   substrateAnthropicImage: pinnedImage.optional(),
   substrateGeminiImage: pinnedImage.optional(),
-  approvedMrPatch: z.object({
-    projectId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-    projectPath: z.string().regex(/^[a-zA-Z0-9_-][\w.-]*(?:\/[a-zA-Z0-9_-][\w.-]*)+$/),
-  }).strict().optional(),
+  approvedMrPatch: scopedProject.optional(),
+  substrateGeminiSession: scopedProject.extend({ image: pinnedImage }).strict().optional(),
   operations: z.array(z.enum(ADDON_OPERATIONS)).min(1).max(ADDON_OPERATIONS.length)
     .refine(values => new Set(values).size === values.length).optional(),
   login: z.array(z.enum(["apikey", "json", "interactive"])).min(1).max(3).refine(values => new Set(values).size === values.length),
@@ -25,6 +27,10 @@ const addon = z.object({
   // Never combine the proposal-only route with general container write or session permissions.
   .refine(entry => !entry.approvedMrPatch || (entry.id === "addon-agy"
     && entry.operations?.length === 1 && entry.operations[0] === "review"), { path: ["approvedMrPatch"] })
+  .refine(entry => !entry.substrateGeminiSession || (entry.id === "addon-agy" && entry.substrateGeminiImage
+    && entry.operations?.includes("review")
+    && ![entry.image, entry.substrateGeminiImage].some(image =>
+      image.split("@")[1] === entry.substrateGeminiSession!.image.split("@")[1])), { path: ["substrateGeminiSession"] })
   .refine(entry => entry.id !== "addon-agy" || (entry.login.length === 1 && entry.login[0] === "apikey"), { path: ["login"] })
   .refine(entry => entry.id === "addon-agy" ? !entry.substrateAnthropicImage : !entry.substrateGeminiImage,
     { path: ["substrate"] });
@@ -79,6 +85,14 @@ export function codingAgentAddon(config: Pick<AppConfig, "codingAgentAddons">, i
   return config.codingAgentAddons?.find(entry => entry.id === id);
 }
 
+/** A task-detail terminal is a separate scoped role. It grants no general session or publication capability. */
+export function agyTerminalImage(config: Pick<AppConfig, "codingAgentAddons">, project: ProjectRef) {
+  const entry = codingAgentAddon(config, "addon-agy");
+  const scope = entry?.substrateGeminiSession;
+  if (scope?.projectId === project.id && scope.projectPath === project.pathWithNamespace &&
+      substrateAddonGateway(entry)?.gateway === "gemini-apikey") return scope.image;
+}
+
 export function agyPatchRole(config: Pick<AppConfig, "codingAgentAddons">, agent: AgentName | undefined,
   trigger: TriggerType, project?: ProjectRef): "plan" | "publish" | undefined {
   if (agent !== "addon-agy" || !project) return;
@@ -91,14 +105,21 @@ export function agyPatchRole(config: Pick<AppConfig, "codingAgentAddons">, agent
 export const addonCredentialMessages = {
   addon_unavailable: "扩展不可用，请管理员检查 CODING_AGENT_ADDONS、Runner 配置和镜像中的 /usr/local/bin/dev-agent-addon",
   addon_service_changed: "扩展的授权服务已变更，请新建凭证，重新授权并绑定",
+  addon_login_changed: "扩展的登录方式已变更，请新建凭证，重新授权并绑定",
 };
 
 export function addonCredentialIssue(config: Pick<AppConfig, "codingAgentAddons">,
-  credential: { agent?: AgentName; addonServiceId?: string }): keyof typeof addonCredentialMessages | undefined {
+  credential: { agent?: AgentName; method: string; addonServiceId?: string; addonLoginMethod?: string }): keyof typeof addonCredentialMessages | undefined {
   if (!isCodingAgentAddon(credential.agent)) return;
   const installed = codingAgentAddon(config, credential.agent);
   if (!installed) return "addon_unavailable";
   if (installed.serviceId !== credential.addonServiceId) return "addon_service_changed";
+  // Old OAuth rows do not identify a login path. An import could later have been renewed
+  // interactively, so even the original create event cannot safely disambiguate them.
+  const compatible = credential.method === "apikey" ? installed.login.includes("apikey")
+    : credential.method === "oauth" && installed.login.some(method => method !== "apikey" &&
+      (credential.addonLoginMethod === undefined || method === credential.addonLoginMethod));
+  if (!compatible) return "addon_login_changed";
 }
 
 // The review gateway and its operator probe must use the same fixed service origins.

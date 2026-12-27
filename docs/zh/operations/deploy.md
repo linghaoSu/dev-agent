@@ -78,7 +78,13 @@ Compose 主机按完整引用去重准备 Docker 镜像，重试时复用本机�
 {"tag":"v0.0.0-nightly.20270101","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","workers":{"worker-a":[{"addon":"addon-ink","role":"substrateAnthropicImage","image":"registry.example.invalid/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}}
 ```
 
-接收端核对标签、提交和所列每个节点的全部扩展 ID、角色字段（`substrateAnthropicImage` 或 `substrateGeminiImage`）及镜像摘要。只有一个角色时兼容旧版镜像引用列表。回执缺失、不匹配或切换前发生变化时保留运行版本，待管理员确认后重试。节点清单与回执真实性由集群管理员负责。Compose 主机不会拉取集群内引用。外部 Substrate 角色镜像和路由仍单独升级。
+接收端核对标签、提交和所列每个节点的全部扩展 ID、角色字段（`substrateAnthropicImage`、`substrateGeminiImage` 或 `substrateGeminiSession`）及镜像摘要。只有一个角色时兼容旧版镜像引用列表。回执缺失、不匹配或切换前发生变化时保留运行版本，待管理员确认后重试。节点清单与回执真实性由集群管理员负责。Compose 主机不会拉取集群内引用。外部 Substrate 角色镜像和路由仍单独升级。
+
+启用 AGY 终端时，逐节点核查终端镜像的两项标签，并在回执中写入 `substrateGeminiSession.image` 的完整摘要和下列标签。评审镜像不能用于终端。
+
+```json
+{"addon":"addon-agy","role":"substrateGeminiSession","image":"registry.example.org/agy-terminal@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","labels":{"io.dev-agent.agy-session":"v1","io.dev-agent.agy-cli.version":"1.6.4"}}
+```
 
 **Compose release installation** 使用合成回环仓库，串行、并行各测五轮冷缓存拉取，按共享层摘要配对。任务摘要列出总耗时、GET 响应字节数与失败率，`release-pulls-serial` 和 `release-pulls-parallel` 制品保留共享层每次 GET 的耗时。五组都成功、并行均更快且传输量未增加，并在目标网络复现后再采用并行方式，否则保持原策略。
 

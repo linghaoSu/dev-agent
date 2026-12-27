@@ -1,5 +1,6 @@
 import { credentialServerDir } from "./credential-dirs.ts";
 import { isCodingAgentAddon } from "@ci-agent/shared";
+import { groupPathsOf } from "./credential-resolver.ts";
 import { addonCredentialIssue, addonOperationRefusal, agyPatchRole, codingAgentAddon, substrateAddonGateway } from "./coding-agent-addons.ts";
 import { agyPatchInstructions, isAgyPatchTask, parseAgyPatch, renderAgyPatchPlan, requireAgyPatchTask, withAgyPatchTree } from "./agy-mr-patch.ts";
 import { readAddonApiKey } from "./credential-storage.ts";
@@ -1697,6 +1698,7 @@ export class Worker {
       if (prior.actual !== "custom" || prior.gateway !== gateway || !prior.model || !prior.credentialId) {
         throw new Error("Substrate review cannot change the task's saved model provider");
       }
+      if (addon) await this.assertCredentialResolutionStillUsable(task, selected);
       return task;
     }
     const method = agent === "codex" || (addon?.gateway === "claude-apikey" && selected?.method === "oauth") ? "oauth" : "apikey";
@@ -1720,6 +1722,7 @@ export class Worker {
     const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
       payload: mergeProviderResolvedPayload(task.payload, { provider: "custom", gateway }, {
         model: launch.model, modelEffort, credential: selected, preference: preferenceRecordFromLaunch(launch),
+        addonBindingId: addon ? selected.bindingId : undefined,
       }),
     });
     if (!saved) throw new Error("Substrate review claim changed before model selection");
@@ -1853,6 +1856,9 @@ export class Worker {
             });
         const routableCredential = credential && hasMethod(credential) ? credential : undefined;
         const recorded = providerResolvedFromTask(executionTask);
+        const addon = isCodingAgentAddon(executionTask.agent);
+        // A recovery may have resolved a different grant. Check before replacing the original stamp.
+        if (addon && recorded) await this.assertCredentialResolutionStillUsable(executionTask, routableCredential);
         const controlled = (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend;
         const codexNativeOAuthGateway = routableCredential?.method === "oauth" && this.usesCodexNativeOAuthGateway(executionTask);
         if (recorded?.gateway === "codex-native-oauth" &&
@@ -1986,10 +1992,14 @@ export class Worker {
         const nativeMethod = providerLaunch.resolved.provider === "default" && routableCredential
           ? nativeMethodOf(routableCredential.method)
           : undefined;
+        if (addon && recorded && recorded.model !== providerLaunch.model) {
+          throw new Error("扩展任务的原模型已变更，请重新触发任务");
+        }
         const launchPayload = mergeProviderResolvedPayload(executionTask.payload, providerLaunch.resolved, {
           nativeMethod,
           model: providerLaunch.model,
           credential,
+          addonBindingId: addon ? routableCredential?.bindingId : undefined,
           preference: preferenceRecordFromLaunch(providerLaunch),
         });
         // Never accept a browser grant from a webhook or a previous execution.
@@ -6979,10 +6989,20 @@ export class Worker {
    */
   private async assertCredentialResolutionStillUsable(
     task: Task,
-    resolution: CredentialAttributionWithMethod | undefined,
+    resolution: Pick<CredentialAttributionWithMethod, "bindingId" | "credentialId"> | undefined,
     containerName = task.containerId,
   ): Promise<void> {
+    const addon = isCodingAgentAddon(task.agent);
+    const saved = addon ? providerResolvedFromTask(task) : undefined;
+    if (saved) {
+      if (!saved.addonBindingId || !saved.credentialId || (resolution &&
+          (resolution.bindingId !== saved.addonBindingId || resolution.credentialId !== saved.credentialId))) {
+        throw new Error("扩展任务的原凭证绑定已失效，请确认授权后重新触发任务");
+      }
+      resolution ??= { bindingId: saved.addonBindingId, credentialId: saved.credentialId };
+    }
     if (!resolution?.bindingId) {
+      if (addon) throw new Error("扩展任务需要已授权的凭证绑定");
       return;
     }
 
@@ -7013,6 +7033,11 @@ export class Worker {
           ? "binding was removed"
           : binding.credentialId !== resolution.credentialId
             ? "binding changed credential"
+            : addon && (binding.boundByUserId !== credential.ownerGitlabUserId || credential.agent !== task.agent ||
+              (binding.runnerAgent !== undefined && binding.runnerAgent !== task.agent) || addonCredentialIssue(this.config, credential) ||
+              (binding.targetKind === "project" && binding.targetRef !== String(task.project.id)) ||
+              (binding.targetKind === "group" && !groupPathsOf(task.project.pathWithNamespace).includes(binding.targetRef ?? "")))
+            ? "addon authorization changed"
             : undefined;
     if (!invalidReason) {
       return;

@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import type { SubstrateControlClient, SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
 import type { TaskStore } from "../../store.ts";
+import { agyTerminalImage, type CodingAgentAddon } from "../../coding-agent-addons.ts";
 import { sessionInstructions } from "../../project-instructions.ts";
 import { glabClientConfigForOrigin, issueGlabProxyGrant } from "../../glab-proxy-grant.ts";
 import type { ActorRunStore } from "./actor-run-store.ts";
@@ -26,6 +27,7 @@ interface CompositionInput {
   review: SubstrateReviewOptions;
   settings: SubstrateSessionOptions;
   additionalReviews: readonly SubstrateAdditionalReview[];
+  codingAgentAddons?: CodingAgentAddon[];
   control: SubstrateControlClient;
   runs: ActorRunStore;
   actors: SubstrateActorService;
@@ -57,6 +59,15 @@ export async function createNativeSessionComposition(config: CompositionInput) {
   const templateInput = {
     atespace, workerSelector: review.workerSelector, resources: review.resources, sessionOrigin: reviewOrigin, images: settings.images,
   };
+  const terminal = agyTerminalImage(config, review.project);
+  const agy = terminal ? (() => {
+    if (packRules.length !== 1 || terminal.split("@")[1] === settings.images.session.split("@")[1]) {
+      throw new Error("Invalid isolated AGY terminal configuration");
+    }
+    const input = { ...templateInput, images: { ...settings.images, session: terminal }, packProject: review.project };
+    return { project: review.project, templateVersion: sessionActorTemplate(input).version, gitlabOrigin,
+      agentAddon: "addon-agy" as const, input };
+  })() : undefined;
   const secondary = new Map(config.additionalReviews.flatMap(route => {
     if (!route.sessionImages) return [];
     if (packRules.length !== 1) throw new Error("Invalid secondary Session intake");
@@ -67,14 +78,15 @@ export async function createNativeSessionComposition(config: CompositionInput) {
       allowUpdatedReview: route.allowUpdatedReview === true }] as const];
   }));
   const sessions = new NativeSubstrateSessionRuntime({
-    secondary,
+    secondary, agyTerminal: !!agy,
     sessions: store, project: review.project, actors, runs, control, idle, ...router,
     currentBoot: (taskId, sessionId, actorUid) => boot.current(taskId, sessionId, actorUid),
     reserveTeardown: owner => holdSubstrateSessionTeardown(db, owner),
     stageModel: binding => model.stage(binding),
     async plan(task, opening, _user, signal) {
       if (!task.headSha) throw new Error("Substrate Session requires a fixed checkout revision");
-      const extra = secondary.get(task.project.id);
+      const extra = task.agent === "addon-agy" ? agy : secondary.get(task.project.id);
+      if (task.agent === "addon-agy" && !extra) throw new Error("AGY terminal is disabled");
       if (!extra && task.project.id !== review.project.id) throw new Error("Session project changed");
       const template = await ensureSessionActorTemplate(control, extra?.input ?? templateInput, signal);
       return { ...template, runId: opening.id, sessionId: opening.id, taskId: task.id, targetSha: task.headSha, atespace,
@@ -95,6 +107,12 @@ export async function createNativeSessionComposition(config: CompositionInput) {
           store.getTask(opening.taskId),
         ]);
         if (selected?.bootId !== binding.bootId || inputRevision === undefined || !task) return;
+        if (task.agent === "addon-agy") {
+          if (!agy || opening.agent !== task.agent || selected.agentAddon !== task.agent ||
+              !await sessionPackLease(db, { ...run.actor, uid: binding.actorUid }, agy)) return;
+          return { origin: reviewOrigin, agentAddon: task.agent, model: selected.model, inputRevision };
+        }
+        if (task.agent !== "codex" || opening.agent !== task.agent || selected.agentAddon) return;
         const instructions = await sessionInstructions(store, task);
         const glab = config.glabProxyKey && task.project.id === review.project.id
           ? glabClientConfigForOrigin(
@@ -131,10 +149,18 @@ export async function createNativeSessionComposition(config: CompositionInput) {
     });
     if (!run?.sessionId) return;
     const task = await store.getTask(run.taskId);
-    const route = task && secondary.get(task.project.id);
+    const route = task?.agent === "addon-agy" ? agy : task && secondary.get(task.project.id);
     if (!task || !route || !sessions.acceptsTask(task)) return;
     return sessionPackLease(db, actor, route);
   }
+  async function agyBinding(actor: import("./review-receipt.ts").SubstrateActorIdentity) {
+    if (!agy) return;
+    const [lease, selected] = await Promise.all([sessionPackLease(db, actor, agy), model.active(actor)]);
+    if (lease && selected?.agentAddon === "addon-agy" && selected.sessionId === lease.sessionId &&
+        selected.taskId === lease.taskId && selected.gitlabUserId === lease.gitlabUserId && selected.targetSha === lease.headSha) {
+      return selected;
+    }
+  }
   return { sessions, register, issuer, readEndpoint: router.readEndpoint,
-    packLease: secondary.size ? packLease : undefined };
+    agyBinding: agy ? agyBinding : undefined, packLease: secondary.size || agy ? packLease : undefined };
 }

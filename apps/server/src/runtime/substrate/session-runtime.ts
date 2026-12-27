@@ -4,7 +4,7 @@ import { createSecretRedactor, type Task } from "@ci-agent/shared";
 import type { SubstrateActor, SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
 import type { AuthenticatedGitLabUser } from "../../http/gitlab-user-auth.ts";
 import type { SubstrateInteractiveSessions, SubstrateSessionLaunchModel } from "../../session.ts";
-import { SessionActionError, sameSessionOpening, type SessionOpening, type TaskStore } from "../../store.ts";
+import { isSubstrateSessionSource, SessionActionError, sameSessionOpening, type SessionOpening, type TaskStore } from "../../store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { ActorRunStore } from "./actor-run-store.ts";
 import { deriveSessionIngressCapability, type SessionBootIdentity } from "./session-boot-proof.ts";
@@ -31,6 +31,7 @@ type Boot = SessionBootIdentity & { bootId: string };
 
 interface NativeSessionRuntimeDeps {
   project: { id: number; pathWithNamespace: string };
+  agyTerminal?: boolean;
   secondary: ReadonlyMap<number, { project: Task["project"]; allowUpdatedReview: boolean }>;
   readEndpoint(): Promise<SessionActorEndpoint>;
   capabilitySecret: Buffer;
@@ -56,6 +57,10 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
   }
 
   acceptsTask(task: Task): boolean {
+    if (task.agent !== "codex") {
+      return task.agent === "addon-agy" && this.deps.agyTerminal === true && isSubstrateSessionSource(task) &&
+        task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
+    }
     if (task.project.id === this.deps.project.id) return task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
     const route = this.deps.secondary.get(task.project.id);
     return !!route && route.project.pathWithNamespace === task.project.pathWithNamespace &&
@@ -74,6 +79,7 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
     await assertOpening();
     const model = await resolveModel();
     if (!task.headSha || !await this.deps.stageModel({ ...model, sessionId: opening.id, taskId: task.id,
+      ...(task.agent === "addon-agy" ? { agentAddon: task.agent } : {}),
       gitlabUserId: user.id, targetSha: task.headSha, authorizedUntil: new Date(user.accessTokenExpiresAt) })) {
       throw new SessionActionError("session_changed", 409, "Session model binding changed; reopen the terminal");
     }
@@ -273,6 +279,7 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
       task.mergeRequest && this.deps.sessions.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid),
     ]);
     if (!current || current.status !== "OPEN" || !sameSessionOpening(current, opening) || current.gitlabUserId !== user.id
+      || (task.agent === "addon-agy" && (current.agent !== task.agent || lifecycle?.headSha !== task.headSha))
       || Date.parse(current.expiresAt) <= Date.now() || Date.parse(user.accessTokenExpiresAt) <= Date.now()
       || (lifecycle && (lifecycle.status !== "OPEN" || lifecycle.generation !== (task.generation ?? 1)))) {
       throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");

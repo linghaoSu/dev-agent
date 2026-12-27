@@ -418,17 +418,20 @@ describe("POST /api/credentials", () => {
     const { app, headers, config, store } = harness;
     const agent = "addon-ink";
     const install = (version: string, serviceId?: string) => {
-      config.codingAgentAddons = [{ id: agent, displayName: "Ink", serviceId, login: ["json", "interactive"],
+      config.codingAgentAddons = [{ id: agent, displayName: version === "a" ? "Ink" : "Renamed", serviceId, login: ["json", "interactive"],
         image: "example.org/ink@sha256:" + version.repeat(64), substrateAnthropicImage: "example.org/review@sha256:" + version.repeat(64) }];
     };
     install("a", "ink-public");
     const create = (label: string) => app.inject({ method: "POST", url: "/api/credentials", headers,
-      payload: { agent, method: "oauth", label, value: '{"apiKey":"synthetic-ink-key"}', serviceId: "client-supplied" } });
+      payload: { agent, method: "oauth", label, value: '{"apiKey":"synthetic-ink-key"}',
+        serviceId: "client-supplied", addonLoginMethod: "interactive" } });
     const created = await create("ink-one");
     expect(created.statusCode).toBe(201);
     const credentialId = created.json().id;
     const bind = (id: string) => app.inject({ method: "POST", url: "/api/system/credential-bindings", headers,
       payload: { runnerAgent: agent, credentialId: id } });
+    expect(await store.getCredential(credentialId)).toMatchObject({ addonServiceId: "ink-public", addonLoginMethod: "json" });
+    expect(created.json().interactiveLoginBlocked).toBe(true);
     const bound = await bind(credentialId);
     expect(bound.statusCode, bound.body).toBe(201);
     expect(created.body + bound.body).not.toMatch(/ink-public|synthetic-ink-key/);
@@ -436,7 +439,7 @@ describe("POST /api/credentials", () => {
       const response = await app.inject({ method: "GET", url, headers });
       expect(response.statusCode).toBe(200);
       expect(response.body).toContain(credentialId);
-      expect(response.body).not.toMatch(/addonServiceId|ink-public|synthetic-ink-key/);
+      expect(response.body).not.toMatch(/addonServiceId|addonLoginMethod|ink-public|synthetic-ink-key/);
     }
     const gate = enforceLaunchGate(store, config);
     const docker = () => resolveCredentialInjection({ config, agent, credentialId, getCredential: id => store.getCredential(id) });
@@ -457,6 +460,32 @@ describe("POST /api/credentials", () => {
     config.agentAuthManagerUsers = [ALICE.username];
     const previous = await authorize("synthetic-actor");
     expect(await previous?.isActive()).toBe(true);
+    const renew = () => app.inject({ method: "POST", url: "/api/credentials/" + credentialId + "/interactive-login", headers });
+    expect((await renew()).json().code).toBe("method_not_supported");
+    const installed = config.codingAgentAddons![0]!;
+    installed.login = ["interactive", "apikey", "json"];
+    expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: true, bindingId: bound.json().id });
+    installed.login = ["interactive", "apikey"];
+    expect(await previous?.isActive()).toBe(false);
+    expect(await authorize("synthetic-actor")).toBeUndefined();
+    expect(await docker()).toBeUndefined();
+    expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: false });
+    for (const response of [await bind(credentialId), await renew(),
+      await app.inject({ method: "POST", url: "/api/credentials/" + credentialId + "/verify", headers })]) {
+      expect(response.statusCode).toBe(409);
+      expect(response.json().code).toBe("addon_login_changed");
+      expect(response.json().error).toContain("重新授权");
+    }
+    for (const url of ["/api/credentials", "/api/admin/credentials", "/api/system/credential-bindings"]) {
+      const response = await app.inject({ method: "GET", url, headers });
+      expect(response.body).toContain("addon_login_changed");
+      expect(response.body).not.toMatch(/addonLoginMethod|ink-public|synthetic-ink-key/);
+    }
+    expect((await store.getCredential(credentialId))?.disabledReason).toBeUndefined();
+    installed.login = ["json"];
+    expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: true, bindingId: bound.json().id });
+    expect(await docker()).toBeDefined();
+    expect(await authorize("synthetic-actor")).toBeDefined();
     for (const serviceId of [undefined, "ink-private"]) {
       install("b", serviceId);
       expect(await previous?.isActive()).toBe(false);
@@ -473,6 +502,33 @@ describe("POST /api/credentials", () => {
     const replacement = (await create("ink-two")).json().id;
     expect((await bind(replacement)).statusCode).toBe(201);
     expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: true, credentialId: replacement });
+  });
+
+  it("keeps unclassified legacy OAuth on either OAuth login path and enforces newly selected paths", async () => {
+    harness = await credentialsApp();
+    const { app, headers, config, store } = harness;
+    const agent = "addon-ink";
+    config.codingAgentAddons = [{ id: agent, displayName: "Ink", login: ["interactive", "apikey"],
+      image: "example.org/ink@sha256:" + "a".repeat(64) }];
+    const create = async (payload: object) => {
+      const response = await app.inject({ method: "POST", url: "/api/credentials", headers, payload: { agent, ...payload } });
+      expect(response.statusCode).toBe(201);
+      return response.json().id as string;
+    };
+    const interactive = await create({ method: "oauth", source: "interactive", label: "Browser" });
+    expect((await store.getCredential(interactive))?.addonLoginMethod).toBe("interactive");
+    const key = await create({ method: "apikey", value: "synthetic-addon-key", label: "Key" });
+    const old = await store.createCredential({ agent, method: "oauth", label: "Existing",
+      ownerGitlabUserId: ALICE.id, ownerUsername: ALICE.username });
+    const eligible = async (credentialId: string) => Boolean(await resolveCredentialInjection({
+      config, agent, credentialId, getCredential: id => store.getCredential(id),
+    }));
+    for (const [method, expected] of [
+      ["interactive", [true, true, false]], ["json", [true, false, false]], ["apikey", [false, false, true]],
+    ] as const) {
+      config.codingAgentAddons[0]!.login = [method];
+      expect(await Promise.all([old.id, interactive, key].map(eligible))).toEqual(expected);
+    }
   });
 
   it("identifies an absent addon executable without overwriting the previous verification verdict", async () => {
@@ -509,6 +565,12 @@ describe("POST /api/credentials", () => {
     });
     const lease = await authorize("synthetic-actor");
     expect(lease?.apiKey).toBe("synthetic-api-key");
+    for (const field of ["taskId", "runId", "model", "credentialId"] as const) {
+      const value = binding[field];
+      binding[field] = "different";
+      expect(await lease?.isActive()).toBe(false);
+      binding[field] = value;
+    }
     binding.agentAddon = "addon-pen";
     expect(await lease?.isActive()).toBe(false);
     expect(await authorize("synthetic-actor")).toBeUndefined();

@@ -264,6 +264,10 @@ export function registerCredentialBindingRoutes(
   const listBindings = async (target: BindingTarget, canUnbindOthers: boolean, user: AuthenticatedGitLabUser) => {
     const userId = user.id;
     const bindings = await store.listCredentialBindingsByTarget(target.targetKind, target.targetRef);
+    for (const row of bindings) {
+      const reason = row.credential.disabledReason === undefined && addonCredentialIssue(config, row.credential);
+      if (reason) row.credential = { ...row.credential, disabledReason: reason, verifiedOk: undefined };
+    }
     await enrichBindingQuotas(bindings);
     const resolveTargetCredential = deps.resolveTargetCredential;
     const exhaustedAgents: AgentName[] = [];
