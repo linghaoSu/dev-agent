@@ -176,7 +176,7 @@ describe("operator review rerun API", () => {
     try {
       const source = await store.createTask(createReviewInput({
         trigger, headSha: trigger === "SLASH_REVIEW" && !pinned ? undefined : "f".repeat(40),
-        retryPromptLanguage: pinned ? "none" : undefined,
+        retryPromptLanguage: pinned ? "none" : undefined, retryReviewBrowserOff: pinned,
         ...(trigger === "SLASH_REVIEW" ? { command: { kind: "review" as const, scope: "diff" as const } } : {}),
       }));
       await store.updateTask(source.id, { status: "FAILED" });
@@ -197,6 +197,7 @@ describe("operator review rerun API", () => {
           runOwner: "new-head", workerPhase: "PREPARING", substrateReview: true, promptLanguage: "en",
         });
         expect(claimed?.payload).toMatchObject({ taskPromptLanguage: { taskId, value: "en" } });
+        expect(claimed?.payload).not.toHaveProperty("reviewBrowserOffTaskId");
       }
       expect((await submit()).json()).toMatchObject({ taskId, deduped: true });
       expect(queue.enqueue).toHaveBeenCalledTimes(1);

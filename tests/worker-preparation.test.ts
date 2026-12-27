@@ -9,6 +9,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { GitLabContextProvider } from "../apps/server/src/gitlab-context.ts";
+import { rerunReviewTask, rerunTask } from "../apps/server/src/http/task-rerun.ts";
+import { taskPromptLanguage } from "../apps/server/src/prompt-language.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
 import { createWorkerPreparationDependencies, type Worker, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import type { CodeImpactProvider, InterfaceChangeImpactProvider } from "../apps/server/src/ports/review-context.ts";
@@ -32,6 +34,7 @@ import {
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { GitLabUserAuthUnavailableError } from "../apps/server/src/http/gitlab-user-auth.ts";
 import {
+  GITLAB_REVIEW_NOTE_RERUN_REASON,
   MANUAL_REVIEW_RERUN_REASON,
   type IssueContextSnapshot,
   type MergeRequestContextSnapshot,
@@ -109,37 +112,58 @@ assertIssuePolicyWorkspaceProvider(new WorkspaceProvider({
 
 describe("worker-owned task preparation", () => {
   it.each([
+    ["docker", "default", "none"], ["substrate", "default", "none"],
     ["docker", "system", "zh-CN"], ["substrate", "system", "zh-CN"],
     ["docker", "group", "en"], ["substrate", "group", "en"],
     ["docker", "group", "none"], ["substrate", "group", "none"],
     ["docker", "project", "zh-CN"], ["substrate", "project", "zh-CN"],
     ["docker", "project", "none"], ["substrate", "project", "none"],
-  ] as const)("keeps the first %s review language from %s (%s) while the MR workspace is busy", async (backend, layer, language) => {
+  ] as const)("keeps %s review preferences from %s (%s) across workspace contention and manual retry", async (backend, layer, language) => {
     const store = new InMemoryStore();
-    await store.updateSystemSettings({ promptLanguage: "zh-CN" });
-    if (layer !== "system") await store.updateGroupSettings("group", { promptLanguage: layer === "group" ? language : "en" });
-    if (layer === "project") await store.updateProjectSettings(123, { promptLanguage: language });
+    if (layer !== "default") await store.updateSystemSettings({ promptLanguage: "zh-CN" });
+    if (layer === "group" || layer === "project") await store.updateGroupSettings("group", { promptLanguage: layer === "group" ? language : "en" });
+    const withdraw = layer === "system";
+    const rules = { all: true, promptKeywords: [], mrKeywords: [], mrLabels: [], issueLabels: [] };
+    await store.updateProjectSettings(123, { reviewVisualVerification: withdraw, reviewVisualRules: rules,
+      promptLanguage: layer === "project" ? language : null });
     const headSha = "a".repeat(40);
+    const noIntegration = layer === "group" && language === "none";
     const task = await store.createTask(createReviewInput({ trigger: "SLASH_REVIEW", headSha, generation: 1,
-      command: { kind: "review", scope: "diff" } }));
-    const prompts: string[] = [];
+      command: { kind: "review", scope: "diff", ...(noIntegration && { integration: false }) } }));
+    // Keep the actual input out of assertion diagnostics, including failed comparisons.
+    const counts = (prompt: string, tools: number) => ({
+      language: prompt.match(/Final output language contract:/g)?.length ?? 0,
+      en: Number(prompt.includes("human-facing JSON text in English")), zh: Number(prompt.includes("使用简体中文")),
+      tools, browser: prompt.match(/browser|visualVerification|playwright|selenium/gi)?.length ?? 0,
+      prohibition: Number(prompt.includes("Do not use any integration environment for this review")),
+    });
+    const expected = { language: Number(language !== "none"), en: Number(language === "en"), zh: Number(language === "zh-CN"),
+      tools: 0, browser: 0, prohibition: Number(noIntegration) };
+    const prompts: ReturnType<typeof counts>[] = [];
     const runner = {
       ensurePersistentContainer: async () => task.containerId,
       executePromptInContainer: async (options: ExecutePromptOptions) => {
-        expect(options.playwrightBrowser).toBeUndefined();
-        expect(Object.keys(options.env ?? {}).some(key => /^(SELENIUM_|BROWSER_)/.test(key))).toBe(false);
-        prompts.push(options.prompt);
+        const tools = Number(Boolean(options.playwrightBrowser)) + Object.keys(options.env ?? {}).filter(key => /^(SELENIUM_|BROWSER_)/.test(key)).length;
+        prompts.push(counts(options.prompt, tools));
         return 0;
       },
     } as unknown as DockerAgentRunner;
     const native = backend === "substrate";
-    const worker = await createEnforceWorker(store, native ? ownCredentialSetup(createConfig()) : createConfig(), runner, undefined, {
+    const config = native ? ownCredentialSetup(createConfig()) : createConfig();
+    const usesPlaywright = (candidate: { payload?: unknown }) =>
+      (candidate.payload as { substrateVisualVerification?: string } | undefined)?.substrateVisualVerification === "enabled";
+    const gitlabClient = { getMergeRequest: async () => ({ state: "opened", iid: 45, project_id: 123,
+      source_project_id: 123, target_project_id: 123, source_branch: "feature", target_branch: "main",
+      sha: headSha, diff_refs: { head_sha: headSha, base_sha: "b".repeat(40) } }) };
+    const worker = await createEnforceWorker(store, config, runner, undefined, {
+      gitlabClient: { ...gitlabClient, createDraftMergeRequest: vi.fn() },
       workspaceProvider: { prepareMergeRequest: async () => ({ workspacePath: "/tmp/ci-agent/123-mr-45", headSha }),
         prepareIssue: vi.fn(), ...createNoopIssuePolicyHooks() },
       substrateReview: native ? {
         supports: () => true,
-        dispatch: async (_task, _owner, build) => {
-          prompts.push(await build());
+        usesPlaywright,
+        dispatch: async (candidate, _owner, build) => {
+          prompts.push(counts(await build(), Number(usesPlaywright(candidate))));
           return { status: "completed", targetSha: headSha, review: { changeSummary: "Synthetic review", comments: [] } };
         },
       } : undefined,
@@ -149,23 +173,80 @@ describe("worker-owned task preparation", () => {
       await worker.processTask(task.id);
       expect((await store.getTask(task.id))?.status).toBe("PENDING");
       expect(prompts).toHaveLength(0);
-      await store.updateProjectSettings(task.project.id, { promptLanguage: language === "zh-CN" ? "en" : "zh-CN" });
+      await store.updateProjectSettings(task.project.id, { promptLanguage: language === "zh-CN" ? "en" : "zh-CN",
+        reviewVisualVerification: !withdraw });
     } finally { release(); }
     await worker.processTask(task.id);
     const saved = (await store.getTask(task.id))!;
     expect(saved.status, saved.errorMessage).toBe("COMPLETED");
     expect(saved.headSha).toBe(headSha);
     expect(isPinnedSubstrateReview(saved)).toBe(native);
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0]).not.toMatch(/browser|visualVerification|playwright|selenium/i);
-    expect(prompts[0]!.match(/Final output language contract:/g) ?? []).toHaveLength(language === "none" ? 0 : 1);
-    expect(prompts[0]!.includes("human-facing JSON text in English")).toBe(language === "en");
-    expect(prompts[0]!.includes("使用简体中文")).toBe(language === "zh-CN");
-    expect(JSON.stringify(await store.getLogs(task.id))).not.toMatch(/Final output language contract|human-facing JSON text|使用简体中文/);
+    expect(prompts).toEqual([expected]);
+    if (withdraw) await store.updateProjectSettings(123, { reviewVisualVerification: true });
+    const retryInput = { sourceTask: saved, store, config, gitlabClient, options: {}, nativeReviewScope: () => native,
+      queue: { enqueue: vi.fn(), enqueueReportRetry: vi.fn(), start: vi.fn(), close: vi.fn() } };
+    const retry = layer === "project"
+      ? await rerunTask({ ...retryInput, moduleRerunnable: () => undefined })
+      : await rerunReviewTask(retryInput);
+    expect(retry.statusCode).toBe(200);
+    const retryId = String(retry.body.taskId);
+    expect(retryId).not.toBe(task.id);
+    await worker.processTask(retryId);
+    expect(prompts).toEqual([expected, expected]);
+    for (const id of [task.id, retryId]) {
+      const current = (await store.getTask(id))!;
+      expect(current.status).toBe("COMPLETED");
+      expect(isPinnedSubstrateReview(current)).toBe(native);
+      expect(taskPromptLanguage(current)).toBe(language);
+      const payload = current.payload as { substrateVisualVerification?: string; dockerVisualReview?: { status: string } };
+      expect(native ? payload.substrateVisualVerification : payload.dockerVisualReview?.status).toBe("off");
+      const logs = JSON.stringify(await store.getLogs(id));
+      expect(Number(/Final output language contract|human-facing JSON text|使用简体中文/.test(logs))).toBe(0);
+    }
+    if (layer === "project" && language === "none") {
+      await store.updateProjectSettings(123, { promptLanguage: null, reviewVisualVerification: false });
+      const fresh = await store.createTask(createReviewInput({ trigger: "SLASH_REVIEW", headSha, generation: 1,
+        command: { kind: "review", scope: "diff" }, rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON }));
+      await worker.processTask(fresh.id);
+      expect((await store.getTask(fresh.id))?.status).toBe("COMPLETED");
+      expect(prompts).toEqual([expected, expected, { ...expected, language: 1, en: 1 }]);
+      expect(taskPromptLanguage((await store.getTask(task.id))!)).toBe("none");
+    }
+  });
+
+  it("blocks a staged native browser review if the project withdraws permission during the capacity wait", async () => {
+    const store = new InMemoryStore();
+    const headSha = "a".repeat(40);
+    const task = await store.createTask(createReviewInput({ trigger: "SLASH_REVIEW", headSha, generation: 1,
+      command: { kind: "review", scope: "diff" } }));
+    await store.updateProjectSettings(123, { reviewVisualVerification: true, reviewVisualRules: {
+      all: true, mrLabels: [], issueLabels: [], mrKeywords: [], promptKeywords: [],
+    } });
+    const started = vi.fn();
+    const worker = await createEnforceWorker(store, ownCredentialSetup(createConfig()), {} as DockerAgentRunner, undefined, {
+      substrateReview: {
+        supports: () => true,
+        usesPlaywright: candidate => (candidate.payload as Record<string, unknown>).substrateVisualVerification === "enabled",
+        dispatch: async (_task, _owner, build, check) => {
+          await build();
+          await check("review-browser-start");
+          await store.updateProjectSettings(123, { reviewVisualVerification: false });
+          await check();
+          await check("review-browser-start");
+          started();
+          return { status: "completed", targetSha: headSha, review: { changeSummary: "Synthetic review", comments: [] } };
+        },
+      },
+    });
+    await worker.processTask(task.id);
+    expect(started).not.toHaveBeenCalled();
+    expect((await store.getProjectSettings(123)).reviewVisualVerification).toBe(false);
+    expect((await store.getTask(task.id))?.errorMessage).toContain("无法确认当前浏览器验证权限");
   });
 
   it.each([
     ["MR_ASSIGNED_REVIEW", "enabled"], ["SLASH_REVIEW", "enabled"], ["MR_UPDATED_REVIEW", "enabled"],
+    ["SLASH_REVIEW", "revoked"],
     ["SLASH_REVIEW", "disabled"], ["SLASH_REVIEW", "fork"], ["SLASH_REVIEW", "changed-head"],
     ["SLASH_REVIEW", "off"], ["SLASH_REVIEW", "unmatched"], ["SLASH_REVIEW", "unavailable"],
   ] as const)("isolates Docker Playwright without replacing the retained %s workspace (%s)", async (trigger, policy) => {
@@ -200,6 +281,14 @@ describe("worker-owned task preparation", () => {
         playwrightBrowser: policy === "unavailable" ? undefined : { projectOrigins: { "123": ["https://preview.example"] }, proxyUrl: "http://proxy.example" },
       };
       const tokens = createProxyTaskTokenService(store);
+      if (policy === "revoked") {
+        const updateTask = store.updateTask.bind(store);
+        store.updateTask = async (id, patch) => {
+          const current = await updateTask(id, patch);
+          if (id === task.id && patch.promptComposition) await store.updateProjectSettings(123, { reviewVisualVerification: false });
+          return current;
+        };
+      }
       const runner = {
         ensurePersistentContainer: vi.fn(async () => task.containerId),
         executePromptInContainer: vi.fn(async (_options: ExecutePromptOptions) => 0),
@@ -227,6 +316,13 @@ describe("worker-owned task preparation", () => {
       await worker.processTask(task.id);
 
       const saved = (await store.getTask(task.id))!;
+      if (policy === "revoked") {
+        expect((await store.getProjectSettings(123)).reviewVisualVerification).toBe(false);
+        expect(saved.errorMessage).toContain("无法确认当前浏览器验证权限");
+        expect(runner.executePrompt).not.toHaveBeenCalled();
+        expect(runner.executePromptInContainer).not.toHaveBeenCalled();
+        return;
+      }
       expect(saved).toMatchObject({ status: "COMPLETED", workspacePath, containerId: task.containerId, headSha });
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ workspacePath, containerId: task.containerId, headSha });
       expect(await readFile(path.join(workspacePath, "index.html"), "utf8")).toBe("reviewed");

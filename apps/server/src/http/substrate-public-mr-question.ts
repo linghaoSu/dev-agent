@@ -2,6 +2,7 @@ import { GitLabRequestError, mergeRequestFromPayload, projectFromPayload, type W
 import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
+import { taskPromptLanguage } from "../prompt-language.ts";
 import { emptyPublishedReviewNoteId, isReportedCodexReview, isVerifiedEmptyReviewNote, publishedReviewOAuthCredentialId } from "../review-question/published-review.ts";
 import { isRemovedTerminalTurnCommand, publicMrQuestionDedupeSuffix, isReportedPublicAnswer, type PublicMrQuestion } from "../review-question/public-task.ts";
 import { REVIEW_QUESTION_MAX_LENGTH } from "../review-question-prompt.ts";
@@ -134,6 +135,7 @@ export async function queueSubstratePublicMrQuestion(input: Pick<GitLabWebhookRo
   }
   const { task } = await store.tryCreateTask({ project, mergeRequest, headSha, generation, agent: "codex", trigger: "SESSION_ASK",
     command, triggerActor, dedupeSuffix: publicMrQuestionDedupeSuffix(noteId),
+    retryPromptLanguage: previous ? taskPromptLanguage(previous) : undefined,
     payload: { ...route, ...buildProviderRequest(explicit), ...preflight.payload },
   });
   // Both queue adapters deduplicate by task ID. A pending row can survive a failed

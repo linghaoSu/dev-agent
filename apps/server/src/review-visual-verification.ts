@@ -2,6 +2,7 @@ import type { GitLabClient } from "@ci-agent/gitlab";
 import { z } from "zod";
 import type { ReviewViewScopeMode, Task } from "@ci-agent/shared";
 import { projectGroupChain, resolveReviewView } from "./scope-resolution.ts";
+import { isPinnedSubstrateReview } from "./runner-route.ts";
 import type { PreferenceSettingsStore } from "./store.ts";
 
 const words = z.array(z.string().trim().min(1).max(128)).max(32).transform(items => [...new Set(items)]);
@@ -59,6 +60,32 @@ export async function decideReviewVisualVerification(store: Store, project: { id
   return { ...visualDecision(system.reviewVisualVerification, groups, own), rules: resolvedRules(system, groups, own) };
 }
 
+function browserOffForTask(task: Task) {
+  return (task.command?.kind === "review" && task.command.integration === false) ||
+    Boolean(task.id && (task.payload as { reviewBrowserOffTaskId?: string } | undefined)?.reviewBrowserOffTaskId === task.id);
+}
+
+const isReview = (task: Task) => ["MR_UPDATED_REVIEW", "MR_ASSIGNED_REVIEW", "SLASH_REVIEW"].includes(task.trigger);
+
+export function reviewBrowserWasOff(task: Task) {
+  if (!isReview(task)) return false;
+  if (browserOffForTask(task)) return true;
+  // Older reviews have only the selected runner's recorded decision.
+  if (!task.startedAt) return false;
+  const payload = task.payload as { substrateVisualVerification?: unknown; dockerVisualReview?: { status?: unknown } } | undefined;
+  const status = isPinnedSubstrateReview(task) ? payload?.substrateVisualVerification : payload?.dockerVisualReview?.status;
+  return status === "off" || status === "unmatched";
+}
+
+// A task can yield its workspace before reaching either runner. Keep an
+// initial opt-out through that wait. Opt-ins still require the live rules.
+export async function reviewBrowserOffAtClaim(store: Store, task: Task) {
+  if (reviewBrowserWasOff(task)) return true;
+  if (task.startedAt || !isReview(task)) return false;
+  try { return !(await decideReviewVisualVerification(store, task.project)).enabled; }
+  catch { return false; } // The normal runner check handles unavailable settings.
+}
+
 export type VisualReadAccess = Partial<Pick<GitLabClient, "getMergeRequest" | "getIssue" | "listMergeRequestClosesIssuesPage">>;
 type Decision = { status: "off" | "unmatched" | "enabled" | "unavailable" | "settings-error"; trigger?: keyof VisualRules };
 
@@ -104,7 +131,7 @@ async function reviewVisualTrigger(task: Task, rules: VisualRules, gitlab: Visua
 
 export async function resolveVisualReview(task: Task, store: Store, gitlab: VisualReadAccess | undefined,
   available: (task: Task) => boolean, signal: AbortSignal, requireHead = false): Promise<Decision> {
-  if (task.command?.kind === "review" && task.command.integration === false) return { status: "off" };
+  if (browserOffForTask(task)) return { status: "off" };
   try {
     const decision = await decideReviewVisualVerification(store, task.project);
     if (!decision.enabled) return { status: "off" };
@@ -115,6 +142,13 @@ export async function resolveVisualReview(task: Task, store: Store, gitlab: Visu
     signal.throwIfAborted();
     return { status: "settings-error" };
   }
+}
+
+// Once a browser-specific prompt and execution environment have been prepared
+// they cannot be reused as a plain review after permission is withdrawn.
+export async function assertReviewBrowserAllowed(...input: Parameters<typeof resolveVisualReview>) {
+  const decision = await resolveVisualReview(...input);
+  if (decision.status !== "enabled") throw new Error("无法确认当前浏览器验证权限，已停止启动。请重新发起评审。");
 }
 
 export function visualReviewNote(status: Decision["status"]) {

@@ -143,8 +143,10 @@ export interface CreateTaskInput {
   lastReviewedSha?: string;
   processAfter?: string;
   rerunReason?: string;
-  /** Only an explicit retry may carry a validated first-run choice into a new row. */
+  /** Only a retry or a verified follow-up may carry a first-run choice into a new row. */
   retryPromptLanguage?: PromptLanguage;
+  /** A retry may retain a browser restriction, never a grant. */
+  retryReviewBrowserOff?: boolean;
   lifecycleEventTime?: string;
   /**
    * Whether this delivery may REOPEN a CLOSED lifecycle. Defaults to true when
@@ -279,17 +281,20 @@ export interface ClaimProcessTaskInput {
   /** Agent dispatch only. Lanes have no runner selection. */
   substrateReview?: boolean;
   promptLanguage?: PromptLanguage;
+  reviewBrowserOff?: boolean;
   now: string;
 }
 
-function withPromptLanguage(payload: unknown, taskId: string, value: PromptLanguage) {
+function withPromptPreferences(payload: unknown, taskId: string, value?: PromptLanguage, browserOff?: boolean) {
+  if (!value && !browserOff) return payload;
   const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { webhook: payload };
-  return { ...record, taskPromptLanguage: { taskId, value } };
+  return { ...record, ...(value && { taskPromptLanguage: { taskId, value } }),
+    ...(browserOff && { reviewBrowserOffTaskId: taskId }) };
 }
 
 export function newTaskIdentity(input: CreateTaskInput) {
   const id = randomUUID();
-  return { id, payload: input.retryPromptLanguage ? withPromptLanguage(input.payload, id, input.retryPromptLanguage) : input.payload };
+  return { id, payload: withPromptPreferences(input.payload, id, input.retryPromptLanguage, input.retryReviewBrowserOff) };
 }
 
 // Read the current payload under the same lock as the lease. A stale claimant
@@ -299,9 +304,9 @@ export function processClaimRoute(input: ClaimProcessTaskInput, status: string, 
   const pinned = isPinnedSubstrateReview({ payload });
   if (pinned !== input.substrateReview && (pinned || status !== "PENDING" || savedRunnerRoute({ payload }))) return undefined;
   const newRoute = input.substrateReview && status === "PENDING";
-  const newLanguage = !taskPromptLanguage({ id: input.taskId, payload }) && input.promptLanguage;
-  if (!newRoute && !newLanguage) return {};
-  if (newLanguage) payload = withPromptLanguage(payload, input.taskId, newLanguage);
+  const newLanguage = taskPromptLanguage({ id: input.taskId, payload }) ? undefined : input.promptLanguage;
+  if (!newRoute && !newLanguage && !input.reviewBrowserOff) return {};
+  payload = withPromptPreferences(payload, input.taskId, newLanguage, input.reviewBrowserOff);
   if (!newRoute) return { payload };
   const nativePayload = payloadWithSubstrateReview(payload);
   delete nativePayload[SUBSTRATE_WORKER_WAIT_KEY];

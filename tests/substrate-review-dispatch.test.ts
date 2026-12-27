@@ -265,6 +265,28 @@ describe("opt-in native Substrate review dispatcher", () => {
     }
   });
 
+  it("rechecks a staged browser review before launch but can read an existing receipt after revocation", async () => {
+    const { dispatcher, receipts, prompt, start } = fixture({ usesPlaywright: () => true });
+    const signal = new AbortController().signal;
+    const launches = vi.fn();
+    receipts.stagedInput.mockResolvedValue({ baseSha: base, targetSha: head, targetBranch: "main",
+      repositoryUrl: "https://git.example.test/sample/review-project.git", prompt: "synthetic", browserArtifactsVersion: 1 });
+    receipts.result.mockResolvedValueOnce(undefined);
+    start.mockImplementation(async (_plan, _signal, checkOwner) => {
+      await checkOwner();
+      launches();
+    });
+    const check = vi.fn(async (phase?: "review-browser-start") => {
+      if (phase === "review-browser-start") throw new Error("revoked");
+    });
+    await expect(dispatcher.dispatch(task, "first", prompt, check, signal)).rejects.toThrow("revoked");
+    await expect(dispatcher.dispatch(task, "replacement", prompt, check, signal)).resolves.toEqual(approval);
+    expect(launches).not.toHaveBeenCalled();
+    expect(start).toHaveBeenCalledOnce();
+    expect(prompt).not.toHaveBeenCalled();
+    expect(receipts.stageInput).not.toHaveBeenCalled();
+  });
+
   it("only accepts the bound public answer for a native public question", async () => {
     const { dispatcher, receipts, prompt } = fixture({ modelProvider: "codex-native-oauth" });
     const question: Task = { ...task, trigger: "SESSION_ASK", triggerActor: { gitlabUserId: 9, username: "guest", email: "g@example.test" },

@@ -31,7 +31,7 @@ import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
 import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
-import { resolveVisualReview, visualReviewNote } from "./review-visual-verification.ts";
+import { assertReviewBrowserAllowed, resolveVisualReview, reviewBrowserOffAtClaim, visualReviewNote } from "./review-visual-verification.ts";
 import { pinVisualReview } from "./runtime/substrate/visual-review.ts";
 import { isPublicMergeRequestAsk, isPinnedSubstratePrivateQuestion, isPinnedSubstrateReview, isWaitingForSubstrateWorker, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
@@ -879,7 +879,10 @@ export class Worker {
       }
     }
 
-    const promptLanguage = taskPromptLanguage(task) ?? (await resolvePromptLanguage(this.store, task.project)).value;
+    const [promptLanguage, reviewBrowserOff] = await Promise.all([
+      taskPromptLanguage(task) ?? resolvePromptLanguage(this.store, task.project).then(choice => choice.value),
+      reviewBrowserOffAtClaim(this.store, task),
+    ]);
     if (this.shuttingDown || runnerAbortController.signal.aborted) return undefined;
     // PostgreSQL preserves the original retained Docker phase inside the claim
     // transaction. A stale pre-claim read must not permit checkout or redispatch.
@@ -893,6 +896,7 @@ export class Worker {
       preserveDockerRetainedPhase: retainedDocker,
       substrateReview: Boolean(substrateReview),
       promptLanguage,
+      reviewBrowserOff,
       now: now.toISOString(),
     });
     if (!runningTask) {
@@ -1396,9 +1400,13 @@ export class Worker {
       }
       await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
       return prompt;
-    }, async () => {
+    }, async phase => {
       const current = await this.ensureTaskRunnableForRunner(task, runOwner);
       if (needsCredential) await this.assertCredentialResolutionStillUsable(task, selected);
+      if (phase === "review-browser-start") {
+        await assertReviewBrowserAllowed(current, this.store, this.preparation.gitlabClient,
+          probe => Boolean(substrateReview?.usesPlaywright?.(probe)), signal);
+      }
       if (publicAnswerPrompt !== undefined && (!await this.publicAskScopeCurrent(task, runOwner)
           || publicMrQuestionEvidenceHash(current) !== publicMrQuestionEvidenceHash(task))) {
         throw new Error("公开问答的评论或授权发生变化");
@@ -1995,10 +2003,10 @@ export class Worker {
         // Never accept a browser grant from a webhook or a previous execution.
         delete launchPayload.dockerPlaywrightReview;
         delete launchPayload.dockerVisualReview;
+        const browserAvailable = (probe: Task) => Boolean(this.config.browserArtifactRoot) && canRunDockerPlaywrightReview(this.config, probe);
         const visual = isDockerReview(executionTask)
           ? await resolveVisualReview({ ...executionTask, payload: launchPayload }, this.store, this.preparation.gitlabClient,
-              probe => Boolean(this.config.browserArtifactRoot) && canRunDockerPlaywrightReview(this.config, probe),
-              runnerAbortController.signal, true)
+              browserAvailable, runnerAbortController.signal, true)
           : undefined;
         if (visual) launchPayload.dockerVisualReview = visual;
         const browserReview = visual?.status === "enabled";
@@ -2369,10 +2377,12 @@ export class Worker {
           options: BatchExecutionOptions = runnerOptions,
           sink: (stream: AgentLog["stream"], message: string) => void = recordRunnerLog,
         ): Promise<number> => {
-          await this.ensureTaskRunnableForRunner(executionTask, runOwner);
+          const current = await this.ensureTaskRunnableForRunner(executionTask, runOwner);
           // checkAuth runs in a separate container. Recheck after it as well so
           // an unbind/disable during that probe cannot reach the real runner.
           await this.assertCredentialResolutionStillUsable(executionTask, routableCredential);
+          if (browserReview) await assertReviewBrowserAllowed(current, this.store, this.preparation.gitlabClient,
+            browserAvailable, runnerAbortController.signal, true);
           // Keep untrusted proposal text out of live Markdown, GitLab summaries and persistent task logs.
           let proposalOutput = "";
           const events = {

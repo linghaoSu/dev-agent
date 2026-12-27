@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { queueSubstratePublicMrQuestion } from "../apps/server/src/http/substrate-public-mr-question.ts";
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
-import { matchesPublicMrQuestionCommand } from "../apps/server/src/review-question/public-task.ts";
+import { taskPromptLanguage } from "../apps/server/src/prompt-language.ts";
+import { matchesPublicMrQuestionCommand, publicMrQuestionFromTask } from "../apps/server/src/review-question/public-task.ts";
 import { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { claimQueuedStatusNoteCreation, drainStatusNoteWork, enableStatusNoteDrain, ensurePublicQuestionStatusNote } from "../apps/server/src/status-note.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -166,6 +167,30 @@ describe("Substrate public MR question admission", () => {
     }, providerPreResolved: { credentialId: "owner-oauth", method: "oauth" } } });
     expect(task?.payload).not.toHaveProperty("runnerContextReuse");
   });
+
+  it.each([["en", true], ["none", true], ["en", false]] as const)(
+    "carries %s into a follow-up only from a reported answer (published: %s)", async (language, published) => {
+      const { request, note } = await fixture();
+      const { store } = request;
+      const first = await queueSubstratePublicMrQuestion(request);
+      const taskId = String(first.taskId);
+      await store.claimProcessTask({ taskId, workerPhase: "PREPARING", runOwner: "first", substrateReview: true,
+        promptLanguage: language, now: new Date().toISOString(), claimUntil: new Date(Date.now() + 120_000).toISOString() });
+      await store.updateTask(taskId, { status: "COMPLETED", reportableGeneration: 1, reportableHeadSha: headSha,
+        ...(published ? { reportStatus: "REPORTED" as const, statusNoteId: "293" } : {}) });
+      await store.updateProjectSettings(42, { promptLanguage: "zh-CN" });
+      note.id = 294;
+      const next = await queueSubstratePublicMrQuestion({ ...request, payload: {
+        ...request.payload, object_attributes: { ...request.payload.object_attributes, id: note.id },
+      } });
+      expect(next.status).toBe("queued");
+      expect(next.taskId).not.toBe(taskId);
+      const follow = (await store.getTask(String(next.taskId)))!;
+      expect(taskPromptLanguage(follow)).toBe(published ? language : undefined);
+      expect(publicMrQuestionFromTask(follow)?.previousAnswerTaskId).toBe(published ? taskId : undefined);
+      expect(taskPromptLanguage((await store.getTask(taskId))!)).toBe(language);
+    },
+  );
 
   it("skips a newer empty publication without a zero-findings receipt", async () => {
     const f = await fixture();
