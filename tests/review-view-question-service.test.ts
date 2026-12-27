@@ -343,6 +343,7 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
           expect.anything(), expect.anything(), { ...selection, replyToQuestionId: id }, "Narrow this down",
           expect.anything(), expect.anything(), expect.anything(),
         ]);
+        expect((admitted.mock.calls.at(-1) as unknown[])[6]).not.toHaveProperty("promptLanguage");
       }
     } finally {
       await test.app.close();

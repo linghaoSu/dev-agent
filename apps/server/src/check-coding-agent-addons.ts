@@ -26,8 +26,12 @@ function checkRegistry(baseline?: string) {
     if (!baseline.trim()) throw new AddonConfigError("Expected the previous registry on stdin.");
     const previous = parseCodingAgentAddons(baseline);
     for (const [index, entry] of previous.entries()) {
-      const issue = addonCredentialIssue({ codingAgentAddons: entries }, { agent: entry.id, addonServiceId: entry.serviceId });
-      if (issue) throw new AddonConfigError(`Previous registry[${index}]: ${issue}. Review service identity and bindings before upgrading.`);
+      for (const login of entry.login) {
+        const issue = addonCredentialIssue({ codingAgentAddons: entries }, {
+          agent: entry.id, addonServiceId: entry.serviceId, method: login === "apikey" ? "apikey" : "oauth", addonLoginMethod: login,
+        });
+        if (issue) throw new AddonConfigError(`Previous registry[${index}]: ${issue}. Review service identity and bindings before upgrading.`);
+      }
     }
   }
   console.log("CODING_AGENT_ADDONS valid entries: " + entries.length);
@@ -39,6 +43,7 @@ function checkRegistry(baseline?: string) {
     console.log(`  Docker: ${docker.join(", ")} | Substrate (requires native route): ${substrate.join(", ") || "none"} | login: ${entry.login.join(", ")}`);
     const unsupported = (operations: readonly string[]) => ADDON_OPERATIONS.filter(op => !operations.includes(op)).join(", ") || "none";
     console.log(`  Unsupported on Docker: ${unsupported(docker)} | Substrate: ${unsupported(substrate)}`);
+    if (entry.substrateGeminiSession) console.log("  AGY terminal declared for one primary project (requires native Sessions)");
   }
 }
 

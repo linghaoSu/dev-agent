@@ -541,10 +541,12 @@ const app = await createServerApp({
 substrateRuntime?.interactive?.register(app);
 if (substrateRuntime?.interactive?.packLease) {
   const { registerSessionPackIntake } = await import("./runtime/substrate/session-pack-intake.ts");
-  const { authorizeChatGptSessionModel } = await import("./http/route-access.ts");
+  const { authorizeTerminalModelOwner } = await import("./http/route-access.ts");
+  const codexOwner = authorizeTerminalModelOwner(store, userAuth, "substrate");
+  const agyOwner = authorizeTerminalModelOwner(store, userAuth, "substrate-agy");
   registerSessionPackIntake(app, { issuer: substrateRuntime.interactive.issuer, lease: substrateRuntime.interactive.packLease,
     store, gitlab: gitlabClient, workspace: workspaceProvider,
-    authorizeOwner: authorizeChatGptSessionModel(store, userAuth, "substrate") });
+    authorizeOwner: lease => lease.agentAddon === "addon-agy" ? agyOwner(lease) : codexOwner(lease) });
 }
 privateReviewQuestions.register?.(app);
 if (config.substrateActorJwtIssuer && reviewIntake) {
@@ -574,10 +576,18 @@ if (config.substrateActorJwtIssuer && reviewIntake) {
     const { registerSubstrateClaudeGateway } = await import("./http/gateway-proxy.ts");
     const { SubstrateReviewReceipts } = await import("./runtime/substrate/review-receipt.ts");
     const { authorizeSubstrateClaudeReview } = await import("./runtime/substrate/review-claude-binding.ts");
+    const { authorizeSubstrateAgySession } = await import("./runtime/substrate/session-model-gateway.ts");
+    const { authorizeTerminalModelOwner } = await import("./http/route-access.ts");
+    const { SUBSTRATE_SESSION_AUDIENCE } = await import("./runtime/substrate/session-boot-intake.ts");
+    const agySession = substrateRuntime.interactive?.agyBinding && authorizeSubstrateAgySession({
+      config, credentials: store, active: substrateRuntime.interactive.agyBinding,
+      verify: substrateActorVerifier(config.substrateActorJwtIssuer, undefined, SUBSTRATE_SESSION_AUDIENCE),
+      authorizeOwner: authorizeTerminalModelOwner(store, userAuth, "substrate-agy"),
+    });
     await registerSubstrateClaudeGateway(app, {
       observeQuota,
       modelUpstream,
-      authorize: authorizeSubstrateClaudeReview({ config, store, project: substrateRuntime.claudeGatewayProject,
+      authorize: authorizeSubstrateClaudeReview({ config, store, project: substrateRuntime.claudeGatewayProject, agySession,
         additional: substrateRuntime.additionalGatewayProjects,
         receipts: new SubstrateReviewReceipts(prisma), verify: substrateActorVerifier(config.substrateActorJwtIssuer) }),
     });

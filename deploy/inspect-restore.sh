@@ -27,15 +27,22 @@ run=(docker --config "$tmp" --host unix:///var/run/docker.sock run --rm -i --pul
   --network none --read-only --cap-drop ALL --security-opt no-new-privileges
   --log-driver none --pids-limit 64 --memory 512m)
 reader=$(cat "$(dirname "$0")/inspect-restore.mjs")
+# Identify the exact offline copy for a separate check against the operator's backup inventory.
+# A release manifest digest authenticates the reader images, never the archive.
+archive_state() { stat -Lc '%d:%i:%s:%y:%z' -- "$1"; }
+before=$(archive_state "$4")
+archive_digest="sha256:$(sha256sum < "$4" | cut -d' ' -f1)"
 # Never send this stream to psql or write it to disk. Suppress diagnostics containing archive data.
 if ! report=$(
   "${run[@]}" --user postgres --entrypoint pg_restore "$postgres" --format=custom --file=- \
-    --data-only --schema=public --table=Task --table=MergeRequestPlanArtifact --no-owner --no-privileges < "$4" 2>/dev/null |
+    --data-only --schema=public --table=Task --table=MergeRequestPlanArtifact --table=CredentialBinding \
+    --no-owner --no-privileges < "$4" 2>/dev/null |
   "${run[@]}" --user "$(id -u):$(id -g)" --workdir /app/apps/server --env TSX_DISABLE_CACHE=1 \
     --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
     --mount "type=bind,source=$mirror,target=/mirror,readonly,bind-recursive=disabled" \
-    --entrypoint node "$server" --import tsx --input-type=module -e "$reader" -- "$5" "$6" "$7" "$8" "$9" 2>/dev/null
+    --entrypoint node "$server" --import tsx --input-type=module -e "$reader" -- "$5" "$6" "$7" "$8" "$9" "$archive_digest" 2>/dev/null
 ); then
   fail "Inspection incomplete. Check the local release images, backup and bare mirror. Review the MR manually without replaying tasks."
 fi
+[[ $(archive_state "$4") == "$before" ]] || fail "Backup changed during inspection. Use an immutable offline copy."
 printf '%s\n' "$report"

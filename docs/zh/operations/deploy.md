@@ -60,6 +60,31 @@ git clone --depth 1 --branch "${tag:?Set tag to the new release}" https://github
 
 历史副本应保持离线。正常启动可能恢复排队写入、报告和 Webhook。先[核对已批准的 MR 实施记录和项目权限](./disk-and-images#离线核对历史-mr)，再决定哪些事项需要人工处理。
 
+### 在隔离接收端演练新主机迁移
+
+在独立主机演练，源实例保持不变。还有未结执行时，保留原 Control 地址和 Atespace，交由原集群管理员核销。接收端使用独立数据库、卷、测试凭据、隔离的 Substrate 环境和受限回调。不要让演练实例接管原任务。
+
+| 准备项 | 处理方法 |
+| --- | --- |
+| 可复制 | 已核验的发布标签、清单、Compose 模板及不含密钥的设置。复核主机地址、回调和项目范围，使用隔离项目替换源项目。 |
+| 需重新挂载 | 工作目录、技能库、浏览器产物目录和自定义 `PROVIDER_AUTH_DIR`。按需为 Agent 和 Substrate 准备独立的凭据目录及证书，复核绝对路径和只读权限。 |
+| 需单独保管 | 源 `deploy/.env`、令牌加密密钥与数据库备份。不要将生产凭据、队列或活动卷接入演练。另行[核对恢复副本](./disk-and-images)。 |
+
+空白机在目标标签运行 `bash deploy/release.sh guide "$tag"`，仅启动隔离服务。已部署的接收端使用带接收端检查的同版 Server，先备好发布、扩展和 Redis 镜像，暂停接单并备份接收端。按以下命令核对。
+
+```bash
+bash deploy/release.sh targets --routes
+bash deploy/release.sh check "$tag" --receiver
+```
+
+预检核对发布元数据、本机镜像、挂载、Docker 网络和迁移历史。临时 Server 禁止拉取镜像，不执行迁移、不创建 Actor、不更改路由。遇到多个问题，先处理唯一的 `NEXT`，再运行 `Recheck` 返回只读预检。配置或挂载由部署人员核对，授权交给集群管理员，网络交给网络管理员，版本和镜像交给发布人员。未结执行或迁移优先交给数据库和原集群管理员。
+
+已有接收端需要更新候选版本时，`bash deploy/release.sh up "$tag" --receiver` 会重做预检并在接收端执行迁移和启动服务。该操作不转移源实例流量。必需镜像或扩展回执缺失、未结执行或迁移、迁移文件缺失、必需的 Control、签发方或评审回调核验失败都会阻止启动。
+
+**切换条件**　恢复接收端的隔离测试入口。在获准的临时项目使用同一合成提交，分别按 Docker、Substrate 路由运行一次新的[草稿 MR 首评](../guide/onboarding)。登录接收端，分别读取 `GET /api/tasks/<id>?expectedBackend=docker` 和 `GET /api/tasks/<id>?expectedBackend=substrate`。记录本次演练的新任务 ID，核对项目、MR、提交、实际执行端、完成状态及 GitLab 回写。历史记录、托管 CI 回执、匿名 401 和健康检查均不足以证明通过。任一端缺证或失败时，保留原实例。仅在两端均通过且原任务核销后，再安排暂停接单、备份与人工切换流量。
+
+已配置评审的项目会对比最近一次普通 Codex 首评的执行回执与新任务路由。权限允许时，还会只读核对原 Actor 模板的镜像和回调。升级时出现 `CHANGE` 可能符合预期。没有样本、模板已回收或查阅受限时标为 `UNTESTED`。Control 的 TLS、签发方密钥和匿名回调只从 Server 核验。集群管理员仍需确认节点缓存、网关出口和签名回调，项目维护者需验证浏览器访问和下一次任务的实际执行端。可[单独查看目标或路由](./substrate-egress)。
+
 ### 整组预拉主镜像和扩展镜像
 
 在两条带标签的命令末尾加上 `--prepull`，一次最多并行拉取四个镜像。
@@ -78,7 +103,13 @@ Compose 主机按完整引用去重准备 Docker 镜像，重试时复用本机�
 {"tag":"v0.0.0-nightly.20270101","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","workers":{"worker-a":[{"addon":"addon-ink","role":"substrateAnthropicImage","image":"registry.example.invalid/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}}
 ```
 
-接收端核对标签、提交和所列每个节点的全部扩展 ID、角色字段（`substrateAnthropicImage` 或 `substrateGeminiImage`）及镜像摘要。只有一个角色时兼容旧版镜像引用列表。回执缺失、不匹配或切换前发生变化时保留运行版本，待管理员确认后重试。节点清单与回执真实性由集群管理员负责。Compose 主机不会拉取集群内引用。外部 Substrate 角色镜像和路由仍单独升级。
+接收端核对标签、提交和所列每个节点的全部扩展 ID、角色字段（`substrateAnthropicImage`、`substrateGeminiImage` 或 `substrateGeminiSession`）及镜像摘要。只有一个角色时兼容旧版镜像引用列表。回执缺失、不匹配或切换前发生变化时保留运行版本，待管理员确认后重试。节点清单与回执真实性由集群管理员负责。Compose 主机不会拉取集群内引用。外部 Substrate 角色镜像和路由仍单独升级。
+
+启用 AGY 终端时，逐节点核查终端镜像的两项标签，并在回执中写入 `substrateGeminiSession.image` 的完整摘要和下列标签。评审镜像不能用于终端。
+
+```json
+{"addon":"addon-agy","role":"substrateGeminiSession","image":"registry.example.org/agy-terminal@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","labels":{"io.dev-agent.agy-session":"v1","io.dev-agent.agy-cli.version":"1.6.4"}}
+```
 
 **Compose release installation** 使用合成回环仓库，串行、并行各测五轮冷缓存拉取，按共享层摘要配对。任务摘要列出总耗时、GET 响应字节数与失败率，`release-pulls-serial` 和 `release-pulls-parallel` 制品保留共享层每次 GET 的耗时。五组都成功、并行均更快且传输量未增加，并在目标网络复现后再采用并行方式，否则保持原策略。
 

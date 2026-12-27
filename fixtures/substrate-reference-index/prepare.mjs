@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import ts from "typescript";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const destination = resolve(process.argv[2]);
@@ -80,3 +81,20 @@ for (const name of ["ci-agent-code-index.mjs", "ci-agent-hover-ts.mjs"]) copyFil
 for (const name of ["index.mjs", "Dockerfile", "preparer-source-probe.mjs"]) {
   copyFileSync(join("fixtures/substrate-reference-index", name), join(destination, "image", name));
 }
+
+// Ship exactly the production decision and index readers. Both guests run
+// without a package registry, checkout of this project or GitLab credentials.
+const review = join(destination, "image", "review");
+mkdirSync(review);
+mkdirSync(join(review, "runtime/substrate"), { recursive: true });
+mkdirSync(join(review, "services/code-index"), { recursive: true });
+writeFileSync(join(review, "package.json"), '{"type":"module"}');
+for (const file of ["trigger-traits", "review-incremental", "runtime/substrate/review-incremental-git",
+  "services/code-index/code-index", "services/code-index/code-impact"]) {
+  const fileName = file + ".ts";
+  const result = ts.transpileModule(readFileSync(join("apps/server/src", fileName), "utf8"), {
+    fileName, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, rewriteRelativeImportExtensions: true },
+  });
+  writeFileSync(join(review, file + ".js"), result.outputText);
+}
+copyFileSync("fixtures/substrate-reference-index/review.mjs", join(review, "run.mjs"));

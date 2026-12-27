@@ -84,7 +84,7 @@ def relay(master, control, requests, substrate_peer):
                         cols, rows = set_size(master, cols, rows)
                         receipt = {"type": "resized", "id": frame["id"], "cols": cols, "rows": rows}
                         write_all(2, (json.dumps(receipt) + "\n").encode())
-                    elif substrate_peer and frame["type"] == "read-activity":
+                    elif substrate_peer and requests is not None and frame["type"] == "read-activity":
                         request = str(frame["id"]).encode() + b"\n"
                         try:
                             os.write(requests, request)
@@ -102,13 +102,14 @@ def relay(master, control, requests, substrate_peer):
 
 
 def main(command):
+    agy = command[:1] == ["--substrate-agy"]
     selection = command[:1] == ["--substrate-codex-peer-fd3"]
     substrate_peer = selection or command[:1] == ["--substrate-codex-peer"]
     if selection:
         # Preserve the anonymous runner socket only for the trusted peer exec.
         os.set_inheritable(3, False)
     owned_peer = command[:1] == ["--owned-codex-peer"] or substrate_peer
-    if owned_peer:
+    if owned_peer or agy:
         command = command[1:]
     if not command:
         raise ValueError("a terminal command is required")
@@ -149,9 +150,9 @@ def main(command):
         with os.fdopen(ready_reader, "rb") as ready:
             if ready.read(1) != b"1":
                 raise RuntimeError("Session PTY initialization failed")
-        if substrate_peer:
+        if substrate_peer or agy:
             write_all(2, b'{"type":"pty-ready"}\n')
-        disconnected = relay(master, control, requests, substrate_peer)
+        disconnected = relay(master, control, requests, substrate_peer or agy)
     finally:
         os.close(master)
         if owned_peer:
@@ -164,6 +165,8 @@ def main(command):
                 pass
         _, status = os.waitpid(child, 0)
     code = os.waitstatus_to_exitcode(status)
+    if agy and disconnected and code == -signal.SIGHUP:
+        return 0
     return 128 - code if code < 0 else code
 
 

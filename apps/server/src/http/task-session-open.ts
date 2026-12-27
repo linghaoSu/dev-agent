@@ -29,6 +29,7 @@ export async function matchesTaskSessionLifecycle(store: SessionOpenDeps["store"
   if (!task.mergeRequest) return true;
   const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
   if (docker) return matchesDockerSessionWorkspace(task, lifecycle);
+  if (task.agent === "addon-agy" && lifecycle?.headSha !== task.headSha) return false;
   return !lifecycle || (lifecycle.status === "OPEN" && lifecycle.generation === (task.generation ?? 1) &&
     (lifecycle.headSha === undefined || lifecycle.headSha === task.headSha));
 }
@@ -48,6 +49,8 @@ export async function openOwnedTaskSession(
   if (task.mergeRequest) {
     const mergeRequest = await readSessionMergeRequest(gitlabUserClientFactory, user, task.project.id, task.mergeRequest.iid);
     if (mergeRequest.state !== "opened" || mergeRequest.iid !== task.mergeRequest.iid || String(mergeRequest.project_id) !== String(task.project.id) ||
+        (!docker && task.agent === "addon-agy" &&
+          (mergeRequest.source_project_id !== task.project.id || mergeRequest.target_project_id !== task.project.id)) ||
         mergeRequest.source_branch !== task.mergeRequest.sourceBranch || mergeRequest.target_branch !== task.mergeRequest.targetBranch ||
         (mergeRequest.sha ?? mergeRequest.diff_refs?.head_sha) !== task.headSha ||
         (mergeRequest.diff_refs?.head_sha !== undefined && mergeRequest.diff_refs.head_sha !== task.headSha)) {

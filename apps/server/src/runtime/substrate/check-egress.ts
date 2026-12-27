@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
+import type { SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
 import { loadConfig } from "../../config.ts";
 import { createModelUpstream } from "../../outbound-http.ts";
 import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateReviewOptions } from "./review-config.ts";
@@ -64,15 +66,23 @@ function projectRoutes(settings?: Awaited<ReturnType<typeof readSubstrateDeploym
   return lines.join("\n");
 }
 
-export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets" | "routes" | "issuer" | "callback" | { reviewOrigin: string }) {
+export async function checkControlAccess(control: Pick<SubstrateControlClient, "getActor">, atespace: string) {
+  // A missing random Actor is an expected GetActor response. Never start the reaper.
+  await control.getActor({ atespace, name: "dev-agent-check-" + randomUUID() });
+  return "Substrate Control GetActor completed. Server reached Control over verified TLS gRPC.";
+}
+
+export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets" | "routes" | "issuer" | "callback" | { reviewOrigin: string },
+  snapshot?: { config: ReturnType<typeof loadConfig>; settings?: Awaited<ReturnType<typeof readSubstrateDeploymentConfig>> }) {
   let stage = "Server environment and Substrate configuration";
   try {
-    const config = loadConfig(env);
+    const config = snapshot?.config ?? loadConfig(env);
     const file = config.substrateActorCleanupConfigFile;
-    if (check === "routes") return projectRoutes(file ? await readSubstrateDeploymentConfig(file) : undefined);
+    const settings = snapshot?.settings ?? (file ? await readSubstrateDeploymentConfig(file) : undefined);
+    if (check === "routes") return projectRoutes(settings);
     if (!file && check === "targets") return serverTargets(config).join("\n");
-    if (!file) throw new Error();
-    const { cleanup, review, additionalReviews } = await readSubstrateDeploymentConfig(file);
+    if (!settings) throw new Error();
+    const { cleanup, review, additionalReviews } = settings;
     const control = `Server -> Control  ${cleanup.address} (TLS gRPC${cleanup.authority ? ", SNI " + cleanup.authority : ""})`;
     if (!review && check === "targets") return [...serverTargets(config), control, "No review routes configured."].join("\n");
     stage = "review configuration and SUBSTRATE_ACTOR_JWT_ISSUER";

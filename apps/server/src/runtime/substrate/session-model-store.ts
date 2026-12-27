@@ -2,6 +2,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import type { SubstrateActorIdentity } from "./review-receipt.ts";
 
 export interface SessionModelBinding {
+  agentAddon?: "addon-agy";
   sessionId: string;
   taskId: string;
   targetSha: string;
@@ -21,14 +22,20 @@ export class SubstrateSessionModelStore {
 
   stage(input: SessionModelBinding): Promise<boolean> {
     return this.db.$transaction(async tx => {
+      const agent = input.agentAddon === "addon-agy"
+        ? Prisma.sql`agent = 'addon' AND "agentAddon" = 'addon-agy'` : Prisma.sql`agent = 'codex'`;
       const [task] = await tx.$queryRaw<{ headSha: string }[]>(Prisma.sql`
-        SELECT "headSha" FROM "Task" WHERE id = ${input.taskId} FOR UPDATE
+        SELECT "headSha" FROM "Task" WHERE id = ${input.taskId} AND ${agent}
+          ${input.agentAddon ? Prisma.sql`AND "payloadJson"#>>'{providerResolved,gateway}' = 'gemini-apikey'
+            AND "payloadJson"#>>'{providerResolved,credentialId}' = ${input.credentialId}
+            AND "payloadJson"#>>'{providerResolved,model}' = ${input.model}` : Prisma.empty}
+          FOR UPDATE
       `);
       if (task?.headSha !== input.targetSha) return false;
       const [opening] = await tx.$queryRaw<{ expiresAt: Date; now: Date }[]>(Prisma.sql`
         SELECT "expiresAt", clock_timestamp() AT TIME ZONE 'UTC' AS now
         FROM "AgentSession" WHERE id = ${input.sessionId} AND "taskId" = ${input.taskId}
-          AND "gitlabUserId" = ${input.gitlabUserId} AND agent = 'codex' AND status = 'OPEN'
+          AND "gitlabUserId" = ${input.gitlabUserId} AND ${agent} AND status = 'OPEN'
           FOR UPDATE
       `);
       if (!opening) return false;
@@ -47,7 +54,7 @@ export class SubstrateSessionModelStore {
 
   async active(actor: SubstrateActorIdentity): Promise<ActiveSessionModel | undefined> {
     const [binding] = await this.db.$queryRaw<ActiveSessionModel[]>(Prisma.sql`
-      SELECT model."sessionId", model."taskId", model."targetSha", model."gitlabUserId", model."credentialId",
+      SELECT model."sessionId", model."taskId", model."targetSha", model."gitlabUserId", model."credentialId", task."agentAddon",
         model.model, model.effort, model."authorizedUntil", run."sessionBootId" AS "bootId"
       FROM "SubstrateActorRun" AS run
       JOIN "SubstrateSessionModel" AS model ON model."sessionId" = run."sessionId" AND model."taskId" = run."taskId"
@@ -55,10 +62,13 @@ export class SubstrateSessionModelStore {
       JOIN "AgentSession" AS opening ON opening.id = run."sessionId" AND opening."taskId" = run."taskId"
         AND opening."gitlabUserId" = model."gitlabUserId"
       JOIN "Task" AS task ON task.id = run."taskId" AND task."headSha" = run."targetSha"
+        AND task.agent = opening.agent AND task."agentAddon" IS NOT DISTINCT FROM opening."agentAddon"
       WHERE run."actorUid" = ${actor.uid} AND run."actorName" = ${actor.name} AND run.atespace = ${actor.atespace}
         AND run."sessionBootId" IS NOT NULL AND run.state IN ('starting', 'running') AND opening.status = 'OPEN'
+        AND run."historyKey" = '' AND run."sessionTeardownUntil" IS NULL
         AND LEAST(opening."expiresAt", model."authorizedUntil") > (clock_timestamp() AT TIME ZONE 'UTC')
     `);
+    if (binding && binding.agentAddon === null) delete binding.agentAddon;
     return binding;
   }
 }

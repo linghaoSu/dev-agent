@@ -64,17 +64,22 @@ describePrisma("credential scope schema on Postgres", () => {
     const migration = await readFile(new URL(
       "../apps/server/prisma/migrations/20261226220000_addon_service_identity/migration.sql", import.meta.url,
     ), "utf8");
+    const loginMigration = await readFile(new URL(
+      "../apps/server/prisma/migrations/20261227060000_addon_login_method/migration.sql", import.meta.url,
+    ), "utf8");
     await prisma.$transaction(async tx => {
       const legacy = (id: string) => tx.$executeRaw`INSERT INTO "AgentCredential"
         (id, agent, method, label, "ownerGitlabUserId", "ownerUsername", "updatedAt")
         VALUES (${id}, 'addon-ink', 'oauth', ${id}, 7, 'alice', CURRENT_TIMESTAMP)`;
       await tx.$executeRaw`ALTER TABLE "AgentCredential" DROP COLUMN "addonServiceId"`;
+      await tx.$executeRaw`ALTER TABLE "AgentCredential" DROP COLUMN "addonLoginMethod"`;
       await legacy("before-migration");
       await tx.$executeRawUnsafe(migration);
+      await tx.$executeRawUnsafe(loginMigration);
       await legacy("old-client");
     });
     const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
-    const scoped = await store.createCredential({ agent: "addon-ink", addonServiceId: "ink-public", method: "apikey",
+    const scoped = await store.createCredential({ agent: "addon-ink", addonServiceId: "ink-public", method: "oauth", addonLoginMethod: "json",
       label: "current", ownerGitlabUserId: 7, ownerUsername: "alice" });
     for (const [index, credentialId] of ["before-migration", "old-client", scoped.id].entries()) {
       const addonServiceId = credentialId === scoped.id ? "ink-public" : undefined;
@@ -84,6 +89,9 @@ describePrisma("credential scope schema on Postgres", () => {
       const [binding] = await store.listCredentialBindingsByTarget("project", targetRef);
       expect(binding!.credential.addonServiceId).toBe(addonServiceId);
       expect((await store.getCredential(credentialId))!.addonServiceId).toBe(addonServiceId);
+      const login = credentialId === scoped.id ? "json" : undefined;
+      expect(binding!.credential.addonLoginMethod).toBe(login);
+      expect((await store.getCredential(credentialId))!.addonLoginMethod).toBe(login);
     }
   });
 

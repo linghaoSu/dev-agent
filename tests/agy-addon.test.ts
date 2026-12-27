@@ -103,6 +103,20 @@ it("starts the Docker terminal without print flags", () => {
   });
 });
 
+it("requires the isolated native Session role with a placeholder and no mounted key", () => {
+  const terminal = { ...supervisor, CI_AGENT_AGY_SESSION: "1" };
+  const child = invoke(["session", ...selection], terminal, "input");
+  expect(child.status, child.stderr).toBe(0);
+  const invocation = JSON.parse(readFileSync(join(workspace, "invocation.json"), "utf8"));
+  expect(invocation).toMatchObject({ args: flags, input: "input", env: {
+    GEMINI_API_KEY: placeholder, GOOGLE_GEMINI_BASE_URL: gateway,
+  } });
+  expect(invocation.env).not.toHaveProperty("DEV_AGENT_AUTH_DIR");
+  expect(existsSync(invocation.env.HOME)).toBe(false);
+  expect(invoke(["session", ...selection], { ...terminal, DEV_AGENT_AUTH_DIR: auth }).status).toBe(1);
+  expect(invoke(["session", ...selection], { ...terminal, ANTHROPIC_AUTH_TOKEN: "wrong" }).status).toBe(1);
+});
+
 it.each(["canceled", "malformed", "duplicate", "nonzero", "empty", "error", "leak", "oversize"])(
   "publishes no result when the CLI response is %s", scenario => {
     const child = invoke(["run"], {}, scenario);

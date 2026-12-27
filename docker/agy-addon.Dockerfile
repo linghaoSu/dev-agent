@@ -19,6 +19,15 @@ RUN --network=none set -eu; \
     test "$(agy --version)" = 1.6.4
 LABEL io.dev-agent.agy-cli.version="1.6.4"
 
+FROM docker AS substrate-session
+RUN --network=none test -x /usr/bin/python3 && test -x /usr/bin/git
+COPY docker/substrate-session/bootstrap.mjs docker/substrate-session/session-ingress.mjs \
+     docker/substrate-session/actor-runner.mjs docker/substrate-session/turn-channel.mjs \
+     docker/substrate-session/pty.mjs docker/substrate-session/codex-commands.mjs docker/docker-session-pty.py /opt/ci-agent/session/
+ENV CI_AGENT_AGY_SESSION=1
+LABEL io.dev-agent.agy-session=v1
+ENTRYPOINT ["/usr/local/bin/node", "/opt/ci-agent/session/actor-runner.mjs"]
+
 FROM docker AS substrate
 COPY docker/substrate-claude-review.mjs /opt/ci-agent/anthropic-review.mjs
 RUN printf '%s\n' '#!/bin/sh' 'exec node /opt/ci-agent/anthropic-review.mjs "$@" --addon' > /usr/local/bin/ci-agent-claude-review \

@@ -129,6 +129,7 @@ export function interactiveLoginBlockReason(credential: CredentialView): string 
   // again is a recovery path (same rule as `requireLoginableAgent` on the server).
   if (credential.disabledReason && credential.disabledReason !== "ax_backend_stopped_without_auth_sync") return "该凭证已被禁用";
   if (credential.readOnlyMigrated) return "迁移产生的凭证不支持交互登录";
+  if (credential.interactiveLoginBlocked) return "该凭证通过 JSON 导入，请新建凭证进行交互授权";
   if (credential.method !== "oauth" || !credential.agent) return "仅 OAuth 凭证支持交互登录";
   return undefined;
 }
@@ -275,7 +276,7 @@ export function credentialStatus(credential: CredentialView): { tone: "off" | "o
       text: credential.copilotPendingExpired ? "授权已超时，可重新授权" : "待完成 GitHub 授权",
     };
   }
-  if (credential.disabledReason) return { tone: "off", text: disabledReasonText(credential.disabledReason) };
+  if (credential.disabledReason) return { tone: "off", text: credential.disabledReasonText ?? disabledReasonText(credential.disabledReason) };
   if (credential.verifiedOk === undefined) return { tone: "unset", text: "未验证" };
   if (credential.verifiedOk) return { tone: "ok", text: "已验证可用" };
   // The server already resolved the code to text; indexing a local table would

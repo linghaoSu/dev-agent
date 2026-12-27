@@ -374,7 +374,7 @@ export function registerCredentialVerifyRoutes(fastify: FastifyInstance, {
     const { credential, user } = gate;
     const run = await verifyCredentialById(credential, user);
     if ("refusal" in run) {
-      if (run.refusal === "addon_unavailable" || run.refusal === "addon_service_changed") {
+      if (run.refusal === "addon_unavailable" || run.refusal === "addon_service_changed" || run.refusal === "addon_login_changed") {
         return reply.code(run.refusal === "addon_unavailable" ? 503 : 409)
           .send({ error: addonCredentialMessages[run.refusal], code: run.refusal });
       }

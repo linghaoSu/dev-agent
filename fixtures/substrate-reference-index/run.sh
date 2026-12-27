@@ -17,7 +17,9 @@ docker build --platform linux/amd64 --build-arg "RUNNER_IMAGE=$runner" -t "$regi
 docker run --rm --network none --read-only \
   --mount "type=bind,source=$out/image,target=/mnt/ate-reference,readonly" \
   --tmpfs /mnt/ate-reference-output:rw \
-  --entrypoint /usr/local/bin/node "$registry:fixture" /opt/reference-index/index.mjs docker > "$out/docker.json"
+  --entrypoint /usr/local/bin/node "$registry:fixture" /opt/reference-index/index.mjs docker > "$out/docker.log"
+head -n 1 "$out/docker.log" > "$out/docker.json"
+tail -n 1 "$out/docker.log" | base64 --decode | gzip -dc > "$out/docker-review.json"
 
 # A wrong dependency identity must fail before touching the reference tree.
 mkdir -p "$out/wrong/trees"
@@ -69,6 +71,13 @@ grep -F 'Substrate preparer seeded the reference over the authenticated tunnel' 
 grep -F 'trusted fixture reached the distinct preparer route' "$out/gvisor.txt"
 grep -F 'locked Vue caller parity runner=' "$out/gvisor.txt"
 grep -F 'synthetic reference actor released' "$out/gvisor.txt"
+sed -nE 's/^.*synthetic review measurements=([A-Za-z0-9+\/=]+).*$/\1/p' "$out/gvisor.txt" |
+  base64 --decode | gzip -dc > "$out/gvisor-review.json"
+for backend in docker gvisor; do
+  jq -Se 'select((.facts | length) == 8 and ([.measurements[] | select(.round)] | length) == 16)
+    | {compiler, facts}' "$out/$backend-review.json" > "$out/$backend-facts.json"
+done
+diff -u "$out/docker-facts.json" "$out/gvisor-facts.json"
 
 # The port-forward connects from the router Pod's loopback. A client in the
 # Kind node network namespace reaches the same listener from a different peer.

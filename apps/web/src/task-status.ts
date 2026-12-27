@@ -170,12 +170,23 @@ export function workerPhaseLabel(phase: NonNullable<Task["workerPhase"]>, locale
   return (locale === "en" ? WORKER_PHASE_EN : WORKER_PHASE_LABELS)[phase] ?? phase.replaceAll("_", " ");
 }
 
+/** Only the scheduler can distinguish a deferred claim from an ordinary queue entry. */
+export function taskWaitReason(task: { status: Task["status"]; waitingReason?: string }) {
+  if (task.status === "PENDING" && task.waitingReason === "project_capacity") return "project_capacity";
+  if (task.status === "RUNNING" && task.waitingReason === "substrate_worker_ready") return "substrate_worker_ready";
+  return undefined;
+}
+
 export function operationalStatusLabel(task: Task, locale: TaskLocale = "zh-CN"): string {
-  if (task.waitingReason === "substrate_worker_ready") {
+  const wait = taskWaitReason(task);
+  if (wait === "project_capacity") {
+    return locale === "en" ? "Waiting for a project slot" : "等待项目并发名额";
+  }
+  if (wait === "substrate_worker_ready") {
     return locale === "en" ? "Waiting for worker" : "等待 Worker 就绪";
   }
-  if (task.status === "IGNORED") {
-    return taskStatusLabel("IGNORED", locale);
+  if (task.status === "IGNORED" || task.status === "CANCELLED") {
+    return taskStatusLabel(task.status, locale);
   }
   if (task.reportStatus === "RETRY_SCHEDULED") {
     return locale === "en" ? "Retrying report" : "回报重试";
@@ -187,11 +198,11 @@ export function operationalStatusLabel(task: Task, locale: TaskLocale = "zh-CN")
 }
 
 export function operationalStatusClass(task: Task): string {
-  if (task.waitingReason === "substrate_worker_ready") {
+  if (taskWaitReason(task)) {
     return "pending";
   }
-  if (task.status === "IGNORED") {
-    return "ignored";
+  if (task.status === "IGNORED" || task.status === "CANCELLED") {
+    return task.status.toLowerCase();
   }
   if (task.reportStatus === "FAILED_FINAL") {
     return "report_failed";

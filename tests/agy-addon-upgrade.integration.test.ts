@@ -90,6 +90,11 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
     const harness = await credentialsApp({ store, user: owner, managers, runner: {
       async checkAuth({ runnerImage, volumeMounts }) {
         expect(volumeMounts).toHaveLength(1);
+        if (phase === "upgrade") {
+          // Make the last readiness probe fail like a replica missing its adapter executable.
+          expect(runnerImage).toBe(candidate.image);
+          return 127;
+        }
         await run("auth", runnerImage, undefined, volumeMounts![0].source);
         return 0;
       },
@@ -130,6 +135,7 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
         ownerUsername: owner.username, addonServiceId: "gemini", verifiedOk: true });
       expect(await store.getCredentialBinding(bindingId)).toMatchObject({ credentialId, runnerAgent: agent,
         boundByUserId: owner.id, targetKind: "system" });
+      if (phase === "rollback") expect((await verify()).json().verified.ok).toBe(true);
       const denied = await bind(await harness.signInAs(other));
       expect(denied.statusCode).toBe(403);
       expect(denied.json().code).toBe("not_credential_owner");
@@ -149,7 +155,7 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
       const task = await store.createTask({ trigger: "SLASH_REVIEW", project, headSha, agent,
         mergeRequest: { iid: 1, sourceBranch: "topic", targetBranch: "main" },
         payload: { runnerSubstrateReview: true, providerResolved: { actual: "custom", gateway: "gemini-apikey",
-          model, credentialId: selected.credentialId } } });
+          model, credentialId: selected.credentialId, addonBindingId: selected.bindingId } } });
       await store.updateTask(task.id, { status: "RUNNING", runOwner: "fixture", runClaimUntil: "2100-01-01T00:00:00.000Z" });
       const receipts = new SubstrateReviewReceipts(db);
       expect(await receipts.stageInput(task.id, "fixture", task.id, { targetSha: headSha, baseSha: "a".repeat(40),
@@ -198,7 +204,7 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
           command: { kind: "fix", agent, instruction: "Fix sum.js to add the two arguments." },
           mergeRequest: { iid: 2, sourceBranch: "proposal", targetBranch: "main" },
           payload: { runnerSubstrateReview: true, agyMrPatch: "plan", providerResolved: {
-            actual: "custom", gateway: "gemini-apikey", model, credentialId: selected.credentialId } } });
+            actual: "custom", gateway: "gemini-apikey", model, credentialId: selected.credentialId, addonBindingId: selected.bindingId } } });
         await store.updateTask(proposal.id, { status: "RUNNING", runOwner: "fixture", runClaimUntil: "2100-01-01T00:00:00.000Z" });
         expect(await receipts.stageInput(proposal.id, "fixture", proposal.id, { targetSha: headSha, baseSha: "a".repeat(40),
           outputKind: "mr-fix-plan", targetBranch: "main", prompt: "Fix sum.js to add the two arguments.",
@@ -228,6 +234,15 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
         expect(await grant?.isActive()).toBe(false);
         await store.updateTask(proposal.id, { status: "COMPLETED" });
         activeActor = actor;
+
+        const originalGrant = await store.getCredentialBinding(bindingId);
+        const originalAccount = await store.getCredential(credentialId);
+        const failedProbe = await verify();
+        expect(failedProbe.statusCode).toBe(503);
+        expect(failedProbe.json().code).toBe("addon_unavailable");
+        expect(await store.getCredential(credentialId)).toEqual(originalAccount);
+        expect(await store.getCredentialBinding(bindingId)).toEqual(originalGrant);
+        console.log("Synthetic adapter probe failed. Restore both baseline images without reauthorizing.");
       }
 
       if (phase === "rollback") {
@@ -240,10 +255,15 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
           expect((await generate()).statusCode).toBe(401);
           expect(upstream).toHaveBeenCalledTimes(calls);
         };
+        const original = await authorize("synthetic-actor", "gemini-apikey");
+        expect(await original?.isActive()).toBe(true);
         config.codingAgentAddons = install("other-service");
+        expect(await original?.isActive()).toBe(false);
         for (const response of [await verify(), await bind()]) {
           expect(response.statusCode).toBe(409);
           expect(response.json().code).toBe("addon_service_changed");
+          expect(response.json().error).toContain("重新授权");
+          expect(response.body).not.toContain(key);
         }
         await expectDenied();
         console.log("Changed service rejected verification, rebinding, Docker injection and native generation");

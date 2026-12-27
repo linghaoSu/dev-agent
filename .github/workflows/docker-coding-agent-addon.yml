@@ -9,6 +9,8 @@ on:
       - 'fixtures/agy-addon/**'
       - 'fixtures/docker-native-pty/verify-session.mts'
       - 'docker/agy-addon.*'
+      - 'docker/substrate-session/**'
+      - 'docker/docker-session-pty.py'
       - 'docker/substrate-claude-review.mjs'
       - 'docker/substrate-coding-agent-addon.Dockerfile'
       - 'docker/substrate-codex-runner/**'
@@ -106,6 +108,11 @@ jobs:
           done
           AGY_REVISION=$(git -C "$fixture" rev-parse HEAD) pnpm exec vitest run tests/agy-addon-upgrade.integration.test.ts --reporter=verbose
           pnpm exec tsx fixtures/docker-native-pty/verify-session.mts --agy
+          docker build --target substrate-session -t agy-terminal:fixture -f docker/agy-addon.Dockerfile --build-arg RUNNER_IMAGE="$base" .
+          docker image inspect agy-terminal:fixture | jq -e '.[0].Config.Labels | .["io.dev-agent.agy-session"] == "v1" and .["io.dev-agent.agy-cli.version"] == "1.6.4"'
+          timeout 75s docker run --rm --init --network none --pull never \
+            -v "$PWD/fixtures/agy-addon/verify-session.mjs:/fixture.mjs:ro" \
+            --entrypoint /usr/local/bin/node agy-terminal:fixture /fixture.mjs
   docker-coding-agent-addon:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

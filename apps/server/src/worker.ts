@@ -1,5 +1,6 @@
 import { credentialServerDir } from "./credential-dirs.ts";
 import { isCodingAgentAddon } from "@ci-agent/shared";
+import { groupPathsOf } from "./credential-resolver.ts";
 import { addonCredentialIssue, addonOperationRefusal, agyPatchRole, codingAgentAddon, substrateAddonGateway } from "./coding-agent-addons.ts";
 import { agyPatchInstructions, isAgyPatchTask, parseAgyPatch, renderAgyPatchPlan, requireAgyPatchTask, withAgyPatchTree } from "./agy-mr-patch.ts";
 import { readAddonApiKey } from "./credential-storage.ts";
@@ -26,14 +27,14 @@ import {
   startReviewHooks,
   type ReviewHooksBeforeWriteback,
 } from "./review-lifecycle-dispatch.ts";
-import type { TaskHandlerRegistry } from "./task-handlers.ts";
+import { MODULE_TRIGGERS, type TaskHandlerRegistry } from "./task-handlers.ts";
 import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-task-runner.ts";
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
 import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
 import { assertReviewBrowserAllowed, resolveVisualReview, reviewBrowserOffAtClaim, visualReviewNote } from "./review-visual-verification.ts";
 import { pinVisualReview } from "./runtime/substrate/visual-review.ts";
-import { isPublicMergeRequestAsk, isPinnedSubstratePrivateQuestion, isPinnedSubstrateReview, isWaitingForSubstrateWorker, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
+import { isPublicMergeRequestAsk, isPinnedSubstratePrivateQuestion, isPinnedSubstrateReview, isWaitingForSubstrateWorker, projectCapacityWaitAttempts, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
 import type { SubstrateReviewGateway } from "./runtime/substrate/review-receipt.ts";
 import { nativeViewInputFiles, nativeViewInputsPath, nativeViewRoundRunner } from "./runtime/substrate/view-round-runner.ts";
@@ -116,7 +117,7 @@ import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "
 import { extractRunnerFailureHint, reviewViewRunnerEvents } from "./runner-failure-hint.ts";
 import { mkdir, readFile } from "node:fs/promises";
 import { claimQueuedStatusNoteCreation, drainStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote, waitForRunningStatusNote } from "./status-note.ts";
-import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
+import type { AgentCredentialRecord, ClaimProcessTaskInput, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
 import { PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
@@ -133,7 +134,7 @@ import { commitsWithRebase, frozenRebaseRefs, type FrozenRebaseRefs } from "./re
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { autoFixFromTaskPayload } from "./auto-fix-payload.ts";
 import { canReadFixPreview, fixPreviewCheck, previewFailureMessage, previewSummary, readFixPreviewMr, verifyFixPreview, type FixPreviewAttempt, type FixPreviewClient } from "./worker-support/fix-preview.ts";
-import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
+import { workspaceAcquiredLog, workspaceBusyRetryDelayMs, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
 import { publishSubstrateApprovedIssueDraft } from "./runtime/substrate/approved-issue-publication.ts";
@@ -780,6 +781,30 @@ export class Worker {
     return work;
   }
 
+  private projectCapacity(task: Task, now: Date): ClaimProcessTaskInput["projectCapacity"] {
+    const limit = this.config.taskQueueProjectConcurrency;
+    if (!limit) return undefined;
+    const attempts = projectCapacityWaitAttempts(task) + 1;
+    const delayMs = workspaceBusyRetryDelayMs(attempts, workspaceBusyConfig(this.config));
+    return {
+      limit, attempts, retryAt: new Date(now.getTime() + delayMs).toISOString(),
+      excludedTriggers: ["SESSION_OPEN", "SESSION_CLOSE",
+        ...MODULE_TRIGGERS.filter(trigger => this.preparation.taskHandlers?.registry.forTrigger(trigger)?.kind === "lane")],
+    };
+  }
+
+  private async queueCapacityRetry(task: Task): Promise<void> {
+    if (this.shuttingDown) return;
+    const delayMs = Math.max(1, processDelayMs(task.processAfter, new Date()));
+    try {
+      await this.preparation.enqueueTask?.(task.id, { delayMs });
+    } catch {
+      // Complete this delivery so BullMQ's stable job ID cannot prevent
+      // the periodic database sweep from restoring the persisted delay.
+      await this.store.addLog(task.id, "system", "Project capacity retry remains pending for reconciliation").catch(() => undefined);
+    }
+  }
+
   /**
    * consolidation-plan-2026-11「1.3 的 MR 拆分」H3a: processTaskOwned 的准入段，原样搬来。
    * 读任务、终态早退、车道处理器分派、AX 路由早退、PENDING 门禁、认领与恢复分类；
@@ -851,7 +876,8 @@ export class Worker {
     if (task.status === "PENDING") {
       const processDelay = processDelayMs(task.processAfter, new Date());
       if (processDelay > 0) {
-        if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: processDelay });
+        if (projectCapacityWaitAttempts(task)) await this.queueCapacityRetry(task);
+        else if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: processDelay });
         return undefined;
       }
     }
@@ -888,19 +914,33 @@ export class Worker {
     // transaction. A stale pre-claim read must not permit checkout or redispatch.
     const retainedDocker = !substrateReview && Boolean(task.mergeRequest) && agentHandler?.workspace !== "snapshot";
     const now = new Date();
+    const projectCapacity = this.projectCapacity(task, now);
     const runningTask = await this.store.claimProcessTask({
       taskId: task.id,
       runOwner: processTaskRunOwner(),
       claimUntil: new Date(now.getTime() + PROCESS_TASK_CLAIM_TIMEOUT_MS).toISOString(),
       workerPhase: "PREPARING",
       preserveDockerRetainedPhase: retainedDocker,
+      ...(projectCapacity && { projectCapacity }),
       substrateReview: Boolean(substrateReview),
       promptLanguage,
       reviewBrowserOff,
       now: now.toISOString(),
     });
     if (!runningTask) {
+      if (projectCapacity) {
+        const delayed = await this.store.getTask(task.id);
+        if (delayed?.processAfter === projectCapacity.retryAt && projectCapacityWaitAttempts(delayed)) {
+          await this.queueCapacityRetry(delayed);
+          if (projectCapacity.attempts === 1) {
+            await this.store.addLog(task.id, "system", "Project concurrency limit reached. Waiting for capacity.").catch(() => undefined);
+          }
+        }
+      }
       return undefined;
+    }
+    if (projectCapacityWaitAttempts(task)) {
+      await this.store.addLog(task.id, "system", "Project capacity available. Task claimed.").catch(() => undefined);
     }
     const runOwner = runningTask.runOwner;
     if (!runOwner) {
@@ -1705,6 +1745,7 @@ export class Worker {
       if (prior.actual !== "custom" || prior.gateway !== gateway || !prior.model || !prior.credentialId) {
         throw new Error("Substrate review cannot change the task's saved model provider");
       }
+      if (addon) await this.assertCredentialResolutionStillUsable(task, selected);
       return task;
     }
     const method = agent === "codex" || (addon?.gateway === "claude-apikey" && selected?.method === "oauth") ? "oauth" : "apikey";
@@ -1728,6 +1769,7 @@ export class Worker {
     const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
       payload: mergeProviderResolvedPayload(task.payload, { provider: "custom", gateway }, {
         model: launch.model, modelEffort, credential: selected, preference: preferenceRecordFromLaunch(launch),
+        addonBindingId: addon ? selected.bindingId : undefined,
       }),
     });
     if (!saved) throw new Error("Substrate review claim changed before model selection");
@@ -1861,6 +1903,9 @@ export class Worker {
             });
         const routableCredential = credential && hasMethod(credential) ? credential : undefined;
         const recorded = providerResolvedFromTask(executionTask);
+        const addon = isCodingAgentAddon(executionTask.agent);
+        // A recovery may have resolved a different grant. Check before replacing the original stamp.
+        if (addon && recorded) await this.assertCredentialResolutionStillUsable(executionTask, routableCredential);
         const controlled = (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend;
         const codexNativeOAuthGateway = routableCredential?.method === "oauth" && this.usesCodexNativeOAuthGateway(executionTask);
         if (recorded?.gateway === "codex-native-oauth" &&
@@ -1994,10 +2039,14 @@ export class Worker {
         const nativeMethod = providerLaunch.resolved.provider === "default" && routableCredential
           ? nativeMethodOf(routableCredential.method)
           : undefined;
+        if (addon && recorded && recorded.model !== providerLaunch.model) {
+          throw new Error("扩展任务的原模型已变更，请重新触发任务");
+        }
         const launchPayload = mergeProviderResolvedPayload(executionTask.payload, providerLaunch.resolved, {
           nativeMethod,
           model: providerLaunch.model,
           credential,
+          addonBindingId: addon ? routableCredential?.bindingId : undefined,
           preference: preferenceRecordFromLaunch(providerLaunch),
         });
         // Never accept a browser grant from a webhook or a previous execution.
@@ -6989,10 +7038,20 @@ export class Worker {
    */
   private async assertCredentialResolutionStillUsable(
     task: Task,
-    resolution: CredentialAttributionWithMethod | undefined,
+    resolution: Pick<CredentialAttributionWithMethod, "bindingId" | "credentialId"> | undefined,
     containerName = task.containerId,
   ): Promise<void> {
+    const addon = isCodingAgentAddon(task.agent);
+    const saved = addon ? providerResolvedFromTask(task) : undefined;
+    if (saved) {
+      if (!saved.addonBindingId || !saved.credentialId || (resolution &&
+          (resolution.bindingId !== saved.addonBindingId || resolution.credentialId !== saved.credentialId))) {
+        throw new Error("扩展任务的原凭证绑定已失效，请确认授权后重新触发任务");
+      }
+      resolution ??= { bindingId: saved.addonBindingId, credentialId: saved.credentialId };
+    }
     if (!resolution?.bindingId) {
+      if (addon) throw new Error("扩展任务需要已授权的凭证绑定");
       return;
     }
 
@@ -7023,6 +7082,11 @@ export class Worker {
           ? "binding was removed"
           : binding.credentialId !== resolution.credentialId
             ? "binding changed credential"
+            : addon && (binding.boundByUserId !== credential.ownerGitlabUserId || credential.agent !== task.agent ||
+              (binding.runnerAgent !== undefined && binding.runnerAgent !== task.agent) || addonCredentialIssue(this.config, credential) ||
+              (binding.targetKind === "project" && binding.targetRef !== String(task.project.id)) ||
+              (binding.targetKind === "group" && !groupPathsOf(task.project.pathWithNamespace).includes(binding.targetRef ?? "")))
+            ? "addon authorization changed"
             : undefined;
     if (!invalidReason) {
       return;

@@ -7,6 +7,8 @@ import type { AppConfig } from "../apps/server/src/config.ts";
 import { GitLabUserAuth, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
+import type { SubstrateInteractiveSessions, SubstrateSessionLaunchModel } from "../apps/server/src/session.ts";
+import { parseCodingAgentAddons } from "../apps/server/src/coding-agent-addons.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
@@ -41,7 +43,8 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-async function fixture(overrides: Partial<AppConfig> = {}, backend: "docker" | "substrate" = "substrate") {
+async function fixture(overrides: Partial<AppConfig> = {}, backend: "docker" | "substrate" = "substrate",
+  agent: "codex" | "addon-agy" = "codex") {
   const receipts = new Set<string>();
   const consumeAxMrSessionNote = vi.fn(async (projectId: number, iid: number, noteId: number) => {
     const key = JSON.stringify([projectId, iid, noteId]);
@@ -52,19 +55,36 @@ async function fixture(overrides: Partial<AppConfig> = {}, backend: "docker" | "
   const cfg = config(overrides);
   const store = Object.assign(new InMemoryStore(), { consumeAxMrSessionNote });
   const docker = backend === "docker";
+  const agy = agent === "addon-agy";
+  const credentialId = "fixture-agy-binding";
+  const grant = { credentialId, runnerAgent: agent, targetKind: "project" as const, targetRef: "123", boundByUserId: 1 };
+  let addonBindingId: string | undefined;
+  if (agy) {
+    await store.createCredential({ id: credentialId, agent, addonServiceId: "gemini", method: "apikey", storageDir: credentialId,
+      label: "Synthetic AGY", ownerGitlabUserId: 1, ownerUsername: "alice" });
+    addonBindingId = (await store.createCredentialBinding({ ...grant, boundAt: "2026-01-01T00:00:00.000Z" })).id;
+  }
   const workspace = { containerId: "fixture-mr-45", workspacePath: "/tmp/synthetic/test/mr-45" };
   const source = await store.createTask({
-    trigger: "SLASH_REVIEW", agent: "codex", project: { id: 123, pathWithNamespace: "test/substrate" },
+    trigger: "SLASH_REVIEW", agent, project: { id: 123, pathWithNamespace: "test/substrate" },
     mergeRequest: { iid: 45, title: "Synthetic business task", sourceBranch: "feature", targetBranch: "main" },
-    headSha: "a".repeat(40), payload: docker ? { runnerRoute: "docker" } : { runnerSubstrateReview: true },
+    headSha: "a".repeat(40), payload: {
+      ...(docker ? { runnerRoute: "docker" } : { runnerSubstrateReview: true }),
+      ...(agy && { providerResolved: { actual: docker ? "default" : "custom", credentialId, addonBindingId,
+        ...(!docker && { gateway: "gemini-apikey", model: "fixture-model" }) } }),
+    },
     ...(docker && workspace),
   });
   const task = await store.updateTask(source.id, { status: "COMPLETED", startedAt: new Date().toISOString() });
-  if (docker) await store.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 45, status: "OPEN", generation: 1,
+  if (docker || agy) await store.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 45, status: "OPEN", generation: 1,
     headSha: task.headSha, ...workspace });
   const process = new Process(), runner = { startInteractive: vi.fn(() => process) } as unknown as AgentRunner;
   const proxy = createProxyTaskTokenService(store);
-  const start = vi.fn(async () => ({ process, redactor: createSecretRedactor([]) }));
+  const grants: SubstrateSessionLaunchModel[] = [];
+  const start = vi.fn(async (...args: Parameters<SubstrateInteractiveSessions["start"]>) => {
+    if (agy) grants.push(await args[4]());
+    return { process, redactor: createSecretRedactor([]) };
+  });
   const sessions = createEnforceSessionManager(store, cfg, runner, undefined, undefined, undefined, proxy);
   sessions.installSubstrateSessions({
     acceptsProject: id => !docker && id === 123, acceptsTask: task => task.project.pathWithNamespace === "test/substrate", start, close: vi.fn(async () => {}),
@@ -76,7 +96,8 @@ async function fixture(overrides: Partial<AppConfig> = {}, backend: "docker" | "
   const authenticateUserId = vi.spyOn(userAuth, "authenticateUserId").mockImplementation(async (id) => signedIn?.id === id ? signedIn : undefined);
   const getMergeRequestNote = vi.fn<(...args: [number | string, number, number | string]) => Promise<GitLabMergeRequestNote>>();
   const createMergeRequestNote = vi.fn(async () => ({ id: 45 }));
-  const mr: GitLabMergeRequestDetails = { id: 1045, iid: task.mergeRequest!.iid, project_id: 123, source_branch: "feature", target_branch: "main", state: "opened", sha: task.headSha };
+  const mr: GitLabMergeRequestDetails = { id: 1045, iid: task.mergeRequest!.iid, project_id: 123, source_branch: "feature", target_branch: "main", state: "opened", sha: task.headSha,
+    ...(agy && { source_project_id: 123, target_project_id: 123 }) };
   const getMergeRequest = vi.fn(async (): Promise<GitLabMergeRequestDetails> => ({ ...mr }));
   const diffVersion: GitLabMergeRequestDiffVersion = { id: 401, merge_request_id: 1045, head_commit_sha: task.headSha!,
     base_commit_sha: "b".repeat(40), start_commit_sha: "c".repeat(40), state: "collected",
@@ -101,12 +122,103 @@ async function fixture(overrides: Partial<AppConfig> = {}, backend: "docker" | "
     method: "POST", url: "/gitlab/webhook", headers: { "x-gitlab-token": "synthetic-webhook" },
     payload: commandPayload(note, id),
   });
-  return { app, store, task, sessions, process, runner, proxy, start, access, factory, getMergeRequest, mr, post,
+  return { app, store, task, sessions, process, runner, proxy, start, grants, grant, addonBindingId, access, factory, getMergeRequest, mr, post,
     command, commandPayload, authenticateUserId, createMergeRequestNote, getMergeRequestNote, listMergeRequestDiffVersions, diffVersion,
     setUser: (next: AuthenticatedGitLabUser | undefined) => { signedIn = next; } };
 }
 
+const agyAddon = {
+  id: "addon-agy", displayName: "AGY", serviceId: "gemini", login: ["apikey"], operations: ["review", "session"],
+  image: "example.test/agy@sha256:" + "1".repeat(64),
+  substrateGeminiImage: "example.test/review@sha256:" + "2".repeat(64),
+  substrateGeminiSession: { projectId: 123, projectPath: "test/substrate", image: "example.test/terminal@sha256:" + "3".repeat(64) },
+};
+const addons = (value: unknown) => parseCodingAgentAddons(JSON.stringify([value]));
+
+it("requires the separate, pinned AGY terminal role without extending proposal or ordinary review permissions", async () => {
+  for (const image of ["example.test/terminal:latest", agyAddon.image, agyAddon.substrateGeminiImage]) {
+    expect(() => addons({ ...agyAddon, substrateGeminiSession: { ...agyAddon.substrateGeminiSession, image } })).toThrow();
+  }
+  expect(() => addons({ ...agyAddon, substrateGeminiImage: undefined })).toThrow();
+  const scope = { projectId: 123, projectPath: "test/substrate" };
+  const approval = { ...agyAddon, operations: ["review"], approvedMrPatch: scope };
+  for (const role of [undefined, { ...agyAddon.substrateGeminiSession, projectId: 124 },
+    { ...agyAddon.substrateGeminiSession, projectPath: "other/project" }, agyAddon.substrateGeminiSession]) {
+    const f = await fixture({ codingAgentAddons: addons({ ...approval, substrateGeminiSession: role }) }, "substrate", "addon-agy");
+    try {
+      expect(f.sessions.acceptsSubstrateSession(f.task)).toBe(role === agyAddon.substrateGeminiSession);
+      expect(f.sessions.acceptsSubstrateSession({ ...f.task, trigger: "MR_FIX_PLAN" })).toBe(false);
+      expect(f.sessions.acceptsSubstrateSession({ ...f.task, payload: { runnerSubstrateReview: true } })).toBe(false);
+      if (role !== agyAddon.substrateGeminiSession) expect((await f.post("open")).statusCode).toBe(503);
+      expect(f.start).not.toHaveBeenCalled();
+      expect(f.runner.startInteractive).not.toHaveBeenCalled();
+    } finally { await f.app.close(); }
+  }
+});
+
 describe.each(["docker", "substrate"] as const)("%s task terminal", backend => {
+  it.each(["launch", "reconnect"])("rejects %s after an owner binds the same AGY key again", async phase => {
+    const f = await fixture({ codingAgentAddons: addons(agyAddon) }, backend, "addon-agy");
+    try {
+      expect((await f.post("open")).json().session.status).toBe("OPEN");
+      if (phase === "reconnect") {
+        const first = new Socket();
+        await f.sessions.attach(f.task.id, user(), first);
+        expect(f.sessions.hasActiveProcess(f.task.id)).toBe(true);
+        f.process.emit("data", "private-buffer");
+        first.emit("close");
+      }
+      expect(await f.store.deleteCredentialBinding(f.addonBindingId!)).toBe(true);
+      expect((await f.store.createCredentialBinding(f.grant)).id).not.toBe(f.addonBindingId);
+      const socket = new Socket();
+      await f.sessions.attach(f.task.id, user(), socket);
+      expect(socket.close).toHaveBeenCalledWith(4409, "no_credential_bound");
+      expect(socket.send).not.toHaveBeenCalled();
+      expect(f.runner.startInteractive).toHaveBeenCalledTimes(backend === "docker" && phase === "reconnect" ? 1 : 0);
+      expect(f.grants).toHaveLength(backend === "substrate" && phase === "reconnect" ? 1 : 0);
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
+  it("reattaches the owner to the same AGY process, denies other users and tears down exactly once", async () => {
+    const f = await fixture({ codingAgentAddons: addons(agyAddon) }, backend, "addon-agy");
+    try {
+      if (backend === "substrate") {
+        f.mr.source_project_id = 124;
+        expect((await f.post("open")).statusCode).toBe(409);
+        f.mr.source_project_id = 123;
+      }
+      const opening = (await f.post("open")).json().session;
+      expect(opening).toMatchObject({ gitlabUsername: "alice", status: "OPEN" });
+      const first = new Socket();
+      await f.sessions.attach(f.task.id, user(), first);
+      f.process.emit("data", "fixture-terminal-output");
+      first.emit("close");
+      const other = user(2, "bob");
+      const stranger = new Socket();
+      await f.sessions.attach(f.task.id, other, stranger);
+      expect(stranger.close).toHaveBeenCalledWith(4403, "Session belongs to another GitLab user");
+      expect(stranger.send).not.toHaveBeenCalled();
+      f.setUser(other);
+      expect((await f.post("close", { sessionId: opening.id })).statusCode).toBe(403);
+      f.setUser(user());
+      expect((await f.post("open")).json().session.id).toBe(opening.id);
+      const otherKey = await f.store.createCredential({ agent: "addon-agy", addonServiceId: "gemini", method: "apikey",
+        label: "Synthetic second key", ownerGitlabUserId: 1, ownerUsername: "alice" });
+      await f.store.createCredentialBinding({ ...f.grant, credentialId: otherKey.id, boundAt: "2026-02-01T00:00:00.000Z" });
+      const resumed = new Socket();
+      await f.sessions.attach(f.task.id, user(), resumed);
+      expect(resumed.send).toHaveBeenCalledWith(expect.stringContaining("fixture-terminal-output"));
+      expect(f.start).toHaveBeenCalledTimes(backend === "substrate" ? 1 : 0);
+      expect(f.runner.startInteractive).toHaveBeenCalledTimes(backend === "docker" ? 1 : 0);
+      expect(f.grants).toEqual(backend === "substrate" ? [{ credentialId: "fixture-agy-binding", model: "fixture-model" }] : []);
+      expect((await f.post("close", { sessionId: opening.id })).json().session.status).toBe("CLOSED");
+      expect(f.process.terminate).toHaveBeenCalledTimes(1);
+      expect(f.sessions.hasActiveProcess(f.task.id)).toBe(false);
+      expect(f.sessions.hasPendingProcess(f.task.id)).toBe(false);
+      expect((await f.store.getSession(f.task.id))?.status).toBe("CLOSED");
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
   it("opens once, replays only to its owner and closes only the observed session", async () => {
     const f = await fixture({ webhookSecret: "synthetic-webhook" }, backend);
     const detail = () => f.app.inject({ url: `/api/tasks/${f.task.id}`, headers: { cookie: "synthetic-test-cookie" } });

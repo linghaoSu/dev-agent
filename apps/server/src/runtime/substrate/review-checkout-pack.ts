@@ -41,11 +41,14 @@ export interface ReviewCheckoutBinding {
 type CheckoutTask = Pick<Task, "id" | "project" | "mergeRequest" | "headSha" | "agent" | "payload"
   | "status" | "privateReviewQuestion" | "trigger" | "triggerActor" | "approvalActor" | "issue">;
 
-function validate(task: CheckoutTask, binding: ReviewCheckoutBinding, status: "RUNNING" | "COMPLETED" = "RUNNING") {
+function validate(task: CheckoutTask, binding: ReviewCheckoutBinding, sessionAgent?: "codex" | "addon-agy") {
   const { project, headSha, baseSha } = binding;
   const mr = task.mergeRequest;
+  const status = sessionAgent ? "COMPLETED" : "RUNNING";
+  const permittedAgent = (sessionAgent ? task.agent === sessionAgent : task.agent === "codex" || isCodingAgentAddon(task.agent)) &&
+    (task.agent === "codex" || task.trigger !== "MR_UPDATED_REVIEW");
   if (!mr || !task.id || task.id !== binding.runId || task.id !== binding.taskId || task.status !== status
-    || (task.agent !== "codex" && !(isCodingAgentAddon(task.agent) && task.trigger !== "MR_UPDATED_REVIEW" && status === "RUNNING"))
+    || !permittedAgent
     || task.privateReviewQuestion || !isPinnedSubstrateReview(task)
     || (binding.scopedMrImplementation
       ? status !== "RUNNING" || !matchesScopedMr(binding.scopedMrImplementation, task)
@@ -140,20 +143,20 @@ export async function withSessionCheckoutPack(
   const scope = { project: { id: lease.projectId, pathWithNamespace: lease.projectPath },
     taskId: lease.taskId, runId: lease.taskId, sourceProjectId: lease.projectId, targetProjectId: lease.projectId,
     headSha: lease.headSha, baseSha: lease.baseSha, mergeRequestIid: lease.mergeRequestIid };
-  return produceCheckoutPack(task, scope, workspace, signal, consume, undefined, "COMPLETED");
+  return produceCheckoutPack(task, scope, workspace, signal, consume, undefined, lease.agentAddon ?? "codex");
 }
 
 async function produceCheckoutPack<T>(
   task: CheckoutTask, binding: ReviewCheckoutBinding,
   workspace: Pick<WorkspaceProvider, "prepareVerifiedViewEvidence">,
   signal: AbortSignal, consume: (artifact: { path: string; size: number; binding: ReviewCheckoutBinding }, signal: AbortSignal) => Promise<T>,
-  scratchRoot?: string, status: "RUNNING" | "COMPLETED" = "RUNNING",
+  scratchRoot?: string, sessionAgent?: "codex" | "addon-agy",
 ): Promise<T> {
   const packLimit = scratchRoot ? largePackBytes : maxBytes;
   const treeLimit = scratchRoot ? largeTreeBytes : maxTreeBytes;
   const limits = `ulimit -v 786432 && ulimit -t 45 && ulimit -f ${packLimit / 1024} && exec git "$@"`;
   const scope = { ...binding, project: { id: binding.project.id, pathWithNamespace: binding.project.pathWithNamespace } };
-  validate(task, scope, status);
+  validate(task, scope, sessionAgent);
   const { headSha, baseSha } = scope;
   const budget = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
   budget.throwIfAborted();

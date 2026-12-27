@@ -778,6 +778,8 @@ export interface CredentialView {
   /** Already resolved to operator text by the server; never index a code table on it here. */
   verificationText?: string;
   disabledReason?: string;
+  disabledReasonText?: string;
+  interactiveLoginBlocked?: boolean;
   /** Migration output that cannot verify itself; the console disables its 验证 button. */
   readOnlyMigrated?: boolean;
   /** A copilot row whose device flow never completed: no material, nothing to verify. */

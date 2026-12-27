@@ -38,6 +38,7 @@ timeout_seconds=3600
 force=0
 env_file=.env
 release_summary=0
+receiver=0
 
 die_usage() { echo "deploy-wait-idle: $1" >&2; exit 2; }
 
@@ -50,6 +51,7 @@ while [ $# -gt 0 ]; do
     --force) force="${2:-}"; shift 2 ;;
     --release-summary) release_summary=1; postgres_image=${2:?Expected the verified PostgreSQL image}; shift 2 ;;
     --env-file) env_file="${2:-}"; shift 2 ;;
+    --receiver) receiver=1; shift ;;
     *) die_usage "unknown argument '$1'" ;;
   esac
 done
@@ -145,6 +147,10 @@ FROM \"ReviewViewHoverIndex\" h LEFT JOIN \"ReviewView\" v ON v.id = h.\"viewId\
 release_counts() {
   running=$(compose ps --status running -q postgres) || return 2
   if [ -z "$running" ]; then
+    if [ "$receiver" = 1 ]; then
+      echo "UNTESTED [database operator] Receiver PostgreSQL must be running to verify migration and execution records."
+      return 1
+    fi
     volume=$("$docker_bin" volume ls -q --filter 'name=^dev-agent_postgres-data$') || return 2
     if [ -n "$volume" ]; then
       # Compose run --no-deps can allocate the volume before the first PostgreSQL container.
@@ -188,6 +194,10 @@ EOF
   echo "Upgrade check: $tasks pending/running tasks, $sessions open sessions, $hover pending hover backfills, $migrations unfinished migrations."
   if [ "$actors" != 0 ]; then
     echo "$actors unreleased Substrate runs. Keep the original Control address and Atespace until all runs are reconciled."
+    if [ "$receiver" = 1 ]; then
+      echo "BLOCKED [cluster operator] Reconcile the original runs before moving this receiver."
+      return 1
+    fi
   fi
   if [ "$tasks$sessions$hover" != 000 ]; then
     echo "Pause new work, wait for tasks and backfills to finish and close open sessions before switching."

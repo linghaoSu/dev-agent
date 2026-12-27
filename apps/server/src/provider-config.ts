@@ -1226,6 +1226,8 @@ export interface ProviderResolvedRecord {
   modelEffort?: string;
   /** AgentCredential.id of the credential this launch used. */
   credentialId?: string;
+  /** The grant used for this addon task. Rebinding the account creates a different grant. */
+  addonBindingId?: string;
   /**
    * Owner username sampled AT LAUNCH, for the same reason as `nativeMethod`:
    * a later rename must not rewrite what a finished task reports.
@@ -1248,6 +1250,7 @@ export interface MergeProviderResolvedOptions {
   model?: string;
   modelEffort?: string;
   credential?: CredentialAttribution;
+  addonBindingId?: string;
   preference?: TaskRunPreference;
 }
 
@@ -1351,6 +1354,7 @@ export function mergeProviderResolvedPayload(
       ...(credential
         ? {
           credentialId: credential.credentialId,
+          ...(options.addonBindingId ? { addonBindingId: options.addonBindingId } : {}),
           ownerUsername: credential.ownerUsername,
           label: credential.label,
           source: credential.source,
@@ -1396,10 +1400,12 @@ const SOURCE_TASK_RUNTIME_FIELDS = [
   // 2.9 R2a: the route a Task was claimed on (runner-route.ts); a rerun decides its own.
   "runnerRoute",
   "fixPreview", "fixPreviewRetry",
-  "dockerPlaywrightReview", "dockerVisualReview", "reviewBrowserOffTaskId",
+  "dockerPlaywrightReview",
+  "dockerVisualReview", "reviewBrowserOffTaskId",
   "substrateVisualVerification", "substrateVisualVerificationTrigger",
   "runnerSubstrateReview",
   "substrateWorkerWait",
+  "projectCapacityWait",
   // D-72 MR-3: the recovery retention count (worker.ts); a rerun starts from zero.
   "axRecoveryRetention", "axWorkerCapacityWait", "axBrowserPublisher", "agyMrPatch",
 ] as const;
@@ -1438,7 +1444,7 @@ export function providerResolvedFromTask(task: { payload: unknown }): ProviderRe
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return undefined;
   }
-  const { actual, gateway, requested, degradedReason, nativeMethod, model, modelEffort, credentialId, ownerUsername, label, source, preference } =
+  const { actual, gateway, requested, degradedReason, nativeMethod, model, modelEffort, credentialId, addonBindingId, ownerUsername, label, source, preference } =
     raw as Record<string, unknown>;
   if (actual !== "copilot" && actual !== "default" && actual !== "custom") {
     return undefined;
@@ -1461,6 +1467,7 @@ export function providerResolvedFromTask(task: { payload: unknown }): ProviderRe
     // record hand-edited into an unknown `source` should still surface the
     // owner it names. Only `actual` can void the whole record.
     ...(typeof credentialId === "string" && credentialId ? { credentialId } : {}),
+    ...(typeof addonBindingId === "string" && addonBindingId ? { addonBindingId } : {}),
     ...(typeof ownerUsername === "string" && ownerUsername ? { ownerUsername } : {}),
     ...(typeof label === "string" && label ? { label } : {}),
     ...(source === "explicit" || source === "project" || source === "group" || source === "system"
