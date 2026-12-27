@@ -1011,8 +1011,7 @@ export async function readInteractiveLogin(id: string): Promise<InteractiveLogin
  * this attempt, so the credential keeps whatever state it had before.
  */
 export async function stopInteractiveLogin(id: string, options: { sessionId: string; abandon?: boolean }): Promise<void> {
-  const query = new URLSearchParams({ sessionId: options.sessionId });
-  if (options.abandon) query.set("abandon", "1");
+  const query = `sessionId=${encodeURIComponent(options.sessionId)}${options.abandon ? "&abandon=1" : ""}`;
   const response = await fetch(`/api/credentials/${id}/interactive-login?${query}`, {
     method: "DELETE",
     credentials: "same-origin",
