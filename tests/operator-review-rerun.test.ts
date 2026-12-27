@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
-import { enforceGateDeps, ENFORCE_FIXTURE_OWNER } from "./helpers/enforce-fixture.ts";
+import { enforceGateDeps, ENFORCE_FIXTURE_OWNER, setupEnforce } from "./helpers/enforce-fixture.ts";
 import { createAddonRunnerSupport } from "../apps/server/src/launch-runner-support.ts";
 import { createTaskLaunchGate } from "../apps/server/src/task-launch-request.ts";
+import { reviewBrowserOffAtClaim } from "../apps/server/src/review-visual-verification.ts";
+import { pinVisualReview } from "../apps/server/src/runtime/substrate/visual-review.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { mergeRunnerContextReusePayload, runnerContextReuseEnabled } from "../apps/server/src/context-reuse.ts";
 import { payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
@@ -96,6 +98,34 @@ describe("operator review rerun API", () => {
       expect((await retry()).statusCode).toBe(409);
       expect(queue.enqueue).toHaveBeenCalledTimes(1);
     } finally { await app.close(); }
+  });
+
+  it.each(["off", "unmatched"])("keeps an older direct Issue browser decision (%s) through retry", async status => {
+    const store = new InMemoryStore();
+    const { config, launchGate } = await setupEnforce(store, createConfig());
+    const actor = { gitlabUserId: 77, username: "driver" };
+    const issueAutomation = { intent: "implementation", labels: ["copilot/planned"] };
+    const source = await store.createTask(createIssueInput({
+      trigger: "ISSUE_PLANNED_IMPLEMENTATION", triggerActor: actor, payload: { issueAutomation },
+    }));
+    // A new claim can pin the disabled setting even before a runner decision exists.
+    expect(await reviewBrowserOffAtClaim(store, source)).toBe(true);
+    const sourceTask = await store.updateTask(source.id, {
+      status: "FAILED", startedAt: source.createdAt, headSha: "a".repeat(40),
+      payload: payloadWithSubstrateReview({ issueAutomation, substrateVisualVerification: status }),
+    });
+    await store.updateProjectSettings(source.project.id, { reviewVisualVerification: true,
+      reviewVisualRules: { all: false, promptKeywords: [], mrKeywords: [], mrLabels: [], issueLabels: ["ui"] } });
+    const retry = await rerunTask({ sourceTask, moduleRerunnable: () => undefined, actor, options: { agent: "codex" },
+      config, launchGate, store, queue: createQueue() });
+    expect(retry).toMatchObject({ statusCode: 200, body: { status: "queued", deduped: false } });
+    const taskId = retry.body["taskId"] as string;
+    const task = (await store.claimProcessTask({ taskId, runOwner: "retry", workerPhase: "PREPARING", substrateReview: true,
+      now: new Date().toISOString(), claimUntil: new Date(Date.now() + 120000).toISOString() }))!;
+    const getIssue = vi.fn(async () => ({ iid: 7, project_id: 123, state: "opened", confidential: false, labels: ["ui"] }));
+    const pinned = await pinVisualReview(task, "retry", store, { getIssue }, () => true, new AbortController().signal);
+    expect(pinned.task.payload).toMatchObject({ reviewBrowserOffTaskId: taskId, substrateVisualVerification: "off" });
+    expect(getIssue).not.toHaveBeenCalled();
   });
 
   it.each(["docker", "substrate"] as const)("retains the started language and no-integration on a %s review retry", async backend => {

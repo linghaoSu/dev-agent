@@ -1,5 +1,7 @@
 import { autoFixFromTaskPayload } from "../auto-fix-payload.ts";
-import { isAgyPatchTask } from "../agy-mr-patch.ts";
+import { isAgyPatchTask, readApprovedAgyPatch } from "../agy-mr-patch.ts";
+import { planHash } from "../plan-artifacts.ts";
+import { DEVELOPER_ACCESS } from "./route-access.ts";
 import { reviewFollowupFromTaskPayload } from "../prompt-contract.ts";
 import { commandInheritsContext, mergeRunnerContextReusePayload, runnerContextReuseDisabled, runnerContextReuseEnabled, runnerContextReuseFromPayload } from "../context-reuse.ts";
 import { enqueueWithQueuedStatusNote, isRecord } from "./task-enqueue.ts";
@@ -7,7 +9,7 @@ import { issueImplementationRetryDedupeSuffix, taskPlanContext } from "./plan-ch
 import { isAutomaticMergeRequestReviewTrigger, isMatchingManualReviewRerunTask } from "./merge-request-review.ts";
 import { isAgentName } from "../default-agent.ts";
 import { reviewScopes } from "./slash-commands.ts";
-import { payloadWithoutProviderPreResolved, payloadWithoutProviderResolved } from "../provider-config.ts";
+import { payloadWithoutProviderPreResolved, payloadWithoutProviderResolved, providerResolvedFromTask } from "../provider-config.ts";
 import { taskPromptLanguage } from "../prompt-language.ts";
 import { reviewBrowserWasOff } from "../review-visual-verification.ts";
 import {
@@ -30,7 +32,9 @@ import type { ActorIdentity, AgentName, ReviewScope, SlashCommand, Task, Trigger
 
 import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-plan.ts";
 
-import { isPinnedSubstrateReview, payloadWithRunnerRoute } from "../runner-route.ts";
+import { isPinnedSubstrateReview, payloadWithRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
+import { readPublishedSubstrateApprovedMr } from "../runtime/substrate/approved-mr-publication.ts";
+import { readPlanArchive } from "../runtime/substrate/approved-implementation.ts";
 import { canReadFixPreview, fixPreviewCheck, previewFailureMessage, previewSummary, verifyFixPreview, type FixPreviewAttempt } from "../worker-support/fix-preview.ts";
 import { isRecoverableReportStatus } from "../worker-support/misc.ts";
 import { hasCommitsPublication } from "../runtime/substrate/rebase-publication.ts";
@@ -81,7 +85,7 @@ export interface TaskRerunOptions {
   agent?: AgentName;
 }
 
-export function parseTaskRerunRequestBody(body: unknown): TaskRerunOptions {
+export function parseTaskRerunRequestBody(body: unknown, source?: Task): TaskRerunOptions {
   if (body === undefined || body === null) {
     return {};
   }
@@ -89,6 +93,9 @@ export function parseTaskRerunRequestBody(body: unknown): TaskRerunOptions {
     throw new Error("Task rerun body must be an object");
   }
   const record = body as Record<string, unknown>;
+  if (source && isAgyPatchTask(source, "publish") && Object.keys(record).length) {
+    throw new Error("AGY 已发布提交仅支持原配置复验，不接受重跑参数");
+  }
   if (record.agent === undefined) {
     return {};
   }
@@ -289,8 +296,36 @@ function nativePlanOrWrite(task: Task): boolean {
   );
 }
 
+type PlanRerunDeps = NativeReviewRerunDeps & { config: AppConfig; store: TaskStore; launchGate?: TaskLaunchGate };
+
+// Only the original proposal used a model. Verify its grant and the server's
+// exact publication against the approved archive without dispatching an agent.
+async function canVerifyAgyPublication(input: PlanRerunDeps, artifact: MergeRequestPlanArtifact) {
+  const { sourceTask: task, store, config, gitlabClient: gitlab, launchGate } = input;
+  const approver = task.approvalActor?.gitlabUserId;
+  const receipt = isRecord(task.payload) && task.payload["substrateApprovedMrPublication"];
+  if (!isRecord(receipt) || !approver || !gitlab?.getProject || !gitlab.getProjectMemberAccessLevel ||
+      Object.keys(config.integrationParams ?? {}).length || Boolean(input.nativeReviewScope?.(task)) !== isPinnedSubstrateReview(task)) return false;
+  const source = await store.getTask(artifact.taskId);
+  const grant = source && providerResolvedFromTask(source);
+  if (!grant?.addonBindingId || !grant.credentialId || !source || savedRunnerRoute(source) !== savedRunnerRoute(task)) return false;
+  const markdown = await readPlanArchive(artifact.sourcePath);
+  if (!markdown || planHash(markdown) !== artifact.planHash) return false;
+  const patch = readApprovedAgyPatch(config, task, source, markdown);
+  if (receipt.candidateTree !== patch.candidateTree || receipt.agyPath !== patch.replacement.path ||
+      receipt.agyLine !== patch.replacement.line) return false;
+  const { id, pathWithNamespace } = task.project;
+  const [project, access, binding] = await Promise.all([
+    gitlab.getProject(id), gitlab.getProjectMemberAccessLevel(id, approver),
+    launchGate?.resolveScopeCredential?.(source.agent, { targetKind: "project", targetRef: String(id) },
+      pathWithNamespace, grant.addonBindingId),
+  ]);
+  return project.id === id && project.path_with_namespace === pathWithNamespace && access >= DEVELOPER_ACCESS &&
+    binding?.ok && binding.bindingId === grant.addonBindingId && binding.credentialId === grant.credentialId;
+}
+
 // Check before rerunGeneration: a stale plan must not reopen a closed lifecycle.
-async function checkNativeMrPlan(input: NativeReviewRerunDeps & { store: TaskStore }, legacyPlan: boolean, previewHead?: string):
+async function checkNativeMrPlan(input: PlanRerunDeps, legacyPlan: boolean, previewHead?: string):
   Promise<TaskRerunResult | { approved?: MergeRequestPlanArtifact; revision?: MergeRequestPlanArtifact }> {
   const { sourceTask: task, store } = input;
   if (!previewHead && !legacyPlan && (!nativePlanOrWrite(task) || !task.trigger.startsWith("MR_FIX_PLAN"))) return {};
@@ -325,17 +360,27 @@ async function checkNativeMrPlan(input: NativeReviewRerunDeps & { store: TaskSto
   if (task.status !== "FAILED" && task.status !== "CANCELLED") {
     return { statusCode: 409, body: { error: "只能重跑失败或已取消的实施任务" } };
   }
+  if (previewHead && isAgyPatchTask(task, "publish") && !await canVerifyAgyPublication(input, latest).catch(() => false)) {
+    return { statusCode: 409, body: { error: "无法核对 AGY 原项目授权、提案或发布回执，未重新推送。" } };
+  }
   return { approved: latest };
 }
 
 // A confirmed publication cannot enter the implementation queue again. The
 // approval stays pinned to its original head while the preview uses the new one.
-async function retryPublishedPreview(input: NativeReviewRerunDeps & { config: AppConfig; store: TaskStore; queue: TaskQueueAdapter },
+async function retryPublishedPreview(input: PlanRerunDeps & { queue: TaskQueueAdapter },
   marker: unknown): Promise<TaskRerunResult> {
   const { sourceTask: task, config, gitlabClient: gitlab, store, queue } = input;
   const mr = task.mergeRequest;
   const sha = isRecord(marker) && marker["taskId"] === task.id && marker["sha"];
   if (!mr || !task.headSha || typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha)) return unverifiedHead;
+  const agy = isAgyPatchTask(task, "publish");
+  const native = isPinnedSubstrateReview(task);
+  if (agy || native) {
+    const route = savedRunnerRoute(task);
+    if ((!agy && task.agent !== "codex") || route === "ax" || (native && route) ||
+        readPublishedSubstrateApprovedMr(task)?.headSha !== sha) return unverifiedHead;
+  }
   if (task.status !== "FAILED" || isRecoverableReportStatus(task.reportStatus)) {
     return { statusCode: 409, body: { error: "仅可在失败报告处理结束后复验已推送的提交" } };
   }
@@ -392,17 +437,17 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   if (publicMrQuestionFromTask(sourceTask)) {
     return { statusCode: 400, body: { error: "请在当前 MR 重新发送 /ask" } };
   }
-  if (isAgyPatchTask(sourceTask, "publish") || isAgyPatchTask(sourceTask, "plan")) {
+  const preview = sourceTask.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && isRecord(sourceTask.payload)
+    ? sourceTask.payload["fixPreviewRetry"] ?? sourceTask.payload["fixPreview"] : undefined;
+  if (isAgyPatchTask(sourceTask, "plan") || (isAgyPatchTask(sourceTask, "publish") &&
+      (Object.keys(input.options ?? {}).length || !isRecord(preview) || typeof preview.policy !== "string"))) {
     // A generic rerun may select a different agent or inherit a retained Docker workspace.
     return { statusCode: 409, body: { error: "AGY 单行候选不能复制重跑，请先核对原提交和审批状态，再在原 MR 明确发起修复。" } };
   }
   if (!(input.moduleRerunnable(sourceTask.trigger) ?? isRerunnableTaskTrigger(sourceTask.trigger))) {
     return { statusCode: 400, body: { error: "Task trigger cannot be rerun" } };
   }
-  if (sourceTask.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && isRecord(sourceTask.payload)) {
-    const marker = sourceTask.payload["fixPreviewRetry"] ?? sourceTask.payload["fixPreview"];
-    if (marker !== undefined) return retryPublishedPreview(input, marker);
-  }
+  if (preview !== undefined) return retryPublishedPreview(input, preview);
   if (hasCommitsPublication(sourceTask)) {
     return { statusCode: 409, body: {
       error: "原任务已进入提交发布阶段，不会重复推送。如需整理当前版本，请在 MR 重新发送 /ci-commits。",

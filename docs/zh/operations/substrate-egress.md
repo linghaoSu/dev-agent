@@ -53,12 +53,12 @@ check_review_network --targets
 1. 在集群出口网络解析回调域名，例如 `review.example.invalid`，并让网关信任该站点的 TLS 证书。配置 `reviewOrigin` 为 `https://review.example.invalid`，和 GitLab 分开。通过现有 Web 入口保留 `/internal/substrate/` 的完整路径和方法、Authorization、签名头和流式响应，沿用 Web 中按路径的大小与超时限制。禁止将这组请求重定向到交互登录页。
 2. 保留 Dev Agent 生成的认证策略。基础审查 JWT 的受众为 `dev-agent-substrate-run-v1`，有效期 300 秒。单纯的 TLS 透传无法注入认证头。`SUBSTRATE_EGRESS_ALLOWED_HOSTS` 可留空。确需额外访问时仅填写明确的主机与端口，如 `packages.example.invalid:443`。该项给使用它的模板追加出站规则，不能用来指定出口 IP。不要在其中添加 Control、签发方或代理地址。
 3. 在部署机运行 `check_review_network`。它检查审查规则、代理配置和认证文件，并使用服务端同一读钥逻辑获取非空 JWKS。此步骤不会创建 Actor、请求模型或访问项目仓库。它无法确认代理连通性、密钥能否验证真实令牌或集群回连是否成功。
-4. 启用审查入口后，运行 `bash deploy/release.sh targets --callback`（或 `check_review_network --callback`）从 Server 网络检查已配置的 HTTPS 回调。它只发一次匿名请求，五秒超时，不跟随重定向。解析失败时核对私有 DNS，TLS 报错时核对证书域名和信任链，HTTP 404 时核对入口路径和评审配置，HTTP 403 时核对访问权限。预期返回 HTTP 401 且响应不是 HTML。
-5. 网关可能使用不同的 DNS 和网络路径。请从出口网关所在网络再次执行匿名检查，将示例域名替换为回调域名。
+4. **Server → Web 入口**。启用评审后执行 `bash deploy/release.sh targets --callback`（或 `check_review_network --callback`）。命令只发一次匿名 HTTPS 请求，五秒超时，不跟随重定向。解析失败时核对私有 DNS，TLS 报错时核对证书域名和信任链，超时后核对 Server 到入口的路由和来源限制。Control TLS 和签发方 JWKS 单独核验。已配置评审时，[接收端预检](./deploy#在隔离接收端演练新主机迁移)（`--receiver`）要求 Server 的这项探测通过。若网络策略隔离 Server，接收端应保持阻断，由网络管理员核对该路径。Actor 回调成功不能替代这项检查。
+5. **Actor → 集群出口网关 → Web 入口**。在网关核对 DNS 和证书信任，在入口确认实际网关来源 IP。Server 直连超时时，这条路径仍可能正常。需要匿名核对时，使用获准经过同一网关且不注入认证头的隔离测试环境，保留正式评审认证策略。请把示例替换为已配置的 HTTPS 主机和端口。
 
 ```bash
-curl --max-time 10 --silent --show-error --output /dev/null --write-out '%{http_code}\\n' \
+curl -q --max-time 10 --silent --show-error --output /dev/null --write-out '%{http_code} %{content_type}\n' \
   https://review.example.invalid/internal/substrate/run/input
 ```
 
-该请求预期返回 401。重定向或 HTML 提示入口路由可能有误，404 时核对路径和服务端审查配置。401 只证明某一层拒绝了匿名请求。最终用一个合成 Draft MR 执行 `/review --agent codex`，核对实际后端、提交、回传结果和回收记录。用相同样例在 Docker 侧复核。浏览器回放和静态检查分别记录。
+两条路径的匿名请求都预期返回非 HTML 的 401，只能证明匿名请求被拒绝。重定向或 HTML 需检查入口路由，404 时核对路径和评审配置，403 时核对访问策略。最后使用正常网关认证，在合成 Draft MR 执行 `/review --agent codex`，核对实际执行端、提交、签名回调、结果回执和 Actor 回收记录。用相同样例在 Docker 侧复核。浏览器回放和静态检查分别记录。

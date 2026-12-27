@@ -75,6 +75,7 @@ export async function checkControlAccess(control: Pick<SubstrateControlClient, "
 export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets" | "routes" | "issuer" | "callback" | { reviewOrigin: string },
   snapshot?: { config: ReturnType<typeof loadConfig>; settings?: Awaited<ReturnType<typeof readSubstrateDeploymentConfig>> }) {
   let stage = "Server environment and Substrate configuration";
+  let probeScope = "";
   try {
     const config = snapshot?.config ?? loadConfig(env);
     const file = config.substrateActorCleanupConfigFile;
@@ -118,12 +119,15 @@ export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets"
       "Pending: check private DNS and certificate trust from the cluster gateway and browser. Confirm signed callbacks with a routed review.",
     ].join("\n");
     if (check === "callback") {
-      stage = "callback gateway port, TLS certificate and connectivity";
+      probeScope = " This anonymous probe checks Server -> Web ingress only. Verify Actor -> cluster gateway -> Web ingress separately with a signed review.";
+      stage = "the Server route, port and TLS trust for the callback";
       const response = await fetch(new URL("/internal/substrate/run/input", review.reviewOrigin), {
         credentials: "omit", redirect: "manual", signal: AbortSignal.timeout(5_000),
       }).catch((error: unknown) => {
         const cause = error instanceof Error ? error.cause : undefined;
-        if (cause && typeof cause === "object" && "code" in cause) {
+        if (error instanceof DOMException && error.name === "TimeoutError") {
+          stage = "the Server route to Web ingress (HTTPS probe timed out after 5 seconds)";
+        } else if (cause && typeof cause === "object" && "code" in cause) {
           if (cause.code === "ENOTFOUND" || cause.code === "EAI_AGAIN") stage = "Server DNS resolution for the callback host";
           if (typeof cause.code === "string" && /CERT|SELF_SIGNED|UNABLE_TO_VERIFY/.test(cause.code)) {
             stage = "callback TLS certificate name, validity and CA trust on Server";
@@ -148,7 +152,7 @@ export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets"
     if (!keys.jwks()?.keys.length) throw new Error();
     return "Server HTTPS check passed. Issuer JWKS reachable and non-empty. Review rules and model proxy configuration parsed. Model connectivity and signed Actor callbacks remain untested.";
   } catch {
-    throw new Error(`Substrate egress check failed. Check ${stage}.`);
+    throw new Error(`Substrate egress check failed. Check ${stage}.${probeScope}`);
   }
 }
 

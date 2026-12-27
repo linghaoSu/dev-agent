@@ -128,8 +128,8 @@ const checkLayout = String.raw`
       { id: "addon-term", displayName: "Terminal", capabilities: { docker: ["session"], substrate: [] } },
     ];
     const calls = [];
-    const render = async (trigger, agent, payload = {}) => {
-      const task = { id: trigger + agent, agent, trigger, status: "FAILED", payload,
+    const render = async (trigger, agent, payload = {}, detail = {}) => {
+      const task = { id: trigger + agent, agent, trigger, status: "FAILED", payload, ...detail,
         createdAt: "2026-12-03T00:00:00Z", project: { id: 1, pathWithNamespace: "fixture/project" },
         mergeRequest: { iid: 205, title: "Review change" } };
       root.render(<CodingAgentAddons.Provider value={addons}>
@@ -141,6 +141,7 @@ const checkLayout = String.raw`
     };
     const picker = () => fixture.querySelector(".rerun-agent-select");
     const rerun = () => fixture.querySelector('.detail-actions button[aria-label="重跑"]');
+    const retry = () => fixture.querySelector('.detail-actions button[aria-label="仅复验预览"]');
     await render("SLASH_REVIEW", "addon-agy");
     if (picker().value !== "addon-agy" || !picker().selectedOptions[0].textContent.includes("AGY") ||
         picker().querySelector('[value="addon-term"]')) throw Error("Review picker lost the original addon or offered a session-only addon");
@@ -157,12 +158,32 @@ const checkLayout = String.raw`
     rerun().click();
     for (const [trigger, role] of [["MR_FIX_PLAN", "plan"], ["MR_FIX_PLAN_APPROVED_IMPLEMENTATION", "publish"]]) {
       await render(trigger, "addon-agy", { agyMrPatch: role });
-      if (picker() || rerun()) throw Error("Restricted AGY task offered a copy");
+      if (picker() || rerun() || retry()) throw Error("Restricted AGY task offered a copy");
     }
+    const trigger = "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
+    const sha = "a".repeat(40);
+    const proof = { taskId: trigger + "addon-agy", sha, evidence: {
+      v: 1, source: "playwright", retry: false, reason: "api_unavailable", failedStage: "api",
+    } };
+    const pushed = { stage: "pushed", source: "source-branch", headSha: sha };
+    const renderPublication = (receipt, effect, state = {}) => render(trigger, "addon-agy",
+      { agyMrPatch: "publish", fixPreviewRetry: receipt }, { execution: { backend: "unknown", effect }, ...state });
+    for (const args of [
+      [proof, undefined], [proof, { stage: "committed", source: "git", headSha: sha }],
+      [proof, { ...pushed, headSha: "b".repeat(40) }], [{ ...proof, taskId: "other" }, pushed],
+      [{ taskId: proof.taskId, sha }, pushed], [proof, pushed, { reportStatus: "PENDING" }],
+      [proof, pushed, { status: "COMPLETED" }],
+    ]) {
+      await renderPublication(...args);
+      if (picker() || rerun() || retry()) throw Error("Unconfirmed AGY publication offered an action");
+    }
+    await renderPublication(proof, pushed, { reportStatus: "REPORTED" });
+    if (picker() || rerun() || !retry() || retry().disabled) throw Error("Confirmed AGY publication lost preview-only retry");
+    retry().click();
     await render("MR_FIX_PLAN_APPROVED_IMPLEMENTATION", "codex", { fixPreviewRetry: {} });
     if (picker() || rerun()) throw Error("Preview verification offered another runner");
-    fixture.querySelector('.detail-actions button[aria-label="仅复验预览"]').click();
-    if (JSON.stringify(calls) !== JSON.stringify([["addon-agy", null], ["addon-agy", "addon-ink"], ["addon-ink", null], ["codex", null]]))
+    retry().click();
+    if (JSON.stringify(calls) !== JSON.stringify([["addon-agy", null], ["addon-agy", "addon-ink"], ["addon-ink", null], ["addon-agy", null], ["codex", null]]))
       throw Error("Rerun submitted an unexpected agent override");
   }
   async function exerciseTaskDetails() {

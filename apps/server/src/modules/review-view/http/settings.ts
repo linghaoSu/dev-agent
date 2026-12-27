@@ -146,7 +146,9 @@ interface ScopeCaller {
   asSystemManager: boolean;
 }
 
-function withCaller<View extends object>(view: View, caller: ScopeCaller): View & { actingAsSystemManager?: true } {
+function withCaller<View extends object>(view: View, caller: ScopeCaller): View & { actingAsSystemManager?: true; readOnly?: boolean } {
+  // The shared request guard rejects writes from a read-only OAuth session, even for a Developer.
+  if (caller.user && !hasWriteScope(caller.user)) return { ...view, readOnly: true };
   return caller.asSystemManager ? { ...view, actingAsSystemManager: true as const } : view;
 }
 

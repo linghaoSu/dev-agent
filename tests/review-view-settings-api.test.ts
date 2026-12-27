@@ -75,10 +75,26 @@ const SYSTEM_MANAGER = { managers: ["alice"], user: { scopes: ["api", "write_rep
 const put = (fastify: FastifyInstance, url: string, mode: unknown) =>
   fastify.inject({ method: "PUT", url, payload: { mode } });
 
+it.each(["/api/groups/org", "/api/projects/7"])("shows the scoped review settings at %s without offering writes to read-only OAuth", async prefix => {
+  const store = new InMemoryStore();
+  await store.updateSystemSettings({ reviewVisualVerification: true });
+  const { fastify } = await app({ store, managers: ["alice"], user: { scopes: ["read_api"] } });
+  for (const path of ["review-view", "review-view/ignore-rules", "review-auto-resolve", "review-visual-verification"]) {
+    const response = await fastify.inject({ method: "GET", url: prefix + "/" + path });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().readOnly).toBe(true);
+    expect(response.json()).not.toHaveProperty("actingAsSystemManager");
+    if (path === "review-visual-verification") {
+      expect(response.json().effective).toMatchObject({ enabled: true, source: { layer: "system" } });
+    }
+  }
+  expect(await store.listAuditEvents({})).toEqual([]);
+});
+
 describe("project review view setting", () => {
   it("defaults to inherit from the system's default_off, turns on, and records who did it", async () => {
     const store = new InMemoryStore();
-    const { fastify } = await app({ store });
+    const { fastify } = await app({ store, user: { scopes: ["api", "write_repository"] } });
 
     const initial = await fastify.inject({ method: "GET", url: "/api/projects/7/review-view?path=org/app" });
     expect(initial.statusCode).toBe(200);
@@ -268,7 +284,7 @@ describe("group review view setting", () => {
     const store = new InMemoryStore();
     await store.updateSystemSettings({ reviewViewMode: "default_on" });
     await store.updateGroupSettings("org", { reviewViewMode: "off" });
-    const { fastify, groupAccessLevel } = await app({ store });
+    const { fastify, groupAccessLevel } = await app({ store, user: { scopes: ["api", "write_repository"] } });
 
     const initial = await fastify.inject({ method: "GET", url: `/api/groups/${encodeURIComponent("org/team")}/review-view` });
     expect(initial.statusCode).toBe(200);

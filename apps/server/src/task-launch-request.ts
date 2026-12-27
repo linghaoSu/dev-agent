@@ -151,11 +151,12 @@ export interface TaskLaunchGate {
     target: CredentialBindingTarget,
     bindingId?: string,
   ): Promise<CredentialResolution>;
-  /** Settings preview including inherited routes, unlike the exact binding-list lookup. */
+  /** Inherited routes. A retained task may check only its original grant, with live owner access. */
   resolveScopeCredential?(
     agent: AgentName,
     target: CredentialBindingTarget,
     projectPath?: string,
+    retainedBindingId?: string,
   ): Promise<CredentialResolution>;
   /**
    * The effective agent for a launch whose task does not exist yet. The main
@@ -884,7 +885,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
       });
     },
 
-    async resolveScopeCredential(agent, target, projectPath = ""): Promise<CredentialResolution> {
+    async resolveScopeCredential(agent, target, projectPath = "", retainedBindingId): Promise<CredentialResolution> {
       return resolveCredential({
         agent,
         codingAgentAddons: deps.config.codingAgentAddons,
@@ -897,7 +898,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
           : {}),
         store: deps.store,
         gitlab: deps.gitlab,
-        cache: deps.cache,
+        ...(retainedBindingId === undefined ? { cache: deps.cache } : { retainedBindingId, requireLiveAccess: true as const }),
         now,
         ...(log ? { logger: log } : {}),
       });

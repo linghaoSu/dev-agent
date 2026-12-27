@@ -4,6 +4,8 @@ import { parseAgentTranscript, type Task } from "../packages/shared/src/index.ts
 import { describe, expect, it, vi } from "vitest";
 import type { CodingAgentAddon } from "../apps/server/src/coding-agent-addons.ts";
 import { createAddonRunnerSupport } from "../apps/server/src/launch-runner-support.ts";
+import { assertReviewBrowserAllowed } from "../apps/server/src/review-visual-verification.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
 
 import { REVIEW_VIEW_COMPARE_INPUT_DIR, REVIEW_VIEW_COMPARE_INPUT_FILE } from "../apps/server/src/prompt-contract.ts";
 import { captureNativeViewExplanation } from "../apps/server/src/runtime/substrate/view-explanation-input.ts";
@@ -621,6 +623,45 @@ it("freezes the selected native skill trees with the prompt and reuses them on r
 });
 
 describe("native direct implementation", () => {
+  it.each(["allowed", "disabled", "label removed"])("checks direct Issue visual permission again before launch (%s)", async change => {
+    const store = new InMemoryStore();
+    await store.updateProjectSettings(project.id, { reviewVisualVerification: true,
+      reviewVisualRules: { all: false, promptKeywords: [], mrKeywords: [], mrLabels: [], issueLabels: ["ui"] } });
+    const direct: Task = { ...task, trigger: "ISSUE_PLANNED_IMPLEMENTATION", mergeRequest: undefined, issue: { iid: 9 },
+      triggerActor: { gitlabUserId: 77, username: "driver" },
+      payload: { substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "issueLabels",
+        substrateIssueBranch: "main", issueAutomation: { labels: ["copilot/planned"], intent: "implementation" } } };
+    const usesPlaywright = () => true;
+    const { dispatcher, receipts, gitlab, prompt, start } = fixture({ allowApprovedIssueImplementation: true,
+      modelProvider: "codex-native-oauth", usesPlaywright });
+    const issue = { iid: 9, project_id: project.id, state: "opened", confidential: false, labels: ["ui"] };
+    gitlab.getIssue.mockResolvedValue(issue);
+    receipts.result.mockResolvedValue(undefined);
+    const launched = vi.fn();
+    start.mockImplementation(async (_plan, _signal, checkOwner) => {
+      await checkOwner();
+      if (change === "disabled") await store.updateProjectSettings(project.id, { reviewVisualVerification: false });
+      if (change === "label removed") issue.labels = [];
+      await checkOwner();
+      launched();
+      receipts.gitCandidate.mockResolvedValue({ targetSha: head, baseSha: head, candidateSha: "c".repeat(40),
+        candidateTree: "d".repeat(40), bundleSha256: "e".repeat(64), bytes: Uint8Array.from([1, 2]) });
+      return { progress: { state: "running" } };
+    });
+    const signal = new AbortController().signal;
+    const result = dispatcher.dispatch(direct, "owner", prompt, async phase => {
+      if (phase === "review-browser-start") await assertReviewBrowserAllowed(direct, store, gitlab, usesPlaywright, signal);
+    }, signal);
+    if (change === "allowed") {
+      await expect(result).resolves.toMatchObject({ status: "git-candidate" });
+      expect(launched).toHaveBeenCalledOnce();
+    } else {
+      await expect(result).rejects.toThrow("无法确认当前浏览器验证权限");
+      expect(launched).not.toHaveBeenCalled();
+    }
+    expect(receipts.stageInput.mock.calls[0][3].browserArtifactsVersion).toBe(1);
+  });
+
   it.each(["SLASH_FIX", "SLASH_BATCH", "ISSUE_PLANNED_IMPLEMENTATION"] as const)("pins %s to the driver without a plan approval", async trigger => {
     const { dispatcher, receipts, gitlab, prompt, start } = fixture({ allowApprovedMrImplementation: true,
       allowApprovedIssueImplementation: true, modelProvider: "codex-native-oauth" });
