@@ -44,9 +44,9 @@ import { createTaskPersistence } from "./store-factory.ts";
 import { createModelUpstream } from "./outbound-http.ts";
 import { createAgentRunner } from "./runner-backend.ts";
 import { prepareDockerRetainedExecAssembly } from "./runtime/docker/retained-exec-assembly.ts";
-import { startServer } from "./startup.ts";
+import { registerServerDrain, startServer } from "./startup.ts";
 import { createLanedTaskQueue, createTaskQueue } from "./task-queue.ts";
-import { createWorkerForQueue } from "./worker.ts";
+import { createWorkerForQueue, WORKER_DRAIN_TIMEOUT_MS } from "./worker.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
 import { WorkspaceProvider } from "./workspace.ts";
 import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
@@ -605,39 +605,45 @@ let stopModuleSchedulers: (() => void) | undefined;
 let stopCredentialOwnerSweep: (() => Promise<void>) | undefined;
 let stopSessionExpirySweep: (() => Promise<void>) | undefined;
 let stopProcessReclaim: (() => Promise<void>) | undefined;
-if (substrateRuntime) {
-  if (substrateRuntime.dispatcher) registerStatusNoteDrain(app, store);
-  app.addHook("onClose", async () => {
-    await Promise.allSettled([substrateRuntime.close(), stopProcessReclaim?.()]);
-  });
-}
+registerStatusNoteDrain(app, store);
+app.addHook("onClose", async () => {
+  plannotatorProxy.close();
+  await Promise.all([substrateRuntime?.close(), app.interactiveLogin.closeAll()]);
+});
+const drain = registerServerDrain(app, {
+  queue, worker,
+  stopBackground: () => {
+    stopModuleSchedulers?.();
+    return [app.webhookInbox.stop(), stopSessionExpirySweep?.(), stopRetentionSweep?.(),
+      stopCredentialOwnerSweep?.(), stopProcessReclaim?.()];
+  },
+});
 
-const SUBSTRATE_SHUTDOWN_DEADLINE_MS = 28_000;
-let substrateClosing = false;
-if (substrateRuntime) {
-  const shutdown = () => {
-    if (substrateClosing) return;
-    substrateClosing = true;
-    const deadline = setTimeout(() => process.exit(1), SUBSTRATE_SHUTDOWN_DEADLINE_MS);
-    deadline.unref();
-    // Do not depend on another Fastify plugin's preClose callback ordering.
-    // The Worker must settle its own lease before the runtime and DB can close.
-    const drain = substrateRuntime.requiresWorkerShutdown ? worker.shutdown() : Promise.resolve();
-    void drain.finally(async () => { await app.close(); }).then(() => {
-      clearTimeout(deadline);
-      process.exit(0);
-    }, (error: unknown) => {
-      const message = error instanceof Error ? error.message : "";
-      const stage = message.startsWith("Worker drain") ? "worker"
-        : message.startsWith("GitLab status note drain") ? "status-note" : "server";
-      const code = error instanceof Error && "code" in error && typeof error.code === "string" && /^(?:ERR_|FST_ERR_|AVV_ERR_)[A-Z_]{1,50}$/.test(error.code) ? error.code : undefined;
-      app.log.error({ stage, code }, "Native shutdown failed");
-      process.exit(1);
-    });
-  };
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
-}
+const SERVER_SHUTDOWN_DEADLINE_MS = WORKER_DRAIN_TIMEOUT_MS + 15_000;
+const shutdown = () => {
+  if (drain.isClosing()) return;
+  const deadline = setTimeout(() => {
+    app.log.error("Server shutdown timed out with unfinished claims retained for recovery");
+    process.exit(1);
+  }, SERVER_SHUTDOWN_DEADLINE_MS);
+  deadline.unref();
+  const stopped = drain.close();
+  app.log.info("Server draining with new tasks and terminal connections paused");
+  void stopped.then(() => {
+    clearTimeout(deadline);
+    app.log.info("Server drain complete");
+    process.exit(0);
+  }, (error: unknown) => {
+    const message = error instanceof Error ? error.message : "";
+    const stage = message.startsWith("Worker drain") ? "worker"
+      : message.startsWith("GitLab status note drain") ? "status-note" : "server";
+    const code = error instanceof Error && "code" in error && typeof error.code === "string" && /^(?:ERR_|FST_ERR_|AVV_ERR_)[A-Z_]{1,50}$/.test(error.code) ? error.code : undefined;
+    app.log.error({ stage, code }, "Server shutdown failed");
+    process.exit(1);
+  });
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
 
 const reapDockerCredentials = config.runnerBackend === "docker" ? () => reconcileDockerCredentialReservations(prisma) : undefined;
 let reconcileStep = "";
@@ -652,7 +658,7 @@ const reconcileSteps = buildReconcileSteps({
 await startServer({
   reconcile: async () => {
     for (const [name, run] of reconcileSteps) {
-      if (substrateClosing) return;
+      if (drain.isClosing()) return;
       reconcileStep = name;
       await run();
     }
@@ -664,7 +670,7 @@ await startServer({
       "startup reconciliation is still running; HTTP listener is not up yet",
     );
   },
-  isClosing: () => substrateClosing,
+  isClosing: drain.isClosing,
   startQueue: () => {
     queue.start({ processTask: (taskId) => worker.processTask(taskId),
       processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now) });
@@ -714,7 +720,7 @@ await startServer({
 // reconcile() it kept the HTTP port closed for the whole cleanup on a slow
 // disk, so every deploy that had expired workspaces waiting surfaced as 502.
 const retentionSweepError = (error: unknown) => app.log.error(error, "Stored-state retention sweep failed");
-stopRetentionSweep = substrateClosing ? undefined : startStoredStateRetentionSweep({
+stopRetentionSweep = drain.isClosing() ? undefined : startStoredStateRetentionSweep({
   store,
   config,
   codexGatewayHistory,
@@ -729,7 +735,7 @@ stopRetentionSweep = substrateClosing ? undefined : startStoredStateRetentionSwe
 });
 // project-profile-design §2.2.2 / §2.5.2: the profile's harvest scheduler and daily manifest sweep, after listen like the
 // retention sweep. These only enqueue work.
-stopModuleSchedulers = substrateClosing ? undefined : startModuleSchedulers({
+stopModuleSchedulers = drain.isClosing() ? undefined : startModuleSchedulers({
   store,
   config,
   log: (message) => app.log.warn(message),
@@ -747,7 +753,7 @@ const sweepCredentialContainers = createCredentialContainerInvalidator({
 });
 // 同样在监听拉起之后：巡检要打 GitLab /users/:id，启动期与凭证迁移抢同一批请求。
 // 默认关闭且只在非 legacy 下注册，判定在 startCredentialOwnerSweep 内部。
-stopCredentialOwnerSweep = substrateClosing ? undefined : startCredentialOwnerSweep({
+stopCredentialOwnerSweep = drain.isClosing() ? undefined : startCredentialOwnerSweep({
   store,
   gitlab: gitlabClient,
   // 置位只改列；retained 容器与进行中的交互登录容器仍 RW 挂着该凭证目录，必须一并停掉。
@@ -768,7 +774,7 @@ stopCredentialOwnerSweep = substrateClosing ? undefined : startCredentialOwnerSw
 // Runs for the process lifetime, not just at boot: a worker that dies mid-run
 // otherwise leaves its task RUNNING with a lapsed claim, and same-MR mutual
 // exclusion then blocks every later task for that merge request.
-stopProcessReclaim = substrateClosing ? undefined : startProcessTaskReclaim({
+stopProcessReclaim = drain.isClosing() ? undefined : startProcessTaskReclaim({
   store,
   queue,
   retainedDockerReports: { db: prisma, queue },

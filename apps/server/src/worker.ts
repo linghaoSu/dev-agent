@@ -197,8 +197,8 @@ export const REPORT_WRITEBACK_TIMEOUT_MS = 45_000;
 export const FUNNEL_PERSIST_TIMEOUT_MS = 5_000;
 const SUBSTRATE_DETACHED_RETRY_MS = 1_000;
 const SUBSTRATE_RECOVERY_RETRY_MS = 30_000;
-/** Worker drain budget; equals index.ts's per-step shutdown budget. */
-const WORKER_DRAIN_TIMEOUT_MS = 15_000;
+// Leave time to persist the next retry or the completed write after a slow GitLab call.
+export const WORKER_DRAIN_TIMEOUT_MS = REPORT_WRITEBACK_TIMEOUT_MS + 5_000;
 const PROCESS_TASK_CLAIM_TIMEOUT_MS = 30 * 60_000;
 /** How long a write task waits for its actor to complete OAuth before auto-cancelling. */
 const ACTOR_OAUTH_WAIT_MS = 15 * 60_000;
@@ -541,10 +541,10 @@ class PublicationRefusedError extends Error {}
 class PublicQuestionAuthorizationUnavailable extends GitLabUserAuthUnavailableError {}
 
 export class Worker {
-  // Remote task admission and in-flight work tracking.
+  // Task admission and in-flight work tracking on both backends.
   private shuttingDown = false;
   private readonly activeWork = new Set<Promise<void>>();
-  private readonly activeControllers = new Set<AbortController>();
+  private readonly nativeObservers = new Set<AbortController>();
 
   constructor(
     private readonly store: TaskStore,
@@ -746,14 +746,13 @@ export class Worker {
   }
 
   /**
-   * Stop admitting work, abort local observers, then wait for their
-   * checkpoints and finally blocks — never longer than `timeoutMs`. Remote
-   * executions keep running; their saved routes are recovered on the next boot.
+   * Detach Substrate observers and let Docker jobs and GitLab writes settle.
+   * Docker runner abort means cancellation, which can stop a live write.
+   * Remote executions keep their saved routes for the next boot.
    */
   async shutdown(timeoutMs = WORKER_DRAIN_TIMEOUT_MS): Promise<void> {
-    if (!this.preparation.substrateReview) return;
     this.shuttingDown = true;
-    for (const controller of this.activeControllers) controller.abort(new Error("Worker shutdown"));
+    for (const controller of this.nativeObservers) controller.abort(new Error("Worker shutdown"));
     const deadline = Date.now() + timeoutMs;
     let failed = false;
     while (this.activeWork.size) {
@@ -771,14 +770,12 @@ export class Worker {
   }
 
   processTask(taskId: string): Promise<void> {
-    if (!this.preparation.substrateReview) return this.processTaskOwned(taskId);
     if (this.shuttingDown) return Promise.resolve();
     // Register before the first store read: a claim RPC may return after shutdown.
     const controller = new AbortController();
-    this.activeControllers.add(controller);
     const work = this.processTaskOwned(taskId, controller);
     this.activeWork.add(work);
-    const finished = () => { this.activeWork.delete(work); this.activeControllers.delete(controller); };
+    const finished = () => { this.activeWork.delete(work); this.nativeObservers.delete(controller); };
     void work.then(finished, finished);
     return work;
   }
@@ -790,6 +787,7 @@ export class Worker {
    */
   private async admitTask(taskId: string, runnerAbortController: AbortController): Promise<AdmittedTask | undefined> {
     const task = await this.store.getTask(taskId);
+    if (this.shuttingDown) return undefined;
     if (!task) {
       this.workspaceWaits.forget(taskId);
       return undefined;
@@ -799,13 +797,13 @@ export class Worker {
       return undefined;
     }
     if (isRetiredTerminalTurnQuestion(task)) {
-      if (runnerAbortController.signal.aborted) return undefined;
       await retireTerminalTurnQuestion(task, this.store);
       return undefined;
     }
     if (task.privateReviewQuestion) {
       // A private question must never fall through to public execution or reporting.
       const native = isPinnedSubstratePrivateQuestion(task);
+      if (native) this.nativeObservers.add(runnerAbortController);
       const route = savedRunnerRoute(task);
       if (isPinnedSubstrateReview(task) || (native ? route !== undefined : route !== "docker")) return undefined;
       const dispatch = native ? this.preparation.privateQuestions?.dispatchSubstrate : this.preparation.privateQuestions?.dispatchDocker;
@@ -848,6 +846,7 @@ export class Worker {
       await this.store.addLog(task.id, "system", "Substrate review requires its configured trial runtime");
       return undefined;
     }
+    if (substrateReview) this.nativeObservers.add(runnerAbortController);
     let credentialScopeOutcome: WorkerCredentialGateOutcome | undefined;
     if (task.status === "PENDING") {
       const processDelay = processDelayMs(task.processAfter, new Date());
@@ -881,7 +880,7 @@ export class Worker {
     }
 
     const promptLanguage = taskPromptLanguage(task) ?? (await resolvePromptLanguage(this.store, task.project)).value;
-    if (runnerAbortController.signal.aborted) return undefined;
+    if (this.shuttingDown || runnerAbortController.signal.aborted) return undefined;
     // PostgreSQL preserves the original retained Docker phase inside the claim
     // transaction. A stale pre-claim read must not permit checkout or redispatch.
     const retainedDocker = !substrateReview && Boolean(task.mergeRequest) && agentHandler?.workspace !== "snapshot";
@@ -902,6 +901,14 @@ export class Worker {
     const runOwner = runningTask.runOwner;
     if (!runOwner) {
       await this.store.addLog(task.id, "system", "Process claim missing run owner");
+      return undefined;
+    }
+    if (this.shuttingDown && task.status === "PENDING" && runningTask.workerPhase === "PREPARING") {
+      // The claim returned after admission closed. No runner started under
+      // this owner. Keep the pinned route and never reset a retained Exec.
+      await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
+        status: "PENDING", ...releaseProcessClaimPatch(),
+      });
       return undefined;
     }
     const retainedExecutionUnconfirmed = retainedDocker && runningTask.workerPhase === "EXECUTING";
@@ -3193,7 +3200,7 @@ export class Worker {
     return false;
   }
 
-  private async processTaskOwned(taskId: string, runnerAbortController = new AbortController()): Promise<void> {
+  private async processTaskOwned(taskId: string, runnerAbortController: AbortController): Promise<void> {
     const admitted = await this.admitTask(taskId, runnerAbortController);
     if (!admitted) return;
     const { task, runningTask, runOwner } = admitted;
@@ -3979,7 +3986,6 @@ export class Worker {
   }
 
   processReportRetry(taskId: string, now: Date): Promise<void> {
-    return this.processReportRetryOwned(taskId, now);
     if (this.shuttingDown) return Promise.resolve();
     const work = this.processReportRetryOwned(taskId, now);
     this.activeWork.add(work);
@@ -3990,7 +3996,7 @@ export class Worker {
 
   private async processReportRetryOwned(taskId: string, now: Date): Promise<void> {
     const task = await this.store.getTask(taskId);
-    if (!task || !this.reporter) {
+    if (this.shuttingDown || !task || !this.reporter) {
       return;
     }
     const terminalStatusNoteUpdate = isTerminalStatusNoteRetry(task, isReportableStatus);
@@ -4253,14 +4259,18 @@ export class Worker {
     try {
       if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
     } catch (enqueueError) {
-      await this.updateReportClaim(task, {
-        reportStatus: "FAILED_FINAL",
-        reportAttempts,
-        nextReportAt: undefined,
-        lastReportError: messageFromError(enqueueError),
-        ...releaseProcessClaimPatch(),
-      });
-      return;
+      // queue.close() can race an enqueue already in flight. Startup restores
+      // RETRY_SCHEDULED from the database, including its original backoff.
+      if (!this.shuttingDown) {
+        await this.updateReportClaim(task, {
+          reportStatus: "FAILED_FINAL",
+          reportAttempts,
+          nextReportAt: undefined,
+          lastReportError: messageFromError(enqueueError),
+          ...releaseProcessClaimPatch(),
+        });
+        return;
+      }
     }
     await this.updateReportClaim(task, {
       reportStatus: "RETRY_SCHEDULED",
@@ -4488,6 +4498,7 @@ export class Worker {
       if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
       return true;
     } catch (error) {
+      if (this.shuttingDown) return true;
       await this.updateReportClaim(task, {
         reportStatus: "FAILED_FINAL",
         reportAttempts: task.reportAttempts ?? 0,
@@ -6808,7 +6819,7 @@ export class Worker {
       await this.scheduleTerminalStatusNoteUpdate(task.id, "SUPERSEDED", "Superseded by newer merge request head");
     } else if (isReportableStatus(finalized.task.status) && finalized.shouldReport) {
       try {
-        await this.preparation.enqueueReportRetry?.(task.id, 0);
+        if (!this.shuttingDown) await this.preparation.enqueueReportRetry?.(task.id, 0);
       } catch {
         // The transaction already left a durable PENDING report for reconciliation.
         await this.store.addLog(task.id, "system", "Retained Docker review report enqueue failed").catch(() => undefined);

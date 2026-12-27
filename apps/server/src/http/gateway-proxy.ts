@@ -17,6 +17,7 @@ import {
   type OpenAIChatCompletion,
 } from "../anthropic-openai-bridge.ts";
 import { claudeAnthropicBaseUrl, CustomProviderError, isBlockedAddress, loadCustomProvider, type CustomProviderMethod } from "../custom-provider.ts";
+import { REVIEW_API_KEY_ORIGINS } from "../coding-agent-addons.ts";
 import type { CredentialDelivery } from "../credential-delivery.ts";
 import { credentialServerDir } from "../credential-dirs.ts";
 import { readNativeClaudeApiKey, readNativeCodexApiKey } from "../credential-storage.ts";
@@ -760,12 +761,12 @@ export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, d
             .find(suffix => request.url === reviewGatewayBase + resource + suffix);
           if (!operation || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model) ||
               (requestedModel !== undefined && requestedModel !== model && requestedModel !== `models/${model}`)) return denied();
-          endpoint = "https://generativelanguage.googleapis.com" + resource + operation;
+          endpoint = REVIEW_API_KEY_ORIGINS[gateway] + resource + operation;
           headers["x-goog-api-key"] = apiKey;
         } else {
           if (requestedModel !== model) return denied();
           const beta = (request.query as Record<string, unknown> | undefined)?.beta;
-          endpoint = "https://api.anthropic.com" + path + (beta === "true" ? "?beta=true" : "");
+          endpoint = REVIEW_API_KEY_ORIGINS[gateway] + path + (beta === "true" ? "?beta=true" : "");
           headers["x-api-key"] = apiKey;
           headers["anthropic-version"] = "2023-06-01";
           for (const name of ANTHROPIC_PASSTHROUGH_REQUEST_HEADERS) {

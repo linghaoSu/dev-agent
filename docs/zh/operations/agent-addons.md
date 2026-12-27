@@ -146,6 +146,21 @@ Docker 通过当前凭证调用 Gemini API，支持批量任务和交互终端�
 
 来源、路由或授权发生变化时，请停止并核对任务。需要新版本时重新明确发起 `/fix`。本授权不支持 `--no-plan`、批量、修订或会话。停用时删除 `approvedMrPatch` 并保留 `"operations":["review"]`。删除操作列表会恢复该扩展默认的 Docker 能力。
 
+### 升级后检查网关出口
+
+使用当前部署的 Server 镜像和 Compose 配置。离线预检通过后，可对已启用的原生扩展评审执行以下检查。
+
+```bash
+docker compose --project-name dev-agent --env-file deploy/.env \
+  -f deploy/docker-compose.yml -f deploy/examples/substrate-external.compose.yml \
+  run --rm --no-deps --pull never -w /app/apps/server server \
+  node --import tsx src/check-coding-agent-addons.ts --upstreams
+```
+
+命令先核对评审出口规则。若允许 Actor 直连 `api.anthropic.com` 或 `generativelanguage.googleapis.com`，请先移除直连规则再重试。只有 Server 访问已启用网关的固定地址。配置了模型代理时沿用原代理及其认证设置。每项服务仅发一次匿名 HTTPS `HEAD /` 请求，不跟随重定向。命令不接受目标地址，不读取账号密钥，也不创建 Actor。
+
+HTTP 2xx、401、404 或 405 仅说明 HTTPS 可达。失败时核对 DNS、证书信任链和[出口限制](./substrate-egress)。登录和原生评审需另行验证。
+
 ### 对照两种登录方式评估扩展接入成本
 
 无需真实账号即可在 GitHub Actions 选择已审查的版本运行[隔离扩展演练](https://github.com/linghaoSu/dev-agent/blob/main/.github/workflows/docker-coding-agent-addon.yml)。两个作业分别创建含相同错误的 `sum.js`。在每个作业内，核对 Docker 和原生 Substrate 监督器评审的是**同一提交**，且都指出第 1 行把加法写成了减法。

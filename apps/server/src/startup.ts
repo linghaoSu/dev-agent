@@ -1,3 +1,5 @@
+import type { FastifyInstance } from "fastify";
+
 export interface StartServerInput {
   reconcile: () => Promise<void>;
   startQueue: () => void;
@@ -18,6 +20,40 @@ export interface StartServerInput {
 }
 
 export const DEFAULT_SLOW_RECONCILE_WARN_MS = 30_000;
+
+/** Keep the existing authenticated callback routes available until the worker settles. */
+export function registerServerDrain(app: FastifyInstance, deps: {
+  queue: { close(): Promise<void> };
+  worker: { shutdown(): Promise<void> };
+  stopBackground: () => Array<Promise<void> | undefined>;
+}) {
+  let closing = false;
+  app.addHook("onRequest", async (request, reply) => {
+    if (!closing) return;
+    const route = request.routeOptions.url ?? "";
+    // Container GitLab requests and the internal model proxies belong to jobs
+    // already running. Cancellation and closing a terminal still need auth.
+    if (route === "/api/v4" || route.startsWith("/api/v4/") || route === "/api/graphql" ||
+        route === "/api/tasks/:taskId/cancel" || route === "/api/tasks/:taskId/session/close") return;
+    const apiWrite = route.startsWith("/api/") && !["GET", "HEAD", "OPTIONS"].includes(request.method);
+    if (apiWrite || route === "/gitlab/webhook" || route === "/api/tasks/:taskId/session" ||
+        route === "/api/credentials/:id/interactive-login/session") {
+      return reply.code(503).header("retry-after", "5").send({ error: "Server draining, retry after restart" });
+    }
+  });
+  return {
+    isClosing: () => closing,
+    async close() {
+      closing = true;
+      // Both queue lanes stop accepting jobs synchronously. Waiting on close
+      // before signalling the worker would deadlock on a long-lived observer.
+      const results = await Promise.allSettled([deps.queue.close(), deps.worker.shutdown(), ...deps.stopBackground()]);
+      await app.close();
+      const failure = results.find(result => result.status === "rejected");
+      if (failure?.status === "rejected") throw failure.reason;
+    },
+  };
+}
 
 export async function startServer({
   reconcile,

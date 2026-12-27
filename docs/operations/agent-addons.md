@@ -74,6 +74,21 @@ To rehearse an adapter rollback, run the [addon workflow](https://github.com/lin
 
 The **Synthetic AGY adapter verification** job summary lists enabled and refused operations per backend and phase. Docker enables implementation only during the upgrade and runs AGY on a disposable copy of `sum.js`. The job checks the corrected addition and a one-line replacement in the Git diff. After restoring the original `serviceId`, it confirms access on both backends before the owner deletes the test credential. The job checks that the binding and credential directory disappear and both backends refuse reuse. Revoking a key at Google is a separate operation.
 
+### Check gateway connectivity after an upgrade
+
+Use the Server image and Compose settings for the deployment. After the offline check, run this optional probe for configured native addon reviews.
+
+```bash
+docker compose --project-name dev-agent --env-file deploy/.env \
+  -f deploy/docker-compose.yml -f deploy/examples/substrate-external.compose.yml \
+  run --rm --no-deps --pull never -w /app/apps/server server \
+  node --import tsx src/check-coding-agent-addons.ts --upstreams
+```
+
+The probe first checks the configured review rules. Remove any direct Actor route to `api.anthropic.com` or `generativelanguage.googleapis.com` before retrying. Only the Server contacts enabled gateway origins. It uses the configured model proxy when present, sends one anonymous HTTPS `HEAD /` per service and refuses redirects. The probe accepts no address, reads no account key and creates no Actor. Proxy authentication uses the existing Server settings.
+
+HTTP 2xx, 401, 404 or 405 confirms HTTPS reachability only. Check DNS, certificate trust and [egress restrictions](./substrate-egress) on failure. Verify sign-in and the routed review separately.
+
 ### Adapter contract
 
 Use a compatible runner image with `sh`, `script`, and an executable at `/usr/local/bin/dev-agent-addon`. The platform passes arguments directly. A small adapter in the image translates these calls into the vendor CLI. In Docker, `DEV_AGENT_AUTH_DIR` points at one user's mounted credential directory for this agent.

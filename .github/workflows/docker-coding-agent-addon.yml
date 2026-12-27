@@ -13,9 +13,12 @@ on:
       - 'docker/substrate-coding-agent-addon.Dockerfile'
       - 'docker/substrate-codex-runner/**'
       - 'tests/coding-agent-addons.test.ts'
+      - 'tests/substrate-egress-preflight.test.ts'
       - 'tests/agy-addon-upgrade.integration.test.ts'
       - 'apps/server/src/coding-agent-addons.ts'
       - 'apps/server/src/check-coding-agent-addons.ts'
+      - 'apps/server/src/runtime/substrate/check-addon-upstreams.ts'
+      - 'apps/server/src/http/gateway-proxy.ts'
       - 'apps/server/src/credential-*.ts'
       - 'apps/server/src/http/credential*.ts'
       - 'apps/server/src/interactive-login*.ts'
@@ -127,7 +130,7 @@ jobs:
           FROM node:26-bookworm-slim
           COPY --chmod=0755 dev-agent-addon /usr/local/bin/dev-agent-addon
           DOCKERFILE
-          ADDON_FIXTURE_IMAGE="$(cat "$RUNNER_TEMP/ink.id")" pnpm exec vitest run tests/coding-agent-addons.test.ts --reporter=verbose
+          ADDON_FIXTURE_IMAGE="$(cat "$RUNNER_TEMP/ink.id")" pnpm exec vitest run tests/coding-agent-addons.test.ts tests/substrate-egress-preflight.test.ts --reporter=verbose
       - name: Review the same commit through the native Substrate supervisor
         run: |
           docker build --network none --target supervisor -t ink:supervisor -f docker/substrate-codex-runner.Dockerfile .
