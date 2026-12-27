@@ -12,7 +12,7 @@ Before changing a review callback, compare the current rules with an in-memory c
 bash deploy/release.sh targets --review-origin https://next.example.invalid
 ```
 
-The preview shows affected Web ingress and gateway rules across all configured review routes. A former callback host may still allow TLS passthrough through `SUBSTRATE_EGRESS_ALLOWED_HOSTS`. Review any such entry before applying a change. The preview makes no requests and writes no policy. Recheck DNS, TLS, source IP and signed callbacks after the actual change.
+The preview counts affected primary and additional review routes and lists changes to Web ingress and gateway rules. If the old host and port remain reachable through another rule, the preview marks the switch `BLOCKED`. Remove obsolete access from `SUBSTRATE_EGRESS_ALLOWED_HOSTS` and repeat the preview. This command makes no requests and writes no policy. Recheck private DNS, TLS, source IP and signed callbacks from the cluster gateway after the actual change.
 
 Use the effective Compose files and environment on the deployment host. The example uses the external cluster override. For a deployment with a private override, retain its file order, project name, mounts and pinned images. Use a Server image containing the preflight.
 
@@ -26,7 +26,7 @@ check_review_network() {
 check_review_network --targets
 ```
 
-`--targets` reads local settings offline. It lists Control, issuer, model proxy and the union of configured baseline review destinations including optional previews. Keep this inventory private. Use it to size gateway firewall rules. Each Actor still receives its own policy. Sessions, project test destinations and per-task rules have separate scopes.
+`--targets` reads local settings offline. It separates Server destinations, cluster review gateway rules and browser previews. Docker browser proxy and project origins come from `PLAYWRIGHT_BROWSER_POLICY`. Keep this inventory private. Each project and Actor retains its own policy. Sessions, project test destinations and per-task rules have separate scopes.
 
 | Connection | Destination and authorization | Where to verify the source IP |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ For proxy authentication store a single `username:password` line in a dedicated 
 1. Resolve the callback hostname from the cluster gateway and trust its HTTPS certificate there. Use a dedicated `reviewOrigin` such as `https://review.example.invalid`, separate from GitLab. Forward `/internal/substrate/` to Dev Agent Web with the original method, path, Authorization and signature headers. Preserve streaming, route-specific size limits and timeouts. Avoid interactive login redirects.
 2. Keep the generated authentication policies. The base review JWT audience is `dev-agent-substrate-run-v1` with a 300-second lifetime. TLS passthrough alone cannot inject it. Leave `SUBSTRATE_EGRESS_ALLOWED_HOSTS` empty unless an additional destination is necessary. Use exact targets such as `packages.example.invalid:443`. This appends destinations for participating templates. It does not set a source IP. Keep Control, issuer and proxy endpoints out of this list.
 3. Run `check_review_network` on the deployment host. It parses review rules, proxy settings and any proxy authentication file, then uses the Server key loader to retrieve a non-empty JWKS. It creates no Actors and contacts no model or project repository. Proxy reachability, real token verification and callbacks still need a live check.
-4. After enabling review ingress, run `check_review_network --callback` to probe the configured HTTPS callback from the Server network. It makes a single anonymous request with a five-second deadline and leaves redirects untouched. Check DNS for a resolution failure, the route and review configuration for HTTP 404, or ingress permissions for HTTP 403. An HTTP 401 with a non-HTML response is the expected anonymous rejection.
+4. After enabling review ingress, run `bash deploy/release.sh targets --callback` (or `check_review_network --callback`) to probe the configured HTTPS callback from the Server network. It makes a single anonymous request with a five-second deadline and leaves redirects untouched. Check private DNS for a resolution failure, the certificate name and trust chain for TLS errors, routing for HTTP 404 or permissions for HTTP 403. An HTTP 401 with a non-HTML response is the expected anonymous rejection.
 5. The gateway may use a different resolver or network path. Repeat the anonymous check from the gateway network, substituting the actual callback host.
 
 ```bash

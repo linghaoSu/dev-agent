@@ -13,9 +13,11 @@ git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.c
 ```
 
 1. Choose **Docker** to run task containers on the host or **existing Substrate** to connect an external Kubernetes cluster. Both use Compose to run the services. The guide leaves project routing to the administrator.
-2. Type `new` for a fresh installation. For an official upgrade, follow the backup and drain steps below and enter the absolute path to the previous `deploy/.env` in the new checkout. Existing settings skip initialization. If a nightly update was interrupted, reconcile the running images, migrations and health before archiving the pending record.
+2. Type `new` for a fresh installation. For an official upgrade, follow the backup and drain steps below and enter the absolute path to the previous `deploy/.env` in the new checkout. Guided upgrades use [Compose config](https://docs.docker.com/reference/cli/docker/compose/config/) with `--no-path-resolution` to identify relative mounts before copying settings. Existing settings skip initialization. If a nightly update was interrupted, reconcile the running images, migrations and health before archiving the pending record.
 3. Edit `deploy/.env` privately on the host. Enter `check` to run preflight. For [external Substrate](./substrate-external), provide the Control address and private credential directory. Confirm the TLS name and authorized Atespace, then type `connect` to save a new connection after a read-only check. Review the [gateway and browser destinations](./substrate-egress). Signed callbacks need a real task after startup.
-4. Review image digests and migration impact. Enter `up` to start. Press Enter at the confirmation prompt to stop with your settings saved. Rerun the same guide to resume. For optional parallel pulls, stop here and use the tagged `up` command with `--prepull` below.
+4. Review the four release pins and the separate Redis image. Pending Prisma migrations can change schema and stored data. Type `up` to start or press Enter to stop with your settings saved. Rerun the guide to resume. For optional parallel pulls, stop here and use the tagged `up` command with `--prepull` below.
+
+The guide checks mounts again on resume. For custom images including runner overrides or add-ons, relative mounts and private Compose files, use the manual steps below. After startup, `bash deploy/release.sh targets` lists the configured Server and browser destinations offline.
 
 ### Run individual steps
 
@@ -31,7 +33,7 @@ bash deploy/release.sh up "$tag"
 
 With a tag, `up` checks the effective Compose images against the published manifest before pulling images or migrating. This includes the Runner and the Server image used by `docker-capture`. Run `bash deploy/release.sh check "$tag"` for the same configuration and read-only connectivity checks without a rollout. Both commands check external Control when configured and review egress and issuer keys when review routes exist. The probe may pull the Server image.
 
-Startup pulls images including the Runner, starts PostgreSQL and Redis, migrates the database, starts all services and checks the Server and Web endpoints. Correct any error before retrying `up`. Database migrations are not automatically reversed. [Connect a project and check a review](../guide/getting-started.md#connect-project).
+Startup pulls images including the Runner, starts PostgreSQL and Redis, migrates the database, then starts all services. Both Server `/healthz` and Web `/` must return HTTP 200. Correct any error before retrying `up`. Reverting the images leaves database migrations in place. [Connect a project and check a review](../guide/getting-started.md#connect-project).
 
 ## Upgrade an official installation
 
@@ -45,6 +47,10 @@ git clone --depth 1 --branch "${tag:?Set tag to the new release}" https://github
 ```
 
 `upgrade` copies the previous settings, replaces the four official image pins written by `init`, and performs the tagged preflight before creating a new mode-0600 `deploy/.env`. It preserves keys, absolute mounts and external routes. It refuses to overwrite an existing file. For custom images, relative mounts or private Compose files, use the manual steps below. Untagged `check` and `up` honor custom images and skip the release comparison.
+
+Run `bash deploy/release.sh check "$tag"` on the deployment host to see counts of pending/running tasks, open sessions, pending hover backfills and unfinished Prisma migrations. This read-only check uses the bundled PostgreSQL service and prints no project or task details. Finish or resolve each item before switching. A migration that has already rolled back is excluded.
+
+`upgrade` can stage settings while work drains. The guide, tagged `up` and `nightly` check again immediately before switching services. Keep new work paused throughout. A new installation with no existing database volume proceeds normally. For a stopped database with an existing volume, start the old PostgreSQL service and recheck. For an external or custom database, verify the same conditions manually before the untagged steps.
 
 Confirm the database and mount paths. Back up PostgreSQL, credentials and persistent directories, pause new work and drain tasks and sessions. From the new checkout run `bash deploy/release.sh up "$tag"`. Keep the previous checkout for rollback. Verify schema compatibility or restore the database backup before returning to the previous release. Manage external Substrate upgrades [separately](./substrate-external).
 

@@ -13,9 +13,11 @@ git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.c
 ```
 
 1. 选择在部署主机的 **Docker** 运行任务容器，或使用**已有 Substrate 集群**。两种方式都用 Compose 部署服务。项目执行路由由管理员另行配置。
-2. 全新安装时输入 `new`。升级官方版时，先按下文备份并排空任务，再在新检出目录输入旧 `deploy/.env` 的绝对路径。当前目录已有配置时跳过初始化。遇到中断的日版更新，先核实实际镜像、迁移和健康状态，再归档中断记录。
+2. 全新安装时输入 `new`。升级官方版时，先按下文备份并排空任务，再在新检出目录输入旧 `deploy/.env` 的绝对路径。复制旧配置前，引导通过 [Compose config](https://docs.docker.com/reference/cli/docker/compose/config/) 的 `--no-path-resolution` 检查相对挂载。当前目录已有配置时跳过初始化。遇到中断的日版更新，先核实实际镜像、迁移和健康状态，再归档中断记录。
 3. 在部署机上私下编辑 `deploy/.env`，完成后输入 `check` 预检。接入[外部集群](./substrate-external)时提供 Control 地址和私有凭据目录，核对证书域名及授权的 Atespace。输入 `connect` 后只读查询通过才保存新连接。核对[网关与浏览器目标](./substrate-egress)，签名回调需在启动后用任务验证。
-4. 核对镜像摘要和迁移影响，输入 `up` 启动。确认时直接回车会保留已保存的配置并退出，再次运行同一命令即可继续。需要并行预拉时，可在这里退出，再按下文使用带标签及 `--prepull` 的 `up` 命令。
+4. 核对四个发布镜像的摘要和单独拉取的 Redis 镜像。待执行的 Prisma 迁移可能改变表结构和已存数据。输入 `up` 启动，直接回车会保留已保存的配置并退出，再次运行同一命令即可继续。需要并行预拉时，可在这里退出，再按下文使用带标签及 `--prepull` 的 `up` 命令。
+
+继续安装时，引导会再次检查挂载。使用自定义镜像（含单独指定的 Runner 或扩展镜像）、相对路径挂载或私有 Compose 文件时，请按下方手工步骤核对。启动后可用 `bash deploy/release.sh targets` 离线列出服务端与浏览器的访问目标。
 
 ### 分步执行
 
@@ -31,7 +33,7 @@ bash deploy/release.sh up "$tag"
 
 带标签运行 `up` 时，脚本在拉取镜像和数据库迁移前，将 Compose 实际生效的镜像与发布清单逐一核对，包括 Runner 和 `docker-capture` 复用的 Server 镜像。只做配置和连接预检可运行 `bash deploy/release.sh check "$tag"`。两条命令都会对已接入的外部控制面执行只读查询，配置评审路由后还会检查出口规则和签发方密钥。预检可能拉取 Server 镜像。
 
-启动命令会拉取镜像（含 Runner）、启动 PostgreSQL 和 Redis、执行数据库迁移、启动完整服务栈并检查 Server 和 Web。失败时排查后重新执行 `up`。迁移不会自动撤销。首次安装后请[接入项目并验证审查](../guide/getting-started.md#connect-project)。
+启动命令会拉取镜像（含 Runner）、启动 PostgreSQL 和 Redis、执行数据库迁移，再启动完整服务栈。Server 的 `/healthz` 和 Web 的 `/` 均须返回 HTTP 200。失败时排查后重新执行 `up`。切回旧镜像不会撤销迁移。首次安装后请[接入项目并验证审查](../guide/getting-started.md#connect-project)。
 
 ## 升级官方发布版
 
@@ -45,6 +47,10 @@ git clone --depth 1 --branch "${tag:?Set tag to the new release}" https://github
 ```
 
 `upgrade` 复制原配置，只替换 `init` 写入的四个官方镜像摘要。发布清单与连接预检通过后才创建权限为 0600 的 `deploy/.env`，保留密钥、绝对路径挂载和外部路由，拒绝覆盖已有文件。使用自定义镜像、相对路径挂载或私有 Compose 文件时，按下方手工步骤升级。省略标签的 `check` 和 `up` 会保留自定义镜像并跳过发布清单比对。
+
+在部署机执行 `bash deploy/release.sh check "$tag"`，可查看排队及运行中的任务、未关闭的会话、待完成的悬停索引回填和未完成的 Prisma 迁移数量。该命令只读查询随服务部署的 PostgreSQL，不输出项目或任务明细。切换前逐项等待或处理，已回滚的迁移不计入阻塞项。
+
+排空期间可以用 `upgrade` 准备配置。引导、带标签的 `up` 及 `nightly` 会在切换服务前复查，期间仍需暂停接单。首次安装时没有数据库卷可以继续。旧卷存在但数据库已停时，先启动原 PostgreSQL 服务再复查。外部或自定义数据库需手工确认以上各项，再按不带标签的步骤操作。
 
 核对数据库和挂载路径。备份 PostgreSQL、凭据和持久化目录，暂停接单，等任务与会话结束后在新目录执行 `bash deploy/release.sh up "$tag"`。保留旧目录供回退。切回旧版前确认数据库结构兼容，必要时恢复备份。外部 Substrate 由集群管理员[单独升级](./substrate-external)。
 

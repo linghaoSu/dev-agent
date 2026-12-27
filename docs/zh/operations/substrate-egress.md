@@ -12,7 +12,7 @@
 bash deploy/release.sh targets --review-origin https://next.example.invalid
 ```
 
-预览列出全部已配置评审路由中受影响的 Web 入口和网关规则。旧回调域名可能仍由 `SUBSTRATE_EGRESS_ALLOWED_HOSTS` 以 TLS 透传方式放行，变更前请核对这些条目。预览不会向目标发请求或写入策略。实际变更后需复核 DNS、TLS、来源 IP 和签名回调。
+预览汇总受影响的主评审和附加评审路由数量，列出 Web 入口及网关规则的变化。如果其他规则仍允许访问旧域名和端口，预览会标出 `BLOCKED`。先从 `SUBSTRATE_EGRESS_ALLOWED_HOSTS` 移除过期授权再预览。此命令不会向目标发请求或写入策略。实际变更后请从集群网关复核私有 DNS、TLS、来源 IP 和签名回调。
 
 以部署机上**当前生效的 Compose 文件和环境**运行下方命令。示例使用外部集群覆盖文件。已有专用覆盖文件时，保留原有组合、项目名、挂载和镜像版本。先使用包含预检命令的 Server 镜像。
 
@@ -26,7 +26,7 @@ check_review_network() {
 check_review_network --targets
 ```
 
-`--targets` 离线读取配置，输出控制面、签发方、模型代理和各项目基础审查规则的目标并集，包括可选预览。输出含部署地址，仅供管理员核对防火墙。不要将并集直接授予每个 Actor。会话、项目测试地址和按任务生成的策略另行授权。
+`--targets` 离线读取配置，区分服务端目标、集群评审网关规则与浏览器预览。Docker 浏览器的代理及项目来源取自 `PLAYWRIGHT_BROWSER_POLICY`。输出含部署地址，仅供管理员核对防火墙。各项目和 Actor 仍按自身策略授权。会话、项目测试地址和按任务生成的策略另行授权。
 
 | 连接方向 | 目的地及认证 | 来源 IP 应在哪里核对 |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ check_review_network --targets
 1. 在集群出口网络解析回调域名，例如 `review.example.invalid`，并让网关信任该站点的 TLS 证书。配置 `reviewOrigin` 为 `https://review.example.invalid`，和 GitLab 分开。通过现有 Web 入口保留 `/internal/substrate/` 的完整路径和方法、Authorization、签名头和流式响应，沿用 Web 中按路径的大小与超时限制。禁止将这组请求重定向到交互登录页。
 2. 保留 Dev Agent 生成的认证策略。基础审查 JWT 的受众为 `dev-agent-substrate-run-v1`，有效期 300 秒。单纯的 TLS 透传无法注入认证头。`SUBSTRATE_EGRESS_ALLOWED_HOSTS` 可留空。确需额外访问时仅填写明确的主机与端口，如 `packages.example.invalid:443`。该项给使用它的模板追加出站规则，不能用来指定出口 IP。不要在其中添加 Control、签发方或代理地址。
 3. 在部署机运行 `check_review_network`。它检查审查规则、代理配置和认证文件，并使用服务端同一读钥逻辑获取非空 JWKS。此步骤不会创建 Actor、请求模型或访问项目仓库。它无法确认代理连通性、密钥能否验证真实令牌或集群回连是否成功。
-4. 启用审查入口后，运行 `check_review_network --callback` 从 Server 网络检查已配置的 HTTPS 回调。它只发一次匿名请求，五秒超时，不跟随重定向。解析失败时核对 DNS，HTTP 404 时核对入口路径和评审配置，HTTP 403 时核对访问权限。预期返回 HTTP 401 且响应不是 HTML。
+4. 启用审查入口后，运行 `bash deploy/release.sh targets --callback`（或 `check_review_network --callback`）从 Server 网络检查已配置的 HTTPS 回调。它只发一次匿名请求，五秒超时，不跟随重定向。解析失败时核对私有 DNS，TLS 报错时核对证书域名和信任链，HTTP 404 时核对入口路径和评审配置，HTTP 403 时核对访问权限。预期返回 HTTP 401 且响应不是 HTML。
 5. 网关可能使用不同的 DNS 和网络路径。请从出口网关所在网络再次执行匿名检查，将示例域名替换为回调域名。
 
 ```bash

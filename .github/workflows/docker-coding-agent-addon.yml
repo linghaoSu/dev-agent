@@ -15,6 +15,7 @@ on:
       - 'tests/coding-agent-addons.test.ts'
       - 'tests/agy-addon-upgrade.integration.test.ts'
       - 'apps/server/src/coding-agent-addons.ts'
+      - 'apps/server/src/check-coding-agent-addons.ts'
       - 'apps/server/src/credential-*.ts'
       - 'apps/server/src/http/credential*.ts'
       - 'apps/server/src/interactive-login*.ts'

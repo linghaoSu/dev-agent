@@ -8,6 +8,7 @@ on:
       - deploy/docker-compose.yml
       - deploy/.env.example
       - scripts/github-release-manifest.sh
+      - scripts/deploy-wait-idle.sh
       - fixtures/compose-rollback/**
       - fixtures/docker-coding-agent-addon/**
   workflow_dispatch:
