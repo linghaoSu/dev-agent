@@ -121,9 +121,12 @@ export function browserTurn(root: string) {
         stdin: { contents: script, loader: "tsx", resolveDir: path.resolve("apps/web") } });
       const server = createServer((req, res) => {
         void (async () => {
+          // The panel rechecks access on pageshow and temporarily unmounts the composer.
+          // Finish the initial navigation before the fixture starts pasting into it.
           if (req.url === "/") return res.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(
             '<main class="rv-workspace"></main><script>window.fixture=' + JSON.stringify({ viewId, revision }) +
-            '</script><script type="module" src="/fixture.js"></script>');
+            ';addEventListener("pageshow", () => import("/fixture.js").catch(() => fetch("/fixture-error")), { once: true });</script>');
+          if (req.url === "/fixture-error") { finished.reject(new Error("Browser fixture script failed")); return res.end(); }
           if (req.url === "/fixture.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(bundle.outputFiles[0]!.text);
           if (req.url === "/consumed") { consumed = true; return res.end(); }
           if (req.url === "/model-started") { await started.promise; expect(consumed).toBe(true); events.push("ready"); return res.end(); }
