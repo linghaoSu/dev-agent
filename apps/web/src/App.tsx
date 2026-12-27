@@ -8,6 +8,7 @@ import { QuickAccessPalette, isMacPlatform } from "./components/QuickAccessPalet
 import { TaskLocaleContext, useBrowserTaskLocale } from "./components/task-i18n.ts";
 import { GuideButton, GuideProvider } from "./components/onboarding/Guide.tsx";
 import { QueueGuide } from "./components/onboarding/QueueGuide.tsx";
+import { OAuthHelp } from "./components/onboarding/ConnectionChecks.tsx";
 import { getQuickAccessMessages } from "./components/quick-access-i18n.ts";
 import { ProjectStarsContext, useProjectStars } from "./use-project-stars.ts";
 import { useTheme, usePolling } from "./hooks.ts";
@@ -613,6 +614,7 @@ export function App() {
         <h1>使用 GitLab 登录</h1>
         <p>授权 CI Agent 读取项目并以你的身份执行写操作；项目权限仍由你的 GitLab 成员权限决定。</p>
         <a className="text-button" href={`/api/auth/gitlab/start?returnTo=${returnTo}`}>使用 GitLab 登录</a>
+        <TaskLocaleContext.Provider value={taskLocale}><OAuthHelp /></TaskLocaleContext.Provider>
       </main>
     );
   }

@@ -2,6 +2,7 @@ import { useContext } from "react";
 import type { ProjectConnectPreviewItem } from "../../api.ts";
 import { TaskLocaleContext } from "../task-i18n.ts";
 import { GuideStep, useGuide } from "./Guide.tsx";
+import { connectionIssue } from "./checks.ts";
 
 export function DirectoryGuide({ connected, open, retry }: { connected: boolean; open: () => void; retry?: () => void }) {
   const en = useContext(TaskLocaleContext) === "en";
@@ -23,8 +24,9 @@ export function DirectoryGuide({ connected, open, retry }: { connected: boolean;
     link={[en ? "My credentials" : "我的凭证", () => guide.visit("credentials")]} access />;
 }
 
-export function PickerGuide({ confirming, selected, denied, result, configured, oauthMissing }: {
+export function PickerGuide({ confirming, selected, denied, result, configured, oauthMissing, requestProject }: {
   confirming?: boolean; selected?: number; denied?: boolean; result?: boolean; configured?: boolean; oauthMissing?: boolean;
+  requestProject?: string;
 }) {
   const en = useContext(TaskLocaleContext) === "en";
   if (oauthMissing) return <GuideStep stage={3} target=".repo-picker .repo-notice" access
@@ -47,19 +49,21 @@ export function PickerGuide({ confirming, selected, denied, result, configured, 
     title={en ? "Already connected" : "项目已接入"}
     description={en ? "Check readiness for the matching project. No need to connect it again." : "点击目标项目的「检查首评审」，无需重复接入。"} />;
   return <GuideStep stage={3} target=".repo-picker #repo-pattern" side="right" access
+    project={requestProject} permission={denied && requestProject ? "connect" : undefined}
     title={denied ? (en ? "Project not found?" : "没有找到可接入的项目") : (en ? "Search your projects" : "搜索要接入的项目")}
     description={denied
-      ? (en ? "Check the site, account and path. A maintainer can connect the repository. You can also try the sample without changing any settings."
-        : "请核对 GitLab 站点、登录账号和项目路径。缺少维护权限时可向维护者申请，或先体验独立示例。")
+      ? (en ? "Check your GitLab site and account. Enter a full path or ID to prepare a request for a maintainer, or try the read-only sample."
+        : "请核对 GitLab 站点和登录账号。输入完整项目路径或 ID 后可生成接入申请，也可先体验只读示例。")
       : (en ? "Search by path, URL or ID. Select the project you maintain. The search does not change project settings."
         : "输入项目路径、URL 或 ID，勾选你维护的项目。搜索和查看状态不会修改项目。")} />;
 }
 
-export function ProjectIntro({ restricted }: { restricted: boolean }) {
+export function ProjectIntro({ restricted, unavailable, denied }: { restricted: boolean; unavailable?: boolean; denied?: boolean }) {
   const guide = useGuide();
   const en = useContext(TaskLocaleContext) === "en";
   if (!guide) return null;
   if (restricted) return <GuideStep stage={4} target=".pp-page > .pp-tabs, .pp-page > .pp-note" access
+    permission={unavailable ? (denied ? "view" : undefined) : guide.page === "binding" ? "binding" : "connect"}
     title={en ? "Check project access" : "核对项目权限"}
     description={en ? "Check the account and path. Ask a maintainer to check setup and grant access. Never share a key."
       : "核对当前账号和项目路径。请维护者检查接入并授予所需权限，无需传递密钥。"}
@@ -72,9 +76,9 @@ export function ProjectIntro({ restricted }: { restricted: boolean }) {
     link={[en ? "Project credentials" : "项目凭证", () => guide.visit("binding")]} />;
 }
 
-export function ReadinessGuide({ connection, ready, checkCredential, agent, open, recheck }: {
+export function ReadinessGuide({ connection, ready, checkCredential, agent, open, recheck, code, blocked }: {
   connection: ProjectConnectPreviewItem | null; ready: boolean; checkCredential: boolean; agent: string;
-  open: boolean; recheck: () => void;
+  open: boolean; recheck: () => void; code?: string; blocked?: string;
 }) {
   const guide = useGuide();
   const en = useContext(TaskLocaleContext) === "en";
@@ -82,8 +86,21 @@ export function ReadinessGuide({ connection, ready, checkCredential, agent, open
   if (!open) return <GuideStep stage={4} target=".project-readiness-toggle"
     title={en ? "Open the checklist" : "展开就绪清单"}
     description={en ? "Expand the checklist to see the next step." : "点击「首评审就绪」查看下一步。"} />;
+  const issue = connectionIssue(connection, code);
+  if (issue === "permission" || issue === "visibility") return <GuideStep stage={4} target=".project-recheck" access
+    permission={issue === "permission" ? "connect" : "view"}
+    title={en ? "Check access for this project" : "请核对当前项目的访问权限"}
+    description={en ? "Confirm your GitLab account and project. A Maintainer can check the connection for you."
+      : "请核对项目和当前 GitLab 账号。可将本项目的接入检查转交给 Maintainer。"}
+    action={[en ? "Check again" : "重新检测", recheck]} />;
+  if (issue === "identity" || issue === "oauth" || blocked) return <GuideStep stage={4} target=".project-connection-checks" access
+    title={en ? "Check deployment settings" : "核对部署与 Agent 配置"}
+    description={blocked ?? (en ? "Check the site, OAuth and bot identity before retrying the connection."
+      : "请先核对站点、OAuth 和机器人身份，再重新检测。")}
+    action={[en ? "Check again" : "重新检测", recheck]} />;
   if (connection?.status === "partial" || connection?.status === "unconfigured") {
     return <GuideStep stage={4} target=".project-repair" access
+      permission={issue === "bot" ? "bot" : undefined}
       title={en ? "Connection incomplete" : "接入尚未完成"}
       description={en ? "Review missing items. Open the repair dialog and confirm the changes yourself."
         : "先核对缺失项，点击「检查并修复接入」，在确认窗口查看本次变更。"} />;

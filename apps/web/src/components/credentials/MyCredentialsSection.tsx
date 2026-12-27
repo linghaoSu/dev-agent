@@ -1,5 +1,5 @@
 import { isCodingAgentAddon, type AgentName } from "@ci-agent/shared";
-import { CodingAgentAddons } from "../../coding-agent-addons.ts";
+import { addonLoginMethods, CodingAgentAddons } from "../../coding-agent-addons.ts";
 import { CredentialQuotaInfo } from "./CredentialQuotaInfo.tsx";
 import { KeyRound, MoreHorizontal, Plus } from "lucide-react";
 import { reportIssueUrl } from "../../task-diagnostics.ts";
@@ -588,8 +588,13 @@ export function MyCredentialsSection({
   const openDialog = () => {
     if (guide) {
       const agent = guide.agent ?? "codex";
-      const method = addons.find(item => item.id === agent)?.login[0]
-        ?? (interactiveCreateBlockReason(agent) ? "apikey" : "interactive");
+      const method = isCodingAgentAddon(agent) ? addonLoginMethods(addons.find(item => item.id === agent))[0]
+        : interactiveCreateBlockReason(agent) ? "apikey" : "interactive";
+      if (!method) {
+        setDialog({ ...credentialDialogInitialState(), agent });
+        setDialogOpen(true);
+        return;
+      }
       setDialog(withDialogKind({ ...credentialDialogInitialState(), agent }, method === "json" ? "oauth" : method));
     } else setDialog(credentialDialogReset);
     setDialogOpen(true);
@@ -793,10 +798,9 @@ export function MyCredentialsSection({
       // straight away; a failed start leaves the row with its 交互登录 button.
       if (state.source === "interactive") await runInteractiveLogin(created);
     } catch (error) {
-      // Keep the dialog open with the pasted material intact — retyping a long
-      // JSON blob is pure punishment for a server-side rejection.
       reportUnauthorized(error);
-      setDialog({ ...state, submitting: false, error: createErrorMessage(error) });
+      setDialog({ ...state, value: "", providerTest: undefined, providerCatalog: undefined, submitting: false,
+        error: createErrorMessage(error) + (state.value ? "。凭证内容已清空，请重新填写。" : "") });
     }
   };
 
@@ -830,7 +834,7 @@ export function MyCredentialsSection({
   const showGuide = guide && !dialogOpen && !login && !copilot && !auditRow && !pendingDelete && !reserveEditing
     && !verifying.size && !loginStarting.size && listState !== "loading";
   const guidedRow = guide && showGuide && listState === "loaded" && canWrite
-    ? suggestedCredential(credentials, guide.agent, focusedCredential ?? guide.credentialId) : undefined;
+    ? suggestedCredential(credentials, guide.agent, focusedCredential ?? guide.credentialId, guide.verify) : undefined;
 
   return (
     <section className="settings-section cred-section" data-testid="my-credentials">
@@ -1012,7 +1016,7 @@ export function CredentialRow({
   const status = credentialStatus(credential);
   const blockReason = verifyBlockReason(credential);
   const addon = useContext(CodingAgentAddons).find(entry => entry.id === credential.agent);
-  const loginBlockReason = isCodingAgentAddon(credential.agent) && !addon?.login.includes("interactive")
+  const loginBlockReason = isCodingAgentAddon(credential.agent) && !addonLoginMethods(addon).includes("interactive")
     ? "该 Agent 不支持交互登录" : interactiveLoginBlockReason(credential);
   const supportsReserve = ((credential.agent === "codex" && credential.method === "oauth") || credential.method === "copilot")
     && !credential.disabledReason && !credential.copilotPending && !credential.readOnlyMigrated;
@@ -1210,8 +1214,9 @@ export function CredentialDialog({
   }, []);
 
   const addons = useContext(CodingAgentAddons);
-  const login = addons.find(entry => entry.id === state.agent)?.login;
+  const login = isCodingAgentAddon(state.agent) ? addonLoginMethods(addons.find(entry => entry.id === state.agent)) : undefined;
   const kind = dialogKindOf(state);
+  const unsupported = kind !== "custom" && kind !== "copilot" && login && !login.includes(kind === "oauth" ? "json" : kind);
   const labelError = credentialLabelError(state.label, existingLabels);
   const valueError = kind === "custom"
     ? !(state.baseUrl ?? "").trim() ? "请输入 Provider 端点" : !state.value.trim() ? "请输入 API Key" : null
@@ -1235,7 +1240,11 @@ export function CredentialDialog({
     }
     const addon = addons.find(entry => entry.id === source);
     if (addon) {
-      const method = addon.login[0]!;
+      const method = addonLoginMethods(addon)[0];
+      if (!method) {
+        onChange({ ...credentialDialogInitialState(), label: state.label, agent: source });
+        return;
+      }
       onChange(withDialogKind({ ...state, agent: source, value: "", error: null }, method === "json" ? "oauth" : method));
       return;
     }
@@ -1255,7 +1264,7 @@ export function CredentialDialog({
 
   return (
     <dialog className="cred-dialog" data-testid="cred-dialog" onCancel={cancel} ref={dialogRef}>
-      {!locked && <FormGuide agent={state.agent} kind={kind} />}
+      {!locked && <FormGuide agent={state.agent} kind={kind} unsupported={Boolean(unsupported)} />}
       <h4>新建凭证</h4>
       <GuideButton resumeOnly />
       <p className="cred-note">
@@ -1280,6 +1289,10 @@ export function CredentialDialog({
           </select>
         </span>
       </label>
+      {unsupported ? <>
+        <p className="cred-note" role="status">此 Agent 未声明受支持的登录方式。请联系管理员检查扩展配置，已有凭证和绑定可继续查看。</p>
+        <div className="auth-confirm-foot"><button className="btn" onClick={onClose} type="button">关闭</button></div>
+      </> : <>
       {kind === "copilot" ? (
         <p className="cred-note">适用于 Codex 与 Claude Code；绑定后分别配置各 Runner 的模型映射。</p>
       ) : kind === "custom" ? (
@@ -1421,7 +1434,7 @@ export function CredentialDialog({
                       }
                     : current)).catch((error: unknown) => onChange((current) =>
                   matchesRequest(current)
-                    ? { ...current, providerTest: { state: "error", text: createErrorMessage(error) }, providerCatalog: undefined }
+                    ? { ...current, value: "", providerTest: { state: "error", text: createErrorMessage(error) + "。请重新填写 API Key。" }, providerCatalog: undefined }
                     : current));
               }}
               type="button"
@@ -1492,6 +1505,7 @@ export function CredentialDialog({
                 : "保存"}
         </button>
       </div>
+      </>}
     </dialog>
   );
 }
