@@ -288,8 +288,12 @@ export async function verifyFixPreview(client: FixPreviewClient, input: PreviewI
               cases.some(item => item.status !== "success" && item.status !== "passed")) {
             throw new PreviewError(`流水线 #${pipelineId} 的 Playwright 报告缺失、为空或存在未通过用例。`, "evidence_missing", "page");
           }
-          const latest = (await readHead())?.head_pipeline;
-          if (latest?.id !== pipelineId || latest.sha !== sha) throw new PreviewError("验证期间 MR 流水线已变更，请复核最新预览。", "binding_changed");
+          const current = await readHead();
+          if (!current) throw new PreviewError("验证期间 MR 提交已变更，请复核最新预览。", "binding_changed");
+          // Replacing the pipeline invalidates its report, not the verified branch.
+          if (current.head_pipeline?.id !== pipelineId || current.head_pipeline.sha !== sha) {
+            throw new PreviewError("验证期间 MR 流水线已变更，请复核最新预览。", "evidence_missing");
+          }
           return { taskId: input.taskId, sha, pipelineId, count: cases.length };
         }
       }
