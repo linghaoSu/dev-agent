@@ -11,7 +11,7 @@ Conventions:
 ::: tip A command got no reply at all?
 In these cases the bot **does not reply** and does nothing:
 
-- The command is malformed, for example `/review --integration --no-integration`, `/batch` without a list, `/ask` without a question, `/clear-context fix all`, or `--agent` on a command that does not accept it (such as `/plan`).
+- The command is malformed, for example `/review --integration --no-integration`, `/batch` without a list, `/ask` without a question, `/clear-context fix all`, or `/plan --agent codex approve`.
 - An MR-only command (`/review`, `/fix`, `/batch`, `/ci-rebase`, `/ci-commits`, `/session`, `/ask`, `/cancel`) is used on an Issue.
 - The command is unknown, including the removed `/status` and `/skill`.
 
@@ -65,7 +65,7 @@ Selects which agent to use for this task. Available on `/review`, `/fix`, `/batc
 - Must be written in the **options area**: after the command name and before the body, in any order relative to other `--` options; `/session` allows the action word (`open`) to come first.
 - An `--agent` appearing in the body is not recognized — for example `/fix fix the --agent claude example in the docs` treats the whole sentence as the request.
 - A bare `--` ends the options area.
-- `/plan approve` does not accept it; implementation always uses the agent that wrote the plan.
+- For Issue plans, use `/plan --agent codex revise <requirements>` to select Codex. A revision keeps the original plan's agent. `/plan approve` always uses that agent.
 - In an MR with an active session, `/ask` and legacy Docker `/session open` reuse its agent and reject a different explicit choice.
 - Ordinary new tasks and Docker sessions that need an agent selection use the configured preference in the order `project > group > system`.
 
@@ -182,7 +182,7 @@ If no task appears, check the GitLab comment webhook delivery, response and note
 
 When an agent declines to submit changes for an approved MR or Issue plan, a compatible Substrate deployment shows any reported reason category in the task log. For example, a required check may have failed or been unavailable. Older Managers may report only the failure stage.
 
-For the first manual plan on a new Issue, use `/plan revise --no-inherit-context <requirements>`. Native Substrate needs an existing plan to inherit context. Once you have a plan, use `/plan revise <feedback>` to revise it with that context.
+Use `/plan revise <requirements>` for the first plan on a new Issue. To select Codex, put `--agent codex` before `revise`. After `revise`, the same words become feedback. Later revisions use the saved plan or, when no plan exists, the context of a previous Issue task. Native Substrate verifies the source before using it as text. Use `/plan revise --no-inherit-context <requirements>` to start without that history.
 
 ```text
 /plan status

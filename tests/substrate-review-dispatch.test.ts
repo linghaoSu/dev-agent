@@ -526,6 +526,25 @@ describe("native initial Issue plan", () => {
   const issue = { ...task, headSha: undefined, mergeRequest: undefined, trigger: "ISSUE_ASSIGNED_PLAN",
     issue: { iid: 9, title: "Add export" } } as Task;
 
+  it("admits a first revision and pinned Issue text without relaxing the provider or target", () => {
+    const { dispatcher } = fixture({ allowIssuePlan: true, modelProvider: "codex-native-oauth" });
+    const context = { target: "issue_plan", inheritContext: true };
+    const revise = { ...issue, trigger: "ISSUE_PLAN_REVISED", command: { kind: "plan", action: "revise", feedback: "Add rollback" },
+      payload: { runnerContextReuse: context } } as Task;
+    expect(dispatcher.supports(revise)).toBe(true);
+    const pinned = { source: "task", taskId: "earlier", projectId: project.id, issueIid: issue.issue!.iid };
+    const withHistory = (previous: unknown) => ({ ...revise, payload: { runnerContextReuse: { ...context, previous } } });
+    expect(dispatcher.supports(withHistory(pinned))).toBe(true);
+    for (const previous of [{}, { ...pinned, projectId: 99 }, { ...pinned, issueIid: 77 },
+      { ...pinned, mergeRequestIid: 1 }, { ...pinned, sessionId: "foreign" }, { ...pinned, source: "plan_artifact" }]) {
+      expect(dispatcher.supports(withHistory(previous))).toBe(false);
+    }
+    for (const providerRequest of [{ agent: "claude" }, { agent: "codex", credentialId: "other" }, { provider: "custom" }]) {
+      expect(() => dispatcher.assertPlanPrerequisites({ ...revise, payload: { runnerContextReuse: context, providerRequest } }, false))
+        .toThrow(/selected Codex OAuth provider/);
+    }
+  });
+
   it("pins the project default branch and never chooses its later head on receipt reuse", async () => {
     const { dispatcher, receipts, gitlab, prompt } = fixture({ allowIssuePlan: true, modelProvider: "codex-native-oauth" });
     expect(fixture().dispatcher.supports(issue)).toBe(false);

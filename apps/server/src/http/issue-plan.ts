@@ -129,7 +129,11 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
       }
     }
     const sourcePlanTask = latest ? await input.store.getTask(latest.taskId) : undefined;
-    const reviseAgent = sourcePlanTask?.agent ?? input.config.defaultAgent;
+    if (sourcePlanTask && input.command.agent && input.command.agent !== sourcePlanTask.agent) {
+      await writeCommandNote("本次修订需沿用原计划的 Agent。请使用 `/plan revise <修改意见>`。");
+      return recordAction({ status: "ignored", reason: "plan_agent_mismatch" }, latest);
+    }
+    const reviseAgent = sourcePlanTask?.agent ?? input.command.agent ?? input.config.defaultAgent;
     const reviseExplicit = explicitFromCommand(input.command);
     // Ahead of takePlanStatusNote: a denial after the takeover would leave the
     // plan's note owned by a task that is never going to run.

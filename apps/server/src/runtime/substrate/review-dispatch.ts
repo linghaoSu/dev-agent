@@ -68,7 +68,7 @@ export function substratePlanKind(task: Pick<Task, "trigger">): SubstrateReviewI
 
 function hasSelectedSlashAgent(task: SubstrateReviewScope): boolean {
   const request = (task.payload as Record<string, unknown> | undefined)?.providerRequest as Record<string, unknown> | undefined;
-  return ["SLASH_REVIEW", "MR_FIX_PLAN", "SLASH_FIX", "SLASH_BATCH", "CI_REBASE", "CI_COMMITS"].includes(task.trigger)
+  return ["SLASH_REVIEW", "MR_FIX_PLAN", "ISSUE_PLAN_REVISED", "SLASH_FIX", "SLASH_BATCH", "CI_REBASE", "CI_COMMITS"].includes(task.trigger)
     && request?.agent === task.agent && Object.keys(request).length === 1;
 }
 
@@ -81,7 +81,17 @@ function supportsTaskContext(task: SubstrateReviewScope, reuse: ReturnType<typeo
     || reuse?.target !== (issue ? "issue_plan" : "mr_fix_plan")) return false;
   const previous = reuse.previous;
   if (!reuse.inheritContext) return true;
-  if (!previous) return false;
+  if (!previous) {
+    // A first Issue revision has no source. A malformed reference must not
+    // be silently treated as a request to start without history.
+    const raw = (task.payload as { runnerContextReuse?: { previous?: unknown } }).runnerContextReuse;
+    return issue && raw?.previous === undefined;
+  }
+  if (issue && previous.source === "task") {
+    return Boolean(previous.taskId) && !previous.sessionId && !previous.staleLifecycleReference
+      && previous.mergeRequestIid === undefined && previous.issueIid === task.issue?.iid
+      && String(previous.projectId) === String(task.project.id);
+  }
   return previous.source === "plan_artifact" && !previous.sessionId && !previous.staleLifecycleReference
     && Boolean(previous.artifactId && previous.planHash && previous.taskId)
     && String(previous.projectId) === String(task.project.id)

@@ -729,6 +729,7 @@ export type SlashCommand =
   | {
       kind: "plan";
       action: "approve" | "status" | "revise";
+      agent?: "codex";
       feedback?: string;
       inheritContext?: boolean;
     }
