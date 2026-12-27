@@ -7,8 +7,9 @@ afterEach(() => { vi.unstubAllGlobals(); });
 it("compares the latest observed outcomes without sharing task contents or inferring a backend from a route", async () => {
   const { app, store, fetcher, sessionCookie } = await signedInApp(() => new FakeGitLab());
   let access = 20;
+  const authenticate = fetcher.getMockImplementation()!;
   fetcher.mockImplementation(async input => {
-    if (!String(input).endsWith("/api/v4/projects/123")) throw new Error("Unexpected request");
+    if (!String(input).endsWith("/api/v4/projects/123")) return authenticate(input);
     return Response.json(project(123, "group/project", { permissions: { project_access: { access_level: access } } }));
   });
   const read = () => app.inject({ url: "/api/projects/123/execution-checks", headers: { cookie: sessionCookie } });
