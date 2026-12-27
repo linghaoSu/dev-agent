@@ -23,13 +23,18 @@ const fixture = String.raw`
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { ReviewViewPage } from "./src/views/review/ReviewViewPage.tsx";
-const root = createRoot(document.getElementById("fixture"));
+const root = createRoot(document.getElementById("root"));
 const toolbar = () => document.querySelector(".rv-type-state");
 const notice = () => document.querySelector(".rv-type-notice");
 async function wait(check, description) {
   const deadline = performance.now() + 7000;
   while (!check()) {
-    if (performance.now() >= deadline) throw new Error(description + ": " + document.body.innerText.slice(0, 300));
+    if (performance.now() >= deadline) {
+      const main = document.querySelector("#rv-main");
+      const position = [location.search, main?.scrollTop, main?.clientHeight, main?.scrollHeight,
+        document.querySelector(".rv-jump-back-button")?.textContent].join(" ");
+      throw new Error(description + " " + position + " " + document.body.innerText.slice(0, 300));
+    }
     await new Promise(resolve => requestAnimationFrame(resolve));
   }
 }
@@ -526,7 +531,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") } }),
     readFile("apps/web/src/styles.css", "utf8"),
   ]);
-  const html = '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><main id="fixture"></main><script type="module" src="/fixture.js"></script>';
+  const html = '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><div id="root"></div><script type="module" src="/fixture.js"></script>';
   let report!: (value: unknown) => void;
   const receipt = new Promise(resolve => { report = resolve; });
   let reads = 0;

@@ -1321,7 +1321,7 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
     [closePeek, defPeek, jumpToDefinition],
   );
   // Ctrl / ⌘ + click (or Enter) on a token: straight to its definition; a dependency's (nowhere to go) peeks instead.
-  useEffect(() => {
+  useLayoutEffect(() => {
     jumpRef.current = (anchor) => {
       const address = parseAddress(anchor.dataset.tok);
       const jumpedSlice = address ? hover.slices[address.fileId] : undefined;

@@ -56,6 +56,7 @@ export function codeImpactSnapshotOf(head: CodeIndex | undefined, previous: Code
   return {
     ok: true,
     snapshot: {
+      incomplete: head.incomplete ? "head" : previous.incomplete ? "previous" : undefined,
       covers: (side, path) => (side === "head" ? head : previous).hasFile(path),
       affectedCallers: (ranges, changedPaths, maxFiles) =>
         affectedCallers([{ index: head, ranges: ranges.head }, { index: previous, ranges: ranges.previous }], changedPaths, maxFiles),
