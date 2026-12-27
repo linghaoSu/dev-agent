@@ -43,7 +43,8 @@ export function siteCheck(config: ProjectConnectConfig | undefined, origin: stri
   } catch { return; }
 }
 
-export function connectionIssue(connection?: ProjectConnectPreviewItem | null, code = connection?.code) {
+type ConnectionIssue = "permission" | "visibility" | "oauth" | "identity" | "unconfirmed" | "bot" | "webhook";
+export function connectionIssue(connection?: ProjectConnectPreviewItem | null, code = connection?.code): ConnectionIssue | undefined {
   if (code === "insufficient_permission") return "permission";
   if (code === "project_not_found") return "visibility";
   if (code === "oauth_required") return "oauth";
@@ -51,6 +52,61 @@ export function connectionIssue(connection?: ProjectConnectPreviewItem | null, c
   if (!connection || connection.status === "unknown") return "unconfirmed";
   if (connection.missing.includes("bot_access")) return "bot";
   if (connection.missing.length) return "webhook";
+}
+
+export type SetupIssue = ConnectionIssue | "site" | "credential" | "route" | "settings";
+
+export function deploymentChanged(previous: ProjectConnectConfig, next: ProjectConnectConfig) {
+  return previous.gitlabUrl !== next.gitlabUrl || previous.botUsername !== next.botUsername
+    || previous.webhookUrl !== next.webhookUrl || previous.sslVerification !== next.sslVerification
+    || previous.oauthEnabled !== next.oauthEnabled || previous.requiredEvents.join() !== next.requiredEvents.join();
+}
+
+// A handoff is a pointer to the existing authenticated screen. It must never
+// contain an API error, a URL from GitLab, a credential reference or a grant.
+export function projectHandoff(projectId: number, issue: SetupIssue, locale: TaskLocale) {
+  const instructions = locale === "en" ? {
+    permission: "Ask a Maintainer to check project access.",
+    visibility: "Ask a Maintainer to confirm project visibility.",
+    unconfirmed: "The previous check was inconclusive. Ask a Maintainer to recheck the connection.",
+    oauth: "Ask the deployment administrator to check GitLab OAuth and the redirect URI.",
+    identity: "Ask the deployment administrator to check the review bot identity and API scope.",
+    bot: "Ask a Maintainer to check the review bot's Developer access.",
+    webhook: "Ask a Maintainer to check missing webhook settings and recent delivery.",
+    site: "Ask the deployment administrator to check the site and review trigger.",
+    route: "Ask the deployment administrator to check the default Agent and review route.",
+    credential: "Ask the credential owner to check the effective binding and verification.",
+    settings: "Ask a Maintainer to check effective review settings.",
+  } : {
+    permission: "请维护者核对项目接入权限。",
+    visibility: "请维护者核对项目可见范围。",
+    unconfirmed: "接入状态暂无法确认，请维护者重新检测。",
+    oauth: "请部署管理员核对 GitLab OAuth 和回调地址。",
+    identity: "请部署管理员核对机器人身份和 API 权限。",
+    bot: "请维护者核对机器人的 Developer 权限。",
+    webhook: "请维护者核对缺失的 Webhook 配置和最近投递。",
+    site: "请部署管理员核对站点和评审触发方式。",
+    route: "请部署管理员核对默认 Agent 和评审路由。",
+    credential: "请凭证所有者核对生效绑定与验证结果。",
+    settings: "请维护者核对项目生效的审查设置。",
+  };
+  return (locale === "en" ? "Project #" : "项目 #") + projectId + " · " + instructions[issue]
+    + " /profile/" + projectId + "/connection";
+}
+
+/** Navigate only to the configured GitLab site and the exact project read back by GitLab. */
+export function repairLocations(config?: ProjectConnectConfig, project?: ProjectConnectPreviewItem | null) {
+  if (!config) return;
+  try {
+    const site = new URL(config.gitlabUrl);
+    if (!["http:", "https:"].includes(site.protocol) || site.username || site.password) return;
+    const base = site.origin + site.pathname.replace(/\/+$/, "");
+    const oauth = base + "/-/user_settings/applications";
+    const path = project && projectReference(project.webUrl, base);
+    if (!project || !path || path !== project.pathWithNamespace || project.status === "unknown") return { oauth };
+    const root = base + "/" + path + "/-/";
+    return { oauth, members: root + "project_members", hooks: root + "hooks" };
+  } catch { return; }
 }
 
 export function addonReview(agent: unknown, addons: ConsoleAddon[], backend: ProjectEffectiveSettings["addonReviewBackend"], locale: TaskLocale) {

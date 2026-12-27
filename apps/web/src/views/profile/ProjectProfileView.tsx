@@ -16,6 +16,7 @@ import { OutputFilterCard, OutputFilterPage } from "./ProfileOutputFilter.tsx";
 import { ProjectSummary } from "./ProjectSummary.tsx";
 import { ProjectReviewReadiness } from "./ProjectReviewReadiness.tsx";
 import { ProjectIntro } from "../../components/onboarding/ProjectGuide.tsx";
+import { useTaskMessages } from "../../components/task-i18n.ts";
 import { PromptPreviewPage } from "./ProfilePromptPreview.tsx";
 import { conventionPages, ProfileConventionsLayout, ProfileConventionsOverview } from "./ProfileConventions.tsx";
 import { CandidateQueuePage } from "./ProfileQueue.tsx";
@@ -69,6 +70,7 @@ function ProjectProfileRoute(settings: ProjectSettingsProps) {
 
 function ProjectProfileShell({ projectId, settings }: { projectId: string; settings: ProjectSettingsProps }) {
   const { onUnauthorized } = settings;
+  const en = useTaskMessages().locale === "en";
   const location = useLocation();
   const activeTab = location.pathname.split("/")[3] ?? "";
   const inConventions = conventionPages.some(([page]) => page === activeTab);
@@ -150,15 +152,15 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
   if (error && !profile) {
     return (
       <div className="pp-page">
-        <InlineNotice title="无法打开项目画像" tone="error" action={<button className="text-button" onClick={() => void reload()} type="button">重试</button>}>
+        <InlineNotice title={en ? "Could not open project" : "无法打开项目画像"} tone="error" action={<button className="text-button" onClick={() => void reload()} type="button">{en ? "Retry" : "重试"}</button>}>
           {error}
         </InlineNotice>
-        <p className="pp-note"><Link to="/projects/manage">换一个项目</Link></p>
+        <p className="pp-note"><Link to="/projects/manage">{en ? "Choose a different project" : "换一个项目"}</Link></p>
         <ProjectIntro restricted unavailable denied={accessDenied} />
       </div>
     );
   }
-  if (!profile) return <div className="pp-page"><p className="pp-note">加载中…</p></div>;
+  if (!profile) return <div className="pp-page"><p className="pp-note">{en ? "Loading…" : "加载中…"}</p></div>;
 
   const context: ProfileContext = {
     projectId,
@@ -219,19 +221,19 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
       <div className="pp-head">
         <ProjectSummary profile={profile} preferenceRevision={preferenceRevision} connection={connection} checklistOpen={checklistOpen} />
         {activeTab === "settings" && (profile.role === "developer" || profile.role === "maintainer") &&
-          <Link className="text-button scope-switch" to="/projects/manage" state={location.state}>切换范围</Link>}
+          <Link className="text-button scope-switch" to="/projects/manage" state={location.state}>{en ? "Switch scope" : "切换范围"}</Link>}
       </div>
       {profile.actingAsSystemManager ? (
-        <InlineNotice tone="info">你以系统管理员身份查看本项目，修改会在审计里标注。</InlineNotice>
+        <InlineNotice tone="info">{en ? "You are viewing this project as an administrator. Changes will be audited." : "你以系统管理员身份查看本项目，修改会在审计里标注。"}</InlineNotice>
       ) : null}
       {error ? <InlineNotice tone="error" title="刷新失败">{error}</InlineNotice> : null}
-      <nav aria-label="项目主页" className="pp-tabs">
-        {tab("", "概览", true)}
+      <nav aria-label={en ? "Project home" : "项目主页"} className="pp-tabs">
+        {tab("", en ? "Overview" : "概览", true)}
         <Link aria-current={inConventions ? "page" : undefined} className={inConventions ? "pp-tab active" : "pp-tab"}
-          to={`/profile/${projectId}/rules`}>项目约定</Link>
-        {tab("/settings", "设置")}
-        {tab("/usage", "用量")}
-        {tab("/connection", "接入")}
+          to={`/profile/${projectId}/rules`}>{en ? "Conventions" : "项目约定"}</Link>
+        {tab("/settings", en ? "Settings" : "设置")}
+        {tab("/usage", en ? "Usage" : "用量")}
+        {tab("/connection", en ? "Connection" : "接入")}
       </nav>
       {(!activeTab || profile.role === "reporter") && <ProjectIntro restricted={profile.role === "reporter"} />}
       {inConventions

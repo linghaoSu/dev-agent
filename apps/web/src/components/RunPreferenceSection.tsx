@@ -64,8 +64,10 @@ const SCOPE_LABELS: Record<string, string> = {
 };
 
 /** Exported for P1b-6, which renders the same source layer on task detail. */
-export function sourceLabel(source: PreferenceSource): string {
-  const base = SCOPE_LABELS[source.scopeKind] ?? source.scopeKind;
+export function sourceLabel(source: PreferenceSource, english = false): string {
+  const labels: Record<string, string> = english
+    ? { project: "Project", group: "Group", system: "System", default: "Deployment default" } : SCOPE_LABELS;
+  const base = labels[source.scopeKind] ?? source.scopeKind;
   if (source.scopeKind === "group" && source.scopeRef) return `${base} ${source.scopeRef}`;
   return base;
 }

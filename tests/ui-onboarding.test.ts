@@ -2,21 +2,23 @@ import { describe, expect, it, vi } from "vitest";
 import { confirmReviewReceipt, type CredentialView } from "../apps/web/src/api.ts";
 import { suggestedCredential } from "../apps/web/src/components/onboarding/CredentialGuide.tsx";
 import { exampleUrl, guidePath, guidePosition, readPosition } from "../apps/web/src/components/onboarding/Guide.tsx";
-import { matchesReviewReceipt } from "../apps/web/src/components/onboarding/QueueGuide.tsx";
+import { matchesReviewReceipt, receiptPath, receiptReference } from "../apps/web/src/components/onboarding/QueueGuide.tsx";
 import { makeWebTask } from "./helpers/web-task.ts";
 
 describe("console first-run guide", () => {
   it("confirms the selected task against a fresh GitLab receipt and rejects a different commit", async () => {
-    const task = makeWebTask({ headSha: "a".repeat(40), mergeRequest: { iid: 8, sourceBranch: "feature", targetBranch: "main" } });
-    const receipt = { taskId: task.id, projectId: task.project.id, mergeRequestIid: 8, headSha: task.headSha };
+    const task = makeWebTask({ generation: 2, statusNoteId: "91", headSha: "a".repeat(40), mergeRequest: { iid: 8, sourceBranch: "feature", targetBranch: "main" } });
+    const receipt = { taskId: task.id, projectId: task.project.id, mergeRequestIid: 8, headSha: task.headSha, generation: 2, noteId: "91" };
     const signal = new AbortController().signal;
     const read = vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(Response.json({ ...receipt, headSha: "b".repeat(40) }))
+      .mockResolvedValueOnce(Response.json({ ...receipt, generation: 1 }))
+      .mockResolvedValueOnce(Response.json({ ...receipt, noteId: "92" }))
+      .mockResolvedValueOnce(Response.json({ ...receipt, noteId: undefined, generation: undefined }))
       .mockResolvedValueOnce(new Response("", { status: 409 }))
       .mockResolvedValueOnce(Response.json(receipt));
     try {
-      expect(await confirmReviewReceipt(task, signal)).toBe(false);
-      expect(await confirmReviewReceipt(task, signal)).toBe(false);
+      for (let i = 0; i < 5; i++) expect(await confirmReviewReceipt(task, signal)).toBe(false);
       expect(await confirmReviewReceipt(task, signal)).toBe(true);
       expect(read).toHaveBeenCalledWith("/api/tasks/" + task.id + "/review-receipt", { credentials: "same-origin", cache: "no-store", signal });
     } finally { read.mockRestore(); }
@@ -81,10 +83,15 @@ describe("console first-run guide", () => {
 
   it("requires a read-back of the selected MR review and a report for this generation and head", () => {
     const review = makeWebTask({
-      status: "COMPLETED", trigger: "SLASH_REVIEW", reportStatus: "REPORTED",
+      status: "COMPLETED", trigger: "SLASH_REVIEW", reportStatus: "REPORTED", statusNoteId: "91",
       mergeRequest: { iid: 8, sourceBranch: "feature", targetBranch: "main" },
       headSha: "a".repeat(40), reportableHeadSha: "a".repeat(40), generation: 2, reportableGeneration: 2,
     });
+    expect(receiptPath(review)).toBe("/tasks?project=1&task=task-1&receipt=task-1.2." + "a".repeat(40) + ".91");
+    expect(receiptReference({ ...review, id: "task-2" })).not.toBe(receiptReference(review));
+    expect(receiptReference({ ...review, statusNoteId: "opaque-value" })).toBeUndefined();
+    expect(receiptReference({ ...review, headSha: "abc" })).toBeUndefined();
+    expect(receiptPath({ ...review, reportStatus: undefined })).toBeUndefined();
     expect(matchesReviewReceipt(review, "1")).toBe(true);
     expect(matchesReviewReceipt(review, "2")).toBe(false);
     const invalid: Partial<typeof review>[] = [

@@ -50,3 +50,7 @@
 .project-connection-checks summary, .oauth-login details summary { cursor: pointer; color: var(--ac-strong); }
 .project-connection-checks code { display: block; overflow-wrap: anywhere; }
 .project-connection-checks .project-readiness-items > div { padding-left: 0; }
+.project-item-actions { align-items: baseline; }
+.project-item-actions details { min-width: 0; overflow-wrap: anywhere; }
+.project-item-actions summary { cursor: pointer; color: var(--ac-strong); }
+.project-item-actions p { margin: 6px 0; }

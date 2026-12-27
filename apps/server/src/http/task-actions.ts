@@ -74,7 +74,8 @@ export function registerTaskActionRoutes(fastify: FastifyInstance, {
           !lines?.includes(`- 目标: MR !${mr.iid}`) || !lines.includes("- 状态: `COMPLETED`") ||
           !lines.includes("- 提交 SHA: `" + sha + "`") ||
           !lines.includes("- 完整任务记录: " + taskConsoleUrl(config.publicBaseUrl, task.id))) return unavailable();
-      return { taskId: task.id, projectId, mergeRequestIid: mr.iid, headSha: sha };
+      return { taskId: task.id, projectId, mergeRequestIid: mr.iid, headSha: sha,
+        generation: lifecycle.generation, noteId: String(note.id) };
     } catch {
       return unavailable();
     }

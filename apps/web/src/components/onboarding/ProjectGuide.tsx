@@ -67,7 +67,8 @@ export function ProjectIntro({ restricted, unavailable, denied }: { restricted: 
     title={en ? "Check project access" : "核对项目权限"}
     description={en ? "Check the account and path. Ask a maintainer to check setup and grant access. Never share a key."
       : "核对当前账号和项目路径。请维护者检查接入并授予所需权限，无需传递密钥。"}
-    action={[en ? "Projects" : "返回项目列表", () => guide.visit("projects")]} />;
+    action={[en ? "Projects" : "返回项目列表", () => guide.visit("projects")]}
+    link={unavailable ? undefined : [en ? "Check an existing review" : "核对已有审查", () => guide.visit("review")]} />;
   return <GuideStep stage={4} target=".pp-tabs a[href$='/connection']"
     title={en ? "Check this project" : "检查这个项目"}
     description={en ? "Open Connection to check the bot, webhook and default Agent. Only maintainers can verify GitLab setup."
@@ -87,23 +88,26 @@ export function ReadinessGuide({ connection, ready, checkCredential, agent, open
     title={en ? "Open the checklist" : "展开就绪清单"}
     description={en ? "Expand the checklist to see the next step." : "点击「首评审就绪」查看下一步。"} />;
   const issue = connectionIssue(connection, code);
+  const back: [string, () => void] = [en ? "Back to projects" : "返回项目列表", () => guide.visit("projects")];
   if (issue === "permission" || issue === "visibility") return <GuideStep stage={4} target=".project-recheck" access
     permission={issue === "permission" ? "connect" : "view"}
     title={en ? "Check access for this project" : "请核对当前项目的访问权限"}
     description={en ? "Confirm your GitLab account and project. A Maintainer can check the connection for you."
       : "请核对项目和当前 GitLab 账号。可将本项目的接入检查转交给 Maintainer。"}
-    action={[en ? "Check again" : "重新检测", recheck]} />;
+    action={[en ? "Recheck this item" : "只重查此项", recheck]}
+    link={issue === "permission" ? [en ? "Check an existing review" : "核对已有审查", () => guide.visit("review")] : back} />;
   if (issue === "identity" || issue === "oauth" || blocked) return <GuideStep stage={4} target=".project-connection-checks" access
     title={en ? "Check deployment settings" : "核对部署与 Agent 配置"}
     description={blocked ?? (en ? "Check the site, OAuth and bot identity before retrying the connection."
       : "请先核对站点、OAuth 和机器人身份，再重新检测。")}
-    action={[en ? "Check again" : "重新检测", recheck]} />;
+    action={[en ? "Recheck this item" : "只重查此项", recheck]} link={back} />;
   if (connection?.status === "partial" || connection?.status === "unconfigured") {
     return <GuideStep stage={4} target=".project-repair" access
       permission={issue === "bot" ? "bot" : undefined}
       title={en ? "Connection incomplete" : "接入尚未完成"}
       description={en ? "Review missing items. Open the repair dialog and confirm the changes yourself."
-        : "先核对缺失项，点击「检查并修复接入」，在确认窗口查看本次变更。"} />;
+        : "先核对缺失项，点击「检查并修复接入」，在确认窗口查看本次变更。"}
+      action={[en ? "Recheck this item" : "只重查此项", recheck]} link={back} />;
   }
   if (checkCredential) return <GuideStep stage={4} target=".project-readiness-items a" side="right"
     title={en ? `Check the ${agent} credential` : `检查 ${agent} 凭证`}
@@ -119,6 +123,5 @@ export function ReadinessGuide({ connection, ready, checkCredential, agent, open
     title={en ? "Some checks are unconfirmed" : "还有项目状态待确认"}
     description={en ? "Check access and try again. Ask a maintainer to check GitLab setup and the platform administrator to check project routing. Do not share secrets."
       : "核对权限后重新检测。接入状态请联系项目维护者，缺少运行路由请联系平台管理员。无需传递密钥。"}
-    action={[en ? "Check again" : "重新检测", recheck]}
-    link={[en ? "Project credentials" : "项目凭证", () => guide.visit("binding")]} />;
+    action={[en ? "Recheck this item" : "只重查此项", recheck]} link={back} />;
 }

@@ -4,7 +4,8 @@ import type { ConsoleAddon, ProjectConnectConfig, ProjectConnectPreviewItem } fr
 import { addonLoginMethods, CodingAgentAddons } from "../apps/web/src/coding-agent-addons.ts";
 import { CredentialDialog, credentialDialogInitialState } from "../apps/web/src/components/credentials/MyCredentialsSection.tsx";
 import { CredentialBindingsSection } from "../apps/web/src/components/CredentialBindingsSection.tsx";
-import { accessRequest, addonReview, connectionIssue, projectReference, siteCheck } from "../apps/web/src/components/onboarding/checks.ts";
+import { accessRequest, addonReview, connectionIssue, deploymentChanged, projectHandoff, projectReference,
+  repairLocations, siteCheck } from "../apps/web/src/components/onboarding/checks.ts";
 import { ConnectionChecks } from "../apps/web/src/components/onboarding/ConnectionChecks.tsx";
 
 const require = createRequire(import.meta.url);
@@ -51,6 +52,24 @@ describe("connection and credential checks", () => {
     expect(connectionIssue({ ...connected, status: "partial", missing: ["bot_access"] })).toBe("bot");
     expect(connectionIssue({ ...connected, status: "partial", missing: ["note_event"] })).toBe("webhook");
     expect(connectionIssue(connected)).toBeUndefined();
+  });
+
+  it("links only to the inspected project's real GitLab scope and keeps deployment details out of handoffs", () => {
+    const locations = repairLocations(config, connected);
+    expect(locations).toEqual({
+      oauth: config.gitlabUrl + "/-/user_settings/applications",
+      members: connected.webUrl + "/-/project_members", hooks: connected.webUrl + "/-/hooks",
+    });
+    for (const webUrl of ["https://other.example/demo/ui", config.gitlabUrl + "/demo/old",
+      "https://private@gitlab.example/gitlab/demo/ui"]) {
+      expect(repairLocations(config, { ...connected, webUrl })?.members).toBeUndefined();
+    }
+    expect(repairLocations(config, { ...connected, status: "unknown" })?.hooks).toBeUndefined();
+    expect(repairLocations({ ...config, gitlabUrl: "javascript:alert(1)" }, connected)).toBeUndefined();
+    expect(projectHandoff(71, "bot", "zh-CN")).toBe("项目 #71 · 请维护者核对机器人的 Developer 权限。 /profile/71/connection");
+    expect(projectHandoff(72, "credential", "en")).toBe("Project #72 · Ask the credential owner to check the effective binding and verification. /profile/72/connection");
+    expect(deploymentChanged(config, { ...config, reviewTrigger: "assignee" })).toBe(false);
+    expect(deploymentChanged(config, { ...config, webhookUrl: "https://new.example/gitlab/webhook" })).toBe(true);
   });
 
   it("uses only one selected repository and the specific missing access in each request", () => {

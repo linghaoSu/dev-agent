@@ -33,7 +33,8 @@ it.each(["MR_ASSIGNED_REVIEW", "SLASH_REVIEW"] as const)("confirms only the curr
   const read = () => app.inject({ method: "GET", url: "/api/tasks/" + task.id + "/review-receipt" });
   try {
     const verified = await read();
-    expect(verified.json()).toEqual({ taskId: task.id, projectId: 123, mergeRequestIid: 45, headSha: sha });
+    expect(verified.json()).toEqual({ taskId: task.id, projectId: 123, mergeRequestIid: 45, headSha: sha,
+      generation: 1, noteId: "91" });
     expect(getMergeRequestNote).toHaveBeenCalledWith(123, 45, "91", expect.objectContaining({ signal: expect.any(AbortSignal) }));
     for (const change of [{ author: { id: 8 } }, { id: 92 }, { project_id: 456 }, { noteable_iid: 46 },
       { body: body.replaceAll(task.id, "other") }, { body: body.replaceAll(sha, other) + "\n\n" + body }]) {
