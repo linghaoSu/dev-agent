@@ -35,11 +35,13 @@ import type {
   ReviewViewUpload,
   ReviewViewUser,
   DiffFile,
+  DiffSnapshot,
 } from "@ci-agent/shared";
 
 import { anchorToPosition, carryPositionToAnchor, type PositionCarrySource } from "../anchor.ts";
 import { REVIEW_VIEW_LINEAGE_MAX_HOPS } from "../lineage.ts";
 import { isSha, reviewViewDiffKey } from "../commits.ts";
+import { comparisonHoverFile } from "../comparison-hover.ts";
 import { dependencySourceWindow, readDependencySource } from "../dependency-source.ts";
 import type { CodeIndexStore } from "../../../services/code-index/code-index.ts";
 import type { LookupService, LookupTarget } from "../lookup.ts";
@@ -221,6 +223,16 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     const native = nativeSymbols(view);
     if (await currentViewCheck(store, view, native)) return true;
     return native && (await store.getReviewViewHoverSummary(view.id))?.headSha !== view.headSha;
+  };
+
+  // The same f1 can denote different files in different comparisons. Reuse
+  // the file route's binding to a stored range and the exact rendered slice.
+  const symbolsFor = async (view: ReviewViewRecord, fileId: string, query: { from?: unknown; to?: unknown }) => {
+    const read = (id: string) => store.getReviewViewHoverFile(view.id, id);
+    if (query.from === undefined && query.to === undefined) return { slice: await read(fileId), comparison: undefined };
+    const selected = await diffFileOf(store, view, fileId, query);
+    if (!selected || selected === "invalid" || !selected.comparison || !view.diff) return undefined;
+    return { slice: await comparisonHoverFile(view.diff, selected.comparison, selected.file, read), comparison: selected.comparison };
   };
 
   /**
@@ -662,7 +674,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
   fastify.get("/api/review-views/:id/definition", async (request, reply) => {
     const ctx = await contextFor(request, reply, "read");
     if (!ctx) return reply;
-    const query = request.query as { fileId?: unknown; side?: unknown; token?: unknown; symbol?: unknown; start?: unknown; end?: unknown };
+    const query = request.query as { fileId?: unknown; side?: unknown; token?: unknown; symbol?: unknown; start?: unknown; end?: unknown; from?: unknown; to?: unknown };
     const side = query.side ?? "new";
     if (side !== "new" && side !== "old") {
       return reply.code(400).send({ error: "invalid_side", message: "side 只能是 new 或 old" });
@@ -693,13 +705,17 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
 
     // §18.8.3: only the current view keeps an index; a historical one is refused even if a row lingers.
     if (await staleSymbols(ctx.view)) return unavailable("not_current");
-    const slice = await store.getReviewViewHoverFile(ctx.view.id, query.fileId);
+    const selected = await symbolsFor(ctx.view, query.fileId, query);
+    if (!selected) return unavailable("no_source");
+    const { slice, comparison } = selected;
     const tokens = side === "new" ? slice?.tokens : (slice as { oldTokens?: ReviewViewHoverToken[] } | undefined)?.oldTokens;
+    if (comparison && !tokens?.[token]) return unavailable("no_def");
     const def: (ReviewViewHoverDef & { side?: unknown }) | undefined = typeof query.symbol === "string"
       ? (Object.hasOwn(slice?.symbols ?? {}, query.symbol) ? slice!.symbols![query.symbol]!.def : undefined)
       : Array.isArray(tokens) ? tokens[token]?.def : undefined;
     if (!def || typeof def.path !== "string" || def.path === "" || !positiveInteger(def.line)) return unavailable("no_def");
     const readSide: "new" | "old" = def.side === "base" ? "old" : "new";
+    if (comparison && readSide !== side) return unavailable("no_def");
     const nameLine = def.line;
     const declStart = positiveInteger(def.startLine) ? Math.min(def.startLine, nameLine) : nameLine;
     const declEnd = positiveInteger(def.endLine) ? Math.max(def.endLine, nameLine) : nameLine;
@@ -757,7 +773,8 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
       return reply.header("cache-control", "private, no-store").send(result);
     }
 
-    const ref = readSide === "new" ? ctx.view.headSha : ctx.view.baseSha;
+    const revision = comparison ?? ctx.view;
+    const ref = readSide === "new" ? revision.headSha : revision.baseSha;
     try {
       const read = await readTextLines(ctx, def.path, ref);
       if (read.kind !== "lines") return sendUnreadable(reply, read);
@@ -789,14 +806,15 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
   /**
    * §18.8.18 the def a references request names (the definition route's
    * query: `fileId`, `side`, `token`, `symbol`), or an answer already sent.
-   * Only new-side tokens have references; the path is never the request's.
+   * A deleted token can only use an index of this project's exact base.
+   * The request never supplies a repository path or a commit to read.
    */
   const referencesTarget = async (
     request: FastifyRequest,
     reply: FastifyReply,
     ctx: Context,
-  ): Promise<{ def: ReviewViewHoverDef; name?: string } | undefined> => {
-    const query = request.query as { fileId?: unknown; side?: unknown; token?: unknown; symbol?: unknown };
+  ): Promise<{ side: "old" | "new"; sha: string; def: ReviewViewHoverDef; name?: string; comparison?: DiffSnapshot; indexOnly?: RawReference[] } | undefined> => {
+    const query = request.query as { fileId?: unknown; side?: unknown; token?: unknown; symbol?: unknown; from?: unknown; to?: unknown };
     const side = query.side ?? "new";
     if (side !== "new" && side !== "old") {
       reply.code(400).send({ error: "invalid_side", message: "side 只能是 new 或 old" });
@@ -819,24 +837,39 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
       reply.code(404).send({ error: "references_unavailable", reason });
       return undefined;
     };
-    if (side === "old") return unavailable("old_side");
     if (await staleSymbols(ctx.view)) return unavailable("not_current");
-    const slice = await store.getReviewViewHoverFile(ctx.view.id, query.fileId);
+    const selected = await symbolsFor(ctx.view, query.fileId, query);
+    if (!selected) return unavailable("missing_index");
+    const { slice, comparison } = selected;
+    const tokens = side === "old" ? slice?.oldTokens : slice?.tokens;
+    if (comparison && !tokens?.[token]) return unavailable("missing_index");
     const symbol = typeof query.symbol === "string" && Object.hasOwn(slice?.symbols ?? {}, query.symbol) ? slice!.symbols![query.symbol] : undefined;
     const def: (ReviewViewHoverDef & { side?: unknown }) | undefined = typeof query.symbol === "string"
       ? symbol?.def
-      : Array.isArray(slice?.tokens) ? slice!.tokens[token]?.def : undefined;
-    if (!def || typeof def.path !== "string" || def.path === "" || !positiveInteger(def.line)) return unavailable("no_def");
-    if (def.side === "base") return unavailable("old_side");
+      : tokens?.[token]?.def;
+    if (!def || typeof def.path !== "string" || def.path === "" || !positiveInteger(def.line)) return unavailable(comparison ? "missing_index" : "no_def");
+    if ((def.side === "base") !== (side === "old")) return unavailable("old_side");
+    const revision = comparison ?? ctx.view;
+    const sha = side === "old" ? revision.baseSha : revision.headSha;
+    const diff = comparison ?? ctx.view.diff;
     // The token's own text, from the diff: the code index tells two names declared on one line apart by it.
-    const shown = typeof query.symbol === "string" ? undefined : slice?.tokens[token];
+    const shown = typeof query.symbol === "string" ? undefined : tokens?.[token];
     const text = shown
-      ? ctx.view.diff?.files.find((file) => file.fileId === query.fileId)?.hunks
+      ? diff?.files.find((file) => file.fileId === query.fileId)?.hunks
         .flatMap((hunk) => hunk.lines ?? [])
-        .find((line) => line.kind !== "del" && line.newLine === shown.line)?.text
+        .find((line) => (side === "old" ? line.oldLine : line.newLine) === shown.line)?.text
       : undefined;
     const name = symbol?.name ?? (shown && text !== undefined ? text.slice(shown.col - 1, shown.col - 1 + shown.len) : undefined);
-    return { def, ...(name ? { name } : {}) };
+    const target = { def, sha, ...(comparison && { comparison }) };
+    if (side === "old" || sha !== ctx.view.headSha) {
+      const reason = comparison ? "missing_index" : "old_side";
+      if (!tokens?.[token] || !diff || (side === "old" ? diff.baseSha : diff.headSha) !== sha || def.external || isGoPath(def.path)) return unavailable(reason);
+      const index = await deps.codeIndexStore?.load(ctx.view.projectId, sha);
+      const id = index && indexSymbolFor(index, def, name);
+      if (!index || !id) return unavailable(reason);
+      return { ...target, side, indexOnly: indexReferenceList(index, id) };
+    }
+    return { ...target, side, ...(name ? { name } : {}) };
   };
 
   /**
@@ -910,13 +943,17 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
    */
   const referencePlaces = async (
     ctx: Context,
-    def: ReviewViewHoverDef,
-    name?: string,
+    target: NonNullable<Awaited<ReturnType<typeof referencesTarget>>>,
     reader?: string,
     retry = false,
   ): Promise<{ answer: ReviewViewReferences; list?: RawReference[] }> => {
     const view = ctx.view;
-    const places = diffPlaces(view.diff ?? { files: [] }, view.view ?? undefined);
+    const { def, name, indexOnly, comparison, side } = target;
+    const places = diffPlaces(comparison ?? view.diff ?? { files: [] }, comparison ? undefined : view.view ?? undefined, side);
+    if (indexOnly) {
+      if (!indexOnly.length && nativeSymbols(view)) return { answer: emptyReferences("none", "not_indexed") };
+      return { answer: indexReferences(indexOnly, places, "ready"), list: indexOnly };
+    }
     const summary = await store.getReviewViewHoverSummary(view.id);
     const pending = summary?.status === "pending";
     const lookup = await store.getReviewViewHoverReferences(view.id, referenceKeyOf(def));
@@ -959,7 +996,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
   /**
    * §18.8.18 who uses the definition of a token (or a reached symbol): the
    * extractors' stored set, else the head's code index (line-level), placed
-   * against the diff. Current view only; new-side tokens only.
+   * against the diff. Old-side references use the base index only.
    */
   fastify.get("/api/review-views/:id/references", async (request, reply) => {
     const ctx = await contextFor(request, reply, "read");
@@ -967,8 +1004,9 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     const target = await referencesTarget(request, reply, ctx);
     if (!target) return reply;
     const retry = (request.query as { retry?: unknown }).retry === "1";
-    const { answer } = await referencePlaces(ctx, target.def, target.name, `${ctx.user.id}`, retry);
-    return reply.header("cache-control", "private, no-store").send(answer);
+    const { answer } = await referencePlaces(ctx, target, `${ctx.user.id}`, retry);
+    const { side, sha } = target;
+    return reply.header("cache-control", "private, no-store").send({ ...answer, side, sha });
   });
 
   /**
@@ -1018,14 +1056,16 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     }
     const target = await referencesTarget(request, reply, ctx);
     if (!target) return reply;
-    const { list } = await referencePlaces(ctx, target.def, target.name, `${ctx.user.id}`);
+    const { list } = await referencePlaces(ctx, target, `${ctx.user.id}`);
     const place = list?.find((entry) => entry.path === query.path && entry.line === placeLine);
     if (!place || typeof place.path !== "string" || place.path === "" || !positiveInteger(place.line)) {
       return reply.code(404).send({ error: "reference_not_found" });
     }
-    const fileId = ctx.view.diff?.files.find((file) => file.newPath === place.path)?.fileId;
+    const { side, sha } = target;
+    const fileId = (target.comparison ?? ctx.view.diff)?.files.find(file =>
+      file.change !== (side === "old" ? "added" : "deleted") && (side === "old" ? file.oldPath : file.newPath) === place.path)?.fileId;
     try {
-      const read = await readTextLines(ctx, place.path, ctx.view.headSha);
+      const read = await readTextLines(ctx, place.path, sha);
       if (read.kind !== "lines") return sendUnreadable(reply, read);
       const all = read.lines;
       const window = range ?? referenceSourceWindow(place.line);
@@ -1034,8 +1074,8 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
       const result: ReviewViewDefinitionSource = {
         origin: fileId ? "diff" : "repo",
         path: place.path,
-        side: "new",
-        sha: ctx.view.headSha,
+        side,
+        sha,
         ...(fileId ? { fileId } : {}),
         declStart: place.line,
         declEnd: place.line,
@@ -1045,7 +1085,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
         totalLines: all.length,
         lines: from <= to ? all.slice(from - 1, to) : [],
         // §18.8.19 the preview's words hover like the definition tab's: an anchor for this file at the head.
-        ...(deps.lookup
+        ...(deps.lookup && side === "new" && !target.comparison
           ? { at: issueAnchor(ctx.view.id, { projectId: ctx.view.projectId, mergeRequestIid: ctx.view.mergeRequestIid, sha: ctx.view.headSha, language: isGoPath(place.path) ? "go" : "ts", file: { kind: "repo", path: place.path } }) }
           : {}),
       };
@@ -1442,6 +1482,7 @@ function originalPositionOf(position: GitLabDiscussionNotePosition): ReviewViewO
     ...(position.old_path ? { oldPath: position.old_path } : {}),
     ...(position.new_path ? { newPath: position.new_path } : {}),
     ...(position.old_line != null ? { oldLine: position.old_line } : {}),
+    ...(position.old_line != null && position.new_line == null && position.base_sha ? { baseSha: position.base_sha } : {}),
     ...(position.new_line != null ? { newLine: position.new_line } : {}),
     headSha: position.head_sha ?? "",
   };
@@ -1654,7 +1695,7 @@ async function diffFileOf(
   view: ReviewViewRecord,
   fileId: string,
   query: unknown,
-): Promise<{ file: DiffFile; newRef: string; oldRef: string } | undefined | "invalid"> {
+): Promise<{ file: DiffFile; newRef: string; oldRef: string; comparison?: DiffSnapshot } | undefined | "invalid"> {
   const { from, to } = (query ?? {}) as { from?: unknown; to?: unknown };
   if (from === undefined && to === undefined) {
     const file = view.diff?.files.find((candidate) => candidate.fileId === fileId);
@@ -1662,6 +1703,7 @@ async function diffFileOf(
   }
   if (!isSha(from) || !isSha(to)) return "invalid";
   const stored = await store.getReviewViewDiff(view.id, reviewViewDiffKey(from, to));
-  const file = stored?.status === "READY" ? stored.diff?.files.find((candidate) => candidate.fileId === fileId) : undefined;
-  return file ? { file, newRef: to, oldRef: from } : undefined;
+  if (stored?.status !== "READY" || stored.diff?.baseSha !== from || stored.diff.headSha !== to) return undefined;
+  const file = stored.diff.files.find((candidate) => candidate.fileId === fileId);
+  return file ? { file, newRef: to, oldRef: from, comparison: stored.diff } : undefined;
 }
