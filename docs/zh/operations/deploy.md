@@ -4,13 +4,22 @@
 
 在独立的 Linux amd64 主机上安装 Docker Engine、Compose v2、Buildx、Git、Bash、curl、jq 和 OpenSSL。Server 能访问宿主 Docker socket。用反向代理提供 HTTPS 和 WebSocket 转发，默认 Web 端口仅绑定到本机。先准备 GitLab OAuth 应用和机器人账号，权限见[部署配置](../guide/getting-started.md#准备-gitlab-权限与部署配置)。
 
-从[官方发布](https://github.com/linghaoSu/dev-agent/releases)中选一个包含 `deploy/release.sh` 和 `deployment-manifest.json` 的标签。设置 `tag` 后执行以下命令。
+从[官方发布](https://github.com/linghaoSu/dev-agent/releases)中选一个支持 `guide` 命令且包含 `deployment-manifest.json` 的标签。引导使用 Linux 的 `flock` 避免与日版更新同时运行。设置 `tag` 后执行以下命令。
 
 ```bash
 git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.com/linghaoSu/dev-agent.git dev-agent &&
   cd dev-agent &&
-  bash deploy/release.sh init "$tag"
+  bash deploy/release.sh guide "$tag"
 ```
+
+1. 选择在部署主机的 **Docker** 运行任务容器，或使用**已有 Substrate 集群**。两种方式都用 Compose 部署服务。项目执行路由由管理员另行配置。
+2. 全新安装时输入 `new`。升级官方版时，先按下文备份并排空任务，再在新检出目录输入旧 `deploy/.env` 的绝对路径。当前目录已有配置时跳过初始化。遇到中断的日版更新，先核实实际镜像、迁移和健康状态，再归档中断记录。
+3. 在部署机上私下编辑 `deploy/.env`，完成后输入 `check` 预检。接入[外部集群](./substrate-external)时提供 Control 地址和私有凭据目录，核对证书域名及授权的 Atespace。输入 `connect` 后只读查询通过才保存新连接。核对[网关与浏览器目标](./substrate-egress)，签名回调需在启动后用任务验证。
+4. 核对镜像摘要和迁移影响，输入 `up` 启动。确认时直接回车会保留已保存的配置并退出，再次运行同一命令即可继续。需要并行预拉时，可在这里退出，再按下文使用带标签及 `--prepull` 的 `up` 命令。
+
+### 分步执行
+
+自动化部署或使用尚未提供引导的发布版时，在对应检出目录从 `bash deploy/release.sh init "$tag"` 开始。
 
 初始化会核对发布仓库、标签、当前提交和四个镜像摘要，生成数据库口令、Webhook 密钥和令牌加密密钥。文件 `deploy/.env` 权限为 0600，重复执行会保留原文件并退出。编辑该文件，填写 `PUBLIC_BASE_URL`、`GITLAB_URL`、机器人令牌和用户名、OAuth 客户端 ID 和密钥。启动脚本以文件里的核心镜像、数据库、GitLab、站点地址和端口配置为准，避免当前终端的同名变量改变迁移目标或登录凭据。妥善备份密钥，不要上传配置文件。
 

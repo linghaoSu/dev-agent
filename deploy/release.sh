@@ -8,15 +8,16 @@ action=${1:-}
 tag=${2:-}
 prepull=false
 case "$action:$#" in
-  init:2|check:2|up:2) ;;
+  guide:2|init:2|check:2|up:2) ;;
   up:3) [[ $3 == --prepull ]] || fail "Expected --prepull."; prepull=true ;;
   upgrade:3|upgrade:4)
     previous=$(realpath -e -- "$3")
     if [[ $# == 4 ]]; then [[ $4 == --prepull ]] || fail "Expected --prepull."; prepull=true; fi ;;
   nightly:1) prepull=true ;;
   connect:4|connect:5) ;;
+  targets:3) [[ $2 == --review-origin ]] || fail "Expected --review-origin HTTPS_ORIGIN." ;;
   check:1|targets:1|up:1) ;;
-  *) fail "Usage: bash deploy/release.sh init TAG | upgrade TAG PREVIOUS_ENV [--prepull] | connect HOST:PORT ATESPACE CREDENTIAL_DIR [AUTHORITY] | targets | check [TAG] | up [TAG [--prepull]] | nightly" ;;
+  *) fail "Usage: bash deploy/release.sh guide TAG | init TAG | upgrade TAG PREVIOUS_ENV [--prepull] | connect HOST:PORT ATESPACE CREDENTIAL_DIR [AUTHORITY] | targets [--review-origin HTTPS_ORIGIN] | check [TAG] | up [TAG [--prepull]] | nightly" ;;
 esac
 cd "$(dirname "$0")"
 if [[ $action == init || $action == upgrade ]]; then
@@ -31,10 +32,64 @@ manifest=/dev/null
 repo=linghaoSu/dev-agent
 if [[ $action == nightly ]]; then
   [[ -f .env && ! -L .env ]] || fail "Initialize an isolated installation first."
+fi
+if [[ $action == nightly || $action == guide ]]; then
   mkdir -p .nightly
   exec 9<.nightly
-  flock -n 9 || fail "Another nightly update is running."
-  [[ ! -e .nightly/pending ]] || fail "Inspect the interrupted rollout in deploy/.nightly/pending before retrying."
+  flock -n 9 || fail "Another nightly update or installation guide is running."
+  [[ ! -e .nightly/pending ]] || fail "Inspect the interrupted rollout in deploy/.nightly/pending. Reconcile running images, migrations and health before archiving it and retrying."
+fi
+if [[ $action == guide ]]; then
+  # Only the prompts may consume input, even when Compose attaches to a container.
+  exec 8<&0 </dev/null
+  ask() {
+    printf '%s ' "$1"
+    IFS= read -r "$2" <&8 || { echo "Stopped before startup."; exit 0; }
+  }
+  echo "Where will tasks run? Both options use Docker Compose for Dev Agent services."
+  echo "  1  Docker              Run task containers on this host."
+  echo "  2  Existing Substrate  Connect an external Kubernetes cluster for routed projects."
+  ask "Choose 1 or 2." choice
+  case $choice in
+    1|docker) backend=Docker ;;
+    2|substrate) backend=Substrate ;;
+    *) fail "Choose Docker or Substrate to continue." ;;
+  esac
+  if [[ -e .env || -L .env ]]; then
+    echo "Keeping deploy/.env. Verify this checkout, its mounts and the database before continuing."
+  else
+    echo "Upgrading? Back up the database, settings and credentials, drain tasks and keep the old checkout."
+    echo "Use the manual upgrade for custom images, relative mounts or private Compose files."
+    ask "Type new to initialize, or enter the absolute path to the previous deploy/.env." previous
+    if [[ $previous == new ]]; then
+      bash release.sh init "$tag" >/dev/null
+      echo "Created private deploy/.env with fresh database, webhook and encryption secrets."
+    else
+      [[ $previous == /* && -f $previous ]] || fail "Expected the absolute path to the previous deploy/.env."
+      previous=$(realpath -e -- "$previous")
+      [[ ! -e ${previous%/*}/.nightly/pending ]] || fail "Resolve the interrupted rollout in the previous checkout first."
+      if grep -E '^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*=' "$previous" |
+          grep -Ev '^COMPOSE_FILE=docker-compose.yml(:examples/substrate-external.compose.yml)?$' >/dev/null; then
+        fail "Review custom Compose files using the manual upgrade path."
+      fi
+      # Once Compose resolves a relative source against the new checkout it looks absolute.
+      if ! (unset COMPOSE_FILE SUBSTRATE_CONFIG_DIR
+        docker compose --project-name dev-agent --env-file "$previous" config --no-path-resolution --format json 2>/dev/null |
+          jq -e 'all(.services[].volumes[]?; .type != "bind" or (.source | startswith("/")))' >/dev/null); then
+        fail "Review relative mounts or invalid settings using the manual upgrade path."
+      fi
+      bash release.sh upgrade "$tag" "$previous" >/dev/null
+      echo "Prepared deploy/.env with the new release pins. Verify the copied settings and mounts."
+    fi
+  fi
+  echo "In a private editor, review deploy/.env on this host. Never paste secrets into this guide."
+  echo "Set PUBLIC_BASE_URL (HTTPS), GITLAB_URL, GITLAB_FE_PR_TOKEN, GITLAB_FE_PR_TOKEN_NAME,"
+  echo "GITLAB_OAUTH_CLIENT_ID and GITLAB_OAUTH_CLIENT_SECRET. Preflight may pull the Server image."
+  ask "Type check when ready, or press Enter to stop and rerun this guide later." answer
+  [[ $answer == check ]] || exit 0
+  [[ -f .env && ! -L .env ]] || fail "Use a regular deploy/.env."
+fi
+if [[ $action == nightly ]]; then
   tag=v0.0.0-nightly.$(TZ=Asia/Shanghai date +%Y%m%d)
   if [[ -f .nightly/current ]] && grep -qFx "$tag" .nightly/current; then
     echo "Already deployed $tag."
@@ -46,7 +101,7 @@ if [[ $action == nightly ]]; then
   cp .env "$tmp/original"
   previous=$tmp/original
 fi
-if [[ $action != connect && ( $# -ge 2 || $action == nightly ) ]]; then
+if [[ $action != connect && $action != targets && ( $# -ge 2 || $action == nightly ) ]]; then
   [[ $tag =~ ^v[0-9][a-zA-Z0-9._-]*$ ]] || fail "Expected a release tag."
   if [[ $action != nightly ]]; then commit=$(git rev-parse HEAD); fi
   manifest=$tmp/manifest
@@ -81,7 +136,7 @@ if [[ $action == init ]]; then
   exit 0
 fi
 
-if [[ $action == up && $prepull == true ]]; then
+if [[ $action == guide || ( $action == up && $prepull == true ) ]]; then
   env_file=$tmp/.env
   cat .env > "$env_file"
 elif [[ $action == upgrade || $action == nightly ]]; then
@@ -98,8 +153,8 @@ elif [[ $action == upgrade || $action == nightly ]]; then
   done
 fi
 
-if [[ $action == connect ]]; then
-  dir=$4
+prepare_connection() {
+  dir=$3
   [[ -f .env && ! -L .env && $dir =~ ^/[a-zA-Z0-9._/-]+$ && -d $dir ]] ||
     fail "Use a regular deploy/.env and an absolute private credential directory."
   if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(COMPOSE_FILE|SUBSTRATE_CONFIG_DIR)[[:space:]]*=' .env ||
@@ -117,13 +172,14 @@ if [[ $action == connect ]]; then
   ca=
   if [[ -f $dir/ca.crt ]]; then ca=$mount/ca.crt; fi
   pending=$(mktemp "$dir/.config.XXXXXXXX")
-  jq -n --arg address "$2" --arg atespace "$3" --arg authority "${5:-}" --arg caFile "$ca" --argjson auth "$auth" \
+  jq -n --arg address "$1" --arg atespace "$2" --arg authority "$4" --arg caFile "$ca" --argjson auth "$auth" \
     '{ $address, $atespace, $authority, $caFile } + $auth | map_values(select(. != ""))' > "$pending"
   env_file=$tmp/.env
   cp .env "$tmp/original"
   cat "$tmp/original" > "$env_file"
   printf '\nCOMPOSE_FILE=docker-compose.yml:examples/substrate-external.compose.yml\nSUBSTRATE_CONFIG_DIR=%s\n' "$dir" >> "$env_file"
-fi
+}
+if [[ $action == connect ]]; then prepare_connection "$2" "$3" "$4" "${5:-}"; fi
 
 # Compose otherwise prefers exported shell values, including an unrelated DATABASE_URL.
 unset SERVER_IMAGE WEB_IMAGE RUNNER_IMAGE POSTGRES_IMAGE COMPOSE_FILE
@@ -131,28 +187,80 @@ unset POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD DATABASE_URL PUBLIC_BASE_URL W
 unset GITLAB_URL GITLAB_FE_PR_TOKEN GITLAB_FE_PR_TOKEN_NAME GITLAB_OAUTH_CLIENT_ID GITLAB_OAUTH_CLIENT_SECRET
 unset GITLAB_USER_TOKEN_ENCRYPTION_KEY GITLAB_WEBHOOK_SECRET
 if [[ $prepull == true ]]; then unset CODEX_RUNNER_IMAGE CLAUDE_RUNNER_IMAGE OPENCODE_RUNNER_IMAGE CODING_AGENT_ADDONS; fi
-if grep -q '^SUBSTRATE_CONFIG_DIR=' "$env_file"; then unset SUBSTRATE_CONFIG_DIR; fi
 compose() { docker compose --project-name dev-agent --env-file "$env_file" "$@"; }
 
-# Resolve Compose interpolation once for checks. Never print or source the secrets file.
-compose config --format json | jq -e --slurpfile release "$manifest" '
-  $release[0].images as $images |
-  if $images and (
-    .services.server.image != $images.server or .services["docker-capture"].image != $images.server or
-    .services.web.image != $images.web or .services.postgres.image != $images.postgres or
-    .services.server.environment.RUNNER_IMAGE != $images.runner)
-  then error("Compose images do not match the release manifest.") else . end |
-  .services.server.environment |
-  if ( [.GITLAB_FE_PR_TOKEN, .GITLAB_FE_PR_TOKEN_NAME, .GITLAB_WEBHOOK_SECRET] | any(. == null or . == "") )
-  then error("Fill in the GitLab bot token, username and webhook secret in deploy/.env.")
-  else {RUNNER_IMAGE, SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE, CODEX_RUNNER_IMAGE, CLAUDE_RUNNER_IMAGE,
-        OPENCODE_RUNNER_IMAGE, CODING_AGENT_ADDONS} end' > "$tmp/settings.json"
-settings=$(jq -r '[.RUNNER_IMAGE, .SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE // ""] | @tsv' "$tmp/settings.json")
-IFS=$'\t' read -r runner substrate <<< "$settings"
-if [[ $action == targets ]]; then
+resolve_settings() {
+  if grep -q '^SUBSTRATE_CONFIG_DIR=' "$env_file"; then unset SUBSTRATE_CONFIG_DIR; fi
+  # Compose can quote a malformed secret line in a parse error.
+  if [[ $action == guide ]]; then
+    compose config --format json 2>/dev/null || fail "Check deploy/.env syntax, required settings and Compose mounts, then rerun the guide."
+  else
+    compose config --format json
+  fi | jq -e --slurpfile release "$manifest" '
+    $release[0].images as $images |
+    if $images and (
+      .services.server.image != $images.server or .services["docker-capture"].image != $images.server or
+      .services.web.image != $images.web or .services.postgres.image != $images.postgres or
+      .services.server.environment.RUNNER_IMAGE != $images.runner)
+    then error("Compose images do not match the release manifest.") else . end |
+    .services.server.environment |
+    if ( [.GITLAB_FE_PR_TOKEN, .GITLAB_FE_PR_TOKEN_NAME, .GITLAB_WEBHOOK_SECRET] | any(. == null or . == "") )
+    then error("Fill in the GitLab bot token, username and webhook secret in deploy/.env.")
+    else {RUNNER_IMAGE, SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE, CODEX_RUNNER_IMAGE, CLAUDE_RUNNER_IMAGE,
+          OPENCODE_RUNNER_IMAGE, CODING_AGENT_ADDONS} end' > "$tmp/settings.json"
+  settings=$(jq -r '[.RUNNER_IMAGE, .SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE // ""] | @tsv' "$tmp/settings.json")
+  IFS=$'\t' read -r runner substrate <<< "$settings"
+}
+targets() {
   [[ -n $substrate ]] || fail "Configure external Substrate first."
-  compose run --rm --no-deps --pull never -w /app/apps/server server node --import tsx src/runtime/substrate/check-egress.ts --targets
+  compose run --rm --no-deps --pull never -w /app/apps/server server node --import tsx src/runtime/substrate/check-egress.ts "$@"
+}
+probe_control() {
+  compose run --rm --no-deps -w /app/apps/server -e "SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE=$mount/${pending##*/}" \
+    server node --import tsx src/runtime/substrate/check-control.ts "$@"
+}
+pull_images() {
+  docker pull -- "$runner"
+  compose pull
+}
+resolve_settings
+if [[ $action == targets ]]; then
+  if [[ $# == 1 ]]; then targets --targets; else targets "$2" "$3"; fi
   exit 0
+fi
+if [[ $action == guide ]]; then
+  if [[ $backend == Docker ]]; then
+    [[ -z $substrate ]] || fail "Keeping the existing Substrate connection. Choose Substrate to review it. Drain and reconcile Actors before removing it."
+    echo "Verify that RUNNER_DOCKER_NETWORK matches the Compose network (default dev-agent_default)."
+  else
+    echo "Confirm Control compatibility with Substrate v1.1.0. This guide does not install or upgrade the cluster."
+    if [[ -n $substrate ]]; then
+      echo "Keeping the existing connection and routes. Keep Control and Atespace unchanged while run records remain."
+    else
+      echo "Use a private directory outside the checkout and task workspaces (0700, mounted read-only)."
+      echo "Provide token or both client.crt and client.key there. Add ca.crt for a private CA."
+      echo "The guide will request a read-only Atespace lookup using this identity."
+      ask "Control TLS address (host:port)" control
+      ask "Absolute credential directory path" credentials
+      ask "Certificate DNS name (Enter verifies the Control host, override only for an approved alias)" authority
+      cmp -s "$env_file" .env || fail "deploy/.env changed. Restart the guide before connecting."
+      prepare_connection "$control" "" "$credentials" "$authority"
+      resolve_settings
+      atespace=$(probe_control --discover-atespace)
+      echo "TLS identity: ${authority:-${control%:*}}"
+      if [[ -n $atespace ]]; then
+        echo "Single visible Atespace: $atespace"
+      else
+        ask "No unique Atespace visible. Enter the authorized Atespace without adding list permissions." atespace
+        [[ -n $atespace ]] || fail "An authorized Atespace is required."
+      fi
+      jq --arg atespace "$atespace" '.atespace = $atespace' "$pending" > "$tmp/config.json"
+      cat "$tmp/config.json" > "$pending"
+      echo "A read-only GetActor check must pass before saving config.json and enabling the Compose override."
+      ask "Type connect to save the connection without enabling any projects." answer
+      [[ $answer == connect ]] || exit 0
+    fi
+  fi
 fi
 pull_policy=()
 if [[ $prepull == true ]]; then
@@ -160,12 +268,10 @@ if [[ $prepull == true ]]; then
   if [[ $action != upgrade ]]; then compose pull redis; fi
   pull_policy=(--pull never)
 elif [[ $action == up ]]; then
-  docker pull -- "$runner"
-  compose pull
+  pull_images
 fi
-if [[ $action == connect ]]; then
-  compose run --rm --no-deps -w /app/apps/server -e "SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE=$mount/${pending##*/}" \
-    server node --import tsx src/runtime/substrate/check-control.ts
+if [[ -n $pending ]]; then
+  probe_control
   cmp -s "$tmp/original" .env || fail "deploy/.env changed during the Control check. Retry with the current settings."
   ln -T "$pending" "$dir/config.json"
   if ! mv -T "$env_file" .env; then
@@ -173,7 +279,8 @@ if [[ $action == connect ]]; then
     fail "Could not enable Substrate in deploy/.env."
   fi
   echo "Connected external Substrate. No project routes enabled."
-  exit 0
+  if [[ $action == connect ]]; then exit 0; fi
+  cat .env > "$env_file"
 fi
 if [[ -n "$substrate" ]]; then
   compose run --rm --no-deps "${pull_policy[@]}" -w /app/apps/server server node --import tsx src/runtime/substrate/check-control.ts --with-egress
@@ -183,11 +290,29 @@ if [[ $action == upgrade ]]; then
   echo "Prepared deploy/.env. Review mounts and drain the running stack before bash deploy/release.sh up $tag."
   exit 0
 fi
-if [[ $action == check ]]; then
+if [[ $action == check || $action == guide ]]; then
   echo "Compose preflight passed. No migrations or rollout."
-  exit 0
+  if [[ $action == check ]]; then exit 0; fi
+  if [[ $backend == Substrate ]]; then
+    echo "Review project routes, read-only checkout credentials, worker images and SUBSTRATE_ACTOR_JWT_ISSUER separately."
+    echo "Server egress reaches Control, the issuer and models. SERVER_EGRESS_PROXY covers supported model requests only."
+    echo "The cluster gateway reaches Web callbacks, GitLab and dependency sources. Verify the source at each destination."
+    echo "For a fixed source IP use cluster NAT. Preserve /internal/substrate/ and signed headers at Web ingress."
+    echo "For browser tasks check the preview and API origins separately, including project-specific rules."
+    targets --targets
+    echo "Preview a callback change offline with bash deploy/release.sh targets --review-origin HTTPS_ORIGIN."
+    echo "Targets and preflight do not verify signed callbacks. Starting Server can reclaim recorded Actors."
+  fi
+  echo "Release $tag · $backend"
+  jq -r '.images | del(.["ci-tools"]) | to_entries[] | "  \(.value)"' "$manifest"
+  echo "Startup pulls images, starts PostgreSQL and Redis, runs database migrations, starts Server, docker-capture and Web, then checks health."
+  echo "Back up and drain existing services first. Reverting images will not undo migrations."
+  ask "Type up to start, or press Enter to keep the configuration and stop." answer
+  [[ $answer == up ]] || exit 0
+  cmp -s "$env_file" .env || fail "deploy/.env changed. Restart the guide before starting services."
+  pull_images
 fi
-if [[ $action == up && $prepull == true ]]; then
+if [[ $action == guide || ( $action == up && $prepull == true ) ]]; then
   cmp -s "$env_file" .env || fail "deploy/.env changed during preflight."
 elif [[ $action == nightly ]]; then
   cmp -s "$tmp/original" .env || fail "deploy/.env changed during preflight."
@@ -208,3 +333,10 @@ if [[ $action == nightly ]]; then
   echo "Deployed $tag at $commit."
 fi
 echo "Server healthy. Web HTTP 200."
+if [[ $action == guide ]]; then
+  echo "Sign in with GitLab, connect a project, check its agent credential and run /review on a draft MR."
+  if [[ $backend == Substrate ]]; then
+    echo "Verify the routed commit, signed callback and Actor cleanup. A 401 only rejects anonymous traffic."
+    echo "If callbacks are denied, check the gateway source, path, signature and issuer, then retry the same review without reinitializing."
+  fi
+fi

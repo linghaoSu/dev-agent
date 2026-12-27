@@ -21,6 +21,7 @@ async function fixture() {
       project: { id: 12, pathWithNamespace: "group/fixture" }, reviewOrigin: "https://callback.example.test:8443",
       workerSelector: { pool: "demo" }, resources: {}, model: { provider: "codex-native-oauth" },
       gitlabCredentialUri: "ate-secret://k8s.io/demo/gitlab/read",
+      playwright: { image: image("d"), codexImage: image("e"), previewOrigin: "https://preview.example.test:9443" },
       images: { codex: image("a"), manager: image("b"), checkout: image("c") },
     },
   }));
@@ -51,6 +52,7 @@ it("prints the effective review destinations offline without exposing credential
   expect(result).toContain("callback.example.test:8443 (HTTPS + Actor JWT)");
   expect(result.match(/callback.example.test/g)).toHaveLength(1);
   expect(result).toContain("git.example.test:443 (HTTPS + credential)");
+  expect(result).toContain("Browser via review gateway -> preview.example.test:9443 (TLS passthrough)");
   expect(result).toContain("docs.example.test:8080 (HTTP)");
   expect(result).not.toMatch(/ate-secret|fixture-token|group\/fixture/);
   const bad = "https://user:secret@git.example.test";
@@ -58,6 +60,25 @@ it("prints the effective review destinations offline without exposing credential
   await expect(checkReviewEgress({ ...env, SUBSTRATE_EGRESS_ALLOWED_HOSTS: bad }, "targets")).rejects.toThrow(/SUBSTRATE_EGRESS_ALLOWED_HOSTS/);
   expect(request).not.toHaveBeenCalled();
 }, 20000);
+
+it("previews the exact callback diff offline, including stale generic allowances, without changing live routes", async () => {
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  const env = await fixture();
+  const before = await checkReviewEgress(env, "targets");
+  const preview = await checkReviewEgress(env, { reviewOrigin: "https://next.example.test" });
+  expect(preview.split("\n").filter(line => /^[+-]/.test(line))).toEqual([
+    "- Web ingress  https://callback.example.test:8443/internal/substrate/",
+    "+ Web ingress  https://next.example.test/internal/substrate/",
+    "- Review gateway -> callback.example.test:8443 (HTTPS + Actor JWT)",
+    "+ Review gateway -> next.example.test:443 (HTTPS + Actor JWT)",
+    "+ Review gateway -> callback.example.test:8443 (TLS passthrough)",
+  ]);
+  expect(preview).not.toMatch(/ate-secret|fixture-token|group\/fixture/);
+  await expect(checkReviewEgress(env, { reviewOrigin: env.GITLAB_URL })).rejects.toThrow(/review origins/);
+  await expect(checkReviewEgress(env, "targets")).resolves.toBe(before);
+  expect(request).not.toHaveBeenCalled();
+});
 
 it("checks the configured issuer only and reports the failed stage without echoing private values", async () => {
   const env = await fixture();

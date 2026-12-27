@@ -14,7 +14,11 @@ The Dev Agent Control client checks its wire projection against [v1.1.0](https:/
 
 Use the [Compose deployment](./deploy) and a Server image from the same release as the checkout. Start with the read-only connectivity check. The sample has no project routes. Starting the **server** with this file enables recovery of persisted Actors, including deletion of finished Actors. Never point a database with outstanding runs at a different control plane.
 
-After `init`, fill in the GitLab fields. Put either `token` or the pair `client.crt` and `client.key` in a dedicated mode-0700 directory outside the repository and task workspaces. Include `ca.crt` for a private CA. Use an absolute path with letters, digits, slashes, dots, underscores or hyphens. From the checkout root, supply the TLS address, authorized Atespace and directory.
+Put either `token` or the pair `client.crt` and `client.key` in a dedicated mode-0700 directory outside the repository and task workspaces. Include `ca.crt` for a private CA. Use an absolute path with letters, digits, slashes, dots, underscores or hyphens.
+
+In `bash deploy/release.sh guide "$tag"`, choose **existing Substrate**. The guide verifies the Control host by default. If the certificate covers a different name, enter the DNS name approved by the cluster administrator. For a new connection the guide asks [ListAtespaces](https://github.com/agent-substrate/substrate/blob/16a64bfcacc70d0c151d3a4be810fe87632f34a5/api/ateapi/v1/ateapi.proto#L2095-L2107) for up to two entries. It suggests a name only for one valid result with no next page. If the RPC is denied, unavailable on that version or ambiguous, supply the authorized Atespace. No additional listing grant is needed. Confirm with `connect` to check GetActor and save the connection. Existing connections skip discovery.
+
+For the non-interactive flow, fill in the GitLab fields after `init`, then supply the TLS address, authorized Atespace and directory from the checkout root.
 
 ```bash
 bash deploy/release.sh connect gateway.example.invalid:443 dev-agent /path/to/private/substrate

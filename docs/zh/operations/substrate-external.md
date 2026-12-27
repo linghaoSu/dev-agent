@@ -14,7 +14,11 @@ Dev Agent 的 Control 客户端按 [v1.1.0 发布协议](https://github.com/agen
 
 使用[现有 Compose 部署](./deploy)，代码与 Server 镜像版本保持一致。先做只读预检。示例默认不开通项目，但**启动 Server 后会回收已记录的 Actor**，包括删除已结束的 Actor。数据库中仍有待处理的运行记录时，请保持原控制面和 Atespace。
 
-`init` 后先填好 GitLab 配置。使用仓库和任务工作区以外的独立目录，将权限设为 0700。放入 `token` 或成对的 `client.crt` 与 `client.key`，使用私有 CA 时再放入 `ca.crt`。目录使用绝对路径，仅含英文字母、数字、斜杠、点、下划线或连字符。从仓库根目录传入 TLS 地址、获授权的 Atespace 和凭据目录。
+使用仓库和任务工作区以外的独立目录，将权限设为 0700。放入 `token` 或成对的 `client.crt` 与 `client.key`，使用私有 CA 时再放入 `ca.crt`。目录使用绝对路径，仅含英文字母、数字、斜杠、点、下划线或连字符。
+
+在 `bash deploy/release.sh guide "$tag"` 中选择**已有 Substrate 集群**。默认按 Control 主机名校验证书。证书名称不同时，请填入集群管理员确认过的 DNS 名。新连接会调用 [ListAtespaces](https://github.com/agent-substrate/substrate/blob/16a64bfcacc70d0c151d3a4be810fe87632f34a5/api/ateapi/v1/ateapi.proto#L2095-L2107) 请求两条记录，只有一条有效结果且没有续页时才带出名称。未授权、接口未实现或无法唯一确定时，直接填写已授权的 Atespace，无需扩大列举权限。输入 `connect` 后先核对 GetActor 权限再保存。已有连接会跳过发现步骤。
+
+分步执行时，`init` 后先填好 GitLab 配置，再从仓库根目录传入 TLS 地址、获授权的 Atespace 和凭据目录。
 
 ```bash
 bash deploy/release.sh connect gateway.example.invalid:443 dev-agent /path/to/private/substrate

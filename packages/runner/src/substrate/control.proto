@@ -4,6 +4,7 @@ syntax = "proto3";
 package substrate.ateapi.v1;
 
 service Control {
+  rpc ListAtespaces(ListAtespacesRequest) returns (ListAtespacesResponse);
   rpc CreateActorTemplate(CreateActorTemplateRequest) returns (ActorTemplate);
   rpc GetActorTemplate(GetActorTemplateRequest) returns (ActorTemplate);
   rpc DeleteActorTemplate(DeleteActorTemplateRequest) returns (ActorTemplate);
@@ -21,6 +22,10 @@ service Control {
   rpc DeleteActor(DeleteActorRequest) returns (Actor);
 }
 
+message ListOptions { int32 page_size = 1; }
+message ListAtespacesRequest { ListOptions options = 1; }
+message Atespace { ResourceMetadata metadata = 1; }
+message ListAtespacesResponse { repeated Atespace atespaces = 1; string next_page_token = 2; }
 message ObjectRef { string atespace = 1; string name = 2; }
 message ResourceMetadata {
   string atespace = 1;

@@ -30,14 +30,21 @@ describe("Substrate Actor cleanup opt-in", () => {
     }
   });
 
-  it("checks external Control through the configured gateway with mTLS and only a scoped GetActor", async () => {
+  it("discovers only an unambiguous Atespace and keeps the scoped GetActor check independent over mTLS", async () => {
     const { cleanup } = await readSubstrateDeploymentConfig("deploy/examples/substrate-external.json");
     const { file, close } = createAxMtlsFixture(cleanup.authority);
     const seen: unknown[] = [];
     let getStatus = grpc.status.NOT_FOUND;
+    let listing = { atespaces: [{ metadata: { name: cleanup.atespace } }], nextPageToken: "" };
+    let allowList = true;
     const server = new grpc.Server();
     try {
       server.addService(loadSubstrateControlServiceDefinition(), {
+        ListAtespaces(call: grpc.ServerUnaryCall<{ options: { pageSize: number } }, typeof listing>, done: grpc.sendUnaryData<typeof listing>) {
+          if (call.request.options.pageSize !== 2) return done({ code: grpc.status.INVALID_ARGUMENT });
+          if (!allowList) return done({ code: grpc.status.PERMISSION_DENIED, details: "private listing detail" });
+          done(null, listing);
+        },
         GetActor(call: grpc.ServerUnaryCall<{ actor: { atespace: string } }, unknown>, done: grpc.sendUnaryData<unknown>) {
           seen.push([call.getHost(), call.request.actor.atespace]);
           done({ code: getStatus, details: "private gateway detail" });
@@ -49,14 +56,24 @@ describe("Substrate Actor cleanup opt-in", () => {
       const port = await new Promise<number>((resolve, reject) => {
         server.bindAsync("127.0.0.1:0", tls, (error, port) => error ? reject(error) : resolve(port));
       });
-      const probe = (authority: string | undefined, review?: object) => {
+      const probe = (authority: string | undefined, review?: object, discover = false) => {
         writeFileSync(file("config.json"), JSON.stringify({ ...cleanup, address: "127.0.0.1:" + port, authority, review,
+          atespace: discover ? undefined : cleanup.atespace,
           caFile: file("ca.crt"), certFile: file("client.crt"), keyFile: file("client.key") }));
-        return promisify(execFile)(process.execPath, ["--import", "tsx", "src/runtime/substrate/check-control.ts", "--with-egress"], {
+        const mode = discover ? "--discover-atespace" : "--with-egress";
+        return promisify(execFile)(process.execPath, ["--import", "tsx", "src/runtime/substrate/check-control.ts", mode], {
           cwd: "apps/server", env: { PATH: process.env.PATH, SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE: file("config.json") },
           timeout: 15_000,
         });
       };
+      const discover = () => probe(cleanup.authority, undefined, true);
+      await expect(discover()).resolves.toEqual({ stdout: cleanup.atespace + "\n", stderr: "" });
+      listing.nextPageToken = "more";
+      await expect(discover()).resolves.toEqual({ stdout: "", stderr: "" });
+      listing = { atespaces: [...listing.atespaces, { metadata: { name: "other" } }], nextPageToken: "" };
+      await expect(discover()).resolves.toEqual({ stdout: "", stderr: "" });
+      allowList = false;
+      await expect(discover()).resolves.toEqual({ stdout: "", stderr: "" });
       await expect(probe(cleanup.authority)).resolves.toMatchObject({ stdout: "Substrate Control GetActor completed.\n" });
       await expect(probe("other.example.invalid")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("GetActor failed") });
       await expect(probe(cleanup.authority, {
