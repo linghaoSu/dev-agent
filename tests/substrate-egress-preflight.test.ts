@@ -131,6 +131,27 @@ it("separates unavailable template evidence from required TLS checks", async () 
   expect(request).toHaveBeenCalledTimes(4);
 });
 
+it("keeps a Server callback timeout blocking even with Control, issuer keys and an earlier Substrate receipt", async () => {
+  const { receiverReport } = await import("../apps/server/src/runtime/substrate/check-receiver.ts");
+  const env = await fixture();
+  const key = generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ format: "jwk" });
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ keys: [key] }))
+    .mockRejectedValueOnce(new DOMException("private destination", "TimeoutError"));
+  vi.stubGlobal("fetch", request);
+  const report = await receiverReport(env, async () => new Map<number, ReceiverSample>([[12, { backend: "substrate" }]]),
+    () => ({ getActor: async () => undefined, getActorTemplate: async () => undefined, close() {} }));
+  const text = report.lines.join("\n");
+  expect(report.firstBlocker).toBe("network");
+  expect(report.blocked).toBe(true);
+  expect(text).toContain("Issuer JWKS reachable");
+  expect(text).toContain("latest initial review ran on substrate");
+  expect(text).toContain("HTTPS probe timed out after 5 seconds");
+  expect(text).toContain("Server -> Web ingress only");
+  expect(text).toContain("Verify Actor -> cluster gateway -> Web ingress separately");
+  expect(text).not.toMatch(/private destination|fixture-token|ate-secret/);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 it.each([[7, "authorization"], [16, "authorization"], [12, "version"]] as const)(
   "keeps Control status %i ahead of secondary network errors", async (code, category) => {
     const { receiverReport } = await import("../apps/server/src/runtime/substrate/check-receiver.ts");

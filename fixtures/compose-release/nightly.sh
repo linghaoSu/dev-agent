@@ -386,6 +386,9 @@ receiver_next 'deployment operator'
 if receiver_exit=22 receiver up; then exit 1; fi
 receiver_next 'cluster operator'
 grep -Fq 'scoped GetActor access' receiver.log
+if receiver_exit=23 receiver up; then exit 1; fi
+receiver_next 'network operator'
+grep -Fq 'Server route' receiver.log
 if deny_receiver=1 receiver up; then exit 1; fi
 if grep -Fq private-fixture receiver.log; then exit 1; fi
 if unreleased=1 deny_network=1 receiver up; then exit 1; fi
@@ -442,6 +445,9 @@ guide "${connection[@]}" connect ''
 jq -e '.atespace == "demo" and .authority == "control.example.invalid" and .tokenFile' credentials/config.json >/dev/null
 grep -Fq 'Server -> Control' guide.log
 grep -Fq '/internal/substrate/' guide.log
+grep -Fq 'targets --callback checks Server -> Web ingress only' guide.log
+grep -Fq 'Actor -> cluster gateway -> Web ingress' guide.log
+grep -Fq -- '--receiver requires this probe' guide.log
 bash deploy/release.sh targets --routes | grep -Fq 'Configured Codex routes'
 bash deploy/release.sh targets --callback | grep -Fq 'Anonymous callback rejected'
 if db_running=1 db_counts='0|1|0|0' guide substrate check up; then exit 1; fi
