@@ -252,8 +252,10 @@ window.fetch = (input, options) => {
   }));
   if (url.pathname === "/api/token-usage/tasks/" + usageTaskRef && url.searchParams.get("taskId") === "fixture-usage") {
     if (!allowUsageDetails) return Promise.resolve(new Response("private-error", { status: 404 }));
-    const requests = ["processed", "rejected", "usage_missing", "unconfirmed"].map((outcome, index) => ({
+    const requests = ["processed", "rejected", "usage_missing", "unconfirmed", "rejected", "rejected"].map((outcome, index) => ({
       requestRef: String(index).repeat(64), gateway: "substrate_actor", durationMs: index, outcome,
+      ...(index === 1 && { rateLimitRetryAt: "2026-12-10T06:21:17.000Z" }),
+      ...(index === 4 && { rateLimitRetryAt: null }),
       totalTokens: index === 0 ? 0 : null,
     }));
     return Promise.resolve(Response.json({
@@ -712,7 +714,7 @@ try {
   await waitFor(() => detailsButton.getAttribute("aria-expanded") === "true", "Task row did not expand");
   await waitFor(() => evidence() || document.querySelector(".token-task-details [role='alert']"),
     "Task usage records did not load");
-  if (receiptRows()?.length !== 4) throw new Error("Missing task usage receipts");
+  if (receiptRows()?.length !== 6) throw new Error("Missing task usage receipts");
   const usageBody = evidence().textContent;
   const taskLink = evidence().querySelector("a");
   if (["启动授权来源 群组", "我的终端会话 已关闭", "未单独记录", "次数未记录", "用量未知 1"].some(text => !usageBody.includes(text)) ||
@@ -721,10 +723,18 @@ try {
     throw new Error("Missing scoped task evidence or unknown and zero values confused");
   }
   const outcome = evidence().querySelector("select");
+  outcome.value = "rejected";
+  outcome.dispatchEvent(new Event("change", { bubbles: true }));
+  await waitFor(() => receiptRows()?.length === 3, "Rate-limited attempts left the rejected filter");
+  const rejected = evidence().querySelector(".token-task-requests tbody");
+  if (!rejected.textContent.includes("上游拒绝") || !rejected.textContent.includes("模型限流 · 重试时间未知") ||
+      rejected.querySelector("time")?.dateTime !== "2026-12-10T06:21:17.000Z") {
+    throw new Error("The gateway retry hint was hidden or inferred for another rejection");
+  }
   outcome.value = "usage_missing";
   outcome.dispatchEvent(new Event("change", { bubbles: true }));
   await waitFor(() => receiptRows()?.length === 1 &&
-    evidence().querySelector("tbody").textContent.includes("用量未知"), "Receipt result filter was not applied");
+    evidence().querySelector(".token-task-requests tbody").textContent.includes("用量未知"), "Receipt result filter was not applied");
   if (location.search !== originalRange || document.querySelector(".token-custom-range-dimension select").value !== "trigger" ||
       receiptRows()[0].querySelector("td:last-child").textContent !== "未知") {
     throw new Error("Drilling into a task changed dates, project dimension or missing usage");

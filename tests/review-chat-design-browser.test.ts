@@ -81,7 +81,7 @@ const interactions = String.raw`
   check(popup.hidden, 'empty selection');
 `;
 
-it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS).each(["review-agent-chat", "task-preview-evidence"])(
+it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS).each(["review-agent-chat", "task-preview-evidence", "usage-task-receipts"])(
   "renders the desktop Open Design %s without a live account", async name => {
   const source = await readFile(`docs/design/console/${name}.html`, "utf8");
   const page = source.replace("<script>", `<script>window.visualErrors=[];window.addEventListener("error",e=>visualErrors.push(e.message+" on "+e.lineno));</script><script>`);
@@ -103,6 +103,40 @@ it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS).each(["review-agent-
   const exit = once(child, "exit");
   try {
     await Promise.race([ready, exit.then(() => { throw new Error("Browser exited before fixture loaded"); })]);
+    if (name === "usage-task-receipts") {
+      for (const scene of ["substrate", "docker", "missing", "changed", "revoked", "legacy"]) {
+        const check = `(async () => {
+          await document.fonts.ready;
+          const by = id => document.getElementById(id);
+          const select = (id, value) => {
+            by(id).value = value;
+            by(id).dispatchEvent(new Event("change", { bubbles: true }));
+          };
+          select("scene", "${scene}");
+          if (document.documentElement.dataset.scene !== "${scene}") return false;
+          if ("${scene}" === "substrate") {
+            select("outcome", "usage_missing");
+            by("open-task").click();
+            if (by("task-view").hidden || by("outcome").value !== "usage_missing") return false;
+            by("back-to-usage").click();
+          }
+          const panel = document.querySelector('[data-testid="usage-receipts"]');
+          if ("${scene}" === "legacy" ? panel || document.querySelector("[data-task]") : !panel) return false;
+          if ("${scene}" === "docker" && (!panel.textContent.includes("Docker") ||
+              !panel.textContent.includes("模型限流 · 重试时间未知") ||
+              panel.querySelector("time")?.dateTime !== "2026-12-10T06:21:17.000Z")) return false;
+          if ("${scene}" === "missing" && (by("outcome") || !panel.textContent.includes("未记录"))) return false;
+          if ("${scene}" === "revoked" && (!panel.querySelector('[role="alert"]') || by("open-task"))) return false;
+          if ("${scene}" === "changed") {
+            by("export").click();
+            if (by("notice").hidden) return false;
+          }
+          return !window.visualErrors.length && !by("usage-view").hidden && document.documentElement.scrollWidth <= innerWidth;
+        })()`;
+        await captureConsoleVisual(profile, origin, "usage-receipts-design", `${scene}.png`, undefined, { width: 1440, height: 900, check });
+      }
+      return;
+    }
     if (name === "task-preview-evidence") {
       for (const [scene, action, expected] of [
         ["failure", "locate", `by("times").open && document.activeElement === by("failure") && by("preview").textContent === "不符" &&

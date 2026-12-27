@@ -1,3 +1,4 @@
+import { publicFixPreview } from "@ci-agent/shared";
 import type { ActorIdentity, Task } from "../api.ts";
 import type { TaskLocale } from "./task-i18n.ts";
 import { reportStatusLabel } from "../task-status.ts";
@@ -32,6 +33,18 @@ export function isTaskDetailStable(task: Task): boolean {
 }
 
 export function canRerunTask(task: Task | null): boolean {
+  // AGY never copies the proposal or publication. The detail page only offers
+  // the original task's preview action after the server confirms that push.
+  if (task?.agent === "addon-agy" && task.payload && typeof task.payload === "object" && "agyMrPatch" in task.payload) {
+    if (task.trigger === "MR_FIX_PLAN" && task.payload.agyMrPatch === "plan") return false;
+    if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && task.payload.agyMrPatch === "publish") {
+      const data = task.payload as Record<string, unknown>;
+      const preview = publicFixPreview(task.id, data.fixPreviewRetry ?? data.fixPreview);
+      const effect = task.execution?.effect;
+      return task.status === "FAILED" && isTaskDetailStable(task) && preview?.evidence !== undefined &&
+        (effect?.stage === "pushed" || effect?.stage === "verified") && effect.headSha === preview.sha;
+    }
+  }
   // Mirrors the server's rerun rule (isRerunnableTaskTrigger plus the profile's console hook, P2-6): a notice draft is
   // regenerated from the notices page.
   return Boolean(task && isTerminalStatus(task.status) && !(task.trigger === "MR_AUTO_FIX" && task.status === "IGNORED") &&

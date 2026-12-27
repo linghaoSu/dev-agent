@@ -77,6 +77,28 @@ describe("startPoller", () => {
     stop();
   });
 
+  it("delivers the same plans after a read error and ignores a superseded error", async () => {
+    let rejectSlow!: (error: Error) => void;
+    const load = vi.fn<() => Promise<string[]>>()
+      .mockResolvedValueOnce(["plan"])
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(["plan"])
+      .mockImplementationOnce(() => new Promise<string[]>((_, reject) => { rejectSlow = reject; }))
+      .mockResolvedValue(["plan"]);
+    const onData = vi.fn(), onError = vi.fn();
+    const { refresh, stop } = startPoller({ intervalMs: 1_000, load, onData, onError, lastJson: { current: null } });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(onData).toHaveBeenCalledTimes(2);
+    expect(onData).toHaveBeenLastCalledWith(["plan"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await refresh();
+    rejectSlow(new Error("stale"));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onData).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
   it("does not overlap requests within one poller and skips ticks while hidden", async () => {
     let resolveLoad!: (value: string) => void;
     const load = vi.fn(() => new Promise<string>((resolve) => {

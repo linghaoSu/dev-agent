@@ -54,6 +54,7 @@ import type {
   ReviewViewIgnoreRulePreviewTarget,
   ReviewViewIgnoreRuleScope,
   ReviewViewIgnoreRuleSettings,
+  QueueWaitAdvice,
   Task as SharedTask,
   TaskAuthCredentialSource,
   TaskExecutionEvidence,
@@ -177,6 +178,7 @@ export interface CodexSubagentThread {
 }
 
 export interface TaskDetail {
+  queueWait?: QueueWaitAdvice;
   substrateVisualVerification?: "off" | "unmatched" | "enabled" | "unavailable" | "settings-error";
   substrateVisualVerificationTrigger?: keyof VisualRules;
   task: Task;
@@ -367,6 +369,8 @@ export interface TokenUsageTaskEvidence {
     requestRef: string;
     gateway: "task_token" | "substrate_actor";
     outcome: "processed" | "rejected" | "usage_missing" | "unconfirmed";
+    /** Present on an observed HTTP 429. Null if no usable provider time was provided. */
+    rateLimitRetryAt?: string | null;
     durationMs: number;
     totalTokens: number | null;
   }>;
@@ -1591,14 +1595,17 @@ export async function rerunTask(
   return response.json() as Promise<TaskRerunResult>;
 }
 
-export async function cancelTask(taskId: string): Promise<void> {
-  const response = await fetch(`/api/tasks/${taskId}/cancel`, {
+export async function cancelTask(taskId: string): Promise<boolean> {
+  const response = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
     method: "POST",
     credentials: "same-origin",
   });
   if (!response.ok) {
     throw new ApiError(response.status, await errorMessage(response, "Failed to cancel task"));
   }
+  const receipt = await response.json();
+  if (typeof receipt?.cancelled !== "boolean") throw new Error("Missing cancellation receipt");
+  return receipt.cancelled;
 }
 
 export async function createSessionAttachToken(taskId: string): Promise<SessionAttachDetails> {

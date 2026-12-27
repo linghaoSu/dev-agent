@@ -3,11 +3,15 @@ import type { Task } from "../api.ts";
 
 const WebTerminal = lazy(() => import("../WebTerminal.tsx").then((module) => ({ default: module.WebTerminal })));
 
-export function TerminalPanel({ connectTarget, frameless = false, selectedTask, showTerminal, oauth = false, resizeOnConnect = false, onResizeConfirmed, onDisconnect }: { connectTarget?: HTMLElement | null; frameless?: boolean; selectedTask: Task | null; showTerminal: boolean; oauth?: boolean; resizeOnConnect?: boolean; onResizeConfirmed?: () => void; onDisconnect?: () => void }) {
+export function TerminalPanel({ connectTarget, frameless = false, selectedTask, showTerminal, ...connection }: {
+  connectTarget?: HTMLElement | null; frameless?: boolean; selectedTask: Task | null; showTerminal: boolean;
+  oauth?: boolean; resizeOnConnect?: boolean; onResizeConfirmed?: () => void;
+  onReady?: () => void; onDisconnect?: (event: CloseEvent) => void; allowReconnect?: boolean;
+}) {
   const content =
     showTerminal && selectedTask ? (
       <Suspense fallback={<div className="terminal-placeholder">终端加载中…</div>}>
-        <WebTerminal connectTarget={connectTarget} taskId={selectedTask.id} oauth={oauth} backend={selectedTask.runnerExecution?.backend} resizeOnConnect={resizeOnConnect} onResizeConfirmed={onResizeConfirmed} onDisconnect={onDisconnect} />
+        <WebTerminal connectTarget={connectTarget} taskId={selectedTask.id} backend={selectedTask.runnerExecution?.backend} {...connection} />
       </Suspense>
     ) : (
       <div className="terminal-placeholder">选择任务并打开终端。</div>

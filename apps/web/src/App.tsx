@@ -3,12 +3,14 @@ import { Activity, Bell, ChevronLeft, ChevronRight, Ellipsis, ExternalLink, Fold
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
+import type { CancelPhase } from "./components/TaskProgress.tsx";
 import { isTaskDetailStable } from "./components/shared.ts";
 import { QuickAccessPalette, isMacPlatform } from "./components/QuickAccessPalette.tsx";
 import { ConsoleLanguageSelect } from "./components/ConsoleLanguageSelect.tsx";
 import { TaskLocaleContext, useBrowserTaskLocale } from "./components/task-i18n.ts";
 import { GuideButton, GuideProvider } from "./components/onboarding/Guide.tsx";
 import { QueueGuide } from "./components/onboarding/QueueGuide.tsx";
+import { InlineNotice } from "./components/ui/inline-notice.tsx";
 import { OAuthHelp } from "./components/onboarding/ConnectionChecks.tsx";
 import { getQuickAccessMessages } from "./components/quick-access-i18n.ts";
 import { ProjectStarsContext, useProjectStars } from "./use-project-stars.ts";
@@ -139,13 +141,19 @@ export function App() {
   const tasksRef = useRef<Task[]>([]);
   /** The queue hook is created after the 401 handler it needs; this lets the handler reach its reset. */
   const resetQueueRef = useRef<() => void>(() => undefined);
-  const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
+  const [approvalRows, setApprovals] = useState<ApprovalItem[]>([]);
+  const [approvalRead, setApprovalRead] = useState<{ viewer: number; failed: boolean }>();
+  const [cancellation, setCancellation] = useState<{ id: string; phase: CancelPhase }>();
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [approvalNotificationsEnabled, setApprovalNotificationsEnabled] = useState(() =>
     window.localStorage.getItem(APPROVAL_NOTIFICATION_KEY) === "true",
   );
   const [approvalNotificationScope, setApprovalNotificationScope] = useState<ApprovalNotificationScope>(readNotificationScope);
   const [auth, setAuth] = useState<AuthSession | null>();
+  const viewerId = auth?.user.id;
+  const approvalState = approvalRead?.viewer === viewerId ? approvalRead : undefined;
+  const approvals = approvalState && !approvalState.failed ? approvalRows : [];
+  useEffect(() => setCancellation(undefined), [auth?.user.id]);
   const projectStars = useProjectStars(auth?.user.id);
   /** Notification callbacks are created before `auth` settles; read the latest via ref. */
   const authRef = useRef<AuthSession | null | undefined>(undefined);
@@ -210,6 +218,12 @@ export function App() {
   }, [selectedId]);
 
   useEffect(() => {
+    if (authRef.current?.user.id !== auth?.user.id) {
+      knownApprovalIds.current = null;
+      setApprovalRead(undefined);
+      setApprovals([]);
+      setApprovalsError(null);
+    }
     authRef.current = auth;
   }, [auth]);
 
@@ -349,24 +363,28 @@ export function App() {
 
   const applyApprovals = useCallback(
     (next: ApprovalItem[]) => {
+      if (viewerId === undefined || authRef.current?.user.id !== viewerId) return;
+      setApprovalRead({ viewer: viewerId, failed: false });
       setApprovals(next);
       notifyNewApprovals(next);
       setApprovalsError(null);
     },
-    [notifyNewApprovals],
+    [notifyNewApprovals, viewerId],
   );
 
   const handleApprovalsError = useCallback(
     (loadError: unknown) => {
-      if (handleUnauthorized(loadError)) return;
-      setApprovalsError(loadError instanceof Error ? loadError.message : String(loadError));
+      if (viewerId === undefined || authRef.current?.user.id !== viewerId || handleUnauthorized(loadError)) return;
+      setApprovalRead({ viewer: viewerId, failed: true });
+      setApprovalsError(null);
     },
-    [handleUnauthorized],
+    [handleUnauthorized, viewerId],
   );
 
   const refreshApprovals = usePolling({
     enabled: Boolean(auth),
-    intervalMs: activeView === "approvals" || (activeView === "tasks" && approvals.some(item => item.needsYourReview))
+    // Keep the last successful cadence during a read failure, without exposing its links.
+    intervalMs: activeView === "approvals" || (activeView === "tasks" && approvalState && approvalRows.some(item => item.needsYourReview))
       ? 10_000 : 60_000,
     load: fetchApprovals,
     onData: applyApprovals,
@@ -378,9 +396,10 @@ export function App() {
       await archiveApproval(approval.id);
       await refreshApprovals();
     } catch (archiveError) {
-      handleApprovalsError(archiveError);
+      if (authRef.current?.user.id !== viewerId || handleUnauthorized(archiveError)) return;
+      setApprovalsError(archiveError instanceof Error ? archiveError.message : String(archiveError));
     }
-  }, [handleApprovalsError, refreshApprovals]);
+  }, [handleUnauthorized, refreshApprovals, viewerId]);
 
   const loadTokenUsageDashboard = useCallback(() => fetchTokenUsageDashboard(), []);
 
@@ -458,16 +477,37 @@ export function App() {
     [refreshTasks, selectTask],
   );
 
+  const detailRead = useRef(0);
+  useEffect(() => () => { detailRead.current++; }, [auth?.user.id, projectId, selectedId]);
   const loadDetail = useCallback(async () => {
     if (!selectedId) {
       return null;
     }
-    const next = await fetchTaskDetail(selectedId);
+    // Terminal readbacks run even when the poller is stopped. Both paths
+    // share a sequence so a pre-close snapshot or error cannot win later.
+    const read = ++detailRead.current;
+    const current = () => read === detailRead.current && selectedIdRef.current === selectedId;
+    const next = await fetchTaskDetail(selectedId).catch(error => {
+      if (!current()) return null;
+      throw error;
+    });
+    if (!next || !current()) return null;
     if (projectId !== undefined && next.task.project.id !== projectId) throw new ApiError(404, "Task not found");
     // A recovered response can match the previous snapshot and skip onData.
-    if (selectedIdRef.current === selectedId) setDetailError(null);
+    setDetailError(null);
+    // Only a current read can clear a lost reply. A denial also needs fresh
+    // permission, and acceptance stays fenced until the task turns terminal.
+    setCancellation(current => {
+      if (!current || current.id !== next.task.id) return current;
+      if (current.phase === "unknown" || current.phase === "ignored" ||
+          (current.phase === "denied" && next.queueWait?.canCancel === true)) return undefined;
+      return current;
+    });
     return next;
   }, [projectId, selectedId]);
+  const applyPolledDetail = useCallback((next: TaskDetail | null) => {
+    if (next) setDetail(next);
+  }, []);
 
   /**
    * A stale `?task=` (deleted by retention, or copied from another
@@ -506,7 +546,11 @@ export function App() {
     const taskId = selectedId;
     try {
       const next = await loadDetail();
-      if (selectedIdRef.current === taskId) setDetail(next);
+      if (!next) return;
+      if (selectedIdRef.current === taskId) {
+        setDetail(next);
+        return next;
+      }
     } catch (loadError) {
       if (handleUnauthorized(loadError) || handleMissingTask(loadError, taskId) || selectedIdRef.current !== taskId) return;
       setDetailError(loadError instanceof Error ? loadError.message : String(loadError));
@@ -514,31 +558,51 @@ export function App() {
     }
   }, [handleMissingTask, handleUnauthorized, loadDetail, selectedId]);
 
+  const refreshActiveDetail = usePolling({
+    enabled: Boolean(auth && selectedId && (!visibleDetail || !isTaskDetailStable(visibleDetail.task) || visibleDetail.browserRecordingPending)),
+    intervalMs: 5_000,
+    load: loadDetail,
+    onData: applyPolledDetail,
+    onError: handleDetailError,
+  });
+
   const refreshAll = useCallback(async () => {
     await Promise.all([
       refreshTasks(),
       refreshApprovals(),
-      refreshDetail(),
+      refreshActiveDetail() ?? refreshDetail(),
       ...(activeView === "dashboard" ? [refreshDashboard()] : []),
     ]);
     if (activeView === "settings" || projectSettings) {
       setRunnersRefreshToken((value) => value + 1);
     }
     setQuickAccessRefreshRevision((value) => value + 1);
-  }, [activeView, projectSettings, refreshApprovals, refreshDashboard, refreshDetail, refreshTasks]);
+  }, [activeView, projectSettings, refreshApprovals, refreshDashboard, refreshActiveDetail, refreshDetail, refreshTasks]);
 
   useEffect(() => {
     setDetail(null);
     setDetailError(null);
   }, [selectedId]);
 
-  usePolling({
-    enabled: Boolean(auth && selectedId && (!visibleDetail || !isTaskDetailStable(visibleDetail.task) || visibleDetail.browserRecordingPending)),
-    intervalMs: 5_000,
-    load: loadDetail,
-    onData: setDetail,
-    onError: handleDetailError,
-  });
+  const observeTask = () => {
+    // A manual tick supersedes any in-flight pre-cancel read in this poller.
+    void (refreshActiveDetail() ?? refreshDetail());
+  };
+  const cancelSelectedTask = async (task: Task) => {
+    if (selectedIdRef.current !== task.id || (cancellation?.id === task.id && cancellation.phase === "sending")) return;
+    const request = { id: task.id, phase: "sending" as const };
+    setCancellation(request);
+    let phase: CancelPhase;
+    try {
+      phase = await cancelTask(task.id) ? "accepted" : "ignored";
+    } catch (error) {
+      if (handleUnauthorized(error)) return;
+      phase = error instanceof ApiError && (error.status === 403 || error.status === 404) ? "denied" : "unknown";
+    }
+    setCancellation(current => current === request ? { id: task.id, phase } : current);
+    if (selectedIdRef.current === task.id) observeTask();
+    void refreshTasks();
+  };
 
   const visibleApprovals = useMemo(
     () => filterApprovals(approvals, {
@@ -589,6 +653,11 @@ export function App() {
       // With nothing loaded the queue shows its own error and retry in the list.
       : tasksError ?? (activeView === "tasks" ? detailError : null) ?? (queue.groups.length ? queue.error : null);
   const approvalCount = approvals.length;
+  const approvalNotice = !approvalState
+    ? <p role="status">{en ? "Checking pending plans…" : "正在核对待审批计划…"}</p>
+    : approvalState.failed ? <InlineNotice tone="error" action={
+      <button type="button" className="text-button" onClick={refreshApprovals}>{en ? "Check again" : "重新检查"}</button>
+    }>{en ? "Could not refresh pending plans." : "暂时无法核对待审批计划。"}</InlineNotice> : null;
 
   if (auth === undefined) {
     return (
@@ -864,6 +933,7 @@ export function App() {
               element={
                 <TasksView
                   onOpenAttention={refreshApprovals}
+                  attentionNotice={approvalNotice}
                   attention={approvals.filter((item) => item.needsYourReview && (projectId === undefined || item.project.id === projectId))}
                   detail={visibleDetail}
                   filter={filter}
@@ -873,7 +943,12 @@ export function App() {
                   rerunningTaskId={rerunningTaskId}
                   queue={queue}
                   selectedId={selectedId}
-                  onCancelTask={(task) => void cancelTask(task.id)}
+                  onCancelTask={cancelSelectedTask}
+                  onObserve={observeTask}
+                  cancelPhase={cancellation?.id === selectedId ? cancellation.phase : undefined}
+                  canWrite={auth.canWrite}
+                  stale={Boolean(detailError)}
+                  approval={approvals.find(item => item.task.id === selectedId)}
                   onFilterChange={changeFilter}
                   projectScope={projectId === undefined ? { starredOnly, change: changeProjectScope } : undefined}
                   onRerunTask={(task, agent) => void rerunSelectedTask(task, agent)}
@@ -889,7 +964,7 @@ export function App() {
             />
             <Route
               path="/approvals"
-              element={
+              element={approvalNotice ??
                 <ApprovalsView
                   actorFilter={approvalActorFilter}
                   actorCounts={{ mine: myApprovalCount, all: approvals.length }}
