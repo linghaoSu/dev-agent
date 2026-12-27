@@ -10,7 +10,7 @@ RUN --network=none set -eu; \
     tar -C /tmp -xzf /tmp/agy.tar.gz antigravity; \
     install -p -m 0755 /tmp/antigravity /usr/local/bin/agy
 
-FROM ${RUNNER_IMAGE} AS docker
+FROM ${RUNNER_IMAGE} AS adapter
 ARG RUNNER_IMAGE
 COPY --link --from=cli /usr/local/bin/agy /usr/local/bin/agy
 COPY --link --chmod=0755 docker/agy-addon.mjs /usr/local/bin/dev-agent-addon
@@ -19,7 +19,10 @@ RUN --network=none set -eu; \
     test "$(agy --version)" = 1.6.4
 LABEL io.dev-agent.agy-cli.version="1.6.4"
 
-FROM docker AS substrate-session
+FROM adapter AS docker
+LABEL io.dev-agent.agy-review-gateway="1"
+
+FROM adapter AS substrate-session
 RUN --network=none test -x /usr/bin/python3 && test -x /usr/bin/git
 COPY docker/substrate-session/bootstrap.mjs docker/substrate-session/session-ingress.mjs \
      docker/substrate-session/actor-runner.mjs docker/substrate-session/turn-channel.mjs \
@@ -28,7 +31,7 @@ ENV CI_AGENT_AGY_SESSION=1
 LABEL io.dev-agent.agy-session=v1
 ENTRYPOINT ["/usr/local/bin/node", "/opt/ci-agent/session/actor-runner.mjs"]
 
-FROM docker AS substrate
+FROM adapter AS substrate
 COPY docker/substrate-claude-review.mjs /opt/ci-agent/anthropic-review.mjs
 RUN printf '%s\n' '#!/bin/sh' 'exec node /opt/ci-agent/anthropic-review.mjs "$@" --addon' > /usr/local/bin/ci-agent-claude-review \
     && chmod 0755 /usr/local/bin/ci-agent-claude-review

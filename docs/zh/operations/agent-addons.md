@@ -163,7 +163,11 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 2. 在项目或群组中为 `addon-agy` 绑定该凭证，在运行偏好中指定 Gemini API 模型 ID，例如 `gemini-3.8-flash`。推理强度单独填写，例如 `high`。模型还需对该密钥开放。
 3. 在测试 MR 上评论 `/review --agent addon-agy`。检查任务详情的执行后端、模型和实际评审结果。
 
-Docker 通过当前凭证调用 Gemini API，支持批量任务和交互终端。批量任务使用 `accept-edits`，需要额外批准的操作可能无法执行。原生 Substrate 的指派评审与 `/review` 需启用原生模型网关。Actor 只拿到占位值，服务端核对项目、Actor、任务、模型和租约后向 Google 发送请求。Docker 运行环境和原生网关需要允许到 `generativelanguage.googleapis.com:443` 的 HTTPS 出站连接。无需为 Actor 放开 Google 直连。
+Docker 默认在批量任务和交互终端中挂载所选账号目录。批量任务使用 `accept-edits`，需要额外批准的操作可能无法执行。
+
+如需**仅对 Docker 指派评审和 `/review`**启用任务网关，在 `addon-agy` 条目中设置 `"dockerGeminiReview": true`，同步重启服务端和 Worker。在每台 Worker 拉取带 `io.dev-agent.agy-review-gateway=1` 标签的固定 Docker 镜像，包括试点镜像。明确指定 Gemini 模型。容器需能访问 `PROVIDER_PROXY_BASE_URL` 或 `PUBLIC_BASE_URL` 下的 `/proxy/gemini`。评审容器只拿到模型任务令牌，不挂载模型账号目录。服务端按请求核对运行中的任务、原绑定和模型。镜像不支持、缺少模型或签发失败时，评审停止。旧镜像请省略此选项。独立凭证验证、终端及其他 Docker 任务仍直接使用所选账号。
+
+原生 Substrate 的指派评审与 `/review` 需启用原生模型网关。Actor 只拿到占位值，服务端核对项目、Actor、任务、模型和租约后向 Google 发送请求。服务端和直连的 Docker 任务需要允许到 `generativelanguage.googleapis.com:443` 的 HTTPS 出站连接。无需为 Actor 放开 Google 直连。
 
 #### 从 AGY 首评进入终端
 

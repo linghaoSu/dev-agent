@@ -73,6 +73,7 @@ type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & Tas
   cancelLiveTask(taskId: string, reason: string): Promise<void>;
   checkAuth(options: AuthCheckOptions, events: RunnerEvents, onStart: () => Promise<void>): Promise<number | undefined>;
   supportsProxyTokenFile(reference: string, onUnsupportedImage: () => Promise<unknown>): Promise<boolean>;
+  requireGeminiReviewImage(reference: string): Promise<void>;
 };
 
 export function createDockerTaskRuntime(
@@ -154,6 +155,13 @@ export function createDockerTaskRuntime(
       if (typeof runner.checkAuth !== "function") return undefined;
       await onStart();
       return runner.checkAuth(options, events);
+    },
+    async requireGeminiReviewImage(reference) {
+      // Addon references, including a claimed pilot release, are immutable digest pins.
+      const labels = await runner.imageLabels?.(reference).catch(() => undefined);
+      if (labels?.["io.dev-agent.agy-review-gateway"] !== "1") {
+        throw new Error("Docker AGY 评审需要支持任务网关的新版镜像，请核对已拉取的扩展版本");
+      }
     },
     async supportsProxyTokenFile(reference, onUnsupportedImage) {
       if (typeof runner.imageId !== "function" || typeof runner.imageLabels !== "function") return false;

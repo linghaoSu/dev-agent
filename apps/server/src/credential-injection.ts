@@ -69,7 +69,7 @@ export function assertInjectionUnderEnforce(
     );
   }
   if (((injection.agent === "codex" && (injection.method === "apikey" || injection.method === "oauth")) ||
-    (injection.agent === "claude" && injection.method === "apikey")) && actualProvider === "custom" &&
+    ((injection.agent === "claude" || injection.agent === "addon-agy") && injection.method === "apikey")) && actualProvider === "custom" &&
       !injection.hostDir && !injection.serverDir) {
     return;
   }
@@ -119,6 +119,7 @@ export interface ResolveCredentialInjectionInput {
   codexApiKeyGateway?: boolean;
   codexNativeOAuthGateway?: boolean;
   claudeApiKeyGateway?: boolean;
+  dockerGeminiReview?: boolean;
   getCredential: (id: string) => Promise<{ agent?: AgentName; method: CredentialMethod; storageDir?: string; id?: string;
     addonServiceId?: string; addonLoginMethod?: string; disabledReason?: string } | undefined>;
 }
@@ -149,7 +150,8 @@ export async function resolveCredentialInjection(
     ...(credential.method === "copilot" || isCustomProviderMethod(credential.method) ||
       (agent === "codex" && ((input.codexApiKeyGateway && credential.method === "apikey") ||
         (input.codexNativeOAuthGateway && credential.method === "oauth"))) ||
-      (agent === "claude" && input.claudeApiKeyGateway && credential.method === "apikey") ? {} : {
+      (agent === "claude" && input.claudeApiKeyGateway && credential.method === "apikey") ||
+      (agent === "addon-agy" && input.dockerGeminiReview && credential.method === "apikey") ? {} : {
       hostDir: credentialHostDir(config, storageDir),
       serverDir: credentialServerDir(config, storageDir),
     }),

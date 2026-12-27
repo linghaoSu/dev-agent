@@ -17,10 +17,13 @@ import {
   type OpenAIChatCompletion,
 } from "../anthropic-openai-bridge.ts";
 import { claudeAnthropicBaseUrl, CustomProviderError, isBlockedAddress, loadCustomProvider, type CustomProviderMethod } from "../custom-provider.ts";
-import { REVIEW_API_KEY_ORIGINS } from "../coding-agent-addons.ts";
+import { addonCredentialIssue, REVIEW_API_KEY_ORIGINS, usesDockerGeminiReview } from "../coding-agent-addons.ts";
+import { groupPathsOf } from "../credential-resolver.ts";
+import { credentialCandidatesForAgent } from "../credential-system-fallback.ts";
 import type { CredentialDelivery } from "../credential-delivery.ts";
 import { credentialServerDir } from "../credential-dirs.ts";
-import { readNativeClaudeApiKey, readNativeCodexApiKey } from "../credential-storage.ts";
+import { readAddonApiKey, readNativeClaudeApiKey, readNativeCodexApiKey } from "../credential-storage.ts";
+import { DOCKER_GEMINI_REVIEW_PATH, providerResolvedFromTask } from "../provider-config.ts";
 import type { ReviewApiKeyGateway } from "../runtime/substrate/review-claude-binding.ts";
 import type { ReviewModelDenial } from "../runtime/substrate/review-model-binding.ts";
 import type { NativeCodexModelAuthorization, OAuthDenial } from "../agents/codex/native-oauth-gateway.ts";
@@ -29,7 +32,7 @@ import type { ModelUpstream } from "../outbound-http.ts";
 import { observeReviewModelUsage, type ReviewModelUsage, type ReviewUsageMiss } from "../runtime/substrate/review-usage.ts";
 import { modelRequestReceipt, type ModelRequestReceipt, type RequestGateway } from "../model-request.ts";
 import { createProxyTaskTokenRedactor } from "../proxy-task-token.ts";
-import type { AgentCredentialRecord, AgentCredentialStore } from "../store.ts";
+import type { AgentCredentialRecord, AgentCredentialStore, TaskStore } from "../store.ts";
 import { headerValue, tokensEqual } from "./operator-auth.ts";
 
 /**
@@ -759,7 +762,7 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
   });
 }
 
-interface SubstrateApiKeyLease {
+interface ReviewApiKeyLease {
   credentialId?: string;
   model: string;
   apiKey: string;
@@ -770,27 +773,85 @@ interface SubstrateApiKeyLease {
 const reviewGatewayBase = "/internal/substrate/claude";
 export const SUBSTRATE_CLAUDE_GATEWAY_BASE_PATH = reviewGatewayBase + "/v1";
 
-export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, deps: {
-  authorize(token: string, gateway: ReviewApiKeyGateway): Promise<SubstrateApiKeyLease | undefined>;
+interface ReviewApiKeyGatewayDeps {
+  authorize(token: string, gateway: ReviewApiKeyGateway): Promise<ReviewApiKeyLease | undefined>;
+  modelUpstream: Pick<ModelUpstream, "fetch">;
+  observeQuota?: QuotaObserver;
+}
+
+export function registerSubstrateClaudeGateway(fastify: FastifyInstance, deps: ReviewApiKeyGatewayDeps): Promise<void> {
+  return registerReviewApiKeyGateway(fastify, deps, reviewGatewayBase);
+}
+
+/** Docker has no Actor. The task token identifies the review and its single original grant. */
+export function registerDockerGeminiReviewGateway(fastify: FastifyInstance, deps: {
+  config: Pick<AppConfig, "credentialsRoot" | "codingAgentAddons">;
+  store: Pick<TaskStore, "getTask" | "getCredential" | "listCredentialBindingsForTargets">;
+  taskTokens: Pick<CredentialDelivery, "resolve">;
   modelUpstream: Pick<ModelUpstream, "fetch">;
   observeQuota?: QuotaObserver;
 }): Promise<void> {
-  const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: SubstrateApiKeyLease }>();
+  const binding = async (token: string) => {
+    const grant = await deps.taskTokens.resolve(token);
+    if (!grant || grant.sessionId) return;
+    const task = await deps.store.getTask(grant.taskId);
+    if (!task || task.status !== "RUNNING" || !task.runOwner || !(Date.parse(task.runClaimUntil ?? "") > Date.now()) ||
+        !usesDockerGeminiReview(deps.config, task)) return;
+    const saved = providerResolvedFromTask(task);
+    if (saved?.actual !== "custom" || saved.gateway !== "gemini-apikey" || !saved.model ||
+        saved.credentialId !== grant.credentialId || !saved.addonBindingId) return;
+    const [row, bindings] = await Promise.all([
+      deps.store.getCredential(grant.credentialId),
+      deps.store.listCredentialBindingsForTargets([
+        { targetKind: "project", targetRef: String(task.project.id) },
+        ...groupPathsOf(task.project.pathWithNamespace).map(targetRef => ({ targetKind: "group" as const, targetRef })),
+        { targetKind: "system" },
+      ]),
+    ]);
+    if (row?.agent !== "addon-agy" || row.method !== "apikey" || row.disabledReason !== undefined ||
+        addonCredentialIssue(deps.config, row) || !credentialCandidatesForAgent(bindings, task.agent).some(item =>
+          item.id === saved.addonBindingId && item.credentialId === row.id && item.boundByUserId === row.ownerGitlabUserId)) return;
+    return { taskId: task.id, owner: task.runOwner, model: saved.model, bindingId: saved.addonBindingId, row };
+  };
+  return registerReviewApiKeyGateway(fastify, {
+    modelUpstream: deps.modelUpstream, observeQuota: deps.observeQuota,
+    async authorize(token) {
+      const initial = await binding(token);
+      if (!initial) return;
+      const { row, model } = initial;
+      const apiKey = await readAddonApiKey(credentialServerDir(deps.config, row.storageDir ?? row.id));
+      if (!apiKey) return;
+      return { credentialId: row.id, apiKey, model, async isActive() {
+        const live = await binding(token);
+        return !!live && live.taskId === initial.taskId && live.owner === initial.owner && live.model === model &&
+          live.bindingId === initial.bindingId && live.row.id === row.id && live.row.storageDir === row.storageDir &&
+          live.row.ownerGitlabUserId === row.ownerGitlabUserId && live.row.fingerprint === row.fingerprint;
+      } };
+    },
+  }, DOCKER_GEMINI_REVIEW_PATH);
+}
+
+async function registerReviewApiKeyGateway(fastify: FastifyInstance, deps: ReviewApiKeyGatewayDeps,
+  base: typeof reviewGatewayBase | typeof DOCKER_GEMINI_REVIEW_PATH): Promise<void> {
+  const docker = base === DOCKER_GEMINI_REVIEW_PATH;
+  const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: ReviewApiKeyLease }>();
   const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
   await fastify.register(async scope => {
     registerRawBodyParser(scope);
     scope.setErrorHandler((error, _request, reply) => {
       const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
-      return reply.code(status).send({ error: "Substrate model request failed" });
+      return reply.code(status).send({ error: docker ? "Gemini review request failed" : "Substrate model request failed" });
     });
     for (const [path, gateway] of [
       ["/v1/messages", "claude-apikey"],
       ["/v1/messages/count_tokens", "claude-apikey"],
       ["/v1beta/models/*", "gemini-apikey"],
     ] as const) {
-      scope.post(reviewGatewayBase + path, {
+      if (docker && gateway !== "gemini-apikey") continue;
+      scope.post(base + path, {
         onRequest: async (request, reply) => {
-          const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(headerValue(request.headers.authorization) ?? "")?.[1];
+          const token = docker ? headerValue(request.headers["x-goog-api-key"]) :
+            /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(headerValue(request.headers.authorization) ?? "")?.[1];
           const lease = token && await deps.authorize(token, gateway);
           if (!token || !lease) return reply.code(401).send({ error: "Invalid gateway credential" });
           authenticated.set(request, { presented: token, lease });
@@ -811,7 +872,7 @@ export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, d
         if (gateway === "gemini-apikey") {
           const resource = `/v1beta/models/${model}`;
           const operation = [":generateContent", ":streamGenerateContent?alt=sse"]
-            .find(suffix => request.url === reviewGatewayBase + resource + suffix);
+            .find(suffix => request.url === base + resource + suffix);
           if (!operation || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model) ||
               (requestedModel !== undefined && requestedModel !== model && requestedModel !== `models/${model}`)) return denied();
           endpoint = REVIEW_API_KEY_ORIGINS[gateway] + resource + operation;
@@ -827,6 +888,9 @@ export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, d
             if (value) headers[name] = value;
           }
         }
+        const serialized = JSON.stringify(body);
+        // A tool may have echoed the environment back into the next model turn.
+        if (docker && serialized.includes(entry.presented)) return denied();
         if (!await entry.lease.isActive()) return reply.code(403).send({ error: "Review model lease ended" });
         const observedFetcher: GatewayFetcher = async (url, init) => {
           const response = await fetcher(url, init);
@@ -834,7 +898,7 @@ export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, d
           return response;
         };
         return forwardPassthrough(reply, observedFetcher, endpoint, headers,
-          new Uint8Array(Buffer.from(JSON.stringify(body))), upstreamErrorRedactor(apiKey, entry.presented),
+          new Uint8Array(Buffer.from(serialized)), upstreamErrorRedactor(apiKey, entry.presented),
           gateway === "gemini-apikey" ? "gemini" : "anthropic",
           reviewLeaseSignal(reply, entry.lease));
       });

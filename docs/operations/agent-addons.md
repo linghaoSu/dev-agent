@@ -177,7 +177,11 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 2. Bind the credential to `addon-agy` in the project or group. In run preferences, set a Gemini API model ID such as `gemini-3.8-flash` and enter effort separately, for example `high`. The key must have access to the model.
 3. Comment `/review --agent addon-agy` on a test MR. Check the backend, model and actual review result in task details.
 
-Docker uses the selected credential for batch tasks and interactive terminals. Batch tasks use `accept-edits`. Operations requiring further approvals may be unavailable. Native Substrate supports assigned reviews and `/review` with the native model gateway enabled. The Actor receives a placeholder. The server checks the project, Actor, task, model and lease before forwarding to Google. Allow HTTPS egress to `generativelanguage.googleapis.com:443` from Docker and the native gateway. The Actor does not need direct Google access.
+By default Docker mounts the selected account for batch tasks and interactive terminals. Batch tasks use `accept-edits`. Operations requiring further approvals may be unavailable.
+
+For **Docker assigned reviews and `/review` only**, set `"dockerGeminiReview": true` on `addon-agy` and restart the server and workers together. Pull the pinned Docker image with label `io.dev-agent.agy-review-gateway=1` on each worker, including any pilot image. Set an explicit Gemini model. The runner must reach `/proxy/gemini` under `PROVIDER_PROXY_BASE_URL` or `PUBLIC_BASE_URL`. It receives a task token without the account directory. The server checks the running task, original binding and model on each request. An unsupported image, missing model or token issuance failure stops the review. Keep the option unset for legacy images. Independent credential verification, terminals and other Docker tasks still use the selected account directly.
+
+Native Substrate supports assigned reviews and `/review` with the native model gateway enabled. The Actor receives a placeholder. The server checks the project, Actor, task, model and lease before forwarding to Google. Allow HTTPS egress to `generativelanguage.googleapis.com:443` from the server and direct Docker clients. The Actor does not need direct Google access.
 
 #### Open an AGY terminal from an initial review
 
