@@ -58,6 +58,8 @@ Use a separate checkout outside the previous one. When a Server container exists
 
 Confirm the database and mount paths. Back up PostgreSQL, credentials and persistent directories, pause new work and drain tasks and sessions. From the new checkout run `bash deploy/release.sh up "$tag"`. Keep the previous checkout for rollback. Verify schema compatibility or restore the database backup before returning to the previous release. Manage external Substrate upgrades [separately](./substrate-external).
 
+Keep historical copies offline. Normal startup can resume queued writes, reports and webhooks. [Check approved MR implementations and project access](./disk-and-images#inspect-an-archived-mr) before deciding what needs manual reconciliation.
+
 ### Prepare core and add-on images together
 
 Append `--prepull` to both tagged commands to pull up to four images concurrently.
