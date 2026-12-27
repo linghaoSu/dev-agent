@@ -200,8 +200,9 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
   const respond = (reply: FastifyReply, success: number, result: { ok: true } | { ok: false; error: string }) =>
     reply.header("cache-control", "private, no-store").code(result.ok ? success : statusFor(result.error)).send(result);
 
-  app.get<{ Params: Params }>("/api/review-views/:viewId/questions", async (request, reply) =>
-    respond(reply, 200, await service.list(request, request.params.viewId)));
+  app.get<{ Params: Params; Querystring: { before?: string } }>("/api/review-views/:viewId/questions", {
+    schema: { querystring: { type: "object", properties: { before: { type: "string", format: "uuid" } } } },
+  }, async (request, reply) => respond(reply, 200, await service.list(request, request.params.viewId, request.query.before)));
   app.post<{ Params: Params; Body: Body }>("/api/review-views/:viewId/questions", {
     bodyLimit: 3 * 1024 * 1024, schema: { body: requestSchema },
   }, async (request, reply) => respond(reply, 202, await service.submit(request, request.params.viewId, request.body)));

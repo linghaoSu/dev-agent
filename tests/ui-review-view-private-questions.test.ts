@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DiffFile, DiffHunk } from "../packages/shared/src/index.ts";
 import { dragTo, extendLineSelection, selectionAnchor } from "../apps/web/src/views/review/comments.ts";
-import { cancelPrivateQuestion, pastePrivateImages, listPrivateQuestions, postPrivateQuestion, questionAnchorLabel, questionAttempt, questionDraftScope, questionFileReference, questionRevision, recoverQuestionSelections, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
+import { cancelPrivateQuestion, pastePrivateImages, listPrivateQuestions, postPrivateQuestion, questionAnchorLabel, questionAttempt, questionDraftScope, questionFileReference, questionRevision, recoverQuestionSelections, sameQuestionRevision, matchesPrivateQuestion, readQuestionHistory } from "../apps/web/src/views/review/private-questions.ts";
 
 const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
 const diff = { headSha, baseSha, startSha };
@@ -161,5 +161,66 @@ describe("review view private question contract", () => {
     expect(fetch).toHaveBeenCalledWith("/api/review-views/view/questions", {
       credentials: "same-origin", cache: "no-store", signal: controller.signal,
     });
+  });
+
+  it.each(["docker", "substrate"])("replays authorized %s snapshots in order without restarting a stopped question", async backend => {
+    const revision = questionRevision(response(true))!;
+    const row = (id: string, status: string, answer: string | null) => ({
+      id, status, answer, question: id, scope: "review", position: diff, viewTaskId: revision.viewTaskId,
+      ...(backend === "substrate" && status === "RUNNING" && { canSteer: true }),
+    });
+    const first = () => Response.json({ canAskReview: true, nextBefore: "waiting", questions: [
+      row("new", "COMPLETED", "Final"), row("stopped", "RUNNING", "Do not show"), row("waiting", "RUNNING", null),
+    ] });
+    const fetch = vi.fn().mockResolvedValueOnce(first()).mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(first()).mockResolvedValueOnce(Response.json({ questions: [
+        row("waiting", "COMPLETED", "Same Same"), row("waiting", "RUNNING", null),
+        row("stopped", "COMPLETED", "Late"), row("previous", "COMPLETED", "Prior"),
+      ] }));
+    vi.stubGlobal("fetch", fetch);
+    const read = () => readQuestionHistory("view", revision, new AbortController().signal, "reader", {
+      through: ["previous"], stopped: new Set(["stopped"]), query: "", minimum: 1,
+    });
+    await expect(read()).rejects.toThrow("offline");
+    const { questions, canAskReview, hasMore } = await read();
+    expect(canAskReview).toBe(true);
+    expect(hasMore).toBe(false);
+    expect(questions.map(({ id, status, answer }) => [id, status, answer])).toEqual([
+      ["new", "COMPLETED", "Final"], ["stopped", "CANCELLED", null],
+      ["waiting", "COMPLETED", "Same Same"], ["previous", "COMPLETED", "Prior"],
+    ]);
+    expect(questions[1].canSteer).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    for (const [index, [url, init]] of fetch.mock.calls.entries()) {
+      expect(url).toBe("/api/review-views/view/questions" + (index % 2 ? "?before=waiting" : ""));
+      expect(init).toMatchObject({ cache: "no-store", headers: { "x-review-viewer": "reader" } });
+      expect(init.method).toBeUndefined();
+      expect(init.body).toBeUndefined();
+    }
+  });
+
+  it("searches private questions and answers locally across pages, and discards a partial read on access or revision changes", async () => {
+    const revision = questionRevision(response(true))!;
+    const row = { id: "first", status: "COMPLETED", scope: "review", question: "Why?", answer: "Final", position: diff };
+    const head = () => Response.json({ questions: [row], nextBefore: "first" });
+    const found = { ...row, id: "earlier", answer: "Private phrase" };
+    const fetch = vi.fn().mockResolvedValueOnce(head())
+      .mockResolvedValueOnce(Response.json({ questions: [found], nextBefore: "earlier" }));
+    vi.stubGlobal("fetch", fetch);
+    const read = () => readQuestionHistory("view", revision, new AbortController().signal, "reader", {
+      through: [], stopped: new Set(), query: "PRIVATE phrase", minimum: 1,
+    });
+    const result = await read();
+    expect(result.questions.filter(item => matchesPrivateQuestion(item, "private PHRASE"))).toEqual([found]);
+    expect(matchesPrivateQuestion(result.questions[0], " WHY ")).toBe(true);
+    expect(result.hasMore).toBe(true);
+    expect(JSON.stringify(fetch.mock.calls)).not.toContain("PRIVATE");
+    fetch.mockResolvedValueOnce(head()).mockResolvedValueOnce(new Response("{}", { status: 403 }));
+    await expect(read()).rejects.toMatchObject({ status: 403 });
+    for (const changed of [{ viewTaskId: "replacement" }, { position: { ...diff, startSha: "stale" } },
+      { selections: [{ position: { ...diff, baseSha: "stale" } }] }]) {
+      fetch.mockResolvedValueOnce(head()).mockResolvedValueOnce(Response.json({ questions: [{ ...found, ...changed }] }));
+      await expect(read()).rejects.toMatchObject({ status: 409 });
+    }
   });
 });

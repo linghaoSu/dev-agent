@@ -3,6 +3,8 @@ import type { ReviewViewAskSelection } from "./ask-selection.ts";
 
 export type AskScope = { viewId: string; projectId: number; gitlabUserId: number };
 export type AskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+export const questionPageSize = 50;
+export type AskWindow = { before?: string; peek?: boolean; id?: string };
 
 export interface VisibleQuestion {
   admissionFailed?: boolean;
@@ -19,7 +21,7 @@ export interface VisibleQuestion {
 
 export interface ReviewViewQuestionStore {
   create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date): Promise<{ id: string } | undefined>;
-  listForOwner(scope: AskScope): Promise<VisibleQuestion[]>;
+  listForOwner(scope: AskScope, window?: AskWindow): Promise<VisibleQuestion[]>;
   claim(scope: AskScope, id: string, runOwner: string, claimUntil: Date): Promise<Pick<VisibleQuestion, "question" | "selection"> | undefined>;
   settle(scope: AskScope, id: string, runOwner: string, result: { answer: string } | { failed: true }): Promise<boolean>;
   cancel(scope: AskScope, id: string): Promise<boolean>;

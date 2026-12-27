@@ -266,6 +266,20 @@ describe("generic private OAuth Responses are validated before the CLI sees any 
       expect(f.fetch).toHaveBeenCalledOnce();
     });
 
+  const delta = (sequence: number, value: string) =>
+    frame("response.output_text.delta", { ...base, delta: value, sequence_number: sequence });
+  const withFragments = (...fragments: string[]) => [created, added, ...fragments, finished, terminal, ""].join("\n\n");
+  it("deduplicates only identical numbered text frames before validating the complete answer", async () => {
+    const f = await fixture("oauth");
+    const replay = withFragments(delta(5, "好"), delta(6, "好"), delta(5, "好")).replaceAll(answer, "好好");
+    f.fetch.mockResolvedValueOnce(new Response(replay));
+    const projected = await new Response((await f.send())?.stream).text();
+    expect(projected).toContain("好好");
+    expect(projected).not.toMatch(/sequence_number|response\.output_text\.delta/);
+    expect(f.refusal).not.toHaveBeenCalled();
+    expect(f.fetch).toHaveBeenCalledOnce();
+  });
+
   it("drops the CLI model header only in documented control envelopes and requires the same final message", async () => {
     const f = await fixture("oauth");
     const control = frame("response.metadata", { response_id: "resp_fixture", sequence_number: 1,
@@ -298,6 +312,10 @@ describe("generic private OAuth Responses are validated before the CLI sees any 
     ["message_reference", wire.replace("msg_fixture", "msg_other")],
     ["fragment_reference", extra.replace('"content_index":0', '"content_index":1')],
     ["text_mismatch", extra.replace(answer, "another")],
+    ["text_mismatch", withFragments(delta(4, "synthetic "), delta(4, "回答"))],
+    ["text_mismatch", withFragments(delta(4, "synthetic "), delta(4, "synthetic "))],
+    ["text_mismatch", withFragments(delta(4, answer), delta(5, answer))],
+    ["fragment_reference", withFragments(delta(4, answer), delta(4, answer).replace("msg_fixture", "msg_elsewhere"))],
     ["output_mismatch", wire.replace(answer, "another")],
     ["truncated", wire.trimEnd()],
     ["upstream_auth", "private rejection", 403],

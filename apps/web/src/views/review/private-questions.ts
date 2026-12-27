@@ -46,8 +46,10 @@ export function questionAttempt(previous: QuestionAttempt | null, key: string): 
   return { key, id };
 }
 
-type ReviewQuestion = {
+type QuestionPosition = Omit<QuestionRevision, "viewTaskId">;
+export type ReviewQuestion = {
   id: string;
+  viewTaskId?: string;
   admissionFailed?: boolean;
   failureReason?: "timeout" | "model_http";
   question: string;
@@ -58,7 +60,7 @@ type ReviewQuestion = {
   attachmentCount?: number;
   answer: string | null;
   status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
-  position: Omit<QuestionRevision, "viewTaskId">;
+  position: QuestionPosition;
 } & ({
   scope: "review";
   selections?: never;
@@ -66,13 +68,19 @@ type ReviewQuestion = {
   scope?: "selection";
   fileId: string;
   anchor: ReviewViewCommentAnchor;
-  selections?: Array<{ fileId: string; anchor: ReviewViewCommentAnchor; startColumn?: number; endColumn?: number }>;
+  selections?: Array<{ fileId: string; anchor: ReviewViewCommentAnchor; startColumn?: number; endColumn?: number; position?: QuestionPosition }>;
 });
+
+function sameQuestionSource(row: ReviewQuestion, revision: QuestionRevision) {
+  const same = (position: ReviewQuestion["position"]) => position?.headSha === revision.headSha &&
+    position.baseSha === revision.baseSha && position.startSha === revision.startSha;
+  return (!row.viewTaskId || row.viewTaskId === revision.viewTaskId) && same(row.position) &&
+    !row.selections?.some(item => item.position && !same(item.position));
+}
 
 // History is scoped to this view revision. Restore every reference or leave the draft untouched.
 export function recoverQuestionSelections(row: ReviewQuestion, revision: QuestionRevision, files: ReadonlyMap<string, DiffFile>) {
-  if (row.position.headSha !== revision.headSha || row.position.baseSha !== revision.baseSha ||
-      row.position.startSha !== revision.startSha) return;
+  if (!sameQuestionSource(row, revision)) return;
   const items: QuestionReference[] = [];
   for (const fileId of row.fileIds ?? []) {
     const file = files.get(fileId);
@@ -132,11 +140,57 @@ function viewerHeaders(viewer?: string): Record<string, string> {
   return viewer ? { "x-review-viewer": encodeURIComponent(viewer) } : {};
 }
 
-export async function listPrivateQuestions(viewId: string, signal?: AbortSignal, viewer?: string) {
-  const response = await fetch(path(viewId), { credentials: "same-origin", cache: "no-store", signal, ...(viewer && { headers: viewerHeaders(viewer) }) });
+export async function listPrivateQuestions(viewId: string, signal?: AbortSignal, viewer?: string, before?: string) {
+  const url = path(viewId) + (before ? "?before=" + encodeURIComponent(before) : "");
+  const response = await fetch(url, { credentials: "same-origin", cache: "no-store", signal, ...(viewer && { headers: viewerHeaders(viewer) }) });
   if (!response.ok) throw new ApiError(response.status, "无法读取私有提问");
-  const { questions, canAskReview } = await response.json() as { questions: ReviewQuestion[]; canAskReview?: boolean };
-  return { questions, canAskReview: canAskReview === true };
+  const { questions, canAskReview, nextBefore } = await response.json() as {
+    questions: ReviewQuestion[]; canAskReview?: boolean; nextBefore?: string;
+  };
+  return { questions, canAskReview: canAskReview === true, ...(nextBefore && { nextBefore }) };
+}
+
+export function matchesPrivateQuestion(row: ReviewQuestion, query: string) {
+  const key = query.trim().toLowerCase();
+  return !key || row.question.toLowerCase().includes(key) || Boolean(row.answer?.toLowerCase().includes(key));
+}
+
+// These are authorized question snapshots, never partial provider output. Read
+// through the last known message and any active turns before replacing the log.
+export async function readQuestionHistory(viewId: string, revision: QuestionRevision, signal: AbortSignal, viewer: string | undefined,
+  options: { through: string[]; stopped: ReadonlySet<string>; query: string; minimum: number }) {
+  const pending = new Set(options.through);
+  const rows = new Map<string, ReviewQuestion>();
+  const cursors = new Set<string>();
+  let nextBefore: string | undefined;
+  let canAskReview = false;
+  let matching = 0;
+  do {
+    const page = await listPrivateQuestions(viewId, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), viewer, nextBefore);
+    signal.throwIfAborted();
+    if (!nextBefore) canAskReview = page.canAskReview;
+    for (const item of page.questions) {
+      if (!sameQuestionSource(item, revision)) throw new ApiError(409, "审查版本已变化");
+      const previous = rows.get(item.id);
+      const cancelled = options.stopped.has(item.id) || previous?.status === "CANCELLED" || item.status === "CANCELLED";
+      if (!cancelled && previous && !questionInProgress(previous)) continue;
+      const row = cancelled ? { ...item, status: "CANCELLED" as const, canSteer: false, answer: null }
+        : item.status === "COMPLETED" ? item : { ...item, answer: null };
+      if (previous && matchesPrivateQuestion(previous, options.query)) matching--;
+      if (matchesPrivateQuestion(row, options.query)) matching++;
+      rows.set(item.id, row);
+      pending.delete(item.id);
+    }
+    nextBefore = page.nextBefore;
+    if (!nextBefore) break;
+    if (cursors.has(nextBefore)) throw new ApiError(502, "暂时无法续读私有提问");
+    cursors.add(nextBefore);
+  } while (pending.size || matching < options.minimum);
+  return { questions: [...rows.values()], canAskReview, hasMore: Boolean(nextBefore) };
+}
+
+export function questionInProgress(row: ReviewQuestion) {
+  return row.status === "PENDING" || row.status === "RUNNING";
 }
 
 export async function cancelPrivateQuestion(viewId: string, questionId: string, viewer?: string): Promise<void> {
