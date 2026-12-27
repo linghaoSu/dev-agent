@@ -5,9 +5,6 @@ export type BuiltinAgentName = "codex" | "claude" | "opencode";
 export type CodingAgentAddonId = `addon-${string}`;
 export type AgentName = BuiltinAgentName | CodingAgentAddonId;
 export type AddonLoginMethod = "apikey" | "json" | "interactive";
-export const ADDON_OPERATIONS = ["review", "implementation", "session"] as const;
-export type AddonOperation = typeof ADDON_OPERATIONS[number];
-export type AddonCapabilities = Record<"docker" | "substrate", readonly AddonOperation[]>;
 
 export function isCodingAgentAddon(value: unknown): value is CodingAgentAddonId {
   return typeof value === "string" && /^addon-[a-z][a-z0-9-]{0,30}$/.test(value);
