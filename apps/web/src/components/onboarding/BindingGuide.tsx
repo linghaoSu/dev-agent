@@ -5,9 +5,10 @@ import { labelForAgent } from "../shared.ts";
 import { TaskLocaleContext } from "../task-i18n.ts";
 import { GuideStep, useGuide } from "./Guide.tsx";
 
-export function BindingGuide({ runner, defaultAgent, bindings, candidates, effective, inherited, currentUserId }: {
+export function BindingGuide({ runner, defaultAgent, bindings, candidates, effective, inherited, currentUserId, available, distributed }: {
   runner: AgentName; defaultAgent?: AgentName; bindings: CredentialBinding[]; candidates: CredentialView[];
   effective?: CredentialBinding; inherited: boolean; currentUserId?: number;
+  available: boolean; distributed: boolean;
 }) {
   const guide = useGuide();
   const en = useContext(TaskLocaleContext) === "en";
@@ -22,6 +23,15 @@ export function BindingGuide({ runner, defaultAgent, bindings, candidates, effec
     guide.visit("credentials");
   }];
   const isDefault = runner === defaultAgent;
+  if (!available) return <GuideStep stage={5} target="#credentials .runner-route"
+    title={en ? "Agent not installed" : "Agent 尚未安装"}
+    description={en ? "Ask an administrator to check the addon configuration. Existing bindings are still shown."
+      : "请联系管理员核对扩展配置。现有绑定可保留，无需重新填写密钥。"} />;
+  if (distributed && (bound || (!selectedId && bindings.length))) return <GuideStep stage={10} target="#credentials .credential-distribution-bar"
+    title={en ? "Check the distribution policy" : "核对凭证分配策略"}
+    description={en ? "The server selects a credential from the pool for each task. Check the project preview and then verify the actual task's credential source."
+      : "服务端按负载分布策略为每次任务选择凭证。请先在接入页核对项目预览，运行后再看任务实际使用的凭证来源。"}
+    action={check} />;
   if (bound && bound !== effective) return <GuideStep stage={10} target="#credentials .runner-route"
     title={en ? "Bound, but not effective" : "已绑定，尚未生效"}
     description={en ? `${bound.label} is not the current ${name} credential. Check model mapping, quota, priority and inherited sources before changing the route.`

@@ -12,6 +12,16 @@ Follow [Get started](../guide/getting-started) for OAuth scopes and callback set
 
 For support, capture the authentication stage, provider, task state and a redacted message. Keep tokens, cookies, OAuth authorization codes, and internal URLs in your deployment's restricted records.
 
+## Revoking access
+
+| Console action | Effect | Audit action |
+| --- | --- | --- |
+| Cancel a task | Stops that task and revokes its temporary proxy tokens. The account credential and bindings remain available. | `cancel` and, if applicable, `task_token_revoke` |
+| Remove a binding | Removes the selected scope. Temporary tokens issued under that credential are revoked across scopes. Other tasks and retained containers using it can stop. | `credential_unbind` |
+| Delete an account credential | Removes the stored credential and all its bindings, and requests revocation of its temporary tokens. Revoke the key or OAuth grant separately at the provider. | `credential_delete` |
+
+Open the task audit timeline or the credential's **Audit** drawer to check the operator and timestamp. A `task_token_revoke` event refers to a task ID for cancellation or to a credential ID for account-wide cleanup. An `ok` result confirms a token was revoked. A `failed` result means revocation is unconfirmed. Check the affected task and its running container before retrying. No event is added when there were no tokens to revoke. Token values and hashes stay out of the audit trail.
+
 ## Codex OAuth refresh
 
 For a task using the native Codex Responses gateway, look up the task ID in server logs under `Native Codex OAuth authorization failed`. A 503 with `oauth_writer_busy` means a credential writer still holds the reservation. Check for an active login or verification before retrying. A 503 with `oauth_refresh_timeout` means the exchange exceeded its deadline or both connection attempts timed out. Check egress to the OAuth issuer. A 401 with `oauth_refresh_rejected` means the issuer rejected renewal. Ask the credential owner to verify their login.

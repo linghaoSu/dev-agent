@@ -2722,6 +2722,12 @@ describePrisma("private review view questions", () => {
     expect(await questions.claim(scope, cancellationId, runOwner, deadline)).toBeDefined();
     expect(await questions.cancel(scope, cancellationId)).toBe(true);
     expect(await questions.settle(scope, cancellationId, runOwner, { answer: "late answer" })).toBe(false);
+    await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET "createdAt" = $1 WHERE "viewId" = $2', new Date(), view.id);
+    const [firstId, nextId] = [id, cancellationId].sort();
+    expect(await reopened.listForOwner(scope, { before: firstId })).toMatchObject([{ id: nextId }]);
+    expect(await reopened.listForOwner(scope, { id: nextId })).toMatchObject([{ id: nextId }]);
+    expect(await reopened.listForOwner(peer, { before: firstId })).toEqual([]);
+    expect(await reopened.listForOwner(scope, { before: randomUUID() })).toEqual([]);
     const expiredId = (await questions.create(scope, randomUUID(), selected.selection, "Expired question", deadline))!.id;
     expect(await questions.claim(scope, expiredId, "expired-run", deadline)).toBeDefined();
     await db.$executeRawUnsafe(`UPDATE "ReviewViewQuestion" SET "claimUntil" = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 second' WHERE id = $1`, expiredId);

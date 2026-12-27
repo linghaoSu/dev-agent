@@ -85,6 +85,12 @@ export function addonCredentialIssue(config: Pick<AppConfig, "codingAgentAddons"
   if (installed.serviceId !== credential.addonServiceId) return "addon_service_changed";
 }
 
+// The review gateway and its operator probe must use the same fixed service origins.
+export const REVIEW_API_KEY_ORIGINS = {
+  "claude-apikey": "https://api.anthropic.com",
+  "gemini-apikey": "https://generativelanguage.googleapis.com",
+} as const;
+
 export function substrateAddonGateway(entry: CodingAgentAddon | undefined) {
   if (entry?.operations && !entry.operations.includes("review")) return;
   if (entry?.substrateGeminiImage) return { gateway: "gemini-apikey" as const, image: entry.substrateGeminiImage };

@@ -46,3 +46,7 @@
 .console-guide .driver-popover-arrow-side-top { border-top-color: var(--panel); }
 .console-guide .driver-popover-arrow-side-bottom { border-bottom-color: var(--panel); }
 .repo-picker .repo-existing-project { display: block; font-size: 12px; margin-top: 4px; }
+.project-connection-checks { margin-top: 12px; }
+.project-connection-checks summary, .oauth-login details summary { cursor: pointer; color: var(--ac-strong); }
+.project-connection-checks code { display: block; overflow-wrap: anywhere; }
+.project-connection-checks .project-readiness-items > div { padding-left: 0; }

@@ -77,6 +77,7 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
   // Keep the last explicit connection check within this project. Other tabs never probe GitLab.
   const [connection, setConnection] = useState<ProjectConnectPreviewItem | null>();
   const [error, setError] = useState<string | null>(null);
+  const [accessDenied, setAccessDenied] = useState(false);
 
   const [harvest, setHarvest] = useState<ProfileHarvestView | null>(null);
   const [harvestError, setHarvestError] = useState<string | null>(null);
@@ -91,9 +92,11 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
       if (request !== profileRequest.current) return;
       if (String(next.projectId) !== projectId) throw new Error("项目编号不匹配");
       setProfile(next);
+      setAccessDenied(false);
       setError(null);
     } catch (caught) {
       if (request !== profileRequest.current) return;
+      setAccessDenied(caught instanceof ApiError && (caught.status === 403 || caught.status === 404));
       if (caught instanceof ApiError && [401, 403, 404].includes(caught.status)) {
         setProfile(null);
         onUnauthorized?.(caught);
@@ -151,7 +154,7 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
           {error}
         </InlineNotice>
         <p className="pp-note"><Link to="/projects/manage">换一个项目</Link></p>
-        <ProjectIntro restricted />
+        <ProjectIntro restricted unavailable denied={accessDenied} />
       </div>
     );
   }

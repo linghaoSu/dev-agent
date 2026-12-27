@@ -17,7 +17,7 @@ import type { CredentialResolution } from "../apps/server/src/credential-resolve
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
 async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestionService>[0]["enqueue"]>,
-  http?: Pick<ReviewViewQuestionRoutesDeps, "tasks" | "docker" | "native">) {
+  http?: Pick<ReviewViewQuestionRoutesDeps, "tasks" | "docker" | "native">, clock?: () => Date) {
   const store = new InMemoryStore();
   const projectId = 3;
   const mergeRequestIid = 7;
@@ -35,7 +35,7 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   await store.upsertMergeRequestLifecycle(lifecycle);
   const { view } = await store.createReviewView({ ...lifecycle, baseSha, startSha, reviewTaskId: "review", status: "GENERATING" });
   await store.updateReviewView(view.id, { status: "READY", viewTaskId: "producer", diff });
-  const questions = memoryReviewViewQuestions(store);
+  const questions = memoryReviewViewQuestions(store, clock);
   const mr = { id: 8, iid: mergeRequestIid, project_id: projectId, sha: headSha, state: "opened",
     source_project_id: 4, source_branch: "fork-edits", target_branch: "main",
     diff_refs: { head_sha: headSha, base_sha: baseSha, start_sha: startSha } };
@@ -98,6 +98,46 @@ it("takes the owner from the read-only OAuth session and prevents another author
     expect((await test.use(23)).json()).toEqual({ ok: false, error: "review_view_not_found" });
     expect((await test.use(24)).json()).toEqual({ ok: false, error: "gitlab_login_required" });
     expect((await test.app.inject({ method: "GET", url: "/" })).json()).toEqual({ ok: false, error: "gitlab_login_required" });
+  } finally {
+    await test.app.close();
+  }
+});
+
+it("pages private history by owner and pinned version, including when new questions arrive", async () => {
+  let time = Date.now();
+  const test = await fixture(undefined, { tasks: { enqueue: vi.fn() } }, () => new Date(time));
+  try {
+    const url = `/api/review-views/${test.view.id}/questions`;
+    const list = (user: number, before?: string) => test.app.inject({
+      method: "GET", url: before ? url + "?before=" + before : url,
+      headers: { "test-user": String(user), "x-review-viewer": "viewer" },
+    });
+    const scope = { viewId: test.view.id, projectId: test.lifecycle.projectId, gitlabUserId: 21 };
+    const first = (await test.use(21, test.input)).json();
+    const [initial] = await test.questions.listForOwner(scope);
+    const insert = () => test.questions.create(scope, randomUUID(), initial!.selection, "More?", new Date(Date.now() + 60_000));
+    for (let i = 0; i < 52; i++) await insert();
+    const response = await list(21);
+    expect(response.headers["cache-control"]).toBe("private, no-store");
+    const page = response.json();
+    expect(page.questions).toHaveLength(50);
+    expect(page.nextBefore).toBe(page.questions.at(-1).id);
+    expect(page.questions[0]).toMatchObject({ viewTaskId: "producer" });
+    time += 1000;
+    await insert();
+    const more = (await list(21, page.nextBefore)).json();
+    expect(more.questions).toHaveLength(3);
+    expect(more.nextBefore).toBeUndefined();
+    const ids = [...page.questions, ...more.questions].map(({ id }) => id);
+    expect(new Set(ids).size).toBe(53);
+    expect(ids).toContain(first.id);
+    expect(await test.questions.listForOwner(scope, { id: more.questions[2].id })).toMatchObject([{ id: more.questions[2].id }]);
+    expect((await list(22, page.nextBefore)).json().questions).toEqual([]);
+    expect((await list(21, randomUUID())).json().questions).toEqual([]);
+    expect((await list(21, "invalid")).statusCode).toBe(400);
+    expect((await list(23, page.nextBefore)).statusCode).toBe(404);
+    test.mr.diff_refs.start_sha = "d".repeat(40);
+    expect((await list(21, page.nextBefore)).statusCode).toBe(409);
   } finally {
     await test.app.close();
   }
@@ -298,6 +338,7 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
         }
         history.mockResolvedValueOnce([earlier]);
         expect((await reply()).statusCode).toBe(202);
+        expect(history).toHaveBeenLastCalledWith({ viewId: test.view.id, projectId: 3, gitlabUserId: 21 }, { id });
         expect(admitted.mock.calls.at(-1)).toMatchObject([
           expect.anything(), expect.anything(), { ...selection, replyToQuestionId: id }, "Narrow this down",
           expect.anything(), expect.anything(), expect.anything(),

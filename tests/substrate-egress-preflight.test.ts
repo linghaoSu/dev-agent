@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { checkReviewEgress } from "../apps/server/src/runtime/substrate/check-egress.ts";
+import { checkAddonUpstreams } from "../apps/server/src/runtime/substrate/check-addon-upstreams.ts";
 import { parseGlobalEgressAllowedRules } from "../apps/server/src/runtime/substrate/review-config.ts";
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -125,6 +126,39 @@ it("checks the configured issuer only and reports the failed stage without echoi
   await expect(checkReviewEgress({ ...env, SERVER_EGRESS_PROXY_AUTH_FILE: "/missing/secret" }, "issuer"))
     .rejects.toThrow("Substrate egress check failed. Check model proxy configuration and authentication file.");
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("checks enabled addon gateways only, through the Server proxy without account headers, redirects or inference", async () => {
+  const image = "registry.example.test/addon@sha256:" + "b".repeat(64);
+  const agy = { id: "addon-agy", displayName: "AGY", login: ["apikey"], image, substrateGeminiImage: image };
+  const ink = { id: "addon-ink", displayName: "Ink", login: ["interactive"], image, substrateAnthropicImage: image };
+  const env = { ...await fixture(), GITLAB_FE_PR_TOKEN: "private-fixture",
+    CODING_AGENT_ADDONS: JSON.stringify([agy, { ...ink, operations: ["implementation"] }]) };
+  const request = vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 }));
+  vi.stubGlobal("fetch", request);
+  const result = await checkAddonUpstreams(env);
+  expect(result).toContain("configured proxy");
+  expect(result).toContain("HTTPS reached (HTTP 404)");
+  expect(result).not.toMatch(/private-fixture|relay\.example|anthropic/);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledWith("https://generativelanguage.googleapis.com/", {
+    method: "HEAD", credentials: "omit", redirect: "manual", signal: expect.any(AbortSignal), dispatcher: expect.anything(),
+  });
+  request.mockClear();
+  await expect(checkAddonUpstreams({ ...env, CODING_AGENT_ADDONS: JSON.stringify([{ ...ink, operations: ["session"] }]) }))
+    .resolves.toContain("No requests made");
+  await expect(checkAddonUpstreams({ ...env, SUBSTRATE_EGRESS_ALLOWED_HOSTS: "generativelanguage.googleapis.com:443" }))
+    .rejects.toThrow("direct Actor access");
+  await expect(checkAddonUpstreams({ ...env, SERVER_EGRESS_PROXY_AUTH_FILE: "/missing/private-fixture" }))
+    .rejects.toThrow("model proxy settings");
+  await expect(checkAddonUpstreams({ ...env, NODE_TLS_REJECT_UNAUTHORIZED: "0" })).rejects.toThrow("certificate verification");
+  expect(request).not.toHaveBeenCalled();
+
+  request.mockRejectedValueOnce(new TypeError("private-fixture", { cause: { code: "ERR_TLS_CERT_ALTNAME_INVALID" } }))
+    .mockResolvedValueOnce(Response.redirect("https://private-fixture.example.test"));
+  const both = { ...env, CODING_AGENT_ADDONS: JSON.stringify([agy, ink, { ...ink, id: "addon-pen" }]) };
+  await expect(checkAddonUpstreams(both)).rejects.toThrow(/TLS certificate[\s\S]+api\.anthropic\.com[\s\S]+HTTP 302/);
+  expect(request.mock.calls.map(([url]) => url)).toEqual(["https://generativelanguage.googleapis.com/", "https://api.anthropic.com/"]);
 });
 
 it("probes only the approved callback route anonymously and separates DNS, routing and authorization failures", async () => {
