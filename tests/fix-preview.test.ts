@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { loadConfig } from "../apps/server/src/config.ts";
-import { fixPreviewCheck, parseFixPreviewChecks, previewSummary, verifyFixPreview } from "../apps/server/src/worker-support/fix-preview.ts";
+import { fixPreviewCheck, parseFixPreviewChecks, previewSummary, verifyFixPreview, type FixPreviewAttempt } from "../apps/server/src/worker-support/fix-preview.ts";
 
 const before = "a".repeat(40), sha = "b".repeat(40);
 const check = { deployJob: "deploy", playwrightJob: "browser" };
@@ -106,6 +106,53 @@ it("waits for the served revision, rejects stale or malformed proof and rechecks
     await expect(run()).rejects.toThrow(/^Playwright 预览复验失败，未通过「登录」。$/);
     stage = "sensitive-header";
     await expect(run()).rejects.toThrow(/^Playwright 预览复验失败或页面版本与修复提交不一致。$/);
+  } finally {
+    server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("keeps only a matching verifier's aggregate evidence and pins subsequent retries to that check", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "fix-proof-"));
+  const playwrightSocket = join(directory, "preview.sock");
+  const client = fixture();
+  const attempts: FixPreviewAttempt[] = [];
+  const run = (previous?: FixPreviewAttempt, policy = preview) => verifyFixPreview(client, {
+    ...input, check: { ...policy, playwrightSocket }, previous, singleAttempt: true, onAttempt: result => attempts.push(result),
+  }, client.controller.signal);
+  const step = "a".repeat(64);
+  const ready = { v: 1, step, loginMs: null, pageMs: 15, apiMs: 0, apiRef: 3, versionMatch: true, apiAvailable: true, fieldsMatch: true };
+  let status = 200, info: Record<string, unknown> = ready;
+  const requests: unknown[] = [];
+  const server = createServer((request, response) => {
+    requests.push(request.headers["x-preview-step"]);
+    response.writeHead(status, { "x-preview-proof": JSON.stringify(info), "x-preview-stage": "api" });
+    response.end(status === 200 ? JSON.stringify({ sha, count: 1 }) : "private-body");
+  });
+  try {
+    await once(server.listen(playwrightSocket), "listening");
+    await expect(run()).resolves.toMatchObject({ sha, count: 1 });
+    expect(attempts[0]?.evidence).toMatchObject({ loginMs: null, pageMs: 15, apiMs: 0, apiRef: 3, fieldsMatch: true, versionMatch: true });
+    expect(attempts[0]?.evidence.totalMatches).toBeUndefined();
+    await expect(run(attempts[0], { ...preview, previewUrl: "https://preview.example/other-{iid}/" })).rejects.toThrow("配置");
+    expect(requests).toHaveLength(1);
+    status = 422;
+    for (const reason of ["route_missing", "access_denied", "empty_data", "api_unavailable"]) {
+      info = { v: 1, step, loginMs: 0, pageMs: 20, apiMs: null, apiRef: 3, reason };
+      await expect(run(attempts[0])).rejects.not.toThrow("private");
+      expect(attempts.at(-1)?.evidence).toMatchObject({ reason, failedStage: "api", loginMs: 0 });
+      expect(requests.at(-1)).toBe(step);
+    }
+    status = 202;
+    info = { v: 1, step, loginMs: null, pageMs: 0, apiMs: null, reason: "version_mismatch", versionMatch: false };
+    await expect(run(attempts[0])).rejects.toThrow("部署后");
+    expect(attempts.at(-1)?.evidence).toMatchObject({ reason: "version_mismatch", failedStage: "page", versionMatch: false });
+    status = 200;
+    for (const invalid of [{ fieldsMatch: false }, { step: "b".repeat(64) }, { apiAvailable: false }, { token: "private-secret" }]) {
+      info = { ...ready, ...invalid };
+      await expect(run(attempts[0])).rejects.toThrow();
+    }
+    expect(JSON.stringify(attempts)).not.toMatch(/private|\.sock|https:|preview\.example/);
   } finally {
     server.close();
     await rm(directory, { recursive: true, force: true });

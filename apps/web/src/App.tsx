@@ -459,6 +459,9 @@ export function App() {
         } else selectTask(result.taskId);
       } catch (rerunError) {
         setTasksError(rerunError instanceof Error ? rerunError.message : String(rerunError));
+        // A failed preview can publish a new phase result without creating a
+        // task or changing FAILED. Reload only the still-selected original.
+        if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && selectedIdRef.current === task.id) setDetail(null);
       } finally {
         setRerunningTaskId(null);
       }

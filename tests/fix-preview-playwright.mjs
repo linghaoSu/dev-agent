@@ -11,6 +11,7 @@ const sha = "b".repeat(40);
 let served = "a".repeat(40), login = 0, outside = 0, redirect = "/site-9/";
 let child = sha, mounted = true;
 let assetStatus = 304;
+let apiStatus = 200, rows = ["synthetic"], latestProof;
 let overlap;
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
   "-keyout", "/tmp/key", "-out", "/tmp/cert"], { stdio: "ignore" });
@@ -40,7 +41,7 @@ const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/
   }
   if (req.url === "/auth/finish") return res.writeHead(302, { location: redirect, "set-cookie": "temporary=fixture; Secure; HttpOnly; Path=/" }).end();
   if (req.url === "/api/items" && req.headers.cookie === "temporary=fixture") {
-    return res.writeHead(200, { "content-type": "application/json" }).end('["synthetic"]');
+    return res.writeHead(apiStatus, { "content-type": "application/json" }).end(JSON.stringify(rows));
   }
   outside++;
   res.writeHead(403).end();
@@ -118,6 +119,22 @@ const verifier = previewServer({
     });
     assert.ok(await (await pending).failure());
   },
+}, 20: {
+  previewUrl: origin + "/site-{iid}", paths: ["/auth/", "/api/"], apiPath: "/api/items",
+  async login(page) {
+    assert.deepEqual(await page.context().cookies(), []);
+    await page.goto(origin + "/auth/start");
+    return { page };
+  },
+  async check(page) {
+    await page.evaluate(() => fetch("/api/items").then(response => response.text()));
+    return 1;
+  },
+  async compare(page, state, response) {
+    assert.equal(page, state.page);
+    const actual = await response.json();
+    return { empty: !actual.length, fieldsMatch: actual[0] === "synthetic" };
+  },
 } });
 const socketPath = "/tmp/fix-preview.sock";
 await once(verifier.listen(socketPath), "listening");
@@ -126,6 +143,7 @@ function verify(projectId = 17, stage, binding = {}) {
     const req = request({ socketPath, method: "POST", path: "/verify" }, async res => {
       let body = "";
       for await (const chunk of res) body += chunk;
+      latestProof = JSON.parse(res.headers["x-preview-proof"] ?? "{}");
       resolve([res.statusCode, body, ...(stage ? [res.headers["x-preview-stage"]] : [])]);
     });
     req.on("error", reject);
@@ -138,6 +156,8 @@ try {
   assert.deepEqual(await verify(19, true, { taskId: "task-two" }), [422, "", "binding"]);
   assert.equal(launches, 0);
   assert.deepEqual(await verify(), [202, ""]);
+  assert.equal(latestProof.reason, "version_mismatch");
+  assert.equal(latestProof.loginMs, null);
   assert.deepEqual(await verify(18), [202, ""]);
   assert.equal(login, 0);
   served = sha;
@@ -160,6 +180,27 @@ try {
   assert.deepEqual(await verify(18), [422, ""]);
   mounted = false;
   assert.deepEqual(await verify(18), [422, ""]);
+  redirect = "/site-9/";
+  assert.deepEqual(await verify(20), ok);
+  assert.equal(latestProof.apiRef, 2);
+  assert.equal(latestProof.apiAvailable, true);
+  assert.equal(latestProof.fieldsMatch, true);
+  assert.equal(latestProof.totalMatches, undefined);
+  assert.equal(latestProof.versionMatch, true);
+  assert.ok(Number.isInteger(latestProof.pageMs) && Number.isInteger(latestProof.loginMs));
+  rows = ["private-row"];
+  assert.deepEqual(await verify(20, true), [422, "", "api"]);
+  assert.equal(latestProof.reason, "comparison_failed");
+  assert.equal(latestProof.fieldsMatch, false);
+  assert.doesNotMatch(JSON.stringify(latestProof), /private-row|api\/items|temporary|https:/);
+  rows = [];
+  assert.deepEqual(await verify(20, true), [422, "", "api"]);
+  assert.equal(latestProof.reason, "empty_data");
+  for (const [status, reason] of [[404, "route_missing"], [403, "access_denied"]]) {
+    apiStatus = status;
+    assert.deepEqual(await verify(20, true), [422, "", "api"]);
+    assert.equal(latestProof.reason, reason);
+  }
   assert.equal(outside, 0);
   assert.equal(browser.contexts().length, 0);
   assert.deepEqual(await verify(19), ok);
