@@ -258,7 +258,8 @@ async function verifyNativeShutdown(git: Awaited<ReturnType<typeof startIssueGit
     assert.equal(docker("exec", id, "cat", "/proc/1/cmdline").split("\0").slice(1, 4).join(" "), "--import tsx src/index.ts");
     docker("kill", "--signal=TERM", id);
     // The GitLab fixture must keep serving status notes while the application drains.
-    const waiter = spawn("docker", ["wait", id], { timeout: 35_000, stdio: "ignore" });
+    // Allow the same 75s as Compose for the server's 65s shutdown deadline.
+    const waiter = spawn("docker", ["wait", id], { timeout: 75_000, stdio: "ignore" });
     assert.equal((await once(waiter, "exit"))[0], 0);
     assert.equal(docker("inspect", "-f", "{{.State.ExitCode}}", id), "0");
     const released = await store.getTask(task.id);

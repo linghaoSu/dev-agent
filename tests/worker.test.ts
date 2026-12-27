@@ -14,7 +14,7 @@ import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { buildIssueRunnerContextReuse, buildMergeRequestRunnerContextReuse } from "../apps/server/src/http/task-rerun.ts";
 import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
 import type { GitLabReporter, ReviewReportOutcome } from "../apps/server/src/reporter.ts";
-import { reconcileProcessTasks } from "../apps/server/src/reconciliation.ts";
+import { reconcileProcessTasks, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
 import {
   scheduleClaimedQueuedStatusNote,
   needsTerminalStatusNoteRecovery,
@@ -888,6 +888,56 @@ describe("Worker", () => {
       "终态状态 note 更新仍在等待中。",
     );
     expect(terminalStatusNoteFallbackReason((await store.getTask(terminalTask.id)) as Task)).toBe("任务已到达终态。");
+  });
+
+  it("returns a late claim to the queue without starting a new Docker runner during drain", async () => {
+    const store = new InMemoryStore();
+    const task = await store.createTask(createStatusInput());
+    const executePrompt = vi.fn(async () => 0);
+    const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const claim = store.claimProcessTask.bind(store);
+    vi.spyOn(store, "claimProcessTask").mockImplementationOnce(async input => {
+      const claimed = await claim(input);
+      await pending;
+      return claimed;
+    });
+    const processing = worker.processTask(task.id);
+    await vi.waitFor(() => expect(store.claimProcessTask).toHaveBeenCalledOnce());
+    const stopped = worker.shutdown();
+    release();
+    await Promise.all([processing, stopped]);
+    expect(executePrompt).not.toHaveBeenCalled();
+    expect(await store.getTask(task.id)).toMatchObject({ status: "PENDING", runOwner: undefined });
+  });
+
+  it("drains a Docker runner without cancelling it and restores the unclaimed task on restart", async () => {
+    const store = new InMemoryStore();
+    const active = await store.createTask(createStatusInput());
+    const pending = await store.createTask({ ...createStatusInput(), dedupeSuffix: "pending-during-drain" });
+    let finish!: (exit: number) => void;
+    const execution = new Promise<number>(resolve => { finish = resolve; });
+    const executePrompt = vi.fn(async (_options: { abortSignal: AbortSignal }) => execution);
+    const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner);
+    const processing = worker.processTask(active.id);
+    await vi.waitFor(() => expect(executePrompt).toHaveBeenCalledOnce());
+    let drained = false;
+    const stopped = worker.shutdown().then(() => { drained = true; });
+    try {
+      await worker.processTask(pending.id);
+      expect(drained).toBe(false);
+      expect(executePrompt.mock.calls[0]![0].abortSignal.aborted).toBe(false);
+      expect(await store.getTask(pending.id)).toMatchObject({ status: "PENDING" });
+    } finally {
+      finish(0);
+      await Promise.all([processing, stopped]);
+    }
+    expect(await store.getTask(active.id)).toMatchObject({ status: "COMPLETED" });
+    const enqueue = vi.fn(async () => undefined);
+    await reconcileProcessTasks({ store, queue: { enqueue } });
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(enqueue).toHaveBeenCalledWith(pending.id, { delayMs: 0 });
   });
 
   it("does not let an expired worker complete a task after another owner reclaims it", async () => {
@@ -5238,6 +5288,46 @@ describe("Worker", () => {
         expect(enqueueReportRetry).toHaveBeenNthCalledWith(2, task.id, attempt.expectedDelayMs);
       }
     }
+  });
+
+  it.each(["watchdog", "backoff"])("recovers the original retry date after queue closure races %s enqueue", async stage => {
+    const store = new InMemoryStore();
+    const task = await store.createTask(createStatusInput());
+    const now = new Date(60_000);
+    await store.updateTask(task.id, {
+      status: "COMPLETED", completedAt: new Date(0).toISOString(),
+      reportStatus: "RETRY_SCHEDULED", reportAttempts: 0, nextReportAt: now.toISOString(),
+    });
+    let reject!: (reason: Error) => void;
+    const enqueuing = new Promise<void>((_resolve, fail) => { reject = fail; });
+    const blockedDelay = stage === "watchdog" ? 60_000 : 5 * 60_000;
+    const enqueueReportRetry = vi.fn(async (_taskId: string, delayMs: number) => {
+      if (delayMs === blockedDelay) await enqueuing;
+    });
+    const reportSuccess = vi.fn(async () => { throw new Error("GitLab request failed 503: unavailable"); });
+    const worker = await createEnforceWorker(store, createConfig(), {} as DockerAgentRunner,
+      { reportSuccess } as unknown as GitLabReporter, { enqueueReportRetry });
+    const retry = worker.processReportRetry(task.id, now);
+    await vi.waitFor(() => expect(enqueueReportRetry).toHaveBeenCalledWith(task.id, blockedDelay));
+    let drained = false;
+    const stopped = worker.shutdown().then(() => { drained = true; });
+    try {
+      const reads = vi.spyOn(store, "getTask");
+      await worker.processReportRetry(task.id, now);
+      expect(reads).not.toHaveBeenCalled();
+      expect(drained).toBe(false);
+    } finally {
+      reject(new Error("Task queue is closed"));
+      await Promise.all([retry, stopped]);
+    }
+    expect(reportSuccess).toHaveBeenCalledOnce();
+    expect(await store.getTask(task.id)).toMatchObject({
+      reportStatus: "RETRY_SCHEDULED", reportAttempts: 1, nextReportAt: new Date(360_000).toISOString(),
+    });
+    const recovered = vi.fn(async () => undefined);
+    await reconcileReportRetries({ store, queue: { enqueueReportRetry: recovered }, now: new Date(90_000) });
+    expect(recovered).toHaveBeenCalledOnce();
+    expect(recovered).toHaveBeenCalledWith(task.id, 270_000);
   });
 
   it("does not strand due retry failures when delayed retry enqueue fails", async () => {

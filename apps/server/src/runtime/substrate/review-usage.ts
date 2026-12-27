@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 
 const MAX_FRAME_LENGTH = 4 * 1024 * 1024;
-const terminalEvents = new Set(["response.completed", "response.incomplete", "response.failed"]);
-const terminalStatuses = new Set(["completed", "incomplete", "failed"]);
+const terminalStatuses = new Set(["completed", "incomplete", "failed", "cancelled"]);
+const terminalEvents = new Set([...terminalStatuses].map(status => `response.${status}`));
 export const responseId = /^resp_[a-zA-Z0-9_-]{1,160}$/;
 const modelId = /^[a-zA-Z0-9_.:/-]{1,128}$/;
 
@@ -27,7 +27,7 @@ function tokens(value: unknown): number | undefined {
 export type ReviewUsageMiss = "no_terminal" | "invalid_json" | "invalid_response" | "response_id_missing" | "response_id_format"
   | "usage_missing" | "token_counts" | "total_mismatch" | "frame_limit";
 
-function modelUsage(text: string, sse: boolean, expectedEvent?: string): ReviewModelUsage | ReviewUsageMiss | undefined {
+function modelUsage(text: string, sse: boolean, expectedEvent?: string): ReviewModelUsage | { partial: ReviewModelUsage } | ReviewUsageMiss | undefined {
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return sse && text === "[DONE]" ? undefined : "invalid_json"; }
   const payload = record(parsed);
@@ -37,8 +37,12 @@ function modelUsage(text: string, sse: boolean, expectedEvent?: string): ReviewM
   if (expectedEvent !== undefined && (typeof payload.type !== "string"
     || (!payload.type.startsWith("response.") && payload.type !== "codex.response.metadata")
     || (expectedEvent !== "" && expectedEvent !== payload.type))) return "invalid_response";
-  if (sse && (typeof payload.type !== "string" || !terminalEvents.has(payload.type))) return;
+  // Only a typed provider SSE response may contribute an intermediate snapshot.
+  // Keep the generic-media fallback restricted to complete terminal events.
+  const progress = sse && expectedEvent === undefined && payload.type === "response.in_progress";
+  if (sse && !progress && (typeof payload.type !== "string" || !terminalEvents.has(payload.type))) return;
   const result = sse ? record(payload.response) : payload;
+  if (progress && result?.usage == null) return;
   if (!result) return "invalid_response";
   if (typeof result.id !== "string") return "response_id_missing";
   if (!responseId.test(result.id)) return "response_id_format";
@@ -52,7 +56,8 @@ function modelUsage(text: string, sse: boolean, expectedEvent?: string): ReviewM
   const totalTokens = inputTokens + outputTokens;
   if (usage.total_tokens !== undefined && usage.total_tokens !== totalTokens) return "total_mismatch";
   const model = typeof result.model === "string" && modelId.test(result.model) ? result.model : undefined;
-  return { responseId: result.id, model, inputTokens, outputTokens, cachedInputTokens, totalTokens };
+  const snapshot = { responseId: result.id, model, inputTokens, outputTokens, cachedInputTokens, totalTokens };
+  return progress ? { partial: snapshot } : snapshot;
 }
 
 /** Syntax only. Consumers decide which events are safe to accept. */
@@ -62,7 +67,7 @@ export function strictResponseEvent(lines: string[]): string | undefined {
   return events[0]?.slice(6).trim() ?? "";
 }
 
-/** Observe only provider-terminal usage; relay every original response byte. */
+/** Relay every original byte. A terminal snapshot supersedes any in-flight usage. */
 export function observeReviewModelUsage<T extends Uint8Array>(
   sse: boolean | "strict-sse",
   recordUsage: (usage: ReviewModelUsage) => Promise<void>,
@@ -72,6 +77,7 @@ export function observeReviewModelUsage<T extends Uint8Array>(
   let buffer = "";
   let skipFrame = false;
   let firstMiss: ReviewUsageMiss | undefined;
+  let partial: ReviewModelUsage | undefined;
   let observed = false;
   let stopped = false;
   const reject = (reason: ReviewUsageMiss) => {
@@ -81,10 +87,20 @@ export function observeReviewModelUsage<T extends Uint8Array>(
   const accept = async (text: string, event?: string) => {
     const usage = modelUsage(text, Boolean(sse), event);
     if (typeof usage === "string") reject(usage);
+    else if (usage && "partial" in usage) {
+      if (!observed) partial = usage.partial;
+    }
     else if (usage) {
       observed = true;
+      partial = undefined;
       await recordUsage(usage);
     }
+  };
+  const finish = async () => {
+    if (observed) return;
+    observed = true;
+    if (partial) await recordUsage(partial);
+    else onMiss?.(firstMiss ?? "no_terminal");
   };
   const ingest = async (text: string, flush = false) => {
     if (stopped) return;
@@ -122,16 +138,20 @@ export function observeReviewModelUsage<T extends Uint8Array>(
     }
     if (flush && !sse && !skipFrame) await accept(buffer);
   };
-  return new TransformStream<T, T>({
-    async transform(chunk, controller) {
+  const transformer = {
+    async transform(chunk: T, controller: TransformStreamDefaultController<T>) {
       if (sse || !skipFrame) await ingest(decoder.decode(chunk, { stream: true }));
       controller.enqueue(chunk);
     },
     async flush() {
       await ingest(decoder.decode(), true);
-      if (!observed) onMiss?.(firstMiss ?? "no_terminal");
+      await finish();
     },
-  });
+    // A downstream cancel or an upstream abort skips flush. Never parse an
+    // unterminated frame in that case.
+    cancel: finish,
+  };
+  return new TransformStream<T, T>(transformer);
 }
 
 export async function writeReviewModelUsage(

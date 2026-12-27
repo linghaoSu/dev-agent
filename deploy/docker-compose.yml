@@ -39,8 +39,9 @@ services:
       - ${WORKSPACE_ROOT:-/opt/fe-agent/workspaces}:${WORKSPACE_ROOT:-/opt/fe-agent/workspaces}
 
   server:
-    # app.close has a total 28s deadline, including the 15s Worker drain.
-    stop_grace_period: 35s
+    # Allow the 65s server shutdown deadline (including the 50s worker drain)
+    # to finish before Compose resorts to SIGKILL.
+    stop_grace_period: 75s
     image: ${SERVER_IMAGE:?SERVER_IMAGE is required}
     restart: unless-stopped
     depends_on:

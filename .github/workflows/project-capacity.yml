@@ -53,7 +53,7 @@ jobs:
       - name: Compare CPU, memory and Chromium load without egress
         if: ${{ !cancelled() }}
         env:
-          IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66992ea54b14cb9cc568e0dbe1c54cd6d814b
+          IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:64633dbc787faa5a35452b516b7e1a106850be311254571e1dbcaa21353f91d7
         run: |
           docker pull --platform linux/amd64 "$IMAGE"
           while read -r cpu memory pages; do
