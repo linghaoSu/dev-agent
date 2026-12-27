@@ -1439,7 +1439,41 @@ export async function fetchTaskPage(
   return response.json() as Promise<TaskPage>;
 }
 
-export async function confirmReviewReceipt(task: Task, signal: AbortSignal): Promise<boolean> {
+export type ReviewEvent = { projectId: number; noteId: number; mergeRequestIid: number; taskId: string };
+
+export async function readReviewEvent(
+  projectId: number, noteId: number, signal: AbortSignal,
+): Promise<ReviewEvent | "missing" | "unmatched" | "blocked"> {
+  const response = await fetch(`/api/projects/${projectId}/gitlab-notes/${noteId}`, {
+    credentials: "same-origin", cache: "no-store", signal,
+  });
+  if (!response.ok) return "missing";
+  const trace: {
+    projectId: number; noteId: number; tasks: { id: string }[];
+    events: { result: string; mergeRequestIid?: number; issueIid?: number; taskId?: string }[];
+  } = await response.json();
+  if (trace.projectId !== projectId || trace.noteId !== noteId) return "missing";
+  const { events, tasks } = trace;
+  if (events.some(event => event.result === "blocked:credential_scope_denied")) return "blocked";
+  // Redeliveries may reference one task repeatedly. Never choose the latest of
+  // several possible tasks, or treat a command on an issue as an MR review.
+  const iid = events.find(event => event.result === "matched:review")?.mergeRequestIid;
+  const taskId = tasks[0]?.id;
+  const deliveries = events.filter(event => event.result === "queued" || event.result === "duplicate");
+  if (!iid || !taskId || tasks.length !== 1 || !deliveries.length ||
+    deliveries.some(event => event.issueIid || event.mergeRequestIid !== iid || event.taskId !== taskId)) {
+    return "unmatched";
+  }
+  return { projectId, noteId, mergeRequestIid: iid, taskId };
+}
+
+export async function confirmReviewReceipt(task: Task, signal: AbortSignal, event?: ReviewEvent): Promise<boolean> {
+  if (event) {
+    if (event.projectId !== task.project.id || task.trigger !== "SLASH_REVIEW" ||
+      task.id !== event.taskId || task.mergeRequest?.iid !== event.mergeRequestIid) return false;
+    const target = await readReviewEvent(event.projectId, event.noteId, signal);
+    if (typeof target === "string" || target.taskId !== event.taskId || target.mergeRequestIid !== event.mergeRequestIid) return false;
+  }
   const response = await fetch(`/api/tasks/${encodeURIComponent(task.id)}/review-receipt`, {
     credentials: "same-origin", cache: "no-store", signal,
   });

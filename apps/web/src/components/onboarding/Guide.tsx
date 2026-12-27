@@ -175,6 +175,7 @@ type Step = {
   description: string;
   action?: Action;
   link?: Action;
+  field?: { label: string; placeholder: string; value: string; change: (value: string) => void };
   access?: boolean;
   permission?: Permission;
   project?: string;
@@ -188,7 +189,7 @@ export function GuideStep(props: Step) {
   return <Popover key={[props.target, props.project ?? guide.projectId, props.permission].join(":")} {...props} guide={guide} />;
 }
 
-function Popover({ stage, target, title, description, action, link, side = "bottom", align = "center",
+function Popover({ stage, target, title, description, action, link, field, side = "bottom", align = "center",
   access, guide, project, permission }: Step & { guide: Guide }) {
   const locale = useContext(TaskLocaleContext);
   const en = locale === "en";
@@ -202,8 +203,9 @@ function Popover({ stage, target, title, description, action, link, side = "bott
       : (en ? "Select text to copy" : "请手动复制"), () => void copyText(request).then(setCopyStatus)]
     : help === "example" ? [en ? "See sample review" : "查看示例回执", () => setHelp("receipt")] : help ? undefined : action;
   const alternate: Action | undefined = help ? [en ? "Back" : "返回", () => setHelp(undefined)] : link;
-  const handlers = useRef({ guide, next, alternate });
-  handlers.current = { guide, next, alternate };
+  const handlers = useRef({ guide, next, alternate, field });
+  handlers.current = { guide, next, alternate, field };
+  const fieldLabel = field?.label;
   const nextLabel = next?.[0];
   const linkLabel = alternate?.[0];
   const example = guide.example;
@@ -266,6 +268,18 @@ function Popover({ stage, target, title, description, action, link, side = "bott
             } else button(label, () => setHelp("example"));
           }
           if (links.childElementCount) ui.description.after(links);
+          if (fieldLabel && handlers.current.field && !help) {
+            const label = document.createElement("label");
+            label.className = "guide-field";
+            label.textContent = fieldLabel;
+            const input = document.createElement("input");
+            input.autocomplete = "off";
+            input.placeholder = handlers.current.field.placeholder;
+            input.value = handlers.current.field.value;
+            input.oninput = () => handlers.current.field?.change(input.value);
+            label.append(input);
+            ui.description.after(label);
+          }
         },
         steps: [{ element, popover: { title: " ", description: " ", side, align } }],
       });
@@ -284,6 +298,6 @@ function Popover({ stage, target, title, description, action, link, side = "bott
       window.removeEventListener("keydown", escape, true);
       tour?.destroy();
     };
-  }, [stage, target, side, align, title, description, help, access, example, nextLabel, linkLabel, locale, en, pause, request]);
+  }, [stage, target, side, align, title, description, help, access, example, nextLabel, linkLabel, fieldLabel, locale, en, pause, request]);
   return null;
 }

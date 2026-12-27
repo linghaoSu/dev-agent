@@ -63,7 +63,9 @@ The project now shows **4/4**. Does that mean the review has finished?
 ::: details Check your answer
 All four checks mean you can start a review. In a real project, commenting `/review` on an approved draft MR uses model quota and posts a reply. In the task queue, match the project, MR, commit and actual backend. Confirm the corresponding review reached GitLab.
 
-If there's no task, check the command, bot access and webhook delivery before trying again. If there's a task, inspect its execution and reporting status.
+In the last guide step, enter the fragment from your `/review` comment link in this project (such as `#note_741`) or its number (`741`). Select **Check target**. The bot’s reply has a separate ID. If the comment is missing, check the project, Reporter access and recent GitLab webhook deliveries for the Note event before repeating the command.
+
+Redeliveries must point to the same review task. Once queued, the task opens so you can check its progress. Without a comment ID, select a task, check its MR and commit, leave the field blank and select **Check target**. The guide reads the GitLab receipt again before finishing.
 
 ![Open GitLab merge requests once the project is ready](../design/console/in-place/review.webp)
 :::

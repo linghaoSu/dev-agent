@@ -1,11 +1,52 @@
 import { describe, expect, it, vi } from "vitest";
-import { confirmReviewReceipt, type CredentialView } from "../apps/web/src/api.ts";
+import { confirmReviewReceipt, readReviewEvent, type CredentialView } from "../apps/web/src/api.ts";
 import { suggestedCredential } from "../apps/web/src/components/onboarding/CredentialGuide.tsx";
 import { exampleUrl, guidePath, guidePosition, readPosition } from "../apps/web/src/components/onboarding/Guide.tsx";
-import { matchesReviewReceipt, receiptPath, receiptReference } from "../apps/web/src/components/onboarding/QueueGuide.tsx";
+import { matchesReviewReceipt, receiptPath, receiptReference, reviewNoteId } from "../apps/web/src/components/onboarding/QueueGuide.tsx";
 import { makeWebTask } from "./helpers/web-task.ts";
 
 describe("console first-run guide", () => {
+  it("accepts a project-local comment number or GitLab fragment only", () => {
+    expect(reviewNoteId(" #note_741 ")).toBe(741);
+    expect(reviewNoteId("741")).toBe(741);
+    for (const value of ["", "0", "#note_0", "-1", "1.5", "9007199254740992", "/another/project#note_741"]) {
+      expect(reviewNoteId(value)).toBeUndefined();
+    }
+  });
+
+  it("requires one project, MR and task for a replayed review comment, including at finish", async () => {
+    const task = makeWebTask({ trigger: "SLASH_REVIEW", statusNoteId: "91", headSha: "a".repeat(40),
+      mergeRequest: { iid: 8, sourceBranch: "feature", targetBranch: "main" } });
+    const event = { mergeRequestIid: 8, taskId: task.id };
+    const trace = { projectId: 1, noteId: 741, tasks: [{ id: task.id }], events: [
+      { result: "matched:review", mergeRequestIid: 8 }, { result: "queued", ...event }, { result: "duplicate", ...event },
+    ] };
+    const signal = new AbortController().signal;
+    const read = vi.spyOn(globalThis, "fetch");
+    try {
+      read.mockResolvedValueOnce(Response.json(trace));
+      const target = await readReviewEvent(1, 741, signal);
+      expect(target).toEqual({ projectId: 1, noteId: 741, ...event });
+      expect(read).toHaveBeenCalledWith("/api/projects/1/gitlab-notes/741", { credentials: "same-origin", cache: "no-store", signal });
+      if (typeof target === "string") throw Error("Missing review target");
+      for (const mismatch of [
+        { projectId: 2 }, { noteId: 742 }, { tasks: [{ id: task.id }, { id: "other" }] },
+        { events: [...trace.events, { result: "duplicate", mergeRequestIid: 8 }] },
+        { events: [{ result: "matched:review", issueIid: 8 }, { result: "queued", issueIid: 8, taskId: task.id }] },
+        { events: [{ result: "matched:review", mergeRequestIid: 8 }, { result: "queued", ...event, mergeRequestIid: 9 }] },
+        { events: [{ result: "matched:fix", mergeRequestIid: 8 }, { result: "queued", ...event }] },
+        { tasks: [{ id: "other" }], events: [{ result: "matched:review", mergeRequestIid: 8 },
+          { result: "duplicate", ...event, taskId: "other" }] },
+      ]) {
+        read.mockResolvedValueOnce(Response.json({ ...trace, ...mismatch }));
+        expect(await confirmReviewReceipt(task, signal, target)).toBe(false);
+      }
+      read.mockResolvedValueOnce(Response.json({ ...trace, tasks: [], events: [{ result: "blocked:credential_scope_denied" }] }));
+      expect(await readReviewEvent(1, 741, signal)).toBe("blocked");
+      expect(read.mock.calls.every(([path]) => path === "/api/projects/1/gitlab-notes/741")).toBe(true);
+    } finally { read.mockRestore(); }
+  });
+
   it("confirms the selected task against a fresh GitLab receipt and rejects a different commit", async () => {
     const task = makeWebTask({ generation: 2, statusNoteId: "91", headSha: "a".repeat(40), mergeRequest: { iid: 8, sourceBranch: "feature", targetBranch: "main" } });
     const receipt = { taskId: task.id, projectId: task.project.id, mergeRequestIid: 8, headSha: task.headSha, generation: 2, noteId: "91" };

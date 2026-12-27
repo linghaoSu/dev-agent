@@ -25,6 +25,10 @@ const [role, backend] = new URLSearchParams(location.search).get("scenario").spl
 const direct = role === "admin" || role === "member";
 const projectPath = direct ? "sample/示例商城" : "sample/ui";
 const repo = { id: 71, name: "示例商城", pathWithNamespace: projectPath, webUrl: "https://gitlab.example/" + projectPath };
+const repos = role === "batch" ? Array.from({ length: 16 }, (_, i) => {
+  const pathWithNamespace = "sample/" + (i === 0 ? "desktop-components-".repeat(6) : "ui-") + (i + 1);
+  return { ...repo, id: 71 + i, pathWithNamespace, webUrl: "https://gitlab.example/" + pathWithNamespace };
+}) : [repo];
 const config = {
   gitlabUrl: "https://gitlab.example", publicBaseUrl: location.origin,
   webhookUrl: location.origin + "/gitlab/webhook", sslVerification: true,
@@ -113,6 +117,20 @@ window.fetch = async (input, options) => {
       if (revoked) return Response.json({}, { status: 403 });
       return Response.json({ taskId: review.id, projectId: 71, mergeRequestIid: 8, headSha: review.headSha,
         generation: 2, noteId: "91" });
+    case "/api/projects/71/gitlab-notes/741":
+    case "/api/projects/71/gitlab-notes/743": {
+      if (options?.cache !== "no-store" || post) throw Error("Comment lookup must be a fresh read");
+      const queued = url.pathname.endsWith("/743");
+      const taskId = queued ? "pending-71" : review.id;
+      return Response.json({ projectId: 71, noteId: queued ? 743 : 741,
+        tasks: [{ id: taskId, status: queued ? "PENDING" : "COMPLETED" }],
+        events: ["received", "matched:review", "queued", "replayed", "matched:review", "duplicate"].map(result => ({
+          result, mergeRequestIid: 8, taskId: ["queued", "duplicate"].includes(result) ? taskId : undefined,
+        })) });
+    }
+    case "/api/tasks/pending-71":
+      return Response.json({ task: { ...review, id: "pending-71", status: "PENDING", statusNoteId: undefined,
+        reportStatus: undefined }, logs: [] });
     case "/api/project-stars": return Response.json({ projectIds: [] });
     case "/api/approvals": return Response.json({ approvals: [] });
     case "/api/projects/connected": return Response.json({ projects: direct ? [{ projectId: 71, path: repo.pathWithNamespace }] : [] });
@@ -121,13 +139,13 @@ window.fetch = async (input, options) => {
       return siteUnavailable ? Response.json({}, {status:503}) : Response.json(config);
     case "/api/gitlab/projects/connect-candidates": {
       const pattern = url.searchParams.get("pattern");
-      return Response.json({ ...config, pattern, projects: pattern.startsWith("absent/") ? [] : [repo], truncated: false });
+      return Response.json({ ...config, pattern, projects: pattern.startsWith("absent/") ? [] : repos, truncated: false });
     }
     case "/api/gitlab/projects/connect-status":
       probes.connection++;
       return Response.json({
-      projects: [{ ...repo, status: hookMissing ? "partial" : connected ? "configured" : "unconfigured", botAccessLevel: connected ? 30 : 0,
-        missing: hookMissing ? ["note_event"] : connected ? [] : ["bot_access", "webhook"] }],
+      projects: repos.map(item => ({ ...item, status: hookMissing ? "partial" : connected ? "configured" : "unconfigured", botAccessLevel: connected ? 30 : 0,
+        missing: hookMissing ? ["note_event"] : connected ? [] : ["bot_access", "webhook"] })),
     });
     case "/api/gitlab/projects/connect":
       connected = true;
@@ -272,7 +290,13 @@ async function followProject(returning = false) {
     mark("project-access", "reporter");
     find(".guide-links button", "核对已有审查").click();
   }
+  await step("找到对应的审查任务");
+  await wait(() => find(".console-guide", "!8 · aaaaaaaaaaaa"), "Missing manual review target");
+  if (!returning && reads) throw Error("An automatic queue selection confirmed a review");
+  if (!returning) type(".guide-field input", "#note_741");
+  next();
   await step("首评回执已核对");
+  if (!returning && !find(".console-guide", "#note_741")) throw Error("Comment was not matched to the receipt");
   mark("existing-receipt", "matched");
   const summary = get(".console-guide .driver-popover-description").textContent;
   if (!["审查代次 2", "GitLab 回执 #91", backend === "docker" ? "Docker" : "Substrate",
@@ -337,17 +361,78 @@ async function reviewExistingProject() {
   await step("向维护者申请");
   const request = get(".driver-popover-description").textContent;
   mark("project-access", "request-available");
+  begin("comment-delivery");
+  revoked = false;
+  go("/tasks?project=71&task=review-71");
+  await step("找到对应的审查任务");
+  await wait(() => find(".console-guide", "!8 · aaaaaaaaaaaa"), "Missing previous completed review");
+  type(".guide-field input", "#note_742");
+  next();
+  await step("未查到评论事件");
+  if (!find(".console-guide", "Note 事件")) throw Error("Missing GitLab delivery check");
+  mark("comment", "missing");
+  type(".guide-field input", "743");
+  next();
+  await step("已关联审查任务");
+  await wait(() => location.search.includes("task=pending-71") && find(".console-guide", "pending-71"), "Wrong queued task");
+  if (progress() === "complete" || progress().includes("743")) throw Error("A queued comment completed or leaked into guide progress");
+  mark("comment", "queued");
   await network("/receipt", { method: "POST", body: JSON.stringify({
     stages, steps, returnSteps, copied, expired, reads, writes, completed, request,
   }) });
 }
+async function confirmScope() {
+  get(".repo-picker .repo-foot .btn-primary").click();
+  await step("确认接入范围");
+  await capture(".repo-confirm");
+  const dialog = get(".repo-confirm[open]").getBoundingClientRect();
+  const tip = get(".console-guide").getBoundingClientRect();
+  if (dialog.left < 0 || dialog.top < 0 || dialog.bottom > innerHeight || tip.right > innerWidth ||
+      tip.top < 0 || tip.bottom > innerHeight || tip.left < dialog.right + 12)
+    throw Error("Project guide obscures the confirmation dialog or leaves the viewport");
+  function hit(selector) {
+    const item = get(".repo-confirm " + selector);
+    const box = item.getBoundingClientRect();
+    if (!item.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)))
+      throw Error("Project confirmation target is covered: " + selector);
+    return item;
+  }
+  const note = hit(".dlg-text").innerText;
+  const paths = [...document.querySelectorAll(".repo-confirm .rc-path")];
+  if (!note.includes("Developer") || !note.includes(config.webhookUrl) || !note.includes("@demo-bot") ||
+      paths.length !== repos.length || paths.some(path => path.scrollWidth > path.clientWidth ||
+        !repos.some(item => item.pathWithNamespace === path.innerText)))
+    throw Error("Cannot verify project membership, paths or webhook");
+  hit(".rc-list li:first-child .rc-path");
+  if (role === "batch") {
+    const list = get(".repo-confirm .rc-list");
+    if (list.scrollHeight <= list.clientHeight) throw Error("Missing scrollable batch");
+    list.scrollTop = list.scrollHeight;
+    hit(".rc-list li:last-child .rc-path");
+  }
+  return { cancel: hit(".auth-confirm-foot .btn:not(.btn-primary)"), submit: hit(".auth-confirm-foot .btn-primary") };
+}
 async function setupProject() {
   await step("先找到你的项目");
-  await capture(".queue-empty");
+  if (role !== "batch") await capture(".queue-empty");
   get(".sidebar a[href^='/projects']").click();
   await step("选择一个 GitLab 项目");
   get(".project-connect-button").click();
   await step("搜索要接入的项目");
+  if (role === "batch") {
+    type("#repo-pattern", "sample");
+    const checks = () => [...document.querySelectorAll('.repo-picker input[aria-label^="选择 sample/"]:enabled')];
+    await wait(() => checks().length === repos.length, "batch candidates");
+    checks().forEach(item => item.click());
+    await step("只接入选中的仓库");
+    const { cancel } = await confirmScope();
+    cancel.click();
+    await step("只接入选中的仓库");
+    await network("/receipt", { method: "POST", body: JSON.stringify({
+      selected: checks().filter(item => item.checked).length, cancelled: !get(".repo-confirm[open]"), writes,
+    }) });
+    return;
+  }
   mark("project-search");
   const focused = document.activeElement === get("#repo-pattern");
   type("#repo-pattern", "absent/first");
@@ -383,11 +468,9 @@ async function setupProject() {
     if (progress() !== beforeSwitch || !get(selector)?.checked || writes.length)
       throw Error("Switching console language changed the onboarding selection or connected a project");
   }
-  get(".repo-picker .repo-foot .btn-primary").click();
-  await step("确认接入范围");
-  await capture(".repo-confirm");
+  const { submit } = await confirmScope();
   const noEarlyConnect = writes.length === 0;
-  get(".repo-confirm .auth-confirm-foot .btn-primary").click();
+  submit.click();
   await step("逐项查看接入结果");
   mark("project-access", "connected");
   get(".repo-other-results a").click();
@@ -496,12 +579,13 @@ try {
 
 type Stage = { visit: string; stage: string; outcome: string; clicks: number; durationMs: number };
 
-it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substrate", "member-substrate"])(
+it.skipIf(!chrome).each(["setup", "batch", "admin-docker", "member-docker", "admin-substrate", "member-substrate"])(
   "guides the real console without submitting changes on behalf of the operator (%s)", async scenario => {
   const root = process.env.CONSOLE_VISUAL_ARTIFACTS;
+  const [width, height] = scenario === "batch" ? [1180, 720] : [1440, 900];
   const pending = !root ? [] : scenario === "setup"
     ? ["01-empty-queue", "02-project-scope", "03-empty-credential", "04-verify-retry", "05-project-binding"]
-    : scenario === "admin-docker" ? ["06-review-receipt"] : [];
+    : scenario === "batch" ? ["02-project-scope-batch"] : scenario === "admin-docker" ? ["06-review-receipt"] : [];
   const visual = pending.length > 0;
   const bundle = await esbuild.build({
     bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
@@ -536,14 +620,14 @@ it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substr
            document.querySelector(".cred-dialog[open] input[type=password]")?.value === ""`
         : `!document.querySelector(".cred-dialog")`;
       try {
-        await captureConsoleVisual(profile, origin, "onboarding", `${name}-zh-1440x900.png`, undefined, {
-          width: 1440, height: 900, check: `(() => {
+        await captureConsoleVisual(profile, origin, "onboarding", `${name}-zh-${width}x${height}.png`, undefined, {
+          width, height, check: `(() => {
             const get = selector => document.querySelector(selector);
             if (!get('.console-guide[lang="zh-CN"]') || !(${safe})) return "Unexpected guide or form state";
             const logo = get(".brand-mark img");
             if (!logo?.complete || !logo.naturalWidth || !logo.naturalHeight) return "Console logo did not load";
             const shell = get("#root > .app-shell")?.getBoundingClientRect();
-            if (!shell || shell.top !== 0 || shell.bottom !== innerHeight || innerWidth !== 1440 || innerHeight !== 900)
+            if (!shell || shell.top !== 0 || shell.bottom !== innerHeight || innerWidth !== ${width} || innerHeight !== ${height})
               return "Console shell does not fill the desktop viewport";
             if (get(".tasks-view") && [".queue-panel", ".detail-panel"].some(selector =>
               get(selector)?.getBoundingClientRect().bottom !== innerHeight)) return "Task panels do not fill the viewport";
@@ -576,7 +660,7 @@ it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substr
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No onboarding fixture socket");
   const origin = `http://127.0.0.1:${address.port}`;
-  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1440,900",
+  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", `--window-size=${width},${height}`,
     ...(visual ? consoleVisualChromeArgs : []), `--user-data-dir=${profile}`, `${origin}/tasks?scope=all&scenario=${scenario}`], { stdio: "ignore" });
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -585,8 +669,13 @@ it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substr
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No onboarding receipt")), 25_000); }),
     ]) as Record<string, unknown> & { stages: Stage[] };
+    if (scenario === "batch") {
+      expect(result).toEqual({ selected: 16, cancelled: true, writes: [] });
+      expect(pending).toEqual([]);
+      return;
+    }
     if (scenario !== "setup") {
-      const first = scenario.startsWith("admin-") ? 4 : 3;
+      const first = scenario.startsWith("admin-") ? 5 : 4;
       expect(result).toEqual({
         steps: first, returnSteps: first + 1,
         copied: "/tasks?project=71&task=review-71&receipt=review-71.2." + "a".repeat(40) + ".91",
