@@ -4,11 +4,16 @@ import { ADDON_OPERATIONS } from "@ci-agent/shared";
 import { AddonConfigError, addonCapabilities, addonCredentialIssue, parseCodingAgentAddons, type CodingAgentAddon } from "./coding-agent-addons.ts";
 import { compareAddonPilot } from "./addon-pilot.ts";
 
+// Inputs to this one-shot CLI. Only CODING_AGENT_ADDONS persists as server configuration.
+const {
+  ADDON_ID, ADDON_DOCKER_IMAGE, ADDON_SUBSTRATE_IMAGE, ADDON_SERVICE_ID,
+  ADDON_PROJECT_ID, ADDON_PROJECT_PATH, ADDON_COMMIT,
+} = process.env;
+
 function example(login: string | undefined, substrate: boolean) {
   if (login !== "interactive" && login !== "apikey") throw new AddonConfigError("Choose interactive or apikey.");
   const agy = login === "apikey";
   const name = agy ? "agy" : "ink";
-  const { ADDON_DOCKER_IMAGE, ADDON_SUBSTRATE_IMAGE, ADDON_SERVICE_ID } = process.env;
   const entries = parseCodingAgentAddons(JSON.stringify([{
     id: "addon-" + name, displayName: agy ? "AGY" : "Ink", serviceId: ADDON_SERVICE_ID ?? (agy ? "gemini" : "ink-example"),
     image: ADDON_DOCKER_IMAGE ?? `registry.example.invalid/${name}@sha256:${"a".repeat(64)}`,
@@ -87,15 +92,15 @@ async function pilotImpact(entry: CodingAgentAddon, pilot: Pilot) {
 
 async function checkPilot(input: string, confirm?: string, preview = false) {
   const entries = parseCodingAgentAddons(process.env.CODING_AGENT_ADDONS, process.env.DEFAULT_AGENT?.trim());
-  const entry = entries.find(item => item.id === process.env.ADDON_ID);
+  const entry = entries.find(item => item.id === ADDON_ID);
   if (!entry) throw new AddonConfigError("Choose one installed ADDON_ID for the pilot.");
   let evidence: unknown;
   try { evidence = JSON.parse(input); }
   catch { throw new AddonConfigError("Expected the approved build receipt on stdin."); }
   const target = {
-    projectId: Number(process.env.ADDON_PROJECT_ID), projectPath: process.env.ADDON_PROJECT_PATH,
-    commit: process.env.ADDON_COMMIT, image: process.env.ADDON_DOCKER_IMAGE,
-    [entry.id === "addon-agy" ? "substrateGeminiImage" : "substrateAnthropicImage"]: process.env.ADDON_SUBSTRATE_IMAGE,
+    projectId: Number(ADDON_PROJECT_ID), projectPath: ADDON_PROJECT_PATH,
+    commit: ADDON_COMMIT, image: ADDON_DOCKER_IMAGE,
+    [entry.id === "addon-agy" ? "substrateGeminiImage" : "substrateAnthropicImage"]: ADDON_SUBSTRATE_IMAGE,
   };
   const pilot = compareAddonPilot(entry, target, evidence);
   if (!pilot) throw new AddonConfigError("Pilot rejected. Check the project, commit, both image pins, service ID and login methods.");
@@ -139,7 +144,7 @@ function checkRegistry(baseline?: string, preview = false) {
     }
   }
   if (preview) {
-    const entry = entries.find(candidate => candidate.id === process.env.ADDON_ID);
+    const entry = entries.find(candidate => candidate.id === ADDON_ID);
     if (!entry) throw new AddonConfigError("Choose one installed ADDON_ID for the preview.");
     return printPreview(entry);
   }
