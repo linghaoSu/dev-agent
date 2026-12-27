@@ -49,6 +49,9 @@ case "$*" in
     if [[ -n ${db_running:-} ]]; then echo postgres; fi ;;
   "volume ls -q --filter name=^dev-agent_postgres-data$")
     if [[ -n ${existing_volume:-} ]]; then echo dev-agent_postgres-data; fi ;;
+  compose*"ps --all -q postgres") if [[ -n ${stopped_postgres:-} ]]; then echo postgres; fi ;;
+  "run --rm --network none --read-only --pull missing --entrypoint sh --mount type=volume,source=dev-agent_postgres-data,target=/var/lib/postgresql/data,readonly,volume-nocopy ghcr.io/linghaosu/dev-agent-postgres@sha256:"*" -ec "*)
+    [[ ${existing_volume:-} == empty ]] ;;
   compose*"exec -T postgres psql "*"SET default_transaction_read_only = on"*"to_regclass"*)
     if [[ -n ${db_error:-} ]]; then echo 'private-fixture' >&2; exit 1; fi
     echo "${db_schema:-1|1|1|1}" ;;
@@ -196,6 +199,10 @@ grep -Fq 'No existing Compose database volume' guide.log
 grep -Fq 'redis:7-alpine' guide.log
 grep -Fq 'prisma migrate deploy' guide.log
 while read -r image; do grep -Fq "$image" guide.log; done < <(jq -r '.images[]' manifest)
+existing_volume=empty guide docker check ''
+grep -Fq 'Empty Compose database volume' guide.log
+if existing_volume=empty stopped_postgres=1 guide docker check up; then exit 1; fi
+grep -Fq 'Start the existing PostgreSQL service' guide.log
 if existing_volume=1 guide docker check up; then exit 1; fi
 grep -Fq 'Start the existing PostgreSQL service' guide.log
 if db_running=1 db_error=1 guide docker check up; then exit 1; fi

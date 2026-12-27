@@ -6,7 +6,7 @@
 #
 #   sh deploy-wait-idle.sh --user U --db D [--poll S] [--timeout S] [--force 0|1]
 #                          [--env-file .env]
-# release.sh uses --release-summary for a one-time, counts-only check of
+# release.sh uses --release-summary VERIFIED_POSTGRES_IMAGE for a counts-only check of
 # the bundled database with the verified Compose project and environment.
 #
 # The database is the one the server actually uses: DATABASE_URL from the
@@ -48,7 +48,7 @@ while [ $# -gt 0 ]; do
     --poll) poll_seconds="${2:-}"; shift 2 ;;
     --timeout) timeout_seconds="${2:-}"; shift 2 ;;
     --force) force="${2:-}"; shift 2 ;;
-    --release-summary) release_summary=1; shift ;;
+    --release-summary) release_summary=1; postgres_image=${2:?Expected the verified PostgreSQL image}; shift 2 ;;
     --env-file) env_file="${2:-}"; shift 2 ;;
     *) die_usage "unknown argument '$1'" ;;
   esac
@@ -147,6 +147,15 @@ release_counts() {
   if [ -z "$running" ]; then
     volume=$("$docker_bin" volume ls -q --filter 'name=^dev-agent_postgres-data$') || return 2
     if [ -n "$volume" ]; then
+      # Compose run --no-deps can allocate the volume before the first PostgreSQL container.
+      previous=$(compose ps --all -q postgres) || return 2
+      if [ -z "$previous" ] && [ "$volume" = dev-agent_postgres-data ] &&
+        "$docker_bin" run --rm --network none --read-only --pull missing --entrypoint sh \
+          --mount type=volume,source=dev-agent_postgres-data,target=/var/lib/postgresql/data,readonly,volume-nocopy \
+          "$postgres_image" -ec 'entries=$(ls -A /var/lib/postgresql/data); test -z "$entries"'; then
+        echo "Empty Compose database volume. Startup will initialize the database."
+        return 0
+      fi
       echo "Upgrade blocked. Start the existing PostgreSQL service and recheck its data before switching."
       return 1
     fi

@@ -93,7 +93,7 @@ if [[ $action == guide ]]; then
   fi
   echo "In a private editor, review deploy/.env on this host. Never paste secrets into this guide."
   echo "Set PUBLIC_BASE_URL (HTTPS), GITLAB_URL, GITLAB_FE_PR_TOKEN, GITLAB_FE_PR_TOKEN_NAME,"
-  echo "GITLAB_OAUTH_CLIENT_ID and GITLAB_OAUTH_CLIENT_SECRET. Preflight may pull the Server image."
+  echo "GITLAB_OAUTH_CLIENT_ID and GITLAB_OAUTH_CLIENT_SECRET. Preflight may pull the Server and PostgreSQL images."
   ask "Type check when ready, or press Enter to stop and rerun this guide later." answer
   [[ $answer == check ]] || exit 0
   [[ -f .env && ! -L .env ]] || fail "Use a regular deploy/.env."
@@ -236,7 +236,7 @@ upgrade_check() {
     return 1
   }
   IFS=$'\t' read -r user db <<< "$database"
-  sh ../scripts/deploy-wait-idle.sh --release-summary --user "$user" --db "$db" --env-file "$env_file"
+  sh ../scripts/deploy-wait-idle.sh --release-summary "$(jq -er .images.postgres "$manifest")" --user "$user" --db "$db" --env-file "$env_file"
 }
 probe_control() {
   compose run --rm --no-deps -w /app/apps/server -e "SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE=$mount/${pending##*/}" \
