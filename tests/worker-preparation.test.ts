@@ -366,6 +366,10 @@ describe("worker-owned task preparation", () => {
         return;
       }
       expect(saved).toMatchObject({ status: "COMPLETED", workspacePath, containerId: task.containerId, headSha });
+      expect(runner.ensurePersistentContainer).toHaveBeenCalledWith(expect.objectContaining({
+        labels: expect.objectContaining({ "ci-agent.git-auth": "exec" }),
+        env: expect.objectContaining({ GITLAB_TOKEN: "", GITLAB_FE_PR_TOKEN: "" }),
+      }));
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ workspacePath, containerId: task.containerId, headSha });
       expect(await readFile(path.join(workspacePath, "index.html"), "utf8")).toBe("reviewed");
       if (policy !== "enabled") {
@@ -374,6 +378,10 @@ describe("worker-owned task preparation", () => {
         expect(saved.payload).not.toHaveProperty("dockerPlaywrightReview");
         expect(runner.executePrompt).not.toHaveBeenCalled();
         const retained = runner.executePromptInContainer.mock.calls[0]![0];
+        expect(retained.env).toMatchObject({
+          GITLAB_TOKEN: config.gitlabToken,
+          CI_AGENT_GLAB_TOKEN: expect.stringMatching(/^ci-agent-glab-/),
+        });
         expect(retained.playwrightBrowser).toBeUndefined();
         expect(retained.prompt).not.toMatch(/ci-agent-playwright|ci-agent-selenium|matched a visual verification rule/);
         if (policy === "off") expect(retained.prompt).not.toMatch(/Final output language contract:|browser|visualVerification/i);

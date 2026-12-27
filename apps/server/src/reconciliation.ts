@@ -12,6 +12,7 @@ import { credentialIdFromLabels, RETAINED_CREDENTIAL_LABEL } from "./retained-cr
 import {
   credentialAxisDestinations,
   credentialContainerDir,
+  EMPTY_GITLAB_TOKEN_ENV,
   managedMountDestinations,
   runnerEnvForMergeRequest,
   runnerImageForAgent,
@@ -288,7 +289,7 @@ export async function reconcileOpenMergeRequestLifecycles({
       // Replacements created before task credential resolution have no mounts.
       creationLabels,
       dockerNetwork: config.runnerDockerNetwork,
-      env: runnerEnvForMergeRequest(config),
+      env: { ...runnerEnvForMergeRequest(config), ...EMPTY_GITLAB_TOKEN_ENV },
       // 镜像 tag 是提交 SHA，每次部署都会让全部 retained 容器「镜像过期」。启动期
       // 若逐个 rm+create，慢盘上单个 docker rm 就要几十秒到数分钟，而这里在 listen
       // 之前等待执行完成——部署期间 HTTP 长时间不可用。所以过期容器原样保留（不 start、

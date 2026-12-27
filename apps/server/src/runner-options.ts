@@ -18,6 +18,11 @@ const ADDON_AUTH_DIR = "/run/secrets/dev-agent-addon";
 const DEFAULT_OPENCODE_CONFIG_DIR = "/run/secrets/opencode";
 const DEFAULT_PNPM_STORE_DIR = "/pnpm-store";
 
+// Retained MR containers sleep between executions. Each exec supplies its own
+// Git authorization. Compare both empty aliases so an older container carrying
+// either token is recreated before reuse.
+export const EMPTY_GITLAB_TOKEN_ENV = { GITLAB_TOKEN: "", GITLAB_FE_PR_TOKEN: "" } as const;
+
 export function runnerEnvForTask(
   task: Task,
   config: AppConfig,
@@ -29,9 +34,8 @@ export function runnerEnvForTask(
   // acting as the bot.
   if (task.trigger === "PROFILE_CHANGE_NOTICE") return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
   if (task.trigger === "CI_COMMITS") {
-    // Explicitly mask both aliases in the container's creation *and* exec environments.
-    // An existing container with a nonempty token must fail the retained environment comparison.
-    return { ...runnerEnvForMergeRequest(config, injection), GITLAB_TOKEN: "", GITLAB_FE_PR_TOKEN: "" };
+    // The server publishes the candidate. Keep the execution token-free too.
+    return { ...runnerEnvForMergeRequest(config, injection), ...EMPTY_GITLAB_TOKEN_ENV };
   }
   if (isAgyPatchTask(task, "plan")) {
     return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection), DEV_AGENT_AGY_PROPOSAL: "1" };

@@ -67,6 +67,7 @@ import { REVIEW_TASK_VIEW_ID_KEY, triggerTraits } from "./trigger-traits.ts";
 import { buildRetainedContainerLabels } from "./retained-container.ts";
 import {
   credentialMounts,
+  EMPTY_GITLAB_TOKEN_ENV,
   managedMountDestinations,
   runnerEnvForTask,
   runnerExecutables,
@@ -5565,6 +5566,9 @@ export class Worker {
         credentialId: createCredentialId,
       });
       if (usesCodexGateway) labels[CODEX_GATEWAY_HISTORY_LABEL] = "true";
+      // A commits candidate must not inherit Git tools or glab state from a
+      // token-bearing exec. Previously the two creation environments differed.
+      labels["ci-agent.git-auth"] = task.trigger === "CI_COMMITS" ? "none" : "exec";
       // The gate ran before workspace preparation. Revalidate its exact
       // binding immediately before Docker can create/start a retained
       // container; an unbind or disable during preparation must fail closed.
@@ -5576,7 +5580,11 @@ export class Worker {
         workspaceHostPath: preparedWorkspace.workspacePath,
         workspaceContainerPath: workspaceContainerPathForTask(task),
         labels,
-        env: { ...runnerEnvForTask(task, this.config, ensuredInjection), ...(historyMount ? { CODEX_HOME: path.posix.dirname(historyMount.destination) } : {}) },
+        env: {
+          ...runnerEnvForTask(task, this.config, ensuredInjection),
+          ...EMPTY_GITLAB_TOKEN_ENV,
+          ...(historyMount ? { CODEX_HOME: path.posix.dirname(historyMount.destination) } : {}),
+        },
         volumeMounts: runnerVolumeMountsForMergeRequestLifecycle(
           task,
           this.config,
