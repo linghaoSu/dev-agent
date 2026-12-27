@@ -499,6 +499,7 @@ interface PrismaAgentLogDelegate {
 
 interface PrismaAuditEventDelegate {
   createMany(args: Prisma.AuditEventCreateManyArgs): Promise<Prisma.BatchPayload>;
+  updateMany(args: Prisma.AuditEventUpdateManyArgs): Promise<Prisma.BatchPayload>;
   create(args: Prisma.AuditEventCreateArgs): Promise<PrismaAuditEventRow>;
   findMany(args: Prisma.AuditEventFindManyArgs): Promise<PrismaAuditEventRow[]>;
 }
@@ -1028,7 +1029,14 @@ export class PrismaTaskStore implements TaskStore {
       where: { id: receipt.taskId }, select: { agent: true, privateReviewQuestion: true, projectId: true },
     });
     if (task?.agent !== "codex" || task.privateReviewQuestion) return;
-    await this.prisma.auditEvent.createMany({ data: { ...receipt, projectId: task.projectId }, skipDuplicates: true });
+    const { count } = await this.prisma.auditEvent.createMany({ data: { ...receipt, projectId: task.projectId }, skipDuplicates: true });
+    // An interrupted stream can identify the response before a replay supplies its usage.
+    if (!count && receipt.result === "processed") {
+      await this.prisma.auditEvent.updateMany({
+        where: { id: receipt.id, taskId: receipt.taskId, action: receipt.action, result: "usage_missing" },
+        data: { result: receipt.result, detail: receipt.detail },
+      });
+    }
   }
 
   async listAuditEvents(filter: AuditEventFilter): Promise<AuditEvent[]> {

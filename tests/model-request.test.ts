@@ -86,6 +86,9 @@ describe("bound Codex Responses evidence", () => {
         next = () => Response.json({ id: "resp_missing", status: "incomplete" });
         expect((await post()).statusCode).toBe(200);
         expect((await post()).statusCode).toBe(200);
+        const prefix = 'data: {"type":"response.in_progress","response":{"id":"resp_partial","usage":null}}\n\n';
+        next = () => new Response(prefix, { headers: { "content-type": "text/event-stream" } });
+        expect((await post()).body).toBe(prefix);
         const wire = 'data: {"type":"response.in_progress","response":{"id":"resp_partial","usage":{"input_tokens":8,"output_tokens":1}}}\n\n';
         next = () => new Response(wire, { headers: { "content-type": "text/event-stream" } });
         expect((await post()).body).toBe(wire);
