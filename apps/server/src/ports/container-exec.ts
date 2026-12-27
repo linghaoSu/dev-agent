@@ -67,6 +67,6 @@ export interface ContainerExecutionPort {
   startSession(spec: SessionContainerSpec): SessionProcess;
   /** 清理本部署（owner）上次留下的会话容器，不碰同一 docker 主机上其他部署的。 */
   sweepSessions(owner: string): Promise<void>;
-  /** 部署默认 agent 的 runner 镜像。 */
-  runnerImage(): string;
+  /** 省略 agent 时使用部署默认镜像。 */
+  runnerImage(agent?: import("@ci-agent/shared").AgentName): string;
 }

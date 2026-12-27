@@ -19,7 +19,6 @@ import { registerReviewViewQuestionRoutes, type ReviewViewQuestionRoutesDeps } f
 import { registerReviewViewRoutes } from "./http/views.ts";
 import { lookupPreparer } from "./lookup-prepare.ts";
 import { LookupService, LookupUnavailable, cleanupLookupLeftovers, lookupOwner } from "./lookup.ts";
-import { runnerImageForAgent } from "../../runner-options.ts";
 
 /** 端口之外、模块仍按现状拿的依赖：存储、配置、请求层的权限判断（含未启用 OAuth 时放行，不经 GitLab 访问端口）。 */
 export interface ReviewViewModuleDeps {
@@ -40,6 +39,7 @@ function createLookupService(deps: ReviewViewModuleDeps, ports: ModulePorts): { 
   const scratchRoot = ports.storage.dataRoot("ondemand");
   // Labelled with this deployment: another one on the same docker host never cleans these up.
   const owner = lookupOwner(scratchRoot);
+  const defaultImage = ports.containers.runnerImage();
   const service = new LookupService(hover.lookup, {
     scratchRoot,
     prepare: lookupPreparer({
@@ -47,12 +47,12 @@ function createLookupService(deps: ReviewViewModuleDeps, ports: ModulePorts): { 
       image: async taskId => {
         const source = taskId && await deps.store.getTask(taskId);
         if (!source) throw new LookupUnavailable("找不到生成类型信息的任务，请重新生成审查视图");
-        return runnerImageForAgent(deps.config, source.agent);
+        return source.agent === deps.config.defaultAgent ? defaultImage : ports.containers.runnerImage(source.agent);
       },
     }),
     start: (spec) => ports.containers.startSession({
       name: spec.name,
-      image: spec.image ?? ports.containers.runnerImage(),
+      image: spec.image ?? defaultImage,
       owner,
       command: spec.command,
       mounts: spec.mounts,
