@@ -128,6 +128,7 @@ jq --arg image "$substrate_addon" '{tag,commit,workers:{"worker-a":[$image],"wor
 reject 'Require deploy/.substrate-prewarm.json'
 test ! -e events
 cmp initial deploy/.env
+publish
 db_running=1 db_counts='2|1|0|1' reject '2 pending/running tasks, 1 open sessions, 0 pending hover backfills, 1 unfinished migrations'
 test ! -e events
 test ! -e deploy/.nightly/pending
