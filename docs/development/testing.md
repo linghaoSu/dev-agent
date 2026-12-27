@@ -17,6 +17,10 @@ Vitest files live under `tests/`. Use a synthetic project, task, and agent respo
 
 Use the same inputs and expected outcomes on both backends when changing a task feature. Check the actual runner and commit in the task record. A successful pipeline alone does not prove that a particular backend ran. Keep each backend's credential, network and workspace isolation intact.
 
+After the task finishes, request `GET /api/tasks/:taskId?expectedBackend=docker` or `?expectedBackend=substrate` with project Reporter access. Check `task.id`, `task.headSha`, `task.execution.backend` and the opaque `task.execution.runId` before checking the outcome. Stop on HTTP 409, a missing run reference, or a different backend. A 200 response verifies placement only. Check the task status and publication separately.
+
+Docker records a process exit under the current Worker claim or a recovered receipt digest. Substrate matches a verified result to the Actor identity for that task, run and commit. Without the query, a task with no evidence returns `unknown` and contradictory receipts return `mixed`. For failures, `task.execution.failure.stage` distinguishes `checkout`, `runner-start` and `model`. The category and optional exit code preserve available detail without including provider responses. Ordinary Substrate reviews may report only `model`, while view runs can identify access or availability failures.
+
 | Step | Evidence to compare |
 | --- | --- |
 | Plan | The same synthetic Issue produces a plan without changing the repository. |

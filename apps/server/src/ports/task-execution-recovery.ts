@@ -29,7 +29,7 @@ export interface SavedTaskExecutionRecovery {
     workspace: string; signal: AbortSignal; log: (message: string) => Promise<unknown> | unknown }): Promise<ReviewSourceSessionHistory>;
 }
 
-export type AppliedReviewExecutionReceipt = { status: "applied"; finalized: FinalizeMergeRequestReviewTaskResult };
+export type AppliedReviewExecutionReceipt = { status: "applied"; finalized: FinalizeMergeRequestReviewTaskResult; receiptDigest?: string };
 export type ReviewExecutionReceiptResult = "pending" | "fenced" | AppliedReviewExecutionReceipt;
 
 export interface RetainedReviewExecutionRecovery {

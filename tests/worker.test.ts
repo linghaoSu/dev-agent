@@ -47,6 +47,7 @@ import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { createTaskQueue, type TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import { tryAcquireWorkspaceLease } from "../apps/server/src/workspace-lease.ts";
 import type { DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
+import { taskExecutionEvidence } from "../apps/server/src/task-execution-evidence.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import type { AgentLog, AgentName, Task } from "../packages/shared/src/index.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
@@ -2358,6 +2359,63 @@ describe("Worker", () => {
     expect(resolveCredentialAttribution).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["checkout", "runner-start", "model-access"] as const)(
+    "reports the same %s failure stage from Docker and signed Substrate results", async failure => {
+      for (const backend of ["docker", "substrate"] as const) {
+        const native = backend === "substrate";
+        const store = new InMemoryStore();
+        const headSha = "a".repeat(40), baseSha = "b".repeat(40);
+        const mergeRequest = { iid: 29, sourceBranch: "feature", targetBranch: "main", title: "Fixture review" };
+        const task = await store.createTask({ ...createStatusInput(), trigger: "SLASH_REVIEW", generation: 1, mergeRequest, headSha,
+          command: { kind: "review", scope: "diff" }, payload: native ? { providerResolved: { actual: "custom", gateway: "codex-native-oauth",
+            credentialId: "fixture-credential", model: "fixture-model" } } : {} });
+        const projectId = task.project.id;
+        const getMergeRequest = async () => ({ state: "opened", iid: mergeRequest.iid, project_id: projectId,
+          source_project_id: projectId, source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch,
+          diff_refs: { base_sha: baseSha, start_sha: baseSha, head_sha: headSha } });
+        let staged: SubstrateReviewInput | undefined;
+        const substrateReview = native ? new SubstrateReviewDispatcher({
+          project: task.project, modelProvider: "codex-native-oauth", gitlabOrigin: "https://gitlab.example",
+          gitlab: { getMergeRequest, getProject: async () => ({ id: projectId, path_with_namespace: task.project.pathWithNamespace }) },
+          receipts: { stagedInput: async () => staged, stageInput: async (_id, _owner, _run, input) => { staged = input; return true; },
+            // Ordinary reviews send the generic model stage. View rounds can also report model-access.
+            result: async () => ({ status: "failed", targetSha: headSha, stage: failure === "model-access" ? "model" : failure, exitCode: 1 }) },
+          plan: vi.fn(), actors: { start: vi.fn() }, runs: { get: async runId => ({
+            runId, taskId: task.id, targetSha: headSha, revision: 1, templateVersion: "v1", planHash: "fixture",
+            actor: { atespace: "ci", name: "fixture" }, actorTemplate: { atespace: "ci", name: "codex" },
+            progress: { state: "running", actorUid: "fixture-private-uid" },
+          }) },
+        }) : undefined;
+        const message = "You do not have access to this model at https://private.example/request";
+        const run = vi.fn(async (_options: unknown, events: RunnerEvents) => {
+          events.onStdout(JSON.stringify({ type: "turn.failed", error: { message } }) + "\n");
+          return 1;
+        });
+        const runner = { executePromptInContainer: run, ensurePersistentContainer: async () => {
+          if (failure === "runner-start") throw Object.assign(new Error(message), { code: "EACCES" });
+        } } as unknown as DockerAgentRunner;
+        const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
+          substrateReview, gitlabClient: { getMergeRequest, createDraftMergeRequest: vi.fn() },
+          workspaceProvider: { prepareMergeRequest: async () => {
+            if (failure === "checkout") throw Object.assign(new Error(message), { code: "ENOSPC" });
+            return { workspacePath: "/tmp/fixture/mr-29", headSha };
+          }, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+        });
+        await worker.processTask(task.id);
+        const events = await store.listAuditEvents({ taskId: task.id, actions: ["execution_receipt", "execution_failure"] });
+        const evidence = taskExecutionEvidence(task, events);
+        expect(evidence).toMatchObject({
+          backend: native || failure === "model-access" ? backend : "unknown",
+          failure: { stage: failure === "model-access" ? "model" : failure,
+            category: failure === "model-access" ? (native ? "model" : "model-access")
+              : native ? failure : failure === "checkout" ? "ENOSPC" : "EACCES" },
+        });
+        expect(run).toHaveBeenCalledTimes(!native && failure === "model-access" ? 1 : 0);
+        expect(JSON.stringify(events)).not.toMatch(/private\.example|fixture-private-uid|do not have access/);
+      }
+    },
+  );
+
   it("does not classify runner infrastructure preflight failures as auth blocks", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask(createStatusInput());
@@ -2380,6 +2438,9 @@ describe("Worker", () => {
     const updated = await store.getTask(task.id);
     expect(updated?.status).toBe("FAILED");
     expect(updated?.errorMessage).toContain("codex preflight failed with exit code 125");
+    expect(taskExecutionEvidence(task, await store.listAuditEvents({ taskId: task.id }))).toEqual({
+      backend: "unknown", failure: { stage: "runner-start", category: "runner-start", exitCode: 125 },
+    });
     expect(reporter.reportFailure).toHaveBeenCalledWith(
       expect.objectContaining({ id: task.id, status: "FAILED" }),
       expect.stringContaining("codex preflight failed"),

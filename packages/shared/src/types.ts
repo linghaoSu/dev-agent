@@ -144,6 +144,27 @@ export interface RunnerExecutionCheckpoint {
   exitCode?: number;
 }
 
+/** Public diagnostics contain only fixed categories and an opaque run reference. */
+export const executionFailureStages = [
+  "checkout", "runner-start", "runner-receipt", "process", "model", "final-answer",
+  "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts",
+] as const;
+export const executionFailureCategories = [
+  ...executionFailureStages, "model-access", "model-unavailable", "auth",
+  "missing", "unreadable", "declined", "unexpected-format",
+  "ENOENT", "EACCES", "EPERM", "ENOSPC", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND",
+] as const;
+export interface TaskExecutionFailure {
+  stage: (typeof executionFailureStages)[number];
+  category: (typeof executionFailureCategories)[number];
+  exitCode?: number;
+}
+export interface TaskExecutionEvidence {
+  backend: "docker" | "substrate" | "unknown" | "mixed";
+  runId?: string;
+  failure?: TaskExecutionFailure;
+}
+
 export interface Task {
   id: string;
   /** Internal execution envelope; never visible through ordinary Task APIs. */
@@ -170,6 +191,8 @@ export interface Task {
   workspacePath?: string;
   /** Internal recovery state, never sourced from webhook payload. */
   runnerExecution?: RunnerExecutionCheckpoint;
+  /** Detail API projection of observed runs, never a routing input. */
+  execution?: TaskExecutionEvidence;
   createdAt: string;
   startedAt?: string;
   completedAt?: string;
