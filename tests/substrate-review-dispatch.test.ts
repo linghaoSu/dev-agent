@@ -36,7 +36,7 @@ function fixture(options: { initialReviewBackend?: "docker" | "substrate"; proje
     getMergeRequest: vi.fn(async () => liveMr),
     getProject: vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: "main" })),
     getIssue: vi.fn(async () => ({ iid: 9, state: "opened" })),
-    getBranchHeadSha: vi.fn(async () => head),
+    getBranchHeadSha: vi.fn(async (_projectId: number | string, _branch: string, _signal?: AbortSignal) => head),
   };
   const start = vi.fn();
   const plan = vi.fn(async (): Promise<ReviewLaunchPlan> => ({ atespace: "ci",
@@ -712,6 +712,55 @@ describe("native rebase dispatch", () => {
   const gitIdentity = { name: "Fixture", email: "fixture@example.test" };
   const candidate = { targetSha: head, baseSha: base, candidateSha: "c".repeat(40),
     candidateTree: "d".repeat(40), bundleSha256: "e".repeat(64), bytes: new Uint8Array([1, 2]) };
+
+  const commits: Task = { ...pinned, trigger: "CI_COMMITS", command: { kind: "ci-commits" },
+    payload: { ciCommits: { targetProjectId: project.id, targetHeadSha: base } } };
+  const lagging = { ...liveMr, diff_refs: { ...liveMr.diff_refs, head_sha: "f".repeat(40) } };
+
+  it("keeps the existing /ci-rebase diff requirement", async () => {
+    const { dispatcher, receipts, gitlab, prompt } = fixture({ allowRebase: true, modelProvider: "codex-native-oauth" });
+    gitlab.getMergeRequest.mockResolvedValue(lagging);
+    gitlab.getBranchHeadSha.mockResolvedValue(base);
+    await expect(dispatcher.dispatch(pinned, "owner", prompt, async () => undefined,
+      new AbortController().signal, undefined, undefined, gitIdentity)).rejects.toThrow("changed the original rebase source or target");
+    expect(receipts.stageInput).not.toHaveBeenCalled();
+    expect(gitlab.getBranchHeadSha).toHaveBeenCalledOnce();
+  });
+
+  it("accepts a fresh /ci-commits while the diff lags only when both branch heads still match", async () => {
+    const { dispatcher, receipts, gitlab, prompt } = fixture({ allowRebase: true, modelProvider: "codex-native-oauth" });
+    gitlab.getMergeRequest.mockResolvedValue(lagging);
+    gitlab.getBranchHeadSha.mockImplementation(async (_id, branch) => branch === "main" ? base : head);
+    receipts.gitCandidate.mockResolvedValueOnce(undefined).mockResolvedValue(candidate);
+    await expect(dispatcher.dispatch(commits, "owner", prompt, async () => undefined,
+      new AbortController().signal, undefined, undefined, gitIdentity))
+      .resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    expect(receipts.stageInput).toHaveBeenCalledWith(commits.id, "owner", commits.id, expect.objectContaining({
+      outputKind: "commits", targetSha: head, baseSha: base, sourceBranch: "topic", targetBranch: "main",
+    }));
+    expect(gitlab.getBranchHeadSha.mock.calls.map(([id, branch]) => [id, branch])).toEqual([
+      [project.id, "main"], [project.id, "topic"], [project.id, "main"], [project.id, "topic"],
+    ]);
+  });
+
+  it.each([
+    { reason: "MR revision", mr: { ...liveMr, sha: candidate.candidateSha } },
+    { reason: "source project", mr: { ...lagging, source_project_id: 77 } },
+    { reason: "target project", mr: { ...lagging, target_project_id: 77 } },
+    { reason: "source branch", mr: { ...lagging, source_branch: "other" } },
+    { reason: "target branch", mr: { ...lagging, target_branch: "other" } },
+    { reason: "source head", mr: lagging, moved: "topic" },
+    { reason: "target head", mr: lagging, moved: "main" },
+  ])("rejects a changed $reason after staging /ci-commits", async ({ mr, moved }) => {
+    const { dispatcher, receipts, gitlab, prompt, start } = fixture({ allowRebase: true, modelProvider: "codex-native-oauth" });
+    gitlab.getMergeRequest.mockResolvedValueOnce(lagging).mockResolvedValue(mr);
+    gitlab.getBranchHeadSha.mockImplementation(async (_id, branch) =>
+      receipts.stageInput.mock.calls.length && branch === moved ? candidate.candidateSha : branch === "main" ? base : head);
+    await expect(dispatcher.dispatch(commits, "owner", prompt, async () => undefined,
+      new AbortController().signal, undefined, undefined, gitIdentity)).rejects.toThrow("changed the original rebase source or target");
+    expect(receipts.stageInput).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+  });
 
   it("admits a retry's historical text context while keeping native sessions excluded", async () => {
     const { dispatcher, receipts, gitlab, prompt } = fixture({ allowRebase: true, modelProvider: "codex-native-oauth" });
