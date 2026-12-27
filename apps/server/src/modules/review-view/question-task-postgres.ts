@@ -135,10 +135,18 @@ export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, 
       const ciphertext = images.length ? sealReviewQuestionImages(images, imageKey, {
         viewId: scope.viewId, gitlabUserId: scope.gitlabUserId, questionId: created.id,
       }) : null;
+      // The parent was checked and locked above. Copy both nullable fields
+      // together: an absent instruction must stay absent after settings change.
+      const instructions = selection.replyToQuestionId === undefined
+        ? Prisma.sql`"promptLanguageSnapshot" = ${launch.promptLanguage ?? null}`
+        : Prisma.sql`("projectPromptSnapshot", "promptLanguageSnapshot") = (
+            SELECT "projectPromptSnapshot", "promptLanguageSnapshot" FROM "ReviewViewQuestion"
+            WHERE id = ${selection.replyToQuestionId}
+          )`;
       // Both backends re-create the signed prompt. A repeated request returns the original task above.
       await tx.$executeRaw(Prisma.sql`
         UPDATE "ReviewViewQuestion" SET "taskId" = ${taskId}, images = to_jsonb(${ciphertext}::text),
-          "promptLanguageSnapshot" = ${launch.promptLanguage ?? null} WHERE id = ${created.id}`);
+          ${instructions} WHERE id = ${created.id}`);
       return { questionId: created.id, taskId };
     }).catch(error => {
       if (!(error instanceof QuestionProducerUnavailable)) throw error;
