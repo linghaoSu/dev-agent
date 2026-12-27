@@ -55,7 +55,7 @@ describe("native visual verification", () => {
       expect(f.gitlab.listMergeRequestClosesIssuesPage).not.toHaveBeenCalled();
     }
     const { payload } = processClaimRoute({ substrateReview: true } as Parameters<typeof processClaimRoute>[0],
-      "PENDING", { substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "all" })!;
+      { status: "PENDING" }, { substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "all" })!;
     expect(payload).toEqual({ runnerSubstrateReview: true });
   });
   it("matches an explicit user instruction, reports unavailable and does not change the pin on resume", async () => {

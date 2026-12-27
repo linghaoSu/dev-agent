@@ -105,7 +105,11 @@ The Compose host prepares each distinct Docker pin once and reuses a local `linu
 
 The receiver checks the release tag, commit and all addon IDs, role fields (`substrateAnthropicImage`, `substrateGeminiImage` or `substrateGeminiSession`) and digests for every listed worker. Single-role deployments also accept a legacy list of image references. If the receipt is missing, incomplete or changes before activation, the running version stays in place. Retry after the operator confirms readiness. The operator owns the worker inventory and receipt integrity. The Compose host never pulls cluster references. External Substrate role upgrades and routing remain separate.
 
-For the optional AGY terminal, record the exact `substrateGeminiSession.image` digest and these two verified image labels in each worker’s role entry. A review image cannot stand in for a terminal.
+If any addon has a `pilot` block, the installer prepares the verified Server image first. Its registry parser checks the approval in a read-only container with no network or host mounts. Only the addon list goes to standard input. Keep both sets of pins after setting `pilot.enabled=false` until the last pinned task has finished. The installer prepares both Docker images and reuses cached pins on retry.
+
+For each distinct pilot review image, add a worker receipt entry with the same addon ID, the role `pilot.substrateGeminiImage` or `pilot.substrateAnthropicImage`, and its full image reference. Keep the stable entry. If both versions use the same review reference, the stable entry alone covers it. A failed approval check or incomplete worker receipt stops activation.
+
+For the optional AGY terminal, record the exact `substrateGeminiSession.image` digest and these two verified image labels in each worker’s role entry. The terminal digest must differ from the stable and pilot Docker and review images.
 
 ```json
 {"addon":"addon-agy","role":"substrateGeminiSession","image":"registry.example.org/agy-terminal@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","labels":{"io.dev-agent.agy-session":"v1","io.dev-agent.agy-cli.version":"1.6.4"}}

@@ -105,7 +105,11 @@ Compose 主机按完整引用去重准备 Docker 镜像，重试时复用本机�
 
 接收端核对标签、提交和所列每个节点的全部扩展 ID、角色字段（`substrateAnthropicImage`、`substrateGeminiImage` 或 `substrateGeminiSession`）及镜像摘要。只有一个角色时兼容旧版镜像引用列表。回执缺失、不匹配或切换前发生变化时保留运行版本，待管理员确认后重试。节点清单与回执真实性由集群管理员负责。Compose 主机不会拉取集群内引用。外部 Substrate 角色镜像和路由仍单独升级。
 
-启用 AGY 终端时，逐节点核查终端镜像的两项标签，并在回执中写入 `substrateGeminiSession.image` 的完整摘要和下列标签。评审镜像不能用于终端。
+只要有扩展配置了 `pilot`，安装脚本就先准备已验证的 Server 镜像。在禁网、只读、无宿主挂载的容器中，Server 通过标准输入接收扩展列表并核对试点审批。设置 `pilot.enabled=false` 后，保留两版镜像引用，直到使用原摘要的任务全部结束。脚本会准备两版 Docker 镜像，重试时复用已缓存的镜像。
+
+试点评审镜像与稳定版引用不同时，在每个节点的回执中保留稳定版条目，并用同一扩展 ID 追加角色 `pilot.substrateGeminiImage` 或 `pilot.substrateAnthropicImage` 和对应的完整镜像引用。两版引用相同时只需保留稳定版条目。审批核验失败或节点回执不完整时，脚本会停止切换。
+
+启用 AGY 终端时，逐节点核查终端镜像的两项标签，并在回执中写入 `substrateGeminiSession.image` 的完整摘要和下列标签。终端镜像的摘要必须与稳定版、试点版的 Docker 和评审镜像摘要分别不同。
 
 ```json
 {"addon":"addon-agy","role":"substrateGeminiSession","image":"registry.example.org/agy-terminal@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","labels":{"io.dev-agent.agy-session":"v1","io.dev-agent.agy-cli.version":"1.6.4"}}

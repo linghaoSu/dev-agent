@@ -104,6 +104,24 @@
 .admin-creds .auth-confirm-foot { gap: 10px; }
 .admin-creds .cred-audit-drawer .auth-confirm-foot { margin-top: 12px; }
 .admin-creds .skill-dialog-foot { padding: 14px 20px; font-family: inherit; }
+#system-addons .runtime-surface { font-size: 13px; overflow-wrap: anywhere; }
+#system-addons .addon-tools { padding: 12px 16px; }
+#system-addons .addon-tools small { display: block; margin-top: 4px; font-size: 12px; color: var(--text-muted); }
+#system-addons .addon-row, #system-addons .addon-guide {
+  border-top: 1px solid var(--border); padding: 10px 16px;
+}
+#system-addons .addon-row, #system-addons label {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px;
+}
+#system-addons label { gap: 8px; }
+#system-addons select { min-height: 32px; padding-inline: 10px; }
+#system-addons [data-testid="addon-login-guide"] { flex: 1 1 280px; color: var(--text-muted); }
+#system-addons .addon-message { margin: 10px 16px; }
+#system-addons .runtime-table { border-radius: 0; border-block: 1px solid var(--border); }
+#system-addons .runtime-table table { min-width: 680px; }
+#system-addons summary { cursor: pointer; color: var(--accent-strong); }
+#system-addons .addon-guide p { margin: 8px 0 4px; }
+#system-addons code { font: 12px/1.5 var(--mono); white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 1340px) {
   .system-settings { grid-template-columns: 130px minmax(0, 1fr); column-gap: 20px; }
   .runtime-table th, .runtime-table td { padding-inline: 9px; }

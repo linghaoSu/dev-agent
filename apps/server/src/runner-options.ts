@@ -1,5 +1,6 @@
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { codingAgentAddon } from "./coding-agent-addons.ts";
+import { addonForRun } from "./addon-pilot.ts";
 import { isAgyPatchTask } from "./agy-mr-patch.ts";
 import { isPinnedSubstrateReview } from "./runner-route.ts";
 import { hasIsolatedReviewArtifacts } from "./docker-playwright-preview.ts";
@@ -153,11 +154,12 @@ export function runnerExecutables(config: AppConfig): Partial<Record<AgentName, 
 export function runnerImageForAgent(
   config: Pick<AppConfig, "runnerImage" | "runnerImages" | "codingAgentAddons">,
   agent: AgentName,
+  task?: Task,
 ): string {
   if (isCodingAgentAddon(agent)) {
     const addon = codingAgentAddon(config, agent);
     if (!addon) throw new Error("Coding agent addon is not installed: " + agent);
-    return addon.image;
+    return (task ? addonForRun(addon, task, "docker")! : addon).image;
   }
   return config.runnerImages?.[agent] ?? config.runnerImage;
 }

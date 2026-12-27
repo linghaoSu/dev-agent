@@ -1780,7 +1780,7 @@ export class PrismaTaskStore implements TaskStore {
         if (!row || !isClaimableForProcessRow(row, input.now)) {
           return undefined;
         }
-        const route = processClaimRoute(input, row.status, row.payloadJson);
+        const route = processClaimRoute(input, row, row.payloadJson);
         if (!route) return undefined;
         const capacity = input.projectCapacity;
         if (capacity && row.status === "PENDING") {

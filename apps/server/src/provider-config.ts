@@ -1405,6 +1405,7 @@ const SOURCE_TASK_RUNTIME_FIELDS = [
   "dockerVisualReview", "reviewBrowserOffTaskId",
   "substrateVisualVerification", "substrateVisualVerificationTrigger",
   "runnerSubstrateReview",
+  "addonVersion",
   "substrateWorkerWait",
   "projectCapacityWait",
   // D-72 MR-3: the recovery retention count (worker.ts); a rerun starts from zero.

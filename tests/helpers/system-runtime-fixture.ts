@@ -100,6 +100,7 @@ async function verifyRuntime(){
   await waitFor(()=>q('#system-runners tbody th')&&runner().textContent.includes("已验证可用"),"runner state did not resolve");
   await waitFor(()=>q('#system-review [data-testid="review-view-effective"]'),"review permissions unresolved");
   if(!manager){
+    check(!q("#system-addons")&&!q('[aria-controls=system-addons]'),"read-only user saw add-on preview");
     check(!q("#system-override")&&!q('[aria-controls=system-override]')&&!scopeRequests.length,"read-only override leaked");
     check(!workers()&&!poolReads&&!q("#system-routes")&&!q("#system-variables")&&!q("#system-version")&&!q("#system-registry")&&!adminRequests.length,"leaked management controls");
     return;
@@ -204,6 +205,8 @@ async function verifyRuntime(){
   cancelDelete.click();
   await waitFor(()=>!q(".admin-creds .auth-confirm"),"delete dialog did not close after cancel");
   check(bound.isConnected&&adminRequests.every(method=>method==="GET"),"cancel performed a write");
+  choose("addons");
+  await verifyAddonPreview(q,checkPosition);
   choose("override");
   const admin=q("#system-override"), panel=admin.querySelector("details"), summary=admin.querySelector("summary");
   const field=label=>admin.querySelector('input[aria-label="'+label+'"]');
@@ -297,5 +300,77 @@ async function verifyRuntime(){
   runtimeResponses[poolPath]={configured:false};
   workers().querySelector(".runtime-heading button").click();
   await waitFor(()=>workers().textContent.includes("此部署尚未配置 Worker 池")&&!workers().querySelector("table"),"previous action hid unavailable pool");
+}
+
+async function verifyAddonPreview(q,checkPosition) {
+  const root=q("#system-addons"), file=root.querySelector("input[type=file]");
+  const preview=()=>root.querySelector('[data-testid="addon-preview"]');
+  const guide=()=>root.querySelector('[data-testid="addon-login-guide"]')?.textContent;
+  const confirm=()=>root.querySelector('[data-testid="addon-confirm-guide"]');
+  const select=()=>root.querySelector("select");
+  const ack=()=>root.querySelector("input[type=checkbox]");
+  const digest=n=>"sha256:"+String(n).repeat(64);
+  const stable={docker:digest(1),substrate:digest(2)}, candidate={docker:digest(3),substrate:digest(4)};
+  const pilot={projectId:17,commit:"a".repeat(40),current:"none",candidate,
+    impact:{waiting:2,protected:1,projectBindings:0,pins:[{backend:"docker",digest:stable.docker,count:1}]}};
+  const data={schema:"dev-agent/addon-preview/v1",id:"addon-ink",login:["interactive","apikey","json"],
+    explicitService:true,operations:["review","implementation","session"],stable,pilot};
+  const load=(value,read)=>{
+    const transfer=new DataTransfer();
+    transfer.items.add(new File([JSON.stringify(value)],"private-filename.json",{type:"application/json"}));
+    file.files=transfer.files;
+    if(read) Object.defineProperty(file.files[0],"text",{value:read});
+    file.dispatchEvent(new Event("change",{bubbles:true}));
+    check(!file.value,"file selection retained");
+  };
+  const change=method=>{
+    select().value=method;
+    select().dispatchEvent(new Event("change",{bubbles:true}));
+  };
+  check(document.activeElement===root&&!preview(),"add-on manager navigation");
+  checkPosition(root);
+  load(data);
+  await waitFor(()=>guide()?.includes("auth login"),"interactive guidance missing");
+  check(preview().textContent.includes("#17")&&preview().textContent.includes(pilot.commit)&&
+    preview().textContent.includes("项目直接绑定 0")&&preview().textContent.includes("稳定版 1")&&
+    !confirm()&&!root.querySelector('textarea,input:not([type=file],[type=checkbox])'),"pilot scope or secret fields");
+  await capture("addons-light");
+  const pin=root.querySelector("tbody details");
+  pin.querySelector("summary").click();
+  check(pin.open&&pin.querySelector(":scope > code").textContent===stable.docker,"full digest unavailable");
+  ack().click();
+  await waitFor(()=>confirm()?.textContent.includes("--confirm"),"missing CLI check after acknowledgement");
+  change("apikey");
+  await waitFor(()=>guide()?.includes("apiKey")&&!guide().includes("auth login")&&!confirm()&&!ack().checked,"login change retained another method or acknowledgement");
+  change("json");
+  await waitFor(()=>guide()?.includes("非空字符串")&&!guide().includes("apiKey"),"JSON guidance");
+  const language=value=>{
+    Object.defineProperty(navigator,"language",{configurable:true,value});
+    window.dispatchEvent(new Event("languagechange"));
+  };
+  language("en-GB");
+  await waitFor(()=>guide()?.includes("nonempty string")&&select().value==="json","language changed the declaration");
+  language("zh-CN");
+  await waitFor(()=>guide()?.includes("非空字符串"),"could not restore Chinese");
+  load({...data,login:["apikey"],pilot:{...pilot,current:"withdrawn",impact:null}});
+  await waitFor(()=>preview()?.textContent.includes("声明已撤回"),"stale release status");
+  const withdrawal=root.querySelector('[data-testid="addon-withdrawal"]');
+  withdrawal.querySelector("summary").click();
+  check(withdrawal.open&&withdrawal.textContent.includes("pilot.enabled=false")&&select().options.length===1&&
+    root.querySelector('[data-testid="addon-impact"]').textContent.split("未知").length===4,"offline impact or withdrawal");
+  load({...data,explicitService:false,stable:{...stable,substrate:null},pilot:null});
+  await waitFor(()=>preview()?.textContent.includes("serviceId")&&preview().textContent.includes("substrateAnthropicImage")&&
+    !ack()&&!preview().textContent.includes(pilot.commit),"stale pilot or native capability");
+  let release;
+  load(data,()=>new Promise(resolve=>{release=()=>resolve(JSON.stringify(data));}));
+  await waitFor(()=>release,"no in-flight preview");
+  load({...data,token:"private-value"});
+  await waitFor(()=>root.querySelector('[role=alert]'),"unexpected registry fields accepted");
+  release();
+  await new Promise(requestAnimationFrame);
+  check(!preview()&&!root.outerHTML.includes("private-")&&root.querySelector('[role=alert]'),"stale or sensitive preview rendered");
+  root.querySelector('[data-testid="addon-clear"]').click();
+  await waitFor(()=>!root.querySelector('[role=alert]')&&!preview(),"uncleared preview");
+  check(adminRequests.every(method=>method==="GET"),"preview wrote management data");
 }
 `;
