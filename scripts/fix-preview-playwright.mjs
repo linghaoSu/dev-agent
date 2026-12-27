@@ -177,15 +177,21 @@ async function verify(browser, probes, project, { projectId, taskId, sourceBranc
       matched = true;
     }
     const page = await context.newPage();
-    let apiResponse, loginFailure;
-    const authenticatedRequests = new WeakSet();
+    let apiRequest, apiResponse, loginFailure;
     let signingIn = false;
+    // A refresh supersedes the previous result even if it fails or is cancelled.
+    page.on("request", request => {
+      if (!apiPath || !authenticated || !["fetch", "xhr"].includes(request.resourceType())) return;
+      const url = new URL(request.url());
+      if (url.pathname !== apiPath || !allowed(url)) return;
+      apiRequest = request;
+      apiResponse = undefined;
+    });
     page.on("response", response => {
       const url = new URL(response.url());
       if (!allowed(url)) return;
       if (signingIn && response.request().isNavigationRequest()) loginFailure = statusReason(response.status());
-      if (url.pathname === apiPath && ["fetch", "xhr"].includes(response.request().resourceType()) &&
-          (!project.login || authenticatedRequests.has(response.request()))) apiResponse = response;
+      if (response.request() === apiRequest) apiResponse = response;
     });
     // Playwright routes see only the first URL of a redirected navigation.
     // Chromium pauses each hop, including an SSO form submission and its redirects.
@@ -236,8 +242,6 @@ async function verify(browser, probes, project, { projectId, taskId, sourceBranc
       try {
         const checkRevision = revisionPath === url.pathname && ["fetch", "xhr"].includes(request.resourceType());
         const afterLogin = authenticated;
-        // A delayed response to a pre-login request cannot prove authenticated data.
-        if (project.login && afterLogin && url.pathname === apiPath) authenticatedRequests.add(request);
         response = await route.fetch({ maxRedirects: 0 });
         // A cached shell asset may revalidate during the post-login reload.
         // A 304 has no new destination and still cannot prove a revision below.
@@ -304,12 +308,13 @@ async function verify(browser, probes, project, { projectId, taskId, sourceBranc
     try {
       count = await project.check(page, state) ?? 1;
     } catch (error) {
-      if (apiResponse && !apiResponse.ok()) {
+      if (apiRequest && !apiResponse?.ok()) {
         setStage("api");
-        proof.reason = statusReason(apiResponse.status()) ?? "api_unavailable";
+        proof.reason = statusReason(apiResponse?.status()) ?? "api_unavailable";
       }
       throw error;
     }
+    const checkedRequest = apiRequest;
     let comparisonFailed = false;
     if (apiPath) {
       setStage("api");
@@ -332,6 +337,14 @@ async function verify(browser, probes, project, { projectId, taskId, sourceBranc
     }
     if (!Number.isSafeInteger(count) || count < 1) throw new Error("Invalid check count");
     proof.versionMatch = true;
+    if (checkedRequest !== apiRequest) {
+      delete proof.fieldsMatch;
+      delete proof.totalMatches;
+      proof.apiMs = null;
+      delete proof.apiAvailable;
+      proof.reason = "api_unavailable";
+      comparisonFailed = true;
+    }
     if (comparisonFailed) {
       setStage("api");
       throw new Error("API check failed");

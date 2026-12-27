@@ -13,7 +13,7 @@ let child = sha, mounted = true;
 let assetStatus = 304;
 let shellLoads = 0, requestAfterLogin = true;
 let apiStatus = 200, rows = ["synthetic"], latestProof;
-let overlap;
+let overlap, refreshAt;
 let probes;
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
   "-keyout", "/tmp/key", "-out", "/tmp/cert"], { stdio: "ignore" });
@@ -56,6 +56,7 @@ const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/
     return res.writeHead(302, { location: "/auth/finish" }).end();
   }
   if (req.url === "/auth/finish") return res.writeHead(302, { location: redirect, "set-cookie": "temporary=fixture; Secure; HttpOnly; Path=/" }).end();
+  if (req.url === "/api/items" && req.headers["x-synthetic-refresh"]) return res.destroy();
   if (req.url === "/api/items" && !req.headers.cookie && req.headers["x-synthetic-prelogin"] === "1") {
     // A plausible cached response from before login must not satisfy the authenticated check.
     return res.writeHead(200, { "content-type": "application/json" }).end('["synthetic"]');
@@ -161,11 +162,13 @@ const verifier = previewServer({
   },
   async check(page) {
     if (requestAfterLogin) await page.evaluate(() => fetch("/api/items").then(response => response.text()));
+    if (refreshAt === "check") await failedRefresh(page);
     return 1;
   },
   async compare(page, state, response) {
     assert.equal(page, state.page);
     const actual = await response.json();
+    if (refreshAt === "compare") await failedRefresh(page);
     return { empty: !actual.length, fieldsMatch: actual[0] === "synthetic" };
   },
 }, 21: {
@@ -199,6 +202,11 @@ const verifier = previewServer({
     return { fieldsMatch: (await response.json())[0] === "synthetic", empty: false };
   },
 } });
+async function failedRefresh(page) {
+  const failed = await page.evaluate(() => fetch("/api/items", { headers: { "x-synthetic-refresh": "1" } })
+    .then(() => false, () => true));
+  assert.equal(failed, true);
+}
 const socketPath = "/tmp/fix-preview.sock";
 await once(verifier.listen(socketPath), "listening");
 function verify(projectId = 17, stage, binding = {}, signal) {
@@ -321,6 +329,14 @@ try {
   assert.equal(latestProof.totalMatches, undefined);
   assert.equal(latestProof.versionMatch, true);
   assert.ok(Number.isInteger(latestProof.pageMs) && Number.isInteger(latestProof.loginMs));
+  for (refreshAt of ["check", "compare"]) {
+    assert.deepEqual(await verify(20, true), [422, "", "api"]);
+    assert.equal(latestProof.reason, "api_unavailable");
+    assert.equal(latestProof.fieldsMatch, undefined);
+    assert.equal(latestProof.apiAvailable, undefined);
+    assert.equal(latestProof.apiMs, null);
+  }
+  refreshAt = undefined;
   rows = ["private-row"];
   assert.deepEqual(await verify(20, true), [422, "", "api"]);
   assert.equal(latestProof.reason, "comparison_failed");
