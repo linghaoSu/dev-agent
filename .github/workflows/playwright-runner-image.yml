@@ -1,6 +1,7 @@
 name: Verify Playwright runner image
 
 on:
+  workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
@@ -10,6 +11,7 @@ on:
       - 'docker/playwright-task-supervisor.mjs'
       - 'docker/ci-agent-playwright.mjs'
       - 'docker/playwright-runtime/**'
+      - 'fixtures/browser-cache/**'
       - '.dockerignore'
 
 permissions:
@@ -18,7 +20,7 @@ permissions:
 jobs:
   playwright-runtime:
     runs-on: ${{ matrix.host }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -54,3 +56,20 @@ jobs:
           browser_layer=$(docker image inspect dev-agent-playwright:browser | jq -er '.[0].RootFS.Layers[-1]')
           docker image inspect dev-agent-playwright:fixture dev-agent-playwright:refreshed |
             jq -e --arg digest "$browser_layer" 'length == 2 and all(.[]; .RootFS.Layers | index($digest) != null)'
+          echo "BROWSER_LAYER=$browser_layer" >> "$GITHUB_ENV"
+      - name: Compare five paired cold and warm browser starts against the same local registry
+        if: matrix.platform == 'linux/amd64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo umoci
+          bash fixtures/browser-cache/compare.sh
+          jq -ers -f fixtures/browser-cache/summary.jq "$RUNNER_TEMP/browser-cache/starts.jsonl" >> "$GITHUB_STEP_SUMMARY"
+          jq -er '"\nThe isolated OCI layout used \(.beforeBytes) bytes before cleanup and \(.afterBytes) bytes after cleanup against a \(.budgetBytes) byte budget. A fresh browser from the retained layer returned HTTP \(.recoveryStatus)."' \
+            "$RUNNER_TEMP/browser-cache/budget.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && matrix.platform == 'linux/amd64'
+        with:
+          name: isolated-browser-cache
+          path: ${{ runner.temp }}/browser-cache/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -14,6 +14,14 @@ A terminal task may outlive the configured retention period if it still referenc
 - Retain the currently deployed images and the rollback set. Remove only images confirmed unused and unnecessary for rollback.
 - If an upgrade fails, use the earlier verified references and check the health endpoint, console, and a test task. Image rollback does not undo a database migration. Confirm database compatibility or restore the appropriate backup as part of your recovery plan.
 
+## Dependency and browser caches
+
+The Docker review service groups Node dependencies by project, install root, package manager, lockfile and Runner image reference. Pin the image by digest so an update changes that reference. Each Server process protects the entries used by its active extractions and lookup sessions. The shared Node and Go budget defaults to 20 GiB. Below 15% free space the service removes idle entries and checks again before installing. Substrate uses separate private Tags with project, dependency and image digests in the cache key. A borrowed Tag stays in place until the Actor releases it.
+
+Run **Verify Playwright runner image** in GitHub Actions and open the `isolated-browser-cache` artifact. On amd64 the job alternates five pairs of on-demand and prefetched Chromium starts against one loopback registry. Each cold trial starts with an empty OCI layout. The warm trial reuses the same files. Timing includes retrieval, verification, browser unpacking and the first HTTP 200 through a synthetic proxy. Both modes use the same local runtime image with the fetched browser directory mounted read-only.
+
+`starts.jsonl` records registry GET bytes and the sampled peak of the trial directory, excluding the host Docker store. In a separate budget check, `budget.json` records the layout size before and after removal of an unreferenced blob. The job verifies the retained layers and runs a fresh browser from them. These are isolated measurements. Keep the deployed strategy unless repeated measurements show an overall gain on the intended network.
+
 ## Rehearse a rollback
 
 Run **Compose release rollback** in GitHub Actions. It installs a pinned release on a fresh host, takes a PostgreSQL dump, upgrades through two migrations and restores the dump onto a new volume with a fresh Redis queue. It checks the original completed task IDs and migration count before starting the earlier images again. The upgraded volumes stay separate.
