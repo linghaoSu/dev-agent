@@ -436,8 +436,10 @@ export async function reconcileProcessTasks({
 }: ReconcileProcessTasksInput): Promise<void> {
   const tasks = await store.listRecoverableProcessTasks(now.toISOString());
   for (const task of tasks) {
+    const delayMs = processDelayMs(task.processAfter, now);
     await queue.enqueue(task.id, {
-      delayMs: processDelayMs(task.processAfter, now),
+      delayMs,
+      ...(task.status === "PENDING" && delayMs === 0 ? { recoverPending: true } : {}),
       ...(task.status === "RUNNING" && hasCommitsPublication(task) ? { recoverPublication: true } : {}),
     });
   }

@@ -689,7 +689,7 @@ describe("startup lifecycle reconciliation", () => {
     await reconcileProcessTasks({ store, queue, now: new Date(100_000) });
 
     expect(runner.ensurePersistentContainer).not.toHaveBeenCalled();
-    expect(queue.enqueue).toHaveBeenCalledWith(reservation.enqueueTaskId, { delayMs: 0 });
+    expect(queue.enqueue).toHaveBeenCalledWith(reservation.enqueueTaskId, { delayMs: 0, recoverPending: true });
   });
 
   it("re-enqueues persisted report retries on startup", async () => {
@@ -860,7 +860,7 @@ describe("startup lifecycle reconciliation", () => {
     expect(queue.enqueue).toHaveBeenCalledTimes(3);
     expect(queue.enqueue).toHaveBeenNthCalledWith(1, expiredRunning.id, { delayMs: 0 });
     expect(queue.enqueue).toHaveBeenNthCalledWith(2, legacyRunning.id, { delayMs: 0 });
-    expect(queue.enqueue).toHaveBeenNthCalledWith(3, pending.id, { delayMs: 0 });
+    expect(queue.enqueue).toHaveBeenNthCalledWith(3, pending.id, { delayMs: 0, recoverPending: true });
   });
 
   it("re-enqueues future processAfter tasks with the remaining delay on startup", async () => {
@@ -876,7 +876,7 @@ describe("startup lifecycle reconciliation", () => {
 
     await reconcileProcessTasks({ store, queue, now: new Date(100_000) });
 
-    expect(queue.enqueue).toHaveBeenCalledWith(due.id, { delayMs: 0 });
+    expect(queue.enqueue).toHaveBeenCalledWith(due.id, { delayMs: 0, recoverPending: true });
     expect(queue.enqueue).toHaveBeenCalledWith(future.id, { delayMs: 30_000 });
   });
 
