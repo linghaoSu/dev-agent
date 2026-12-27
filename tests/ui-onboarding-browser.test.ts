@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 
 const require = createRequire(import.meta.url);
 const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
@@ -181,6 +182,17 @@ async function wait(check, label) {
   }
 }
 const step = label => wait(() => find(title, label), label);
+async function capture(selector) {
+  if (!__CAPTURE_GUIDE__) return;
+  // Pause the walk until the PNG has been written. Never send form data or
+  // count waiting for the frame, fonts or debugger as an onboarding operation.
+  const paused = performance.now();
+  await wait(() => get(selector), "Missing screenshot target");
+  await document.fonts.ready;
+  const response = await network("/capture", { method: "POST" });
+  if (!response.ok) throw Error("Could not capture onboarding step");
+  started += performance.now() - paused;
+}
 function type(selector, value) {
   const field = get(selector);
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, value);
@@ -223,6 +235,7 @@ async function followProject(returning = false) {
     "镜像版本未知", "凭证来源 项目"].every(label => summary.includes(label)) || summary.includes("fixture-private")) {
     throw Error("Incorrect receipt facts");
   }
+  if (!returning) await capture(".detail-panel .panel-head");
   return clicks - before;
 }
 async function reviewExistingProject() {
@@ -286,6 +299,7 @@ async function reviewExistingProject() {
 }
 async function setupProject() {
   await step("先找到你的项目");
+  await capture(".queue-empty");
   get(".sidebar a[href^='/projects']").click();
   await step("选择一个 GitLab 项目");
   get(".project-connect-button").click();
@@ -327,6 +341,7 @@ async function setupProject() {
   }
   get(".repo-picker .repo-foot .btn-primary").click();
   await step("确认接入范围");
+  await capture(".repo-confirm");
   const noEarlyConnect = writes.length === 0;
   get(".repo-confirm .auth-confirm-foot .btn-primary").click();
   await step("逐项查看接入结果");
@@ -339,6 +354,7 @@ async function setupProject() {
   await step("添加个人凭证");
   get('[data-testid="cred-new"]').click();
   await step("Gemini API Key");
+  await capture(".cred-dialog[open] input[type='password']");
   choose('[data-testid="cred-source-select"]', "codex");
   await wait(() => !get('[data-testid="cred-kind-interactive"]').disabled, "switch source");
   get('[data-testid="cred-kind-interactive"]').click();
@@ -369,6 +385,7 @@ async function setupProject() {
   await wait(() => find('[data-testid="cred-row-owned"] .cred-note', "请重试") &&
     find(title, "确认这份授权可用") && get(verify)?.disabled === false, "failed verify");
   mark("credential-check", "failed");
+  await capture(verify);
   get(verify).click();
   await step("已验证，可以绑定项目");
   await wait(() => !JSON.parse(progress()).verify, "verified checkpoint");
@@ -379,6 +396,7 @@ async function setupProject() {
   const noEarlyBinding = writes.length === 5;
   choose('[data-testid="runner-credential-addon-agy"]', "credential:owned");
   await step("检查「当前生效」");
+  await capture("#credentials .credential-order");
   next();
   await step("四项已确认");
   mark("bind-project");
@@ -436,9 +454,15 @@ type Stage = { visit: string; stage: string; outcome: string; clicks: number; du
 
 it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substrate", "member-substrate"])(
   "guides the real console without submitting changes on behalf of the operator (%s)", async scenario => {
+  const root = process.env.CONSOLE_VISUAL_ARTIFACTS;
+  const pending = !root ? [] : scenario === "setup"
+    ? ["01-empty-queue", "02-project-scope", "03-empty-credential", "04-verify-retry", "05-project-binding"]
+    : scenario === "admin-docker" ? ["06-review-receipt"] : [];
+  const visual = pending.length > 0;
   const bundle = await esbuild.build({
     bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
-    define: { "import.meta.env.DEV": "false", __CI_AGENT_BUILD_SHA__: JSON.stringify("feed".repeat(10)) },
+    define: { "import.meta.env.DEV": "false", __CI_AGENT_BUILD_SHA__: JSON.stringify("feed".repeat(10)),
+      __CAPTURE_GUIDE__: JSON.stringify(visual) },
     alias: { "@": path.resolve("apps/web/src") },
     stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") },
   });
@@ -449,6 +473,24 @@ it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substr
   const server = createServer(async (request, response) => {
     if (request.url === "/fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
+    } else if (request.url === "/capture" && request.method === "POST") {
+      const name = pending.shift();
+      if (!name) return void response.writeHead(409).end();
+      // Only the untouched form is eligible. Reject any other credential dialog
+      // at the last frame before capture, including a paused or rejected draft.
+      const safe = name === "03-empty-credential"
+        ? `document.querySelector(".cred-dialog[open] input[type=text]")?.value === "" &&
+           document.querySelector(".cred-dialog[open] input[type=password]")?.value === ""`
+        : `!document.querySelector(".cred-dialog")`;
+      try {
+        await captureConsoleVisual(profile, origin, "onboarding", `${name}-zh-1440x900.png`, undefined, {
+          width: 1440, height: 900, check: `!!document.querySelector('.console-guide[lang="zh-CN"]') && (${safe})`,
+        });
+        response.writeHead(204).end();
+      } catch (error) {
+        report({ error: String(error) });
+        response.writeHead(500).end();
+      }
     } else if (request.url === "/receipt" && request.method === "POST") {
       let body = "";
       for await (const chunk of request) body += chunk;
@@ -464,8 +506,9 @@ it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substr
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No onboarding fixture socket");
+  const origin = `http://127.0.0.1:${address.port}`;
   const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1440,900",
-    `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/tasks?scope=all&scenario=${scenario}`], { stdio: "ignore" });
+    ...(visual ? consoleVisualChromeArgs : []), `--user-data-dir=${profile}`, `${origin}/tasks?scope=all&scenario=${scenario}`], { stdio: "ignore" });
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -493,8 +536,8 @@ it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substr
       clearedAfterFailure: true,
       writes: [[71], "rejected", "create", "verify", "verify", { credentialId: "owned", runnerAgent: "addon-agy" }],
     });
-    const root = process.env.CONSOLE_VISUAL_ARTIFACTS;
     if (!root) return;
+    expect(pending).toEqual([]);
     const visits = [...new Set(stages.map(row => row.visit))].map(visit => {
       const observations = stages.filter(row => row.visit === visit);
       return {
