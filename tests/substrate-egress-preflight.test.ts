@@ -217,6 +217,37 @@ it("prints the effective review destinations offline without exposing credential
   expect(request).not.toHaveBeenCalled();
 }, 20000);
 
+it("lists the optional Issue browser once without changing gateway access or requiring a review browser", async () => {
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  const env = await fixture();
+  const file = env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE;
+  const settings = JSON.parse(await readFile(file, "utf8"));
+  const { review, additionalReviews: [pack] } = settings;
+  delete review.playwright;
+  settings.additionalReviews = [];
+  review.approvedIssueImplementation = { images: review.images };
+  const targets = async () => {
+    await writeFile(file, JSON.stringify(settings));
+    return (await checkReviewEgress(env, "targets")).split("\n");
+  };
+  const disabled = await targets();
+  expect(disabled.join("\n")).not.toContain("Actor loopback");
+  const pin = (role: string, hex: string) => `registry.example.test/dev-agent-substrate-${role}@sha256:${hex.repeat(64)}`;
+  review.approvedIssueImplementation.playwright = {
+    image: pin("playwright", "d"), codexImage: pin("codex-playwright", "e"), managerImage: pin("manager", "f"),
+    previewOrigin: "http://127.0.0.1:4173",
+  };
+  const loopback = "Browser -> http://127.0.0.1:4173 (Actor loopback)";
+  const enabled = await targets();
+  expect(enabled).toContain(loopback);
+  expect(enabled.filter(line => line !== loopback)).toEqual(disabled);
+  settings.additionalReviews = [pack];
+  review.approvedIssueImplementation.playwright.directManagerImage = pin("manager", "7");
+  expect((await targets()).filter(line => line.includes("Actor loopback"))).toEqual([loopback]);
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("previews the exact callback diff offline, including stale generic allowances, without changing live routes", async () => {
   const request = vi.fn();
   vi.stubGlobal("fetch", request);
@@ -231,6 +262,7 @@ it("previews the exact callback diff offline, including stale generic allowances
     "+ Review gateway -> callback.example.test:8443 (TLS passthrough)",
   ]);
   expect(preview).toContain("Affected review routes: 2");
+  expect(preview).not.toMatch(/native terminal|scoped MR|review index scan|private review questions|Independent settings/);
   expect(preview).toContain("BLOCKED: the old callback remains reachable");
   expect(preview).not.toMatch(/ate-secret|fixture-token|group\/fixture|other\/private/);
   const clean = { ...env, SUBSTRATE_EGRESS_ALLOWED_HOSTS: "" };
@@ -240,6 +272,74 @@ it("previews the exact callback diff offline, including stale generic allowances
     .resolves.toBe("Review callback unchanged.");
   await expect(checkReviewEgress(env, { reviewOrigin: env.GITLAB_URL })).rejects.toThrow(/review origins/);
   await expect(checkReviewEgress(env, "targets")).resolves.toBe(before);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("previews only the configured users of the review callback and identifies independent origins left behind", async () => {
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  const env = { ...await fixture(), SUBSTRATE_EGRESS_ALLOWED_HOSTS: "" };
+  const file = env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE;
+  const settings = JSON.parse(await readFile(file, "utf8"));
+  const { review, additionalReviews: [pack] } = settings;
+  const { images, reviewOrigin, workerSelector, resources, model, project } = review;
+  Object.assign(review, { allowUpdatedReview: true, indexImage: images.manager, allowMrFixPlan: true,
+    approvedMrImplementation: { images }, privateQuestion: { codexImage: images.codex } });
+  settings.session = {
+    images: { session: images.codex, checkout: images.checkout }, routerOrigin: "https://router.private.test",
+    routerCaFile: "/private/ca", routerCertFile: "/private/cert", routerKeyFile: "/private/key", capabilityKeyFile: "/private/capability",
+  };
+  Object.assign(pack, { sessionImages: settings.session.images, allowUpdatedReview: true });
+  settings.additionalReviews.push({
+    project: { id: 15, pathWithNamespace: "other/indexed" }, reviewOrigin, workerSelector, resources, model, images,
+    gitlabCredentialUri: "ate-secret://k8s.io/demo/other/read", allowUpdatedReview: true, indexImage: images.manager,
+  });
+  settings.scopedMrImplementation = { project: { id: 14, pathWithNamespace: "group/isolated" },
+    mergeRequestIid: 87, sourceBranch: "private-branch", headSha: "c".repeat(40), gitlabUserId: 900123 };
+  const scan = { project, workerSelector, resources, image: images.manager, gitlabReadCredentialUri: "ate-secret://k8s.io/demo/scan/read" };
+  settings.dependencyScan = { ...scan, scanOrigin: reviewOrigin + "/" };
+  settings.viewDiff = { ...scan, viewDiffOrigin: reviewOrigin };
+  settings.viewHover = { ...scan, viewHoverOrigin: "https://callback.example.test:9443" };
+  const original = JSON.stringify(settings);
+  await writeFile(file, original);
+  const output = await checkReviewEgress(env, { reviewOrigin: "https://next.example.test" });
+  expect(output.split("\n").filter(line => line.startsWith("Affected "))).toEqual([
+    "Affected review routes: 3 (review.reviewOrigin and additionalReviews[*].reviewOrigin).",
+    "Affected native terminal callbacks: project=12, project=13",
+    "Affected scoped MR plan and implementation: project=14 mr=!87",
+    "Affected private review questions: project=12",
+    "Affected review index scan: project=12",
+    "Affected review index scan: project=15",
+  ]);
+  expect(output).toContain("Independent settings still using the old origin: dependencyScan.scanOrigin, viewDiff.viewDiffOrigin.");
+  expect(output).not.toMatch(/BLOCKED|viewHover|router|private-branch|\/private\/|ate-secret|group\/|other\/|900123|cccccccc|sha256|token/i);
+  expect(await readFile(file, "utf8")).toBe(original);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("flags a GitLab hostname collision on another port only for roles requiring distinct hosts", async () => {
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  const env = { ...await fixture(), SUBSTRATE_EGRESS_ALLOWED_HOSTS: "" };
+  const file = env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE;
+  const settings = JSON.parse(await readFile(file, "utf8"));
+  delete settings.additionalReviews;
+  const origin = { reviewOrigin: env.GITLAB_URL + ":8443" };
+  const preview = async () => {
+    await writeFile(file, JSON.stringify(settings));
+    return checkReviewEgress(env, origin);
+  };
+  const { review } = settings;
+  review.indexImage = review.images.manager;
+  expect(await preview()).not.toMatch(/BLOCKED|review index scan/);
+  review.allowUpdatedReview = true;
+  expect(await preview()).toContain("BLOCKED");
+  review.allowUpdatedReview = false;
+  review.allowMrFixPlan = true;
+  review.approvedMrImplementation = { images: review.images };
+  settings.scopedMrImplementation = { project: { id: 14, pathWithNamespace: "group/isolated" },
+    mergeRequestIid: 87, sourceBranch: "private-branch", headSha: "c".repeat(40), gitlabUserId: 9 };
+  expect(await preview()).toContain("BLOCKED");
   expect(request).not.toHaveBeenCalled();
 });
 
