@@ -1,12 +1,12 @@
 import type { Task } from "@ci-agent/shared";
-import { resolveVisualReview, visualReviewNote, type VisualReadAccess } from "../../review-visual-verification.ts";
+import { resolveVisualReview, usesVisualVerificationRules, visualReviewNote, type VisualReadAccess } from "../../review-visual-verification.ts";
 import type { TaskStore } from "../../store.ts";
 
 // Keep the decision with the claim across Worker recovery. A setting change
 // must never swap an in-flight Actor template or restart a verified run.
 export async function pinVisualReview(task: Task, owner: string, store: TaskStore, gitlab: VisualReadAccess | undefined,
   available: ((task: Task) => boolean) | undefined, signal: AbortSignal) {
-  if (!["MR_UPDATED_REVIEW", "MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "ISSUE_PLANNED_IMPLEMENTATION"].includes(task.trigger)) return { task };
+  if (!usesVisualVerificationRules(task)) return { task };
   let current = task;
   let status = (task.payload as Record<string, unknown> | undefined)?.substrateVisualVerification;
   if (!status) {

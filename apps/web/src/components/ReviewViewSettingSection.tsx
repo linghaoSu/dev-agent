@@ -530,7 +530,7 @@ export function ReviewViewScopeCard({
             <span>{REVIEW_VIEW_SWITCH_HINT}</span>
           </div>
           <ReviewViewModeControl
-            disabled={loadState !== "ready" || saving || settings?.lock != null}
+            disabled={loadState !== "ready" || saving || settings?.readOnly || settings?.lock != null}
             label="审查视图"
             onChange={onChange}
             options={SCOPE_MODE_OPTIONS}
@@ -553,7 +553,7 @@ export function ReviewViewScopeCard({
                 <span>{timingDisabledText ?? REVIEW_VIEW_TIMING_HINT}</span>
               </div>
               <ReviewViewModeControl
-                disabled={loadState !== "ready" || saving || timingDisabledText !== null}
+                disabled={loadState !== "ready" || saving || settings.readOnly || timingDisabledText !== null}
                 label="生成时机"
                 onChange={onTimingChange}
                 options={SCOPE_TIMING_OPTIONS}

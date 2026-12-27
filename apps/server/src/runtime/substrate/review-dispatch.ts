@@ -6,6 +6,7 @@ import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts
 import { agyPatchRole, codingAgentAddon, substrateAddonGateway, type CodingAgentAddon } from "../../coding-agent-addons.ts";
 import { publicMrQuestionFromTask } from "../../review-question/public-task.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
+import { usesVisualVerificationRules } from "../../review-visual-verification.ts";
 import { commitsWithRebase, frozenRebaseRefs } from "../../rebase-task-payload.ts";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import { ExecutionPreparationError } from "../../task-execution-evidence.ts";
@@ -514,7 +515,7 @@ export class SubstrateReviewDispatcher {
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
     if (staged.skillPackages && (!this.skillStore || notice)) throw new Error("Substrate checkout cannot deliver pinned skills");
-    const browserReview = staged.browserArtifactsVersion && ["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger);
+    const browserReview = staged.browserArtifactsVersion && usesVisualVerificationRules(task);
     let storeClaim: ReviewStoreClaim | undefined;
     if (staged.outputKind !== outputKind) throw new Error("Substrate task changed its pinned output kind");
     if (notice) {

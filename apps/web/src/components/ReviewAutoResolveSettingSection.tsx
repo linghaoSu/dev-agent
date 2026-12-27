@@ -122,7 +122,7 @@ export function ReviewAutoResolveScopeCard({
             <span>{REVIEW_AUTO_RESOLVE_HINT}</span>
           </div>
           <ReviewViewModeControl
-            disabled={loadState !== "ready" || saving || settings?.lock != null}
+            disabled={loadState !== "ready" || saving || settings?.readOnly || settings?.lock != null}
             label="评审讨论自动 resolve"
             onChange={onChange}
             options={SCOPE_MODE_OPTIONS}

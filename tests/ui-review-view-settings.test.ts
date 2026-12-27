@@ -38,6 +38,7 @@ import {
   reviewViewTimingInheritText,
   systemReviewViewNoticeText,
 } from "../apps/web/src/components/ReviewViewSettingSection.tsx";
+import { ReviewAutoResolveScopeCard } from "../apps/web/src/components/ReviewAutoResolveSettingSection.tsx";
 
 // React lives in the web workspace only; a root-level import would rely on
 // accidental hoisting and break on a clean install.
@@ -471,6 +472,18 @@ describe("generation timing (§20.2)", () => {
     const off = renderScope({ settings: withTiming({ effective: SYSTEM_DEFAULT_OFF }), onTimingChange: () => undefined });
     expect(off).toContain("先开启审查视图");
     expect(off).toMatch(/data-mode="on_open" disabled=""/);
+  });
+
+  it("keeps the source visible but disables the review, timing and auto-resolve controls for read-only members", () => {
+    const view = renderScope({ settings: withTiming({ readOnly: true }), onTimingChange: () => undefined });
+    expect(view).toContain("生成时机：打开时生成（来自群组 org）");
+    expect(buttons(view).on).toContain('disabled=""');
+    expect(buttons(view).immediate).toContain('disabled=""');
+    const resolve = renderToStaticMarkup(createElement(ReviewAutoResolveScopeCard, {
+      settings: group({ readOnly: true }), self: { groupPath: "org/team" }, loadState: "ready",
+      loadError: null, saving: false, feedback: null, onChange: () => undefined,
+    }));
+    expect(buttons(resolve).on).toContain('disabled=""');
   });
 
   it("renders the system default for managers, read-only otherwise", () => {
