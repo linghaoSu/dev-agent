@@ -22,10 +22,13 @@ export function parseSlashCommand(input: string): SlashCommand | null {
     return parseHelpCommand(restParts);
   }
 
-  const helpTopic = helpTopicFromCommand(command, rawRest);
+  const plan = command === "plan" ? stripAgentFlag(rawRest) : undefined;
+  const helpTopic = helpTopicFromCommand(command, plan?.rest ?? rawRest);
   if (helpTopic) {
     return { kind: "help", topic: helpTopic };
   }
+
+  if (plan) return parsePlan(plan.rest, plan.agent);
 
   if (command === "review") {
     return parseReview(rawRest);
@@ -115,10 +118,6 @@ export function parseSlashCommand(input: string): SlashCommand | null {
 
   if (agentFlag.agent) {
     throw new Error(`/${command} does not accept --agent`);
-  }
-
-  if (command === "plan") {
-    return parsePlan(restParts, rest);
   }
 
   if (command === "cancel") {
@@ -252,18 +251,22 @@ function isHelpFlag(token: string): boolean {
   return token.toLowerCase() === "--help";
 }
 
-function parsePlan(parts: string[], rest: string): SlashCommand {
-  const action = (parts[0] ?? "status").toLowerCase();
+function parsePlan(rest: string, agent?: AgentName): SlashCommand {
+  const action = (rest.trim().split(/\s+/, 1)[0] || "status").toLowerCase();
+  if (agent && (agent !== "codex" || action !== "revise")) {
+    throw new Error("/plan accepts --agent codex only before revise");
+  }
   if (action === "approve") {
-    const { inheritContext } = stripNoInheritContextFlag(rest.slice((parts[0] ?? "").length).trim());
+    const { inheritContext } = stripNoInheritContextFlag(rest.slice(action.length).trim());
     return { kind: "plan", action, ...inheritContextField(inheritContext) };
   }
   if (action === "status") return { kind: "plan", action };
   if (action === "revise") {
-    const parsed = stripNoInheritContextFlag(rest.slice((parts[0] ?? "").length).trim());
+    const parsed = stripNoInheritContextFlag(rest.trimStart().slice(action.length).trim());
     return {
       kind: "plan",
       action,
+      ...(agent === "codex" ? { agent } : {}),
       feedback: parsed.rest || DEFAULT_PLAN_REVISE_FEEDBACK,
       ...inheritContextField(parsed.inheritContext),
     };

@@ -793,7 +793,7 @@ export async function queueCiRebaseFromSlashCommand(input: TaskCreationDeps & {
   });
   if (!reservation.created) {
     return {
-      status: reservation.task.status === "RUNNING" ? "running" : "queued",
+      status: reservation.task.status === "PENDING" ? "queued" : reservation.task.status.toLowerCase(),
       taskId: reservation.task.id,
       deduped: true,
     };
@@ -892,7 +892,7 @@ export async function queueCiCommitsFromSlashCommand(input: TaskCreationDeps & {
   });
   if (!reservation.created) {
     return {
-      status: reservation.task.status === "RUNNING" ? "running" : "queued",
+      status: reservation.task.status === "PENDING" ? "queued" : reservation.task.status.toLowerCase(),
       taskId: reservation.task.id,
       deduped: true,
     };

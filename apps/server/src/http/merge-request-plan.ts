@@ -3,12 +3,12 @@
 // moved verbatim out of the former http/helpers.ts (consolidation-plan-2026-11
 // §5 1.1).
 import { type RunnerContextReuse, commandInheritsContext, mergeRunnerContextReusePayload, runnerContextReuseDisabled, runnerContextReuseEnabled } from "../context-reuse.ts";
-import { mergeRequestFromPayload, projectFromPayload } from "@ci-agent/gitlab";
+import { gitLabWebhookNoteId, mergeRequestFromPayload, projectFromPayload } from "@ci-agent/gitlab";
 import type { ServerAppDependencies } from "../app.ts";
 import type { AppConfig } from "../config.ts";
 import { agyPatchRole } from "../coding-agent-addons.ts";
 import { isAgyPatchTask } from "../agy-mr-patch.ts";
-import { isEffectiveNoPlanTask, matchesPendingPlanVersion, type CreateTaskInput, type CreateTaskResult, type MergeRequestLifecycle,
+import { gitLabCommandNote, isEffectiveNoPlanTask, matchesPendingPlanVersion, type CreateTaskInput, type CreateTaskResult, type MergeRequestLifecycle,
   type MergeRequestPlanArtifact, type TaskStore, type IssuePlanActionSource, type PendingPlanVersion, type PlanRevisionTaskInput } from "../store.ts";
 import type { ActorIdentity, GitLabWebhookPayload, ProjectRef, SlashCommand, Task } from "@ci-agent/shared";
 import { actorIdentityFromGitLabUser, resolveGitLabActor } from "../actor-identity.ts";
@@ -16,7 +16,7 @@ import { buildProviderRequest, preflightLaunch, type PreflightResult, type TaskL
 import { explicitFromCommand, noteIdFromPayload, enqueueWithQueuedStatusNote, messageFromError, type TaskCreationDeps } from "./task-enqueue.ts";
 import { markPlanActionNote, isPlanAnnotationPending, buildPlanArchiveUrl } from "./plan-archive.ts";
 import { resolveMergeRequestHeadSha, mergeRequestWithDetails } from "./merge-request-review.ts";
-import { attachReservedPlanStatusNote, takePlanStatusNote, taskPlanContext } from "./plan-chain.ts";
+import { attachReservedPlanStatusNote, canResumeApproval, planChainAgent, replayedPlanApproval, takePlanStatusNote, taskPlanContext } from "./plan-chain.ts";
 import { agentFromCommand } from "./slash-commands.ts";
 import { buildMergeRequestRunnerContextReuse, contextAfterClearMarker } from "./task-rerun.ts";
 import { planReviewUrl } from "../plan-artifacts.ts";
@@ -153,6 +153,7 @@ export async function createMergeRequestPlanImplementationTask(input: {
     payload: {
       webhook: input.payload,
       approvedPlan: {
+        ...(input.previousImplementationTask && { retryOfTaskId: input.previousImplementationTask.id }),
         artifactId: input.artifact.id,
         planHash: input.artifact.planHash,
         plannotatorUrl: input.artifact.plannotatorUrl,
@@ -324,6 +325,10 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
   }
 
   if (input.command.action === "revise") {
+    if (input.command.agent) {
+      await writeCommandNote("只有 Issue 计划支持指定 Agent。请使用 `/plan revise <修改意见>` 修订 MR 计划。");
+      return recordAction({ status: "ignored", reason: "mr_plan_agent_unsupported" }, latest);
+    }
     const activePlanTask = (await input.store.listActiveMergeRequestPlanTasks(project.id, mergeRequest.iid, headSha, generation))
       .find((task) => task.id !== latest?.taskId);
     if (activePlanTask) {
@@ -408,6 +413,7 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
     }
     if (!reservation.created) {
       await statusNoteTakeover.restore();
+      if (reservation.noteReplay) return { status: "duplicate", taskId: reservation.task.id };
       if (expected) return { status: "deferred", reason: "active_plan_task" };
       await writeCommandNote(
         [
@@ -443,6 +449,10 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
       "### CI Agent MR 修复计划审批被拒绝\n\n当前 MR head 还没有可审批的修复计划。请先运行 `/fix ...`、`/batch ...` 或 `/plan revise ...` 生成计划。",
     );
     return recordAction({ status: "ignored", reason: "missing_plan" }, undefined);
+  }
+  if (source === "gitlab" && gitLabWebhookNoteId(input.payload) !== undefined) {
+    const replay = replayedPlanApproval(latest, noteId, await input.store.listMergeRequestPlanActions(project.id, mergeRequest.iid, noteId));
+    if (replay) return replay;
   }
   if (isPlanAnnotationPending(latest)) {
     await writeCommandNote(
@@ -496,7 +506,12 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
         );
         return recordAction({ status: "deferred", taskId: reservation.task.id, reason: "active_plan_or_write_task" }, latest);
       }
+      if (reservation.noteReplay && !canResumeApproval(reservation.task, latest, noteId, actor)) {
+        await reservation.restoreStatusNoteTakeover();
+        return { status: "duplicate", taskId: reservation.task.id };
+      }
       const retry = await input.store.retryMergeRequestPlanArtifactImplementation({
+        expectedPrevious: { taskId: previousTaskId, updatedAt: latest.updatedAt },
         artifactId: latest.id,
         approvalNoteId: noteId,
         approvedByUsername: input.payload.user?.username,
@@ -506,6 +521,8 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
         expectedGeneration: generation,
       });
       if (!retry || retry.implementationTaskId !== reservation.task.id) {
+        const current = await input.store.getMergeRequestPlanArtifact(latest.id);
+        if (current?.implementationTaskId === reservation.task.id) return { status: "duplicate", taskId: reservation.task.id };
         if (reservation.created) {
           await input.store.updateTask(reservation.task.id, {
             status: "SUPERSEDED",
@@ -535,7 +552,8 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
   }
   const activeImplementation = (await input.store.listActiveMergeRequestTasks(project.id, mergeRequest.iid))
     .find((task) => task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION");
-  if (activeImplementation) {
+  if (activeImplementation && !canResumeApproval(activeImplementation, latest, noteId, actor)) {
+    if (gitLabCommandNote(activeImplementation)?.id.toString() === noteId) return { status: "duplicate", taskId: activeImplementation.id };
     await writeCommandNote(
       `### CI Agent MR 修复计划审批已延后\n\n已有实现任务 \`${activeImplementation.id}\` 正在处理中，请等待完成后再审批新计划。`,
     );
@@ -569,6 +587,10 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
     );
     return recordAction({ status: "deferred", taskId: reservation.task.id, reason: "active_plan_or_write_task" }, latest);
   }
+  if (reservation.noteReplay && !canResumeApproval(reservation.task, latest, noteId, actor)) {
+    await reservation.restoreStatusNoteTakeover();
+    return { status: "duplicate", taskId: reservation.task.id };
+  }
   const approval = await input.store.approveMergeRequestPlanArtifact({
     artifactId: latest.id,
     approvalNoteId: noteId,
@@ -580,6 +602,8 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
     expectedPendingPlan: expected,
   });
   if (approval.status !== "approved") {
+    if (approval.status === "duplicate" && approval.artifact.implementationTaskId === reservation.task.id &&
+        approval.artifact.approvalNoteId === noteId) return { status: "duplicate", taskId: reservation.task.id };
     if (reservation.created && approval.artifact.implementationTaskId !== reservation.task.id) {
       await input.store.updateTask(reservation.task.id, {
         status: "SUPERSEDED",
@@ -733,8 +757,10 @@ export async function queueMergeRequestPlanFromSlashCommand(input: TaskCreationD
     }
     return { status: "queued", taskId: reservation.task.id, deduped: false };
   }
+  const noteId = noteIdFromPayload(input.payload);
   const activePlanTask = (await input.store.listActiveMergeRequestPlanTasks(project.id, mergeRequest.iid, headSha, generation))[0];
   if (activePlanTask) {
+    if (gitLabCommandNote(activePlanTask)?.id.toString() === noteId) return { status: "duplicate", taskId: activePlanTask.id };
     await writeMergeRequestPlanCommandNote(
       input.gitlabClient,
       project.id,
@@ -747,7 +773,6 @@ export async function queueMergeRequestPlanFromSlashCommand(input: TaskCreationD
     );
     return { status: "deferred", taskId: activePlanTask.id, reason: "active_plan_task" };
   }
-  const noteId = noteIdFromPayload(input.payload);
   const contextReuse = await buildMergeRequestRunnerContextReuse({
     store: input.store,
     command: input.command,
@@ -815,7 +840,7 @@ export async function queueMergeRequestPlanFromSlashCommand(input: TaskCreationD
   });
   if (!reservation.created) {
     return {
-      status: reservation.task.status === "RUNNING" ? "running" : "queued",
+      status: reservation.task.status === "PENDING" ? "queued" : reservation.task.status.toLowerCase(),
       taskId: reservation.task.id,
       deduped: true,
     };

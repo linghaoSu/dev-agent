@@ -20,6 +20,7 @@ import { hasWriteScope, oauthUserFromRequest } from "./gitlab-user-auth.ts";
 import { sessionSummary } from "./task-session.ts";
 import { matchesTaskSessionLifecycle } from "./task-session-open.ts";
 import { DEVELOPER_ACCESS, REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
+import { registerGitLabNoteTraceRoute } from "./gitlab-note-trace.ts";
 
 export interface TaskDetailRouteDeps {
   readSubagentThreads(task: Task, logs: AgentLog[], debug: (fields: Record<string, unknown>, message: string) => void): Promise<AgentSubagentThread[]>;
@@ -42,6 +43,7 @@ export interface TaskDetailRouteDeps {
 export function registerTaskDetailRoutes(fastify: FastifyInstance, {
   config, store, sessions, playwrightPreviewEnabled, nativeFrames, readSubagentThreads, taskForUser, hasProjectAccess, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
 }: TaskDetailRouteDeps): void {
+  registerGitLabNoteTraceRoute(fastify, store, hasProjectAccess);
   fastify.get("/api/tasks/:taskId", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
     const task = await taskForUser(request, reply, taskId, REPORTER_ACCESS);

@@ -9,7 +9,7 @@ import { CopyPathButton } from "./CopyButton.tsx";
 import { ApiError } from "../../api.ts";
 import type { ChatTarget } from "./question-jump.ts";
 import { Icon } from "./icons.tsx";
-import { pastePrivateImages, steerPrivateQuestion, type PrivateImage, cancelPrivateQuestion, questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, recoverQuestionSelections, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
+import { pastePrivateImages, steerPrivateQuestion, type PrivateImage, cancelPrivateQuestion, questionAccessLost, questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, recoverQuestionSelections, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
 
 type PrivateRow = Awaited<ReturnType<typeof listPrivateQuestions>>["questions"][number] & { hadControl?: boolean };
 
@@ -24,11 +24,13 @@ function questionStatus({ status, admissionFailed, failureReason }: PrivateRow) 
   return labels.FAILED;
 }
 
-export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, onJump, onRemove, onRestore, onSent, files, onOpen, onClose }: {
+export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied, onAccessLost, items, onJump, onRemove, onRestore, onSent, files, onOpen, onClose }: {
   viewer?: string;
   viewId: string;
   revision: QuestionRevision | null;
   open: boolean;
+  denied: boolean;
+  onAccessLost: () => void;
   items: QuestionSelection[];
   onJump: (item: ChatTarget) => void;
   onRemove: (index: number) => void;
@@ -48,12 +50,13 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
   const [text, setText] = useState("");
   const [questions, setQuestions] = useState<PrivateRow[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const available = Boolean(revision);
+  const [hidden, setHidden] = useState(false);
+  const available = Boolean(revision) && !denied && !hidden;
   const verified = available && loaded;
   const [canAskReview, setCanAskReview] = useState(false);
   const [images, setImages] = useState<PrivateImage[]>([]);
   const [reading, setReading] = useState(false);
-  const [loadError, setLoadError] = useState<"retrying" | "stopped" | null>(null);
+  const [loadError, setLoadError] = useState<"retrying" | "stopped" | "stale" | null>(null);
   const [error, setError] = useState("");
   const [staleRevision, setStaleRevision] = useState<QuestionRevision | null>(null);
   const [posting, setBusy] = useState(false);
@@ -64,6 +67,11 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
   const [queuedFor, setQueuedFor] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const stopped = useRef(new Set<string>());
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const reply = questions.find(row => row.id === replyId && row.canFollowUp === true && row.status !== "FAILED");
   const active = reply?.status === "PENDING" || reply?.status === "RUNNING";
   const steer = reply?.status === "RUNNING" && reply.canSteer === true && !items.length && !images.length;
@@ -89,6 +97,15 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
   useEffect(() => {
     setError("");
   }, [selectionKey, images]);
+
+  // A settled thread has no active poll. Recheck the viewer after switching tabs.
+  useEffect(() => {
+    if (!open) return;
+    const update = () => setHidden(document.hidden);
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, [open]);
 
   useEffect(() => {
     if (!open || !available) {
@@ -121,11 +138,12 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
             (submitted && !rows.some(({ id }) => id === submitted))) timer = window.setTimeout(load, 4000);
       } catch (failure) {
         if (controller.signal.aborted) return;
+        if (questionAccessLost(failure)) return onAccessLost();
         if (failure instanceof ApiError && failure.status < 500 && failure.status !== 429) {
           setLoaded(false);
           setQuestions([]);
           setCanAskReview(false);
-          setLoadError("stopped");
+          setLoadError(failure.status === 409 ? "stale" : "stopped");
           return;
         }
         setLoadError("retrying");
@@ -135,7 +153,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
     };
     void load();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [open, viewer, viewId, available, submitted, refresh]);
+  }, [open, viewer, viewId, available, submitted, refresh, onAccessLost]);
 
   const focusReply = (id: string | null) => {
     setReplyId(id);
@@ -192,10 +210,16 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
   const interrupt = async (id: string) => {
     try {
       await cancelPrivateQuestion(viewId, id, viewer);
+      if (!mounted.current) return false;
       stopped.current.add(id);
       setQuestions(rows => rows.map(row => row.id === id ? { ...row, status: "CANCELLED" as const } : row));
       return true;
     } catch (failure) {
+      if (!mounted.current) return false;
+      if (questionAccessLost(failure)) {
+        onAccessLost();
+        return false;
+      }
       setError(failure instanceof ApiError && failure.status === 409
         ? "回答状态已变化，请核对最新回答后重试。" : "未能确认中断，已保留草稿。");
       return false;
@@ -244,6 +268,8 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
         setReplyId(canAskReview || reply ? next : null);
       }
     } catch (failure) {
+      if (!mounted.current) return;
+      if (questionAccessLost(failure)) return onAccessLost();
       if (failure instanceof ApiError && failure.reason === "review_view_stale") setStaleRevision(selection);
       else if (steer) setError(failure instanceof ApiError && failure.status === 409
         ? "本轮暂不接受引导，已保留草稿。请核对回答状态。"
@@ -320,10 +346,12 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
                 <p>请确认这是最新的审查版本，并检查个人 Codex 凭证是否已绑定此项目。仍不可用时，请管理员检查问答执行器。</p>
                 <a className="rv-btn" href="/settings/credentials" target="_blank" rel="noreferrer">查看我的凭证 ↗</a>
               </div>}
-              {revision && !verified && !loadError && <p role="status">正在读取私有提问…</p>}
+              {denied && <p role="status">无法读取私有提问。请确认登录账号和项目权限。草稿已清除，关闭后重新打开可重试。</p>}
+              {available && !verified && !loadError && <p role="status">正在读取私有提问…</p>}
               {verified && !selection && !loadError &&
                 <p>在差异中选择代码行，再点击「添加到对话」。</p>}
               {loadError === "retrying" && <p role="status">暂时无法读取私有提问，正在重试。</p>}
+              {loadError === "stale" && <p role="status">审查版本已变化。请打开最新审查，核对提交后重新选择代码行。</p>}
               {loadError === "stopped" && <p role="status">无法读取私有提问。关闭后重新打开可重试。</p>}
               {verified && !questions.length && selection && !loadError && !submitted &&
                 <div className="rv-chat-empty">
@@ -420,14 +448,14 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
                 </button>}
                 <code className="rv-question-sha" title={selection.headSha}>HEAD {selection.headSha.slice(0, 8)}<span className="rv-sr-only">{selection.headSha.slice(8)}</span></code>
               </InputGroupAddon>
-              {unavailable && <p role="status">此审查版本已不可提问。草稿保留在这里。</p>}
+              {unavailable && <p role="status">此审查版本已不可提问。草稿仅保留在这里。请打开最新审查，核对提交后重新选择代码行。</p>}
               <InputGroupTextarea aria-label="问题" maxLength={4000} onPaste={event => {
                 const files = Array.from(event.clipboardData.files);
                 if (!files.length || !canAskReview) return;
                 event.preventDefault();
                 void addImages(files);
               }} onKeyDown={event => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                   event.preventDefault();
                   void send();
                 }

@@ -3,12 +3,42 @@
 // verbatim out of the former http/helpers.ts (consolidation-plan-2026-11 §5 1.1).
 import type { PlanRevisionContext } from "../context-reuse.ts";
 import type { AppConfig } from "../config.ts";
-import type { TaskStore } from "../store.ts";
-import type { AgentName, Task } from "@ci-agent/shared";
+import type { IssuePlanAction, TaskStore } from "../store.ts";
+import type { ActorIdentity, AgentName, Task } from "@ci-agent/shared";
 import type { PlanArtifact } from "./plan-archive.ts";
 
 export function issueImplementationRetryDedupeSuffix(artifactId: string, previousTaskId: string): string {
   return `issue-implementation-retry:${JSON.stringify([artifactId, previousTaskId])}`;
+}
+
+// A transaction conflict may park a comment after task reservation but before
+// approval. Resume only that unbound reservation, never a different plan or a
+// later retry of the same plan. Bound approvals are handled by replayedPlanApproval.
+export function canResumeApproval(task: Task, plan: PlanArtifact, noteId: string, actor: ActorIdentity | undefined): boolean {
+  if (task.status !== "PENDING" || task.project.id !== plan.projectId || noteId === "unknown" || !actor ||
+      task.approvalActor?.username !== actor.username || task.approvalActor.gitlabUserId !== actor.gitlabUserId) return false;
+  const pin = (task.payload as { approvedPlan?: {
+    artifactId?: string; planHash?: string; approvalNoteId?: string; retryOfTaskId?: string;
+  } } | undefined)?.approvedPlan;
+  if (pin?.artifactId !== plan.id || pin.planHash !== plan.planHash || pin.approvalNoteId !== noteId ||
+      pin.retryOfTaskId !== plan.implementationTaskId) return false;
+  if ("mergeRequestIid" in plan) {
+    return task.mergeRequest?.iid === plan.mergeRequestIid && task.headSha === plan.headSha && task.generation === plan.generation;
+  }
+  return task.issue?.iid === plan.issueIid;
+}
+
+/** A GitLab approval belongs to the plan seen on first delivery, including a missing plan. */
+export function replayedPlanApproval(
+  latest: PlanArtifact,
+  noteId: string,
+  actions: Pick<IssuePlanAction, "source" | "action" | "artifactId" | "resultStatus" | "resultTaskId">[],
+): Record<string, unknown> | undefined {
+  const approvals = actions.filter(action => action.source === "gitlab" && action.action === "approve");
+  if (approvals.some(action => action.artifactId !== latest.id)) return { status: "ignored", reason: "stale_plan" };
+  const prior = approvals.find(action => action.resultTaskId && (action.resultStatus === "queued" || action.resultStatus === "duplicate"));
+  const taskId = prior?.resultTaskId ?? (latest.approvalNoteId === noteId ? latest.implementationTaskId : undefined);
+  if (taskId) return { status: "duplicate", taskId };
 }
 
 export async function taskPlanContext(

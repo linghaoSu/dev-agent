@@ -15,6 +15,7 @@ import { HarvestCard, HarvestRunsSection, HarvestSettingsPage } from "./ProfileH
 import { OutputFilterCard, OutputFilterPage } from "./ProfileOutputFilter.tsx";
 import { ProjectSummary } from "./ProjectSummary.tsx";
 import { ProjectReviewReadiness } from "./ProjectReviewReadiness.tsx";
+import { ProjectIntro } from "../../components/onboarding/ProjectGuide.tsx";
 import { PromptPreviewPage } from "./ProfilePromptPreview.tsx";
 import { conventionPages, ProfileConventionsLayout, ProfileConventionsOverview } from "./ProfileConventions.tsx";
 import { CandidateQueuePage } from "./ProfileQueue.tsx";
@@ -150,6 +151,7 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
           {error}
         </InlineNotice>
         <p className="pp-note"><Link to="/projects/manage">换一个项目</Link></p>
+        <ProjectIntro restricted />
       </div>
     );
   }
@@ -193,8 +195,8 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
         </ProjectRunnerSettings>
       } />
       <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />
-      <Route path="connection" element={<ProjectConnectionTab projectId={profile.projectId}
-        status={connection} setStatus={setConnection} />} />
+      <Route path="connection" element={<ProjectConnectionTab key={location.key} projectId={profile.projectId}
+        status={connection} setStatus={setConnection} canConfigure={profile.role !== "reporter"} />} />
       <Route path="conventions" element={<ProfileConventionsOverview context={context} />} />
       <Route path="rules" element={<RuleListPage context={context} />} />
       <Route path="rules/new" element={<RuleEditorPage context={context} />} />
@@ -228,6 +230,7 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
         {tab("/usage", "用量")}
         {tab("/connection", "接入")}
       </nav>
+      {(!activeTab || profile.role === "reporter") && <ProjectIntro restricted={profile.role === "reporter"} />}
       {inConventions
         ? <ProfileConventionsLayout activePage={activeTab} context={context}>{routes}</ProfileConventionsLayout>
         : activeTab === "settings" ? <ProjectSettingsFields>{routes}</ProjectSettingsFields>

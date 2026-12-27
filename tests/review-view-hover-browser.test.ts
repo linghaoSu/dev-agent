@@ -163,7 +163,7 @@ if (location.pathname === "/reviews/signed-out") {
   };
   draft("Why did these two lines change?");
   await wait(() => !submit.disabled, "private question composer did not enable");
-  for (const modifier of [{ isComposing: true }, { shiftKey: true }]) {
+  for (const modifier of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }]) {
     const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...modifier });
     if (!editor.dispatchEvent(enter) || editor.readOnly) throw new Error("Composer intercepted IME confirmation or newline");
   }
@@ -279,7 +279,7 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => dialog.querySelectorAll(".rv-chat-ref details").length === 1 && editor.value === "Keep this draft", "removing a reference lost draft");
   submit.click();
   await wait(() => dialog.textContent.includes("此审查版本已不可提问"), "stale notice not displayed");
-  const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled &&
+  const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled && dialog.textContent.includes("重新选择代码行") &&
     dialog.querySelectorAll(".rv-chat-ref details").length === 1;
 
   card.querySelectorAll(".rv-chat-target")[1].click();
@@ -297,6 +297,7 @@ if (location.pathname === "/reviews/signed-out") {
   openQuestions().click();
   const nativeInput = () => document.querySelector(questionDialog + " textarea");
   await wait(nativeInput, "native whole-review composer missing");
+  if (nativeInput().value || document.querySelector(".rv-chat-ref")) throw new Error("Previous review draft migrated");
   const suggestion = document.querySelector(questionDialog + " .rv-chat-suggestion");
   if (!suggestion) throw new Error("missing review starter");
   suggestion.click();
@@ -340,6 +341,17 @@ if (location.pathname === "/reviews/signed-out") {
   await askNative("Check this review");
   await wait(() => nativeInput().form.textContent.includes("引导会先停止"), "steer was not offered");
   if (document.querySelector(".rv-private-images")) throw new Error("private image reused");
+  const listPath = "/api/review-views/regenerate-source/questions";
+  let settleStop;
+  window.fetch = (url, options) => url === listPath + "/initial/cancel"
+    ? new Promise(resolve => { settleStop = resolve; }) : sendFetch(url, options);
+  const stop = [...nativeInput().form.querySelectorAll("button")].find(button => button.textContent === "停止");
+  stop.click();
+  await wait(() => settleStop && stop.disabled, "explicit stop did not await confirmation");
+  if (document.querySelector(questionDialog).textContent.includes("已取消")) throw new Error("unconfirmed cancellation displayed");
+  settleStop(new Response("{}", { status: 409 }));
+  await wait(() => !stop.disabled && nativeInput().form.textContent.includes("回答状态已变化"), "failed cancellation was hidden");
+  window.fetch = sendFetch;
   await askNative("Focus on the condition");
   await wait(() => nativeInput().form.textContent.includes("提交失败") && nativeInput().value === "Focus on the condition", "draft lost after interruption");
   nativeInput().form.querySelector('button[type="submit"]').click();
@@ -353,8 +365,13 @@ if (location.pathname === "/reviews/signed-out") {
   if (!nativeInput().form.textContent.includes("继续对话")) throw new Error("did not keep the same reply target");
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(nativeInput(), "Private draft");
   nativeInput().dispatchEvent(new Event("input", { bubbles: true }));
+  document.querySelector('button[aria-label^="选择旧代码第 12 行"]').click();
+  await wait(ask, "no code attachment after regeneration");
+  ask().click();
+  nativeInput().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData }));
+  await wait(() => document.querySelector(".rv-chat-ref details") && document.querySelector(".rv-private-images img"),
+    "draft references missing before account change");
   const pendingReads = [];
-  const listPath = "/api/review-views/regenerate-source/questions";
   window.fetch = (url, options) => {
     if (url !== listPath || options?.method === "POST") return sendFetch(url, options);
     // Deliberately ignore AbortSignal so a stale success can arrive after a denial.
@@ -362,7 +379,8 @@ if (location.pathname === "/reviews/signed-out") {
   };
   const expectHidden = () => {
     const contents = document.querySelector(questionDialog).textContent;
-    if (nativeInput() || contents.includes("Guided answer") || contents.includes("Focus on the condition"))
+    if (nativeInput() || document.querySelector(".rv-chat-ref, .rv-private-images") ||
+        contents.includes("Guided answer") || contents.includes("Focus on the condition"))
       throw new Error("history or composer restored without fresh access");
   };
   const reopen = async count => {
@@ -378,6 +396,7 @@ if (location.pathname === "/reviews/signed-out") {
   const restored = await sendFetch(listPath);
   pendingReads[1].resolve(restored.clone());
   await wait(() => nativeInput()?.value === "Private draft" &&
+    document.querySelector(".rv-chat-ref details") && document.querySelector(".rv-private-images img") &&
     document.querySelector(questionDialog).textContent.includes("Guided answer"), "authorized reopen lost draft or history");
   await reopen(3);
   pendingReads[2].resolve(new Response("{}", { status: 403 }));
@@ -391,6 +410,34 @@ if (location.pathname === "/reviews/signed-out") {
   } });
   await wait(() => staleRead, "stale response was never delivered");
   await new Promise(resolve => requestAnimationFrame(resolve));
+  expectHidden();
+  const reopenAfterDenial = async () => {
+    window.fetch = sendFetch;
+    document.querySelector('[aria-label="关闭私有提问"]').click();
+    await wait(openQuestions, "denied chat did not collapse");
+    if (openQuestions().querySelector("span")) throw new Error("revoked attachment count retained");
+    openQuestions().click();
+    await wait(nativeInput, "chat did not verify access again");
+    if (nativeInput().value || document.querySelector(".rv-chat-ref, .rv-private-images"))
+      throw new Error("revoked text, reply, image or code restored after authorization");
+  };
+  await reopenAfterDenial();
+  window.fetch = (url, options) => url === listPath && options?.method === "POST"
+    ? Promise.resolve(Response.json({ error: "review_view_not_found" }, { status: 404 })) : sendFetch(url, options);
+  await askNative("Question after losing project access");
+  await wait(() => document.querySelector(questionDialog)?.textContent.includes("草稿已清除"), "POST denial ignored");
+  expectHidden();
+  await reopenAfterDenial();
+  // A completed conversation is no longer polling. Switching accounts in a
+  // different tab must still invalidate the old history when this tab returns.
+  Object.defineProperty(document, "hidden", { configurable: true, value: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await wait(() => !nativeInput(), "background conversation retained access");
+  window.fetch = (url, options) => url === listPath
+    ? Promise.resolve(new Response("{}", { status: 401 })) : sendFetch(url, options);
+  delete document.hidden;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await wait(() => document.querySelector(questionDialog)?.textContent.includes("草稿已清除"), "account change was not checked");
   expectHidden();
   window.fetch = sendFetch;
 

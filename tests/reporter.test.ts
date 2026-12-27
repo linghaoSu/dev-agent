@@ -778,6 +778,15 @@ describe("GitLabReporter", () => {
     expect(updates[0]?.body).toContain("Runner exited with code 1");
   });
 
+  it.each(["ISSUE_PLAN_APPROVED_IMPLEMENTATION", "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"] as const)(
+    "explains that retrying %s requires a new comment in the existing failure note", trigger => {
+      const body = formatGitLabTaskNote({ task: baseTask({ trigger, status: "FAILED" }), status: "FAILED",
+        title: "CI Agent 任务失败", lines: ["Validation failed"], taskUrl: "https://bot.example/tasks/1" });
+      expect(body).toContain("Validation failed");
+      expect(body).toContain("新评论发送 `/plan approve`");
+    },
+  );
+
   it("writes bounded failure and auth notes through the digest formatter", async () => {
     const calls: Array<{ projectId: number | string; mergeRequestIid: number; body: string }> = [];
     const reporter = new GitLabReporter(

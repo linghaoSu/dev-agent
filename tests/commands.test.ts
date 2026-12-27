@@ -227,6 +227,21 @@ describe("parseSlashCommand", () => {
     });
   });
 
+  it("selects Codex before the plan revision action and preserves the feedback", () => {
+    expect(parseSlashCommand("/plan --agent codex revise keep  both lines\n--agent claude")).toEqual({
+      kind: "plan", action: "revise", agent: "codex", feedback: "keep  both lines\n--agent claude",
+    });
+    expect(parseSlashCommand("/plan --agent=codex revise --no-inherit-context next")).toEqual({
+      kind: "plan", action: "revise", agent: "codex", inheritContext: false, feedback: "next",
+    });
+    expect(parseSlashCommand("/plan --agent codex revise --help")).toEqual({
+      kind: "help", topic: { command: "plan", action: "revise" },
+    });
+    for (const args of ["--agent codex approve", "--agent codex status", "--agent claude revise"]) {
+      expect(() => parseSlashCommand("/plan " + args)).toThrow(/--agent/);
+    }
+  });
+
   it("parses batch items from markdown checklists", () => {
     expect(
       parseSlashCommand(`/batch

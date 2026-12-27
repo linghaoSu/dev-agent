@@ -522,6 +522,7 @@ interface PreparedRun {
   agyProposal?: ReturnType<typeof parseAgyPatch>;
   /** The prepared, runnable task (after an agent task handler's prepare, the task it handed back). */
   runnableTask: Task;
+  startReviewAfterLifecycle?: true;
   gitLabContextSnapshot: GitLabContextSnapshot | undefined;
   runnerContextPreparation: RunnerContextPreparation;
   /** The task the runner starts with; the execution reassigns its own copy and writes it back here (Worker.executeRun). */
@@ -1165,7 +1166,15 @@ export class Worker {
     }
     // §18.8.5 pre-warm: the hover types' dependencies install beside the review, not after it. After
     // prepare: a /review is queued without a head and only gets one when its workspace is checked out.
-    if (claimCategory === "automaticReview" || claimCategory === "review") this.reviewHooksStarted(runnableTask);
+    // A first native /review has no workspace step. Its prewarm claim needs
+    // the lifecycle row established after the dispatcher verifies GitLab.
+    // A reclaimed, already staged review skips prompt construction.
+    const startReviewAfterLifecycle = admitted.substrateReview && runnableTask.trigger === "SLASH_REVIEW"
+      && runnableTask.generation === 1 && runnableTask.mergeRequest
+      && !await this.store.getMergeRequestLifecycle(runnableTask.project.id, runnableTask.mergeRequest.iid);
+    if (!startReviewAfterLifecycle && (claimCategory === "automaticReview" || claimCategory === "review")) {
+      this.reviewHooksStarted(runnableTask);
+    }
     if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
       const check = this.config.mrFixPreviewChecks?.[runnableTask.project.id];
       if (check && "playwrightSocket" in check) {
@@ -1218,6 +1227,7 @@ export class Worker {
     });
     return {
       runnableTask, gitLabContextSnapshot, runnerContextPreparation, executionTask,
+      ...(startReviewAfterLifecycle ? { startReviewAfterLifecycle: true } : {}),
       ...(agentHandler ? { moduleState } : {}),
       ...(projectInputPath ? { projectInputPath } : {}),
       ...(viewExplanation ? { viewExplanation: viewExplanation.read() } : {}),
@@ -1317,11 +1327,15 @@ export class Worker {
       // that normally establishes this row for approval and publication.
       if (task.mergeRequest && task.headSha && task.generation === 1 &&
           (task.trigger === "SLASH_REVIEW" || isMergeRequestPlanTask(task) || taskWritesToRepo(task))) {
-        await this.store.upsertMergeRequestLifecycle({
+        const lifecycle = await this.store.upsertMergeRequestLifecycle({
           projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid,
           generation: task.generation, headSha: task.headSha, status: "OPEN",
           containerId: "", workspacePath: "", onlyIfMissing: true,
         });
+        if (prepared.startReviewAfterLifecycle && lifecycle.status === "OPEN"
+          && lifecycle.generation === task.generation && lifecycle.headSha === task.headSha) {
+          this.reviewHooksStarted(task);
+        }
       }
       if (task.trigger === "CI_REBASE") return "Rebase the frozen source onto the frozen target using Git.";
       if (task.trigger === "CI_COMMITS") {
@@ -3623,7 +3637,8 @@ export class Worker {
       if (task.trigger === "MR_FIX_PLAN" && reuse.target === "mr_fix_plan" && previous.source === "task" && !reuse.nativeResume) {
         return this.resolveNativeTaskContext(previous, task);
       }
-      if (substrateTextOnly && (previous.source !== "plan_artifact" || previous.sessionId || previous.staleLifecycleReference)) {
+      if ((previous.source !== "plan_artifact" && task.trigger !== "ISSUE_PLAN_REVISED") ||
+          previous.sessionId || previous.staleLifecycleReference) {
         throw new Error("Substrate plan revision requires its pinned persisted source");
       }
       if (!reuse.nativeResume && isNativeIssuePlanText(task, reuse)) {
