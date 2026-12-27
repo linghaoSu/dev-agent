@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { ADDON_OPERATIONS } from "@ci-agent/shared";
 import { AddonConfigError, addonCapabilities, addonCredentialIssue, parseCodingAgentAddons } from "./coding-agent-addons.ts";
 
@@ -19,13 +20,14 @@ function example(login: string | undefined, substrate: boolean) {
   console.log(JSON.stringify(entries));
 }
 
-function checkRegistry() {
+function checkRegistry(baseline?: string) {
   const entries = parseCodingAgentAddons(process.env.CODING_AGENT_ADDONS, process.env.DEFAULT_AGENT?.trim());
-  if (process.env.PREVIOUS_CODING_AGENT_ADDONS) {
-    const previous = parseCodingAgentAddons(process.env.PREVIOUS_CODING_AGENT_ADDONS);
+  if (baseline !== undefined) {
+    if (!baseline.trim()) throw new AddonConfigError("Expected the previous registry on stdin.");
+    const previous = parseCodingAgentAddons(baseline);
     for (const [index, entry] of previous.entries()) {
       const issue = addonCredentialIssue({ codingAgentAddons: entries }, { agent: entry.id, addonServiceId: entry.serviceId });
-      if (issue) throw new AddonConfigError(`PREVIOUS_CODING_AGENT_ADDONS[${index}]: ${issue}. Review service identity and bindings before upgrading.`);
+      if (issue) throw new AddonConfigError(`Previous registry[${index}]: ${issue}. Review service identity and bindings before upgrading.`);
     }
   }
   console.log("CODING_AGENT_ADDONS valid entries: " + entries.length);
@@ -43,9 +45,10 @@ function checkRegistry() {
 try {
   const args = process.argv.slice(2);
   if (!args.length) checkRegistry();
+  else if (args.length === 1 && args[0] === "--previous-stdin") checkRegistry(readFileSync(0, "utf8"));
   else if (args[0] === "--example" && (args.length === 2 || (args.length === 3 && args[2] === "--substrate"))) {
     example(args[1], args[2] === "--substrate");
-  } else throw new AddonConfigError("Usage: check-coding-agent-addons.ts [--example interactive|apikey [--substrate]]");
+  } else throw new AddonConfigError("Usage: check-coding-agent-addons.ts [--previous-stdin | --example interactive|apikey [--substrate]]");
 } catch (error) {
   console.error(error instanceof AddonConfigError ? error.message : "Could not validate CODING_AGENT_ADDONS");
   process.exitCode = 1;

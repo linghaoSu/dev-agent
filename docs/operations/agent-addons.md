@@ -58,13 +58,13 @@ Import only the chosen entry alongside existing addons. `serviceId` identifies t
 Load the reviewed Server image in advance. Export `SERVER_IMAGE`, the proposed `CODING_AGENT_ADDONS` and, if used, `DEFAULT_AGENT`. Run the preflight with networking disabled and no credential mounts.
 
 ```bash
-docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AGENT -e PREVIOUS_CODING_AGENT_ADDONS \
+docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AGENT \
   -w /app/apps/server "$SERVER_IMAGE" node --import tsx src/check-coding-agent-addons.ts
 ```
 
 The offline check uses the startup parser. It lists declared operations, login methods and authorization scope by zero-based entry number. The Substrate column assumes an enabled native route. A missing image pin, duplicate ID or unsupported operation or login method returns exit code 1. It never starts an adapter, signs in or reads or writes credentials. Verify publisher, image availability and the executable in isolated CI separately.
 
-For an upgrade, optionally export the current registry as `PREVIOUS_CODING_AGENT_ADDONS`. The check flags removed adapters and changed service identities before credential reuse. The optional `serviceId` names an authorization domain, such as a specific tenant or issuer. Use a lowercase letter followed by up to 62 lowercase letters, digits, periods or hyphens. Only the administrator can declare it. Existing credentials without this field still match deployments that omit it. A digest cannot identify a change of service within an image. Update the ID or scope whenever the service changes.
+To compare with an existing registry during an upgrade, add `-i` to `docker run` and append `--previous-stdin < previous.json` to the command. The check flags removed adapters and changed service identities before credential reuse. The optional `serviceId` names an authorization domain, such as a specific tenant or issuer. Use a lowercase letter followed by up to 62 lowercase letters, digits, periods or hyphens. Only the administrator can declare it. Existing credentials without this field still match deployments that omit it. A digest cannot identify a change of service within an image. Update the ID or scope whenever the service changes.
 
 1. For a compatible upgrade, save both reviewed pins, drain tasks and login sessions, and keep `addon-ink` and `ink-public` unchanged. Change only the image pins. Run the preflight and restart all replicas together. Check the same owner's binding and permissions on a synthetic Docker and Substrate review.
 2. To roll back the adapter, drain again, restore the saved pins and repeat the same checks. Leave the nullable credential column in place. Older Server binaries ignore the scope, so drain and disable affected addons before reverting to such a Server.

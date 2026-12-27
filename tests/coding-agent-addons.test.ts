@@ -18,8 +18,8 @@ const config = loadConfig({ CODING_AGENT_ADDONS: JSON.stringify([addon]), DEFAUL
 
 describe("coding agent addons", () => {
   it("round-trips least-privilege login examples and flags changed service identity without disclosing inputs", () => {
-    const cli = (args: string[], env: Record<string, string> = {}) =>
-      spawnSync(process.execPath, ["--import", "tsx", "apps/server/src/check-coding-agent-addons.ts", ...args], { encoding: "utf8", env });
+    const cli = (args: string[], env: Record<string, string> = {}, input = "") =>
+      spawnSync(process.execPath, ["--import", "tsx", "apps/server/src/check-coding-agent-addons.ts", ...args], { encoding: "utf8", env, input });
     const ink = cli(["--example", "interactive"]);
     expect(ink.status, ink.stderr).toBe(0);
     expect(ink.stderr).toContain("Do not deploy");
@@ -40,10 +40,11 @@ describe("coding agent addons", () => {
     expect(agy.status, agy.stderr).toBe(0);
     expect(JSON.parse(agy.stdout)).toEqual([{ id: "addon-agy", displayName: "AGY", serviceId: "gemini",
       login: ["apikey"], operations: ["review"], image, substrateGeminiImage: native }]);
-    const accepted = cli([], { CODING_AGENT_ADDONS: agy.stdout, PREVIOUS_CODING_AGENT_ADDONS: agy.stdout });
+    const accepted = cli(["--previous-stdin"], { CODING_AGENT_ADDONS: agy.stdout }, agy.stdout);
     expect(accepted.status, accepted.stderr).toBe(0);
     expect(accepted.stdout).toContain("Unsupported on Docker: implementation, session | Substrate: implementation, session");
-    const changed = cli([], { CODING_AGENT_ADDONS: agy.stdout, PREVIOUS_CODING_AGENT_ADDONS: agy.stdout.replace("gemini", "sensitive-service") });
+    expect(cli(["--previous-stdin"]).status).toBe(1);
+    const changed = cli(["--previous-stdin"], { CODING_AGENT_ADDONS: agy.stdout }, agy.stdout.replace("gemini", "sensitive-service"));
     expect(changed.status).toBe(1);
     expect(changed.stderr).toContain("addon_service_changed");
     const invalid = cli(["--example", "interactive"], { ADDON_SERVICE_ID: "https://sensitive.invalid", ADDON_DOCKER_IMAGE: "sensitive:latest" });

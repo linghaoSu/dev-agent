@@ -57,13 +57,13 @@ addon_example apikey --substrate   # AGY，Docker 和原生 Gemini 评审
 提前准备好已审核的服务端镜像，导出环境变量 `SERVER_IMAGE`、候选 `CODING_AGENT_ADDONS` 和可选的 `DEFAULT_AGENT`。关闭容器网络，在不挂载凭证目录的情况下运行预检。
 
 ```bash
-docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AGENT -e PREVIOUS_CODING_AGENT_ADDONS \
+docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AGENT \
   -w /app/apps/server "$SERVER_IMAGE" node --import tsx src/check-coding-agent-addons.ts
 ```
 
 离线预检复用启动时的解析规则，按从 0 开始的数组下标报告声明的操作、登录方式和授权范围。Substrate 一列假设已启用原生路由。镜像缺失或摘要无效、ID 重复、操作或登录方式不支持等问题会一起列出，退出码为 1。预检不会运行适配器、发起登录或读写凭证。请在隔离的 CI 中另行核实镜像发布者、镜像可用性和适配器可执行文件。
 
-升级时可将旧配置导出为 `PREVIOUS_CODING_AGENT_ADDONS`，预检会指出已移除的扩展和变更的服务身份。管理员可用 `serviceId` 标记授权域，例如某个租户或签发方。它以小写字母开头，后面可接最多 62 个小写字母、数字、点或短横线。旧配置未声明时，已有凭证仍按扩展 ID 匹配。镜像摘要无法判断服务身份是否改变，切换服务时务必更新扩展 ID 或授权域。
+升级时可为 `docker run` 增加 `-i`，在命令末尾追加 `--previous-stdin < previous.json` 读入旧配置。预检会指出已移除的扩展和变更的服务身份。管理员可用 `serviceId` 标记授权域，例如某个租户或签发方。它以小写字母开头，后面可接最多 62 个小写字母、数字、点或短横线。旧配置未声明时，已有凭证仍按扩展 ID 匹配。镜像摘要无法判断服务身份是否改变，切换服务时务必更新扩展 ID 或授权域。
 
 **Synthetic AGY adapter verification** 作业摘要按阶段列出 Docker 和原生监督器已启用与明确拒绝的操作。仅升级阶段为 Docker 增加实施能力。验收使用合成身份和模拟响应，真实上游和集群需另行验证。
 
