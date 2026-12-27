@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { Task } from "@ci-agent/shared";
-import { taskFromRow, type PrismaTaskRow } from "../../prisma-store.ts";
+import type { PrismaTaskRow } from "../../prisma-store.ts";
 import { mergeRequestLeaseKey } from "../../workspace-lease.ts";
 import { readCommitsPublication } from "../substrate/rebase-publication.ts";
 
@@ -68,6 +68,9 @@ export async function reconcileCompletedDockerCommitsWriters(db: PrismaClient): 
       AND t."payloadJson" ? 'dockerCommitsPublication'`;
   const rows = await db.$queryRaw<Array<{ key: string; token: string; projectId: number; iid: number }>>(Prisma.sql`
     SELECT r.key, r.token, t."projectId", t."mergeRequestIid" AS iid ${eligible}`);
+  if (!rows.length) return;
+  // Workspace keys are also used by the standalone terminal without a generated database client.
+  const { taskFromRow } = await import("../../prisma-store.ts");
   for (const { key, token, projectId, iid } of rows) {
     await db.$transaction(async tx => {
       // A terminal can bind, or a writer can be replaced, while the scan waits.
