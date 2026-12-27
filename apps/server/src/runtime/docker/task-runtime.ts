@@ -8,7 +8,7 @@ import { TaskExecutionUnconfirmedError, type AgentRunner, type AuthCheckOptions,
 import type { RetainedContainerExecution } from "@ci-agent/runner/src/agent-runner.ts";
 import { startDockerCodexOAuthEgress } from "@ci-agent/runner/src/docker-codex-oauth-egress.ts";
 import type { AppConfig } from "../../config.ts";
-import { canTunnelNativeDockerCodexOAuth, dockerPlaywrightPreviewMount, hasIsolatedReviewArtifacts, isDockerReview, prepareDockerPlaywrightPreview } from "../../docker-playwright-preview.ts";
+import { canTunnelNativeDockerCodexOAuth, dockerPlaywrightPreviewMount, hasIsolatedReviewArtifacts, isDockerVisualTask, prepareDockerPlaywrightPreview } from "../../docker-playwright-preview.ts";
 import type { TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts";
 import type { TaskExecutionObservation } from "../../ports/task-execution-observation.ts";
 import type { RetainedReviewExecutionRecovery, ReviewExecutionReceiptResult } from "../../ports/task-execution-recovery.ts";
@@ -39,7 +39,7 @@ export function isolatedCodexResponsesBinding(
   task: Task, options: Pick<ExecutePromptOptions, "dockerNetwork" | "playwrightBrowser" | "env">, copilot?: ScopedCopilotResponses,
 ) {
   const provider = providerResolvedFromTask(task);
-  if (task.agent !== "codex" || (task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && !isDockerReview(task)) ||
+  if (task.agent !== "codex" || (task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && !isDockerVisualTask(task)) ||
       !options.playwrightBrowser || options.dockerNetwork !== "none" || !provider?.credentialId) return;
   if (provider.actual === "copilot" && copilot) {
     return { target: { kind: "copilot" as const, path: copilot.path }, token: copilot.token };
@@ -178,7 +178,7 @@ export function createDockerTaskRuntime(
       const launchOptions = reserveCredential ? { ...options, reserveDisposableCredential: reserveCredential } : options;
       const generation = task.generation ?? 1;
       const binding = isolatedCodexResponsesBinding(task, options, copilotResponses);
-      if (options.playwrightBrowser && isDockerReview(task) && (!binding || !hasIsolatedReviewArtifacts(task))) {
+      if (options.playwrightBrowser && isDockerVisualTask(task) && (!binding || !hasIsolatedReviewArtifacts(task))) {
         throw new Error("Docker Playwright review requires a verified task and scoped Codex Responses transport");
       }
       const nativeOAuth = isolatedCodexOAuthIssue(config, task, options);

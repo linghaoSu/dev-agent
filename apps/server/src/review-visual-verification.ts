@@ -1,6 +1,7 @@
 import type { GitLabClient } from "@ci-agent/gitlab";
 import { z } from "zod";
 import type { ReviewViewScopeMode, Task } from "@ci-agent/shared";
+import { ISSUE_PLANNED_IMPLEMENTATION_LABELS } from "./config.ts";
 import { projectGroupChain, resolveReviewView } from "./scope-resolution.ts";
 import { isPinnedSubstrateReview } from "./runner-route.ts";
 import type { PreferenceSettingsStore } from "./store.ts";
@@ -77,7 +78,10 @@ export function reviewBrowserWasOff(task: Task) {
   // Older reviews have only the selected runner's recorded decision.
   if (!task.startedAt) return false;
   const payload = task.payload as { substrateVisualVerification?: unknown; dockerVisualReview?: { status?: unknown } } | undefined;
-  const status = isPinnedSubstrateReview(task) ? payload?.substrateVisualVerification : payload?.dockerVisualReview?.status;
+  const native = isPinnedSubstrateReview(task);
+  const status = native ? payload?.substrateVisualVerification : payload?.dockerVisualReview?.status;
+  // Docker direct Issues predating the pilot had no browser decision or access.
+  if (!native && task.trigger === "ISSUE_PLANNED_IMPLEMENTATION") return status !== "enabled";
   return status === "off" || status === "unmatched";
 }
 
@@ -93,7 +97,7 @@ export async function reviewBrowserOffAtClaim(store: Store, task: Task) {
 export type VisualReadAccess = Partial<Pick<GitLabClient, "getMergeRequest" | "getIssue" | "listMergeRequestClosesIssuesPage">>;
 type Decision = { status: "off" | "unmatched" | "enabled" | "unavailable" | "settings-error"; trigger?: keyof VisualRules };
 
-async function reviewVisualTrigger(task: Task, rules: VisualRules, gitlab: VisualReadAccess | undefined, signal: AbortSignal, requireHead: boolean) {
+async function reviewVisualTrigger(task: Task, rules: VisualRules, gitlab: VisualReadAccess | undefined, signal: AbortSignal, docker: boolean) {
   // Only literal instructions from the user are eligible. Never match the built
   // prompt, environment values, system policy, a skill or a stale webhook body.
   if (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION") {
@@ -102,13 +106,14 @@ async function reviewVisualTrigger(task: Task, rules: VisualRules, gitlab: Visua
     const issue = await gitlab.getIssue(task.project.id, task.issue.iid, AbortSignal.any([signal, AbortSignal.timeout(8000)]));
     if (issue.iid !== task.issue.iid || issue.project_id !== task.project.id || issue.state !== "opened" ||
         issue.confidential !== false || !Array.isArray(issue.labels)) throw new Error("Visual Issue scope unavailable");
+    if (docker && !issue.labels.some(label => ISSUE_PLANNED_IMPLEMENTATION_LABELS.includes(label.toLowerCase()))) return;
     return matchVisualVerification(rules, { isMergeRequest: false, issueLabels: issue.labels });
   }
   if (!task.mergeRequest) return;
   const prompt = task.trigger === "SLASH_REVIEW" && task.command?.kind === "review" ? task.command.instruction : undefined;
   const immediate = matchVisualVerification(rules, { isMergeRequest: true, prompt });
   // Docker needs a fresh GitLab head even for all-MR or instruction matches.
-  if (immediate && !requireHead) return immediate;
+  if (immediate && !docker) return immediate;
   if (!immediate && !(rules.mrKeywords.length || rules.mrLabels.length || rules.issueLabels.length)) return;
   const project = task.project.id, iid = task.mergeRequest?.iid;
   if (!iid || !gitlab?.getMergeRequest) throw new Error("Visual review metadata unavailable");
@@ -134,14 +139,14 @@ async function reviewVisualTrigger(task: Task, rules: VisualRules, gitlab: Visua
 }
 
 export async function resolveVisualReview(task: Task, store: Store, gitlab: VisualReadAccess | undefined,
-  available: (task: Task) => boolean, signal: AbortSignal, requireHead = false): Promise<Decision> {
+  available: (task: Task) => boolean | Promise<boolean>, signal: AbortSignal, docker = false): Promise<Decision> {
   if (browserOffForTask(task)) return { status: "off" };
   try {
     const decision = await decideReviewVisualVerification(store, task.project);
     if (!decision.enabled) return { status: "off" };
-    const trigger = await reviewVisualTrigger(task, decision.rules, gitlab, signal, requireHead);
+    const trigger = await reviewVisualTrigger(task, decision.rules, gitlab, signal, docker);
     if (!trigger) return { status: "unmatched" };
-    return { trigger, status: available(task) ? "enabled" : "unavailable" };
+    return { trigger, status: await available(task) ? "enabled" : "unavailable" };
   } catch {
     signal.throwIfAborted();
     return { status: "settings-error" };

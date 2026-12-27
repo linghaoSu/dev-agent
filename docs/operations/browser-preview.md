@@ -20,6 +20,20 @@ The agent uses a separate checkout and a disposable container with network mode 
 
 Verify with a same-project `/review --integration` on an approved test origin. Confirm the task records a browser action, a Reporter can open the preview and a signed-in nonmember cannot. Repeat with `--no-integration` and confirm no browser is offered. Open an MR session afterward to check workspace continuity.
 
+### Direct Issue implementations
+
+Docker keeps this option off by default. An operator can add `directIssueOrigins` to the existing `PLAYWRIGHT_BROWSER_POLICY`. Each project can select one HTTPS origin already in its own `projectOrigins` list. This example uses a synthetic project.
+
+```dotenv
+PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","projectOrigins":{"123":["https://preview.example"]},"directIssueOrigins":{"123":"https://preview.example"}}'
+```
+
+Enable GitLab OAuth and set `BROWSER_ARTIFACT_ROOT`. Use a Runner with task-private Responses transport and a bound Codex API key or ChatGPT OAuth credential through the server gateway. The initiator needs write authorization and project Developer access. Both the original task and the current Issue must carry `copilot/planned`. The Issue must be open, non-confidential and in the same project. Its current labels must match an enabled Issue label rule. **All MRs** has no effect here. The worker checks access and rules again before launch and stops a prepared browser task if access was withdrawn.
+
+The browser runs in a separate container and can visit the selected deployed site. It cannot reach a loopback server in the Docker implementation workspace. **Browser evidence describes the deployed version only.** Verify unpublished edits separately. The server still commits from the original task directory and opens a Draft MR. Live frames and recordings require project Reporter access.
+
+To opt out, remove the project from `directIssueOrigins` and reload the deployment configuration. New direct Issue tasks run without a browser. Keep `projectOrigins` unchanged to preserve MR review and approved Issue policies.
+
 ### Approved Issue implementations
 
 Docker launches an approved Issue implementation with network mode `none` when the policy lists the project and Codex uses a bound API key, a scoped Copilot model that supports Responses, or a bound native ChatGPT OAuth credential with direct server model egress. Install a Runner image that includes the task-private model transport. Native OAuth requires `SERVER_EGRESS_PROXY` to be unset and direct TLS access from the server to `chatgpt.com:443` and `auth.openai.com:443`. The tunnel validates the TLS hostname against those destinations and preserves the stock client's TLS session. Other Docker browser configurations require `RUNNER_DOCKER_NETWORK=none` and a model connection that works in that network mode.

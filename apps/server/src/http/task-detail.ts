@@ -12,7 +12,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { agentTokenUsageBaseline, parseAgentTokenUsage, parseSkillContent, type AgentLog, type AgentSubagentThread,
   type ReviewViewProfileFiltered, type SecretRedactor, type Task } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
-import { dockerPlaywrightPreviewUrl, isDockerReview, usesDockerPlaywright } from "../docker-playwright-preview.ts";
+import { dockerPlaywrightPreviewUrl, isDockerVisualTask, usesDockerPlaywright } from "../docker-playwright-preview.ts";
 import { hasBrowserVideo, browserArtifactsWithUrls, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
@@ -105,7 +105,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
         ...(browserTaskDir && task.status !== "RUNNING" && task.status !== "PENDING" &&
           await hasBrowserVideo(browserTaskDir, browserArtifacts).catch(() => false) && { hasPlayableRecording: true }),
       },
-      ...((native || isDockerReview(task)) && task.status !== "PENDING" && visualReviewSnapshot(task, native)),
+      ...((native || isDockerVisualTask(task)) && task.status !== "PENDING" && visualReviewSnapshot(task, native)),
       logs: logsForOperatorApi(logs, operatorLogRedactor),
       tokenUsage: parseAgentTokenUsage(logs, { baselineLogs }),
       usageTaskRef: usageTaskRef(task),
