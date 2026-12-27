@@ -32,7 +32,7 @@ import { anchorRows } from "./comments.ts";
 import { findChatCode, revealChatCode, type ChatTarget } from "./question-jump.ts";
 import { NativeQuestionSelection } from "./NativeQuestionSelection.tsx";
 import { PrivateReviewQuestions } from "./PrivateReviewQuestions.tsx";
-import { questionAnchorLabel, questionDraftScope, questionRevision, type QuestionSelection } from "./private-questions.ts";
+import { questionAnchorLabel, questionDraftScope, questionFileReference, questionReferenceKey, questionRevision, type QuestionReference, type QuestionSelection } from "./private-questions.ts";
 import { fileFetcher, useComments, useHoverFiles, useLazyLines, type CommentActions, type CommentsState } from "./hooks.ts";
 import { fileWithLines } from "./lazy.ts";
 import { currentHover, hoverToolbarState, hoverTurnedFinal, isHistoricalView, probeApplies, probePollDelay, reconcileHover, showsHistoricalHoverLine } from "./hover.ts";
@@ -68,7 +68,7 @@ import {
   type DockState,
 } from "./model.ts";
 import { FILES_ONLY_PROGRESS_SEARCH, filesOnlyContent, filesOnlyNotice, filesOnlyPinSearch, filesOnlyRoute, filesOnlyState, isProgressRoute, type FilesOnlyState } from "./files-only.ts";
-import { applyViewed, diffViewedProgress, fileToggleIds, gitLabFileOrder, hasGroupLevel, homeSearch, resolveRoute, unitSearch, type Progress } from "./navigation.ts";
+import { applyViewed, diffViewedProgress, filesSearch, fileToggleIds, gitLabFileOrder, hasGroupLevel, homeSearch, resolveRoute, unitSearch, type Progress } from "./navigation.ts";
 import { adjacentUnit, drillGroups, generatedHunkCount, unitProgress, type Step } from "./groups.ts";
 import { Breadcrumb, GroupGraphView, GroupMap, GroupPage } from "./GroupViews.tsx";
 import { DependencyGraphView, GuideCard, OverviewPage, SideNote, UnitMap } from "./ReadabilityViews.tsx";
@@ -873,7 +873,7 @@ function ReviewWorkspace({
   const lines = useLineComposer(index, omitted, lazy, comments.controls.comment.enabled);
   const { composer, gapComposer, composerTarget, dragging, gapDragging } = lines;
   const questionScope = questionDraftScope(data.currentUser?.username, view, questionVersion);
-  const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; items: QuestionSelection[]; denied?: boolean } | null>(null);
+  const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; items: QuestionReference[]; denied?: boolean } | null>(null);
   const privateDialog = questionDialog?.scope === questionScope ? questionDialog : null;
   const denied = privateDialog?.denied === true;
   useEffect(() => {
@@ -885,13 +885,15 @@ function ReviewWorkspace({
     setQuestionDialog(current => current?.scope === questionScope
       ? { ...current, items: [], denied: true } : current);
   }, [questionScope]);
-  const setQuestions = (items: QuestionSelection[], open = privateDialog?.open ?? false) =>
+  const setQuestions = (items: QuestionReference[], open = privateDialog?.open ?? false) =>
     setQuestionDialog({ scope: questionScope, open, items });
-  const addQuestions = (items: QuestionSelection[]) => {
+  const addQuestions = (items: QuestionReference[]) => {
     const updated = [...(privateDialog?.items ?? [])];
+    const seen = new Set(updated.map(questionReferenceKey));
     for (const item of items) {
-      if (!updated.some(old => old.fileId === item.fileId && old.start === item.start && old.end === item.end &&
-        JSON.stringify(old.anchor) === JSON.stringify(item.anchor))) updated.push(item);
+      const key = questionReferenceKey(item);
+      if (!seen.has(key)) updated.push(item);
+      seen.add(key);
     }
     setQuestions(updated);
   };
@@ -1059,6 +1061,7 @@ function ReviewWorkspace({
     composerTarget: anchors && composerTarget ? { ...composerTarget, publishAnchor: anchors.toFull(composerTarget.anchor) } : composerTarget,
     ...(questionVersion && !denied ? { askQuestion: {
       target: lines.questionTarget,
+      addFile: file => addQuestions([questionFileReference(file, questionVersion)]),
       open: ({ fileId, anchor }) => {
         if (!anchor.hunkId) return;
         const hunk = lines.linedHunk(anchor.hunkId);
@@ -1393,6 +1396,10 @@ function ReviewWorkspace({
               <PrivateReviewQuestions
                 key={denied ? "denied-" + questionScope : questionScope} denied={denied} onAccessLost={forgetQuestions}
                 viewer={data.currentUser?.username} onJump={revealReference} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
+                onJumpFile={fileId => {
+                  openAndScroll([fileFoldKey(fileId)], "rv-file-" + fileId);
+                  setSearchParams(filesSearch(fileId));
+                }}
                 items={privateDialog?.items ?? []} onRemove={index => setQuestions((privateDialog?.items ?? []).filter((_, i) => i !== index))}
                 onSent={sent => setQuestionDialog(current => current?.scope === questionScope
                   ? { ...current, items: current.items.filter(item => !sent.includes(item)) }

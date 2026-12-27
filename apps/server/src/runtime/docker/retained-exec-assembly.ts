@@ -263,8 +263,9 @@ export async function prepareDockerRetainedExecAssembly(input: {
       if (!bound) return "fenced";
       const { intent, generation } = bound;
       const completedAt = (await databaseClock(db)).toISOString();
+      let receiptDigest: string | undefined;
       const result = await consumeRetainedExecReceipt({
-        db, receipts, intent, runOwner, apply: async () => {},
+        db, receipts, intent, runOwner, apply: async (_tx, output) => { receiptDigest = output.receiptDigest; },
         // This reader accepts only a version-two receipt sealed by the original owner.
         redactor: inertSecretRedactor,
         finalizeReview: { status: "FROM_EXIT", generation, completedAt },
@@ -277,6 +278,7 @@ export async function prepareDockerRetainedExecAssembly(input: {
       });
       if (typeof result === "object") {
         await receipts.remove(receiptBinding(intent)).catch(() => undefined);
+        return { ...result, receiptDigest };
       }
       return result;
     },

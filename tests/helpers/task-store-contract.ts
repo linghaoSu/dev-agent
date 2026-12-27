@@ -5227,11 +5227,17 @@ export function defineTaskStoreContract({
           await store.updateGroupSettings("org/sub", { promptLanguage: "none" });
           await store.updateProjectSettings(42, { promptLanguage: "zh-CN" });
           await store.updateProjectSettings(42, { projectPrompt: "Check changes" });
+          const overrides = await store.listPromptLanguageOverrides();
+          expect(overrides.projectIds).toContain(42);
+          expect(overrides.groupPaths).toEqual(expect.arrayContaining(["org", "org/sub"]));
           expect(await effective()).toEqual({ value: "zh-CN", source: { layer: "project" } });
           await store.updateProjectSettings(42, { promptLanguage: null });
           expect((await store.getProjectSettings(42)).projectPrompt).toBe("Check changes");
           expect(await effective()).toEqual({ value: "none", source: { layer: "group", groupPath: "org/sub" } });
           await store.updateGroupSettings("org/sub", { promptLanguage: null });
+          const cleared = await store.listPromptLanguageOverrides();
+          expect(cleared.projectIds).not.toContain(42);
+          expect(cleared.groupPaths).not.toContain("org/sub");
           expect(await effective()).toEqual({ value: "en", source: { layer: "group", groupPath: "org" } });
           await store.updateGroupSettings("org", { promptLanguage: null });
           expect(await effective()).toEqual({ value: "zh-CN", source: { layer: "system" } });

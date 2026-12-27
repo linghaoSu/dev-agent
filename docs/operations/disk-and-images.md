@@ -16,6 +16,8 @@ A terminal task may outlive the configured retention period if it still referenc
 
 ## Rehearse a rollback
 
-Run **Compose release rollback** in GitHub Actions. It installs a pinned release on a fresh host, takes a PostgreSQL dump, upgrades through two migrations and restores the dump onto a new volume with a fresh Redis queue. It checks the original completed task IDs and migration count before starting the earlier images again. The upgraded volumes stay separate.
+Run **Compose release rollback** in GitHub Actions. It installs a pinned release on a fresh host, takes a synthetic PostgreSQL dump and upgrades through two migrations. A second Compose project restores the dump into a new database volume with an empty Redis queue. It checks the original completed task IDs and migration count before starting the earlier images again.
+
+The recovery project uses fresh secrets and private directories, an internal network, a loopback callback address and a reserved invalid GitLab domain. The job checks that the upgraded containers stayed in place and that settings, completed task IDs, migration count and the fixture commit were preserved. The dump contains no real credentials. For an actual recovery, preserve the original encryption keys needed to decrypt the backup.
 
 At each stage the installed Server claims and settles synthetic tasks against PostgreSQL. The Docker Runner and signed Substrate supervisor run the same adapter against the same Git commit with networking disabled. Both must find the subtraction on line 1 of `sum.js`. This checks the images and task lifecycle with a fixture handler. Check real authorization, webhook delivery, routing, signed callbacks and cluster cleanup separately on an approved test installation.

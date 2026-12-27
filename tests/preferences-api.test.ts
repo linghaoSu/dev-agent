@@ -162,6 +162,64 @@ describe("prompt language preferences", () => {
     }
     expect(await store.listAuditEvents({})).toEqual([]);
   });
+
+  it("previews the full chain and counts only connected projects whose effective language changes", async () => {
+    const { app, store } = await preferenceApp({ projectAccess: () => 30, groupAccess: () => 30 });
+    await store.updateSystemSettings({ promptLanguage: "zh-CN" });
+    await store.updateGroupSettings("fe/team", { promptLanguage: "en" });
+    await store.updateGroupSettings("fe/team/private", { promptLanguage: "none" });
+    await store.updateProjectSettings(7, { projectPrompt: "private instructions" });
+    await store.updateProjectSettings(8, { promptLanguage: "en" });
+    const connected = [
+      { projectId: 7, path: "fe/team/project-7" },
+      { projectId: 8, path: "fe/team/local-choice" },
+      { projectId: 9, path: "fe/team/private/opt-out" },
+      { projectId: 10, path: "fe/team-other/sibling" },
+      { projectId: 11 },
+      { projectId: 12, path: "fe/team/subgroup/child" },
+    ];
+    vi.spyOn(store, "listConnectedProjects").mockImplementation(async ids =>
+      connected.filter(row => !ids || ids.includes(row.projectId)));
+    const preview = async (scope: string, choice: string) => {
+      const response = await app.inject({ method: "GET", url: scope + "?preview=" + choice });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).not.toMatch(/private instructions|project-7|private\/opt-out|local-choice|sibling/);
+      return response.json();
+    };
+    const en = { value: "en", source: { layer: "group", groupPath: "fe/team" } };
+    const cn = { value: "zh-CN", source: { layer: "system" } };
+    expect(await preview(project, "none")).toEqual({
+      layers: [
+        { scope: { layer: "system" }, promptLanguage: "zh-CN", effective: cn },
+        { scope: { layer: "group", groupPath: "fe" }, promptLanguage: null, effective: cn },
+        { scope: { layer: "group", groupPath: "fe/team" }, promptLanguage: "en", effective: en },
+        { scope: { layer: "project" }, promptLanguage: "none", effective: { value: "none", source: { layer: "project" } } },
+      ], impact: { changed: 1, unknown: 0 },
+    });
+    expect((await preview(project, "en")).impact).toEqual({ changed: 0, unknown: 0 });
+    expect((await preview(group, "inherit")).impact).toEqual({ changed: 2, unknown: 1 });
+    expect((await preview(system, "none")).impact).toEqual({ changed: 1, unknown: 1 });
+    expect((await app.inject({ method: "GET", url: project })).json().effective).toEqual(en);
+    expect(await store.listAuditEvents({})).toEqual([]);
+  });
+
+  it.each([
+    { managers: [], scopes: ["api", "write_repository"] },
+    { managers: ["alice"], scopes: ["read_api"] },
+  ])("shows sources without reading global counts for a scoped or read-only user", async ({ managers, scopes }) => {
+    const { app, store } = await preferenceApp({ managers, user: { scopes }, groupAccess: () => 30, projectAccess: () => 30 });
+    const catalog = vi.spyOn(store, "listConnectedProjects");
+    const overrides = vi.spyOn(store, "listPromptLanguageOverrides");
+    for (const url of [system, group, project]) {
+      const response = await app.inject({ method: "GET", url: url + "?preview=en" });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().layers.at(-1).effective.value).toBe("en");
+      expect(response.json()).not.toHaveProperty("impact");
+      expect((await app.inject({ method: "GET", url: url + "?preview=custom" })).statusCode).toBe(400);
+    }
+    expect(catalog).not.toHaveBeenCalled();
+    expect(overrides).not.toHaveBeenCalled();
+  });
 });
 
 describe("preference API — scoped round trips", () => {

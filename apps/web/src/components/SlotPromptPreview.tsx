@@ -2,6 +2,7 @@ import { AlertTriangle, Eye, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { copyText } from "../lib/clipboard.ts";
+import { promptLanguageDetail, promptLanguageLabels } from "../lib/prompt-language.ts";
 
 import {
   previewSkillBinding,
@@ -165,6 +166,9 @@ export function SlotPromptPreview({
         </div>
         <div className="skill-dialog-body prompt-preview-body" ref={bodyRef}>
           <PromptLayerLegend />
+          {view?.promptLanguage && <p className="run-pref-note">
+            输出语言 · {promptLanguageLabels[view.promptLanguage.value]} · {promptLanguageDetail(view.promptLanguage)}
+          </p>}
           <p className="run-pref-note">
             {"上下文里的 <…> 是占位符：真实任务运行时由 GitLab 与运行环境注入，不能在这里修改。只有绿色描边的槽位文本来自绑定。"}
           </p>

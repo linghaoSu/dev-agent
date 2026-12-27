@@ -1670,6 +1670,8 @@ export const AUDIT_ACTIONS = [
   "task_superseded",
   "phase_entered",
   "runner_auth_checked",
+  "execution_receipt",
+  "execution_failure",
   "credential_create",
   "credential_update",
   "credential_delete",
@@ -2529,6 +2531,8 @@ export interface GitLabUserCredentialStore {
 }
 
 export interface PreferenceSettingsStore {
+  /** Explicit language choices (including "none") stop inheritance. No project instructions are needed. */
+  listPromptLanguageOverrides(): Promise<{ projectIds: number[]; groupPaths: string[] }>;
   // ---- Run preference (#82) ----
 
   getRunPreference(scope: RunPreferenceScope): Promise<RunPreferenceRecord | undefined>;
@@ -4456,6 +4460,13 @@ export class InMemoryStore implements TaskStore {
 
   async deleteRunPreference(scope: RunPreferenceScope): Promise<boolean> {
     return this.runPreferences.delete(runPreferenceKey(scope));
+  }
+
+  async listPromptLanguageOverrides() {
+    return {
+      projectIds: [...this.projectSettings.values()].filter(row => row.promptLanguage).map(row => row.projectId),
+      groupPaths: [...this.groupSettings.values()].filter(row => row.promptLanguage).map(row => row.groupPath),
+    };
   }
 
   async getProjectSettings(projectId: number): Promise<ProjectSettingsRecord> {

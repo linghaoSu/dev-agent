@@ -213,7 +213,7 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
   const prompts: string[] = [];
   const resumes: Array<string | undefined> = [];
   const nativeAttempts: string[] = [];
-  const model = { denied: false };
+  const model = { denied: false, comparisonUnavailable: false };
   /** 1.2 M8c-2: run inside the 「生成说明」 agent, before it answers (a test throws or cancels the task here). */
   const explainHooks: { before?: () => Promise<void> } = {};
   const runner = {
@@ -231,6 +231,7 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
         return 1;
       }
       const compare = options.prompt.includes("Review view comparison round contract");
+      if (compare && model.comparisonUnavailable) throw new Error("comparison could not start");
       const explain = options.prompt.includes("Review view comparison explanation contract");
       if (explain) await explainHooks.before?.();
       const answer = explain
@@ -266,10 +267,12 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
     ...((nativeComparison || nativeViewGeneration) ? { substrateReview: {
       supports: (task: { trigger: string }) => nativeComparison && task.trigger === "MR_REVIEW_VIEW_COMPARE",
       supportsViewGeneration: (task: { trigger: string }) => nativeViewGeneration && task.trigger === "MR_REVIEW_VIEW",
-      dispatchViewRound: async (...[task, _owner, base, round, prompt, assertClaim]:
+      dispatchViewRound: async (...[task, _owner, base, round, prompt, assertClaim, , , observe]:
         Parameters<NonNullable<NonNullable<WorkerPreparationDependencies["substrateReview"]>["dispatchViewRound"]>>) => {
         await assertClaim();
         nativeAttempts.push(round.attempt);
+        if (round.attempt === "compare" && model.comparisonUnavailable) throw new Error("comparison could not start");
+        observe?.(task.id + "-" + round.attempt, "actor-" + round.attempt);
         const contract = await prompt();
         prompts.push(contract);
         expect(base).toBe(repo.base);
@@ -344,6 +347,21 @@ describe.each(["Docker", "Substrate"])("%s review view model access", backend =>
     expect((await store.getLogs(start.task.id)).map(log => log.message).join("")).not.toMatch(/private-model|private-reader|private-token/);
     expect((await store.getTask(view.reviewTaskId))?.status).toBe("COMPLETED");
     expect(gitlab.createMergeRequestNote.mock.calls.length).toBe(notes);
+  });
+
+  it("keeps the main receipt if the optional comparison cannot launch", async () => {
+    const { store, worker, review, repo, model, pin } = await setup({}, false, native);
+    const first = await review(repo.head1, "MR_ASSIGNED_REVIEW");
+    await pin(first.viewTaskId!);
+    await worker.processTask(first.viewTaskId!);
+    const second = await review(repo.head2, "MR_UPDATED_REVIEW");
+    await pin(second.viewTaskId!);
+    model.comparisonUnavailable = true;
+    await worker.processTask(second.viewTaskId!);
+    expect(await store.getTask(second.viewTaskId!)).toMatchObject({ status: "COMPLETED" });
+    expect(await store.findReviewViewComparison(first.id, second.id, "auto")).toMatchObject({ status: "FAILED" });
+    const events = await store.listAuditEvents({ taskId: second.viewTaskId! });
+    expect(events.filter(event => event.action === "execution_receipt")).toMatchObject([{ result: backend.toLowerCase() }]);
   });
 
   it("keeps carried content and diagnoses the failed incremental group and comparison independently", async () => {

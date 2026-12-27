@@ -278,6 +278,33 @@ describe("authenticated first native MR plan", () => {
   });
 });
 
+describe("task execution evidence", () => {
+  it("rejects missing, spoofed, contradictory or mixed execution records without breaking historical reads", async () => {
+    const store = new InMemoryStore();
+    const app = await createServerApp({ config: createConfig(), store, queue: createQueue(), runner: {} as DockerAgentRunner });
+    const task = await store.createTask({ ...createIssuePlanTaskInput(), payload: {
+      runnerSubstrateReview: true, execution: { backend: "substrate", runId: "a".repeat(64) },
+    } });
+    await store.updateTask(task.id, { status: "COMPLETED" });
+    const check = (expected?: string) => app.inject({ url: `/api/tasks/${task.id}${expected ? "?expectedBackend=" + expected : ""}` });
+    const event = { taskId: task.id, projectId: task.project.id, action: "execution_receipt", source: "system",
+      result: "substrate", detail: "a".repeat(64) } as const;
+    try {
+      await store.createAuditEvent({ ...event, source: "gitlab" });
+      await store.createAuditEvent({ ...event, projectId: task.project.id + 1 });
+      await store.createAuditEvent({ ...event, detail: "invalid" });
+      expect((await check()).json()).toMatchObject({ task: { execution: { backend: "unknown" } } });
+      expect((await check("substrate")).statusCode).toBe(409);
+      expect((await check("other")).statusCode).toBe(400);
+      await store.createAuditEvent({ ...event, result: "docker" });
+      expect((await check("docker")).statusCode).toBe(409);
+      await store.createAuditEvent(event);
+      expect((await check()).json()).toMatchObject({ task: { execution: { backend: "mixed" } } });
+      for (const backend of ["docker", "substrate"]) expect((await check(backend)).statusCode).toBe(409);
+    } finally { await app.close(); }
+  });
+});
+
 describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
   it.each(["review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker", "agy_proposal"])("binds the first %s to a plan, then publishes only after approval", async scenario => {
     const agy = scenario === "agy_proposal";
@@ -400,7 +427,11 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       project: { id: 123, pathWithNamespace: "group/project" }, gitlab: gitlabClient, gitlabOrigin: config.gitlabUrl,
       modelProvider: "codex-native-oauth", allowMrFixPlan: true, allowApprovedMrImplementation: true, allowRebase: true,
       codingAgentAddons: config.codingAgentAddons,
-      actors: { start }, runs: { get: async () => undefined },
+      actors: { start }, runs: { get: async runId => start.mock.calls.some(([plan]) => plan.runId === runId) ? {
+        taskId: runId, runId, targetSha: base, revision: 1, templateVersion: "v1", planHash: "fixture",
+        actor: { atespace: "ci", name: "fixture" }, actorTemplate: { atespace: "ci", name: "codex" },
+        progress: { state: "running", actorUid: "private-actor-uid" },
+      } : undefined },
       receipts: {
         stageInput: async (id, _owner, _run, input) => { inputs.set(id, input); return true; },
         stagedInput: async id => inputs.get(id),
@@ -469,6 +500,18 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         await worker.processTask(id);
         const task = (await store.getTask(id))!;
         expect(task.status, task.errorMessage).toBe("COMPLETED");
+        const check = (expected: string) => app.inject({ url: `/api/tasks/${id}?expectedBackend=${expected}` });
+        const detail = await check(backend);
+        // AGY publication is performed by the server, with no second model invocation.
+        if ((retained || agy) && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
+          expect(detail.statusCode).toBe(409);
+          expect(detail.json()).toMatchObject({ taskId: id, execution: { backend: "unknown" } });
+        } else {
+          expect(detail.statusCode).toBe(200);
+          expect(detail.json()).toMatchObject({ task: { id, execution: { backend, runId: expect.stringMatching(/^[a-f0-9]{64}$/) } } });
+          expect(detail.body).not.toContain("private-actor-uid");
+          expect((await check(native ? "docker" : "substrate")).statusCode).toBe(409);
+        }
         expect(isPinnedSubstrateReview(task)).toBe(native);
         expect(Boolean(task.containerId)).toBe(!native && !agy);
         if (retained) {
@@ -543,6 +586,14 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         } });
         expect(pushes).toEqual([await head()]);
         await store.updateTask(approved.taskId, { processAfter: new Date(0).toISOString() });
+      }
+      if (retained) {
+        // A missing audit makes strict acceptance fail. The publication still runs exactly once.
+        const audit = store.createAuditEvent.bind(store);
+        vi.spyOn(store, "createAuditEvent").mockImplementation(async event => {
+          if (event.action === "execution_receipt") throw new Error("fixture receipt unavailable");
+          return audit(event);
+        });
       }
       const implementation = await run(approved.taskId);
       expect(implementation).toMatchObject({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: { gitlabUserId: 79 },

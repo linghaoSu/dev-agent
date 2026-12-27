@@ -142,10 +142,14 @@ export class E2eServerClient {
     return new Set(tasks.map((task) => task.id));
   }
 
-  async getTask(taskId: string): Promise<Task> {
+  async getTask(taskId: string, expectedBackend?: "docker" | "substrate"): Promise<Task> {
     // GET /api/tasks/:taskId returns an envelope `{ task, logs, tokenUsage, ... }`
     // (apps/server/src/app.ts) — the actual Task is nested under `.task`.
-    const { task } = await this.request<{ task: Task }>("GET", `/api/tasks/${encodeURIComponent(taskId)}`);
+    const query = expectedBackend ? `?expectedBackend=${expectedBackend}` : "";
+    const { task } = await this.request<{ task: Task }>("GET", `/api/tasks/${encodeURIComponent(taskId)}${query}`);
+    if (expectedBackend && (task.id !== taskId || task.execution?.backend !== expectedBackend || !task.execution.runId)) {
+      throw new Error(`Missing verified ${expectedBackend} execution for task ${taskId}`);
+    }
     return task;
   }
 

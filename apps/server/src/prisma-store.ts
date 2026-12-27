@@ -705,6 +705,7 @@ interface PrismaRunPreferenceDelegate {
 }
 
 interface PrismaProjectSettingDelegate {
+  findMany(args: Prisma.ProjectSettingFindManyArgs): Promise<Pick<PrismaProjectSettingRow, "projectId">[]>;
   findUnique(args: Prisma.ProjectSettingFindUniqueArgs): Promise<PrismaProjectSettingRow | null>;
   upsert(args: Prisma.ProjectSettingUpsertArgs): Promise<PrismaProjectSettingRow>;
 }
@@ -2885,6 +2886,15 @@ export class PrismaTaskStore implements TaskStore {
   async deleteRunPreference(scope: RunPreferenceScope): Promise<boolean> {
     const { count } = await this.prisma.runPreference.deleteMany({ where: runPreferenceWhere(scope) });
     return count > 0;
+  }
+
+  async listPromptLanguageOverrides() {
+    const where = { promptLanguage: { in: [...PROMPT_LANGUAGES] } };
+    const [projects, groups] = await Promise.all([
+      this.prisma.projectSetting.findMany({ where, select: { projectId: true } }),
+      this.prisma.groupSetting.findMany({ where, select: { groupPath: true } }),
+    ]);
+    return { projectIds: projects.map(row => row.projectId), groupPaths: groups.map(row => row.groupPath) };
   }
 
   async getProjectSettings(projectId: number): Promise<ProjectSettingsRecord> {

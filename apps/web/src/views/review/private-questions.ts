@@ -1,6 +1,7 @@
 import { hunkLines, type DiffFile, type ReviewViewCommentAnchor, type ReviewViewResponse } from "@ci-agent/shared";
 import { ApiError } from "../../api.ts";
 import { anchorLabel, anchorRows } from "./comments.ts";
+import { filePath } from "./model.ts";
 
 export interface QuestionRevision {
   headSha: string;
@@ -16,6 +17,16 @@ export interface QuestionSelection extends QuestionRevision {
   excerpt?: string;
   start?: number;
   end?: number;
+}
+
+export type QuestionReference = QuestionSelection | (QuestionRevision & { fileId: string; label: string });
+
+export function questionReferenceKey(item: QuestionReference) {
+  return JSON.stringify("anchor" in item ? [item.fileId, item.anchor, item.start, item.end] : [item.fileId]);
+}
+
+export function questionFileReference(file: DiffFile, revision: QuestionRevision) {
+  return { ...revision, fileId: file.fileId, label: filePath(file) };
 }
 
 export interface QuestionAttempt {
@@ -35,7 +46,7 @@ export function questionAttempt(previous: QuestionAttempt | null, key: string): 
   return { key, id };
 }
 
-interface ReviewQuestion {
+type ReviewQuestion = {
   id: string;
   admissionFailed?: boolean;
   failureReason?: "timeout" | "model_http";
@@ -43,21 +54,33 @@ interface ReviewQuestion {
   replyToQuestionId?: string | null;
   canFollowUp?: boolean;
   canSteer?: boolean;
-  scope?: "review";
+  fileIds?: string[];
   attachmentCount?: number;
   answer: string | null;
   status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+  position: Omit<QuestionRevision, "viewTaskId">;
+} & ({
+  scope: "review";
+  selections?: never;
+} | {
+  scope?: "selection";
   fileId: string;
   anchor: ReviewViewCommentAnchor;
-  position: Omit<QuestionRevision, "viewTaskId">;
   selections?: Array<{ fileId: string; anchor: ReviewViewCommentAnchor; startColumn?: number; endColumn?: number }>;
-}
+});
 
 // History is scoped to this view revision. Restore every reference or leave the draft untouched.
 export function recoverQuestionSelections(row: ReviewQuestion, revision: QuestionRevision, files: ReadonlyMap<string, DiffFile>) {
-  if (row.scope === "review") return [];
+  if (row.position.headSha !== revision.headSha || row.position.baseSha !== revision.baseSha ||
+      row.position.startSha !== revision.startSha) return;
+  const items: QuestionReference[] = [];
+  for (const fileId of row.fileIds ?? []) {
+    const file = files.get(fileId);
+    if (!file || file.binary) return;
+    items.push(questionFileReference(file, revision));
+  }
+  if (row.scope === "review") return items;
   const references: NonNullable<ReviewQuestion["selections"]> = row.selections ?? [row];
-  const items: QuestionSelection[] = [];
   for (const { fileId, anchor, startColumn: start, endColumn: end } of references) {
     const file = files.get(fileId);
     const hunk = file?.hunks.find(h => h.hunkId === anchor.hunkId);
@@ -158,22 +181,24 @@ export async function pastePrivateImages(current: PrivateImage[], files: File[])
   return [...current, ...incoming];
 }
 
-export async function postPrivateQuestion(viewId: string, input: QuestionSelection | QuestionSelection[], question: string,
+export async function postPrivateQuestion(viewId: string, input: QuestionReference | QuestionReference[], question: string,
   requestId: string, context?: { viewer?: string; replyToQuestionId?: string; revision: QuestionRevision; images?: PrivateImage[] }): Promise<string> {
   const items = Array.isArray(input) ? input : [input];
-  const selection = items[0];
-  const version = context?.revision ?? selection;
+  const lines = items.filter((item): item is QuestionSelection => "anchor" in item);
+  const fileIds = items.filter(item => !("anchor" in item)).map(item => item.fileId);
+  const selection = lines[0];
+  const version = context?.revision ?? items[0];
   if (!version || items.some(item => !sameQuestionRevision(item, version))) throw new Error("所选代码不在同一审查版本");
   const { headSha, baseSha, startSha, viewTaskId } = version;
-  const target = !selection ? (context?.replyToQuestionId ? {} : { scope: "review" }) : items.length === 1 && selection.start === undefined
+  const target = !selection ? (context?.replyToQuestionId && !fileIds.length ? {} : { scope: "review" }) : lines.length === 1 && selection.start === undefined
     ? { fileId: selection.fileId, anchor: selection.anchor } : {
-      selections: items.map(({ fileId, anchor, start, end }) => ({ fileId, anchor, startColumn: start, endColumn: end })),
+      selections: lines.map(({ fileId, anchor, start, end }) => ({ fileId, anchor, startColumn: start, endColumn: end })),
     };
   const response = await fetch(path(viewId), {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json", ...viewerHeaders(context?.viewer) },
-    body: JSON.stringify({ ...target, headSha, baseSha, startSha, viewTaskId, question, requestId,
+    body: JSON.stringify({ ...target, fileIds: fileIds.length ? fileIds : undefined, headSha, baseSha, startSha, viewTaskId, question, requestId,
       replyToQuestionId: context?.replyToQuestionId, images: context?.images?.length ? context.images : undefined }),
   });
   if (!response.ok) {
