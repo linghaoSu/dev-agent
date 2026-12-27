@@ -1,6 +1,6 @@
 import type { ApprovalItem, Task, TaskDetail } from "../api.ts";
 import { operationalStatusLabel, taskWaitReason } from "../task-status.ts";
-import { isTerminalStatus } from "./shared.ts";
+import { isTerminalStatus, requiresNewMrQuestion } from "./shared.ts";
 import { useTaskMessages } from "./task-i18n.ts";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 
@@ -136,6 +136,11 @@ export function TaskProgress({ task, detail, stale, approval, canCancel, cancelP
     return <InlineNotice tone="info" title={en ? "Session closed" : "会话已关闭"} testId="task-recovery"
       action={<button className="text-button" type="button" onClick={onTerminal}>{en ? "Review recovery options" : "查看恢复选项"}</button>}>
       <ConfirmedOperations detail={detail} />
+    </InlineNotice>;
+  }
+  if (isTerminalStatus(task.status) && requiresNewMrQuestion(task)) {
+    return <InlineNotice tone="info">
+      {en ? "To ask again, post a new /ask comment on this MR." : "如需再次提问，请在当前 MR 重新发送 /ask。"}
     </InlineNotice>;
   }
   return null;

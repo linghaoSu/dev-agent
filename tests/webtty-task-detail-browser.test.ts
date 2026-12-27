@@ -142,6 +142,20 @@ const checkLayout = String.raw`
     const picker = () => fixture.querySelector(".rerun-agent-select");
     const rerun = () => fixture.querySelector('.detail-actions button[aria-label="重跑"]');
     const retry = () => fixture.querySelector('.detail-actions button[aria-label="仅复验预览"]');
+    const ask = { command: { kind: "ask", message: "What changed?" }, triggerActor: { gitlabUserId: 7, username: "fixture" } };
+    const pinned = { runnerSubstrateReview: true, axPublicMrQuestion: {
+      reviewTaskId: "review", noteId: 42, gitlabUserId: 7, credentialId: "fixture",
+    } };
+    const askHint = () => panel()?.textContent.includes("在当前 MR 重新发送 /ask");
+    await render("SESSION_ASK", "codex", pinned, { ...ask, status: "RUNNING" });
+    if (!fixture.querySelector('.detail-actions button[aria-label="取消"]') || askHint())
+      throw Error("Active public question lost cancellation or offered a duplicate question");
+    for (const status of ["FAILED", "COMPLETED"]) {
+      await render("SESSION_ASK", "codex", pinned, { ...ask, status });
+      if (picker() || rerun() || retry() || !askHint()) throw Error("Note-scoped question must direct the user back to the MR");
+    }
+    await render("SESSION_ASK", "codex", { runnerRoute: "docker" }, ask);
+    if (!picker() || !rerun() || rerun().disabled || askHint()) throw Error("Ordinary Docker question lost rerun");
     await render("SLASH_REVIEW", "addon-agy");
     if (picker().value !== "addon-agy" || !picker().selectedOptions[0].textContent.includes("AGY") ||
         picker().querySelector('[value="addon-term"]')) throw Error("Review picker lost the original addon or offered a session-only addon");
