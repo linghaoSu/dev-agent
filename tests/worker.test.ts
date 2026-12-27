@@ -9,7 +9,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
-import { buildMergeRequestRunnerContextReuse } from "../apps/server/src/http/task-rerun.ts";
+import { buildIssueRunnerContextReuse, buildMergeRequestRunnerContextReuse } from "../apps/server/src/http/task-rerun.ts";
 import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
 import type { GitLabReporter, ReviewReportOutcome } from "../apps/server/src/reporter.ts";
 import { reconcileProcessTasks } from "../apps/server/src/reconciliation.ts";
@@ -2610,13 +2610,19 @@ describe("Worker", () => {
   it.each([
     { stale: false, revised: false, changedSource: false }, { stale: true, revised: false, changedSource: false },
     { stale: false, revised: true, changedSource: false }, { stale: false, revised: true, changedSource: true },
+    { stale: false, revised: "first", changedSource: false }, { stale: false, revised: "retry", changedSource: false },
   ])("uses the saved Issue context before publishing (stale: $stale / revised: $revised / source changed: $changedSource)", async ({ stale, revised, changedSource }) => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-issue-plan-"));
     const store = new InMemoryStore();
     const headSha = "a".repeat(40);
     const issue = { iid: 9, title: "Plan CSV export" };
     const project = createStatusInput().project;
-    const previousPlan = revised ? await (async () => {
+    if (revised === "retry") {
+      const prior = await store.createTask({ trigger: "ISSUE_PLAN_REVISED", agent: "codex", project, issue, payload: {} });
+      await store.updateTask(prior.id, { status: "FAILED", completedAt: new Date().toISOString() });
+      await store.addLog(prior.id, "system", "Original export failed during setup");
+    }
+    const previousPlan = revised === true ? await (async () => {
       const previous = await store.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent: "codex", project, issue, payload: {} });
       await store.updateTask(previous.id, { status: "COMPLETED" });
       const original = "# Original export plan\n\nNormal CSV with UTF-8 output.";
@@ -2630,11 +2636,16 @@ describe("Worker", () => {
       return { source: "plan_artifact", taskId: previous.id, artifactId: artifact.id, planHash: artifact.planHash,
         projectId: project.id, issueIid: issue.iid };
     })() : undefined;
+    const revision = revised ? { kind: "plan" as const, action: "revise" as const, feedback: "Add a streaming variant",
+      ...(revised === "first" ? { agent: "codex" as const } : {}) } : undefined;
+    const runnerContextReuse = previousPlan ? { inheritContext: true, target: "issue_plan", previous: previousPlan }
+      : revision ? await buildIssueRunnerContextReuse({ store, command: revision, projectId: project.id, issueIid: issue.iid }) : undefined;
     const task = await store.createTask({
       ...createStatusInput(), trigger: revised ? "ISSUE_PLAN_REVISED" : "ISSUE_ASSIGNED_PLAN",
-      command: revised ? { kind: "plan", action: "revise", feedback: "Add a streaming variant" } : undefined, issue,
+      command: revision, issue,
       payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
-        ...(previousPlan ? { runnerContextReuse: { inheritContext: true, target: "issue_plan", previous: previousPlan } } : {}),
+        ...(revision?.agent ? { providerRequest: { agent: revision.agent } } : {}),
+        ...(runnerContextReuse ? { runnerContextReuse } : {}),
       },
     });
     expect(task.payload).toMatchObject({ providerResolved: { gateway: "codex-native-oauth" } });
@@ -2703,7 +2714,8 @@ describe("Worker", () => {
       expect(staged).toMatchObject({ outputKind: "issue-plan", issueIid: 9, targetSha: headSha,
         baseSha: headSha, targetBranch: "main", prompt: expect.stringContaining("Include headers in every download.") });
       if (revised) {
-        expect(staged?.prompt).toContain("Original export plan");
+        expect(staged?.prompt).toContain(revised === "first" ? "Previous context: not found for this target."
+          : revised === "retry" ? "Original export failed during setup" : "Original export plan");
         expect(staged?.prompt).toContain("Add a streaming variant");
       }
       expect(hasNewerRelevantIssueNote).toHaveBeenCalledWith(expect.objectContaining({ contextSnapshotId: "issue-fixture" }));

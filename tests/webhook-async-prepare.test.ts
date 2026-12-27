@@ -5499,6 +5499,12 @@ describe("webhook async preparation", () => {
       gitlabClient,
     });
 
+    const mismatch = await app.inject({
+      method: "POST", url: "/gitlab/webhook",
+      payload: issuePlanNotePayload("/plan --agent codex revise change the rollout"),
+    });
+    expect(mismatch.json()).toMatchObject({ status: "ignored", reason: "plan_agent_mismatch" });
+    expect(await store.listActiveIssuePlanTasks(123, 7)).toEqual([]);
     const revised = await app.inject({
       method: "POST",
       url: "/gitlab/webhook",
@@ -5781,6 +5787,25 @@ describe("webhook async preparation", () => {
     });
 
     await app.close();
+  });
+
+  it("queues a first manual Issue plan for the explicitly selected Codex agent only", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createServerApp({ config: { ...createConfig(), defaultAgent: "claude" }, store, queue,
+      runner: { ensurePersistentContainer: vi.fn(), stopPersistentContainer: vi.fn() } as unknown as DockerAgentRunner });
+    try {
+      const text = "/plan --agent codex revise add rollback";
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", payload: issuePlanNotePayload(text) });
+      const { taskId } = response.json<{ taskId: string }>();
+      expect(await store.getTask(taskId)).toMatchObject({
+        agent: "codex", trigger: "ISSUE_PLAN_REVISED", command: { kind: "plan", action: "revise", feedback: "add rollback" },
+        payload: { providerRequest: { agent: "codex" }, runnerContextReuse: { target: "issue_plan", inheritContext: true } },
+      });
+      const mr = await app.inject({ method: "POST", url: "/gitlab/webhook", payload: reviewNotePayload(text) });
+      expect(mr.json()).toMatchObject({ status: "ignored", reason: "mr_plan_agent_unsupported" });
+      expect(queue.enqueue).toHaveBeenCalledOnce();
+    } finally { await app.close(); }
   });
 
   it("queues a revised issue plan from bare /plan revise", async () => {

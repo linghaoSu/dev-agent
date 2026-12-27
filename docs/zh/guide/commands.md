@@ -11,7 +11,7 @@
 ::: tip 命令没有任何回复？
 以下情况机器人**不会回复**，也不会执行：
 
-- 命令格式错误，例如 `/review --integration --no-integration`、不带清单的 `/batch`、不带问题的 `/ask`、`/clear-context fix all`、给不接受 `--agent` 的命令（如 `/plan`）加了 `--agent`。
+- 命令格式错误，例如 `/review --integration --no-integration`、不带清单的 `/batch`、不带问题的 `/ask`、`/clear-context fix all`、`/plan --agent codex approve`。
 - 在 Issue 上使用仅限 MR 的命令（`/review`、`/fix`、`/batch`、`/ci-rebase`、`/ci-commits`、`/session`、`/ask`、`/cancel`）。
 - 未知命令，包括已删除的 `/status`、`/skill`。
 
@@ -61,7 +61,7 @@
 - 必须写在**选项区**：命令名之后、正文之前，可以和其他 `--` 选项任意顺序；`/session` 允许动作词（`open`）在前。
 - 正文里出现的 `--agent` 不会被识别，例如 `/fix 修正文档里的 --agent claude 示例` 是把整句当要求。
 - 单独的 `--` 结束选项区。
-- `/plan approve` 不接受，实现固定用写计划的 agent。
+- 在 Issue 上可用 `/plan --agent codex revise <要求>` 选择 Codex。已有计划的修订和审批实施都沿用原计划的 Agent。
 - `/ask` 和旧版 Docker 的 `/session open` 在 MR 已有活跃会话时沿用该会话的 agent，指定不同的 agent 会被拒绝。
 - 普通新任务与需要选 agent 的 Docker 会话先按控制台中的 `项目 > group > 系统默认` 确定 agent。
 
@@ -165,7 +165,7 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 
 在支持实施诊断的 Substrate 部署中，Agent 拒绝提交已批准的 MR 或 Issue 计划时，任务日志会显示它主动报告的原因类别，例如必要验证未通过或无法运行。没有明确原因时只显示失败阶段。
 
-在新 Issue 上首次手动生成计划时，使用 `/plan revise --no-inherit-context <你的要求>`。原生 Substrate 无法继承尚不存在的计划。已有计划时，使用 `/plan revise <修改意见>` 保留原计划上下文。
+在新 Issue 上使用 `/plan revise <你的要求>` 生成首份计划。要指定 Codex，请把 `--agent codex` 写在 `revise` 前面。放在后面时，这几个词会成为反馈正文。后续修订优先使用已归档的计划。尚未生成计划时，可继承上一次 Issue 任务的上下文。原生 Substrate 会先核对来源，再读取历史文本。如需从头开始，请使用 `/plan revise --no-inherit-context <你的要求>`。
 
 ```text
 /plan status

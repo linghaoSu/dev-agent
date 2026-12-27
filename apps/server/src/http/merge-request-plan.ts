@@ -317,6 +317,10 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
   }
 
   if (input.command.action === "revise") {
+    if (input.command.agent) {
+      await writeCommandNote("只有 Issue 计划支持指定 Agent。请使用 `/plan revise <修改意见>` 修订 MR 计划。");
+      return recordAction({ status: "ignored", reason: "mr_plan_agent_unsupported" }, latest);
+    }
     const activePlanTask = (await input.store.listActiveMergeRequestPlanTasks(project.id, mergeRequest.iid, headSha, generation))
       .find((task) => task.id !== latest?.taskId);
     if (activePlanTask) {

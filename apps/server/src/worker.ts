@@ -3558,7 +3558,8 @@ export class Worker {
       if (task.trigger === "MR_FIX_PLAN" && reuse.target === "mr_fix_plan" && previous.source === "task" && !reuse.nativeResume) {
         return this.resolveNativeTaskContext(previous, task);
       }
-      if (substrateTextOnly && (previous.source !== "plan_artifact" || previous.sessionId || previous.staleLifecycleReference)) {
+      if ((previous.source !== "plan_artifact" && task.trigger !== "ISSUE_PLAN_REVISED") ||
+          previous.sessionId || previous.staleLifecycleReference) {
         throw new Error("Substrate plan revision requires its pinned persisted source");
       }
       if (!reuse.nativeResume && isNativeIssuePlanText(task, reuse)) {
