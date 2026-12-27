@@ -8,6 +8,8 @@ import { assertReviewBrowserAllowed } from "../apps/server/src/review-visual-ver
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
 import { REVIEW_VIEW_COMPARE_INPUT_DIR, REVIEW_VIEW_COMPARE_INPUT_FILE } from "../apps/server/src/prompt-contract.ts";
+import { buildPromptWithComposition } from "../apps/server/src/prompts.ts";
+import { buildReviewQuestionPrompt, withQuestionInstructions } from "../apps/server/src/review-question-prompt.ts";
 import { captureNativeViewExplanation } from "../apps/server/src/runtime/substrate/view-explanation-input.ts";
 import { extractPlanOutput } from "../apps/server/src/plan-artifacts.ts";
 import { reviewTranscriptOutcome } from "../apps/server/src/reporter.ts";
@@ -298,12 +300,20 @@ describe("opt-in native Substrate review dispatcher", () => {
     expect(dispatcher.supports(question)).toBe(true);
     expect(dispatcher.supports({ ...question, privateReviewQuestion: true })).toBe(false);
     expect(dispatcher.supports({ ...question, triggerActor: undefined })).toBe(false);
+    const marker = "QA-27A";
+    const evidence = buildReviewQuestionPrompt("Why?", '{"files":[]}', '{"notes":[]}', '{"answer":"Earlier reply"}');
+    prompt.mockResolvedValue(buildPromptWithComposition(question, [], undefined, undefined, undefined, [], {
+      projectPrompt: "Use reference " + marker, promptLanguage: "en", axAskEvidencePrompt: evidence,
+    }).prompt);
     const run = () => dispatcher.dispatch(question, "owner", prompt, async () => undefined, new AbortController().signal);
     await expect(run()).rejects.toThrow("pinned output kind");
-    expect(receipts.stageInput.mock.calls[0]?.[3].outputKind).toBe("public-answer");
-    const answer = { targetSha: head, status: "answered" as const, markdown: "Answer" };
+    const staged = receipts.stageInput.mock.calls[0]![3];
+    expect(staged.outputKind).toBe("public-answer");
+    expect(staged.prompt).toBe(withQuestionInstructions(evidence, undefined, "en"));
+    const answer = { targetSha: head, status: "answered" as const, markdown: staged.prompt.includes(marker) ? marker : "Answer" };
     receipts.result.mockResolvedValueOnce(answer);
     await expect(run()).resolves.toEqual(answer);
+    expect(substrateAssistantLog(answer.markdown, question.id)).not.toContain(marker);
   });
 
   it("supplies a live review claim guard to Actor recovery", async () => {

@@ -2,8 +2,10 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { fetchProjectPrompt, saveProjectPrompt, type ProjectPromptSettings } from "../api.ts";
 import { GroupEditor } from "./GroupEditor.tsx";
+import { useTaskMessages } from "./task-i18n.ts";
 
 export function ProjectPromptSettingSection({ projectId }: { projectId: string }) {
+  const { locale } = useTaskMessages();
   const inputId = useId();
   const [settings, setSettings] = useState<ProjectPromptSettings>();
   const [draft, setDraft] = useState("");
@@ -50,7 +52,9 @@ export function ProjectPromptSettingSection({ projectId }: { projectId: string }
             onSelect={() => { setDraft(settings.prompt); setNotice(""); setError(""); }}
             rows={[{ label: "项目指令", value: settings.prompt || "未配置", source: "跨任务类型" }]}>
             {cancel => <div className="project-setting-body">
-              <p id={inputId + "-scope"}>应用于本项目新启动的自动评审、规划、实现、修复和自动问答任务。请勿填写密钥。</p>
+              <p id={inputId + "-scope"}>{locale === "en"
+                ? "Applies to reviews, plans, implementations, fixes and private Review View questions. Public MR /ask omits these instructions. Keep secrets out."
+                : "适用于本项目的评审、规划、实施、修复和审查视图私有问答。MR 公开 /ask 不使用项目指令。请勿填写密钥。"}</p>
               {settings.canEdit ? (
                 <form className="project-prompt-editor" onSubmit={event => { event.preventDefault(); void save(); }}>
                   <label htmlFor={inputId}>全局 Prompt</label>
