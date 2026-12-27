@@ -1,3 +1,4 @@
+import { isCodingAgentAddon } from "@ci-agent/shared";
 import { probeQuota } from "./credential-quota.ts";
 import type { addonCredentialMessages } from "./coding-agent-addons.ts";
 import { CODEX_LIVE_AUTH_REFRESHED_MARKER, CODEX_LIVE_AUTH_REJECTED_EXIT } from "@ci-agent/runner";
@@ -59,6 +60,11 @@ export interface CredentialVerifyOutcome {
 
 export interface CredentialAuthProbeDeps {
   store: Pick<AgentCredentialStore, "updateCredential" | "getCredential">;
+  /** An addon login probes a private candidate, leaving the live verdict intact on failure. */
+  stagedLogin?: {
+    storageDir: string;
+    publish: (fingerprint: string, record: () => Promise<boolean>) => Promise<boolean>;
+  };
   /** Native probe: a throwaway container mounting only this credential's directory. */
   probeNative: (credential: AgentCredentialRecord, storageDir: string) => Promise<ProbeResult>;
   /** Copilot probe: a forced bearer exchange with the row's own material. */
@@ -186,7 +192,7 @@ export async function runCredentialAuthProbe(
     return outcomeFrom(result, at, true, result.detail);
   }
 
-  const { storageDir } = credential;
+  const storageDir = deps.stagedLogin?.storageDir ?? credential.storageDir;
   const agent = credential.agent;
   if (!storageDir || !agent) {
     throw new CredentialProbeRefusedError(
@@ -197,6 +203,11 @@ export async function runCredentialAuthProbe(
   const probeAgent = agent as AuthConfigurableAgent;
 
   const before = await deps.fingerprint(storageDir, probeAgent);
+  // Only the login attempt may adopt a linked candidate before its row is committed.
+  if (!deps.stagedLogin && isCodingAgentAddon(agent) && credential.method === "oauth"
+    && credential.addonLoginMethod !== "json" && before !== credential.fingerprint) {
+    return changedOutcome(at, undefined);
+  }
   const result = await deps.probeNative(credential, storageDir);
   if (result.code === "runner_unavailable") {
     // Checked before any write-back, and before `before`/`after` are even
@@ -233,14 +244,16 @@ export async function runCredentialAuthProbe(
   if (!expected) {
     return changedOutcome(at, detail);
   }
-  const updated = await deps.store.updateCredential(credential.id, {
+  if (deps.stagedLogin && !result.ok) return outcomeFrom(result, at, false, detail);
+  const record = async () => Boolean(await deps.store.updateCredential(credential.id, {
     verifiedOk: result.ok,
     verifiedAt: at,
     verificationCode: result.code,
     fingerprint: after,
     ...(result.quota ? { quota: result.quota } : {}),
     ...(result.ok && credential.disabledReason === AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC ? { disabledReason: null } : {}),
-  }, expected);
+  }, expected));
+  const updated = deps.stagedLogin ? await deps.stagedLogin.publish(after, record) : await record();
   return updated ? outcomeFrom(result, at, true, detail) : changedOutcome(at, detail);
 }
 

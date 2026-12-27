@@ -1,7 +1,6 @@
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { addonCredentialIssue, addonCredentialMessages, codingAgentAddon } from "./coding-agent-addons.ts";
-import { readAddonSecrets } from "./credential-storage.ts";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { link, mkdtemp, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { AgentRunner, InteractiveProcessHandle } from "@ci-agent/runner";
@@ -17,10 +16,14 @@ import { credentialHostDir, credentialServerDir } from "./credential-dirs.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC } from "./credential-system-fallback.ts";
 import {
   credentialFilesFor,
+  credentialFingerprintForFiles,
+  readAddonSecrets,
   readCredentialTokenFields,
+  removeCredentialDir,
   type AuthConfigurableAgent,
 } from "./credential-storage.ts";
-import type { CredentialProbeRefusal, CredentialVerifyOutcome } from "./credential-verify.ts";
+import type { CredentialAuthProbeDeps, CredentialProbeRefusal, CredentialVerifyOutcome } from "./credential-verify.ts";
+import { readPrivateSourceFile } from "./private-source-file.ts";
 import type { AuthenticatedGitLabUser } from "./http/gitlab-user-auth.ts";
 import { loginCommandFor } from "./interactive-login-command.ts";
 import { interactiveLoginEnv, interactiveLoginMounts, runnerImageForAgent } from "./runner-options.ts";
@@ -97,6 +100,11 @@ export type VerifyCredentialRun =
   | { outcome: CredentialVerifyOutcome }
   | { refusal: CredentialProbeRefusal };
 
+export interface InteractiveLoginVerifyOptions {
+  auditDetail: "interactive_login";
+  stagedLogin?: CredentialAuthProbeDeps["stagedLogin"];
+}
+
 export interface InteractiveLoginDeps {
   store: Pick<TaskStore, "getCredential" | "createAuditEvent" | "updateCredential">;
   config: AppConfig;
@@ -109,7 +117,7 @@ export interface InteractiveLoginDeps {
   verify: (
     credential: AgentCredentialRecord,
     user: AuthenticatedGitLabUser,
-    options: { auditDetail: "interactive_login" },
+    options: InteractiveLoginVerifyOptions,
   ) => Promise<VerifyCredentialRun>;
   /** Test seam. */
   readTokenFields?: typeof readCredentialTokenFields;
@@ -128,6 +136,7 @@ interface InteractiveLoginSession {
   agent: AuthConfigurableAgent;
   containerName: string;
   storageDir: string;
+  addonStage?: string;
   expiresAt: string;
   status: InteractiveLoginStatus;
   process?: InteractiveProcessHandle;
@@ -280,7 +289,7 @@ export class InteractiveLoginManager {
     };
     this.sessions.set(credential.id, session);
     try {
-      const hostDir = credentialHostDir(config, storageDir);
+      let hostDir = credentialHostDir(config, storageDir);
       if (!hostDir) {
         throw new InteractiveLoginError(
           503,
@@ -288,8 +297,15 @@ export class InteractiveLoginManager {
           "credentials_root_host_unset",
         );
       }
+      if (isCodingAgentAddon(agent)) {
+        // This mount is private to the attempt, including retries on an active binding.
+        session.addonStage = path.basename(await mkdtemp(credentialServerDir(config, "login-")));
+        hostDir = credentialHostDir(config, session.addonStage);
+      }
       const snapshot = async (requiresCurrentCredential: boolean) => {
-        session.filesBefore = await (this.deps.snapshotFiles ?? snapshotCredentialFiles)(credentialServerDir(config, storageDir), agent);
+        if (!session.addonStage) {
+          session.filesBefore = await (this.deps.snapshotFiles ?? snapshotCredentialFiles)(credentialServerDir(config, storageDir), agent);
+        }
         if (requiresCurrentCredential) {
           const fresh = await this.deps.store.getCredential(credential.id);
           if (!fresh || fresh.disabledReason !== credential.disabledReason || fresh.agent !== agent || fresh.method !== "oauth" ||
@@ -301,7 +317,7 @@ export class InteractiveLoginManager {
           throw new InteractiveLoginError(409, "登录启动已取消", "credential_unavailable");
         }
       };
-      if (!reserveDockerLogin) await snapshot(false);
+      if (!reserveDockerLogin) await snapshot(Boolean(session.addonStage));
       session.launch = Promise.resolve(runner.startInteractiveLogin({
         containerName: session.containerName,
         agent,
@@ -343,6 +359,7 @@ export class InteractiveLoginManager {
       // wedged at 409 until the process restarts. Only our own placeholder,
       // though: an abort may already have replaced or removed it.
       if (this.sessions.get(credential.id) === session) this.sessions.delete(credential.id);
+      await this.discardStage(session);
       throw error;
     }
   }
@@ -457,7 +474,10 @@ export class InteractiveLoginManager {
       session.socket = undefined;
       if (session.finished) return;
       const timer = setTimeout(() => {
-        if (session.detached?.timer === timer) void this.finish(session);
+        if (session.detached?.timer === timer) {
+          if (session.addonStage) session.abandoned = true;
+          void this.finish(session);
+        }
       }, SOCKET_REATTACH_GRACE_MS);
       timer.unref?.();
       session.detached = { until: this.now() + SOCKET_REATTACH_GRACE_MS, timer };
@@ -483,6 +503,7 @@ export class InteractiveLoginManager {
       // start path no longer terminates it, so take ownership here (as finish does).
       if (!session.process && session.launch) session.process = await session.launch.catch(() => undefined);
       await session.process?.terminate().catch(() => undefined);
+      await this.discardStage(session);
       this.sessions.delete(session.credentialId);
     }));
   }
@@ -564,12 +585,16 @@ export class InteractiveLoginManager {
     const read = this.deps.readTokenFields ?? readCredentialTokenFields;
     try {
       session.redactor.setLiterals(
-        await read(credentialServerDir(this.deps.config, session.storageDir), session.agent),
+        await read(credentialServerDir(this.deps.config, session.addonStage ?? session.storageDir), session.agent),
       );
     } catch {
       // A directory the server cannot read yields no literals; the pattern
       // fallback still applies and `finish` reports the permission problem.
     }
+  }
+
+  private async discardStage(session: InteractiveLoginSession): Promise<void> {
+    if (session.addonStage) await removeCredentialDir(this.deps.config, session.addonStage).catch(() => undefined);
   }
 
   /**
@@ -587,9 +612,9 @@ export class InteractiveLoginManager {
     if (session.process && session.onData) session.process.off("data", session.onData);
     if (!session.process && session.launch) session.process = await session.launch.catch(() => undefined);
     await session.process?.terminate().catch(() => undefined);
-    if (session.process?.confirmCredentialStopped) {
+    if (session.process?.confirmCredentialStopped || session.addonStage) {
       try {
-        await session.process.confirmCredentialStopped();
+        await session.process?.confirmCredentialStopped?.();
         session.verified = await this.verdictFor(session);
       } catch (error) {
         if (error instanceof Error && "code" in error && error.code === "credential_in_use") {
@@ -599,7 +624,7 @@ export class InteractiveLoginManager {
           session.verified = { ok: false, at: new Date(this.now()).toISOString(), code: "login_completion_unconfirmed",
             message: "无法确认登录和验证已结束，请稍后重试" };
         }
-      }
+      } finally { await this.discardStage(session); }
     } else session.verified = await this.verdictFor(session);
     session.status = "closed";
     session.socket?.close(1000, "Login session closed");
@@ -626,7 +651,7 @@ export class InteractiveLoginManager {
     const { config, store } = this.deps;
     const at = new Date(this.now()).toISOString();
     const credential = await this.deps.store.getCredential(session.credentialId);
-    if (session.abandoned && credential && credential.disabledReason === session.disabledReason
+    if (!session.addonStage && session.abandoned && credential && credential.disabledReason === session.disabledReason
       && credential.ownerGitlabUserId === session.ownerGitlabUserId && credential.agent === session.agent
       && credential.method === "oauth" && (credential.storageDir ?? credential.id) === session.storageDir) {
       // The CLI writes straight into the mounted directory, so "abandon" cannot
@@ -685,17 +710,52 @@ export class InteractiveLoginManager {
         message: "登录已中止：该凭证已被删除或停用",
       };
     }
-    if (isCodingAgentAddon(session.agent)) {
-      const after = await (this.deps.snapshotFiles ?? snapshotCredentialFiles)(
-        credentialServerDir(config, session.storageDir), session.agent,
-      );
-      if (after === session.filesBefore) {
+    const options: InteractiveLoginVerifyOptions = { auditDetail: "interactive_login" };
+    if (session.addonStage) {
+      const expired = () => this.now() >= Math.min(Date.parse(session.expiresAt), session.detached?.until ?? Infinity);
+      if (expired()) return { ok: false, at, code: "login_expired", message: "本次授权已超时，请重试。原凭证未更改。" };
+      if (session.abandoned) return { ok: false, at, code: "login_abandoned", message: "本次授权未完成。原凭证未更改。" };
+      const stage = credentialServerDir(config, session.addonStage);
+      const live = credentialServerDir(config, session.storageDir);
+      const candidate = await readPrivateSourceFile(stage, "auth.json");
+      if (!candidate) {
         return { ok: false, at, code: "login_unchanged", message: "登录未写入新的 auth.json，请重试。原凭证未更改。" };
       }
+      const previous = await readPrivateSourceFile(live, "auth.json");
+      // auth check proves validity, not a stable provider subject. An arbitrary
+      // account field in the adapter's JSON cannot authorize a replacement.
+      if (previous ? !previous.equals(candidate) : credential.verifiedOk ||
+          credential.fingerprint !== credentialFingerprintForFiles(session.agent, new Map())) {
+        return { ok: false, at, code: "addon_identity_unconfirmed",
+          message: "无法确认授权与原账号一致，已保留原凭证。请新建凭证，确认账号并验证后再手动切换绑定。" };
+      }
+      options.stagedLogin = {
+        storageDir: session.addonStage,
+        publish: async (fingerprint, record) => {
+          if (expired() || fingerprint !== credentialFingerprintForFiles(session.agent, new Map([["auth.json", candidate]]))) return false;
+          if (previous) {
+            const current = await readPrivateSourceFile(live, "auth.json");
+            return Boolean(current?.equals(candidate)) && record();
+          }
+          // Publish the exact checked bytes, never an adapter-controlled path.
+          // link is atomic and refuses a concurrent first login's existing file.
+          const verified = stage + "-verified", target = path.join(live, "auth.json");
+          await writeFile(verified, candidate, { flag: "wx", mode: 0o600 });
+          try { await link(verified, target); }
+          finally { await unlink(verified); }
+          let recorded = false;
+          try {
+            recorded = await record();
+            return recorded;
+          } finally {
+            if (!recorded) await unlink(target);
+          }
+        },
+      };
     }
     const readDirectory = this.deps.readDirectory ?? assertCredentialDirReadable;
     try {
-      await readDirectory(credentialServerDir(config, session.storageDir), session.agent);
+      await readDirectory(credentialServerDir(config, session.addonStage ?? session.storageDir), session.agent);
     } catch {
       // Not a probe failure: the CLI may well have logged in successfully, and
       // recording 验证失败 would point the owner at their account instead of at
@@ -715,7 +775,7 @@ export class InteractiveLoginManager {
         message: "登录已完成，但服务端无法读取写入的凭证文件，请检查 CREDENTIALS_ROOT 目录与文件权限（容器内写入的属主可能与服务进程不同）",
       };
     }
-    const run = await this.deps.verify(credential, user, { auditDetail: "interactive_login" });
+    const run = await this.deps.verify(credential, user, options);
     if ("refusal" in run) {
       return { ok: false, at, code: run.refusal, message: "登录已结束，但本次无法自动验证该凭证" };
     }
