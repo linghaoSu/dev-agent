@@ -23,7 +23,7 @@ const approval = { targetSha: head, status: "completed" as const, review: { chan
 const liveMr = { source_branch: "topic", target_project_id: project.id, state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
   target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
 
-function fixture(options: { projectEnvironmentRevision?: (id: number) => Promise<string | undefined>; usesPlaywright?: (task: Task) => boolean; allowViewGeneration?: boolean; allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; codingAgentAddons?: CodingAgentAddon[]; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+function fixture(options: { initialReviewBackend?: "docker" | "substrate"; projectEnvironmentRevision?: (id: number) => Promise<string | undefined>; usesPlaywright?: (task: Task) => boolean; allowViewGeneration?: boolean; allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; codingAgentAddons?: CodingAgentAddon[]; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
   let staged: SubstrateReviewInput | undefined;
   const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
     staged = input;
@@ -49,6 +49,18 @@ function fixture(options: { projectEnvironmentRevision?: (id: number) => Promise
 }
 
 describe("opt-in native Substrate review dispatcher", () => {
+  it.each(["MR_ASSIGNED_REVIEW", "SLASH_REVIEW"] as const)("respects explicit Docker selection for %s only", trigger => {
+    const { dispatcher } = fixture({ initialReviewBackend: "docker", modelProvider: "codex-native-oauth",
+      allowRebase: true, allowUpdatedReview: true });
+    const initial = { ...task, trigger };
+    expect(dispatcher.requiresInitialReview(initial)).toBe(false);
+    expect(dispatcher.supports(initial)).toBe(false);
+    expect(dispatcher.requiresAddonRoute({ ...initial, agent: "addon-agy" })).toBe(false);
+    expect(dispatcher.requiresRebase({ ...task, trigger: "CI_COMMITS" })).toBe(true);
+    expect(dispatcher.requiresUpdatedReview({ ...task, trigger: "MR_UPDATED_REVIEW" })).toBe(true);
+    expect(fixture().dispatcher.requiresInitialReview(initial)).toBe(true);
+  });
+
   it("identifies the stage when the dispatch deadline interrupts result polling", async () => {
     const { dispatcher, receipts, start, prompt, plan } = fixture();
     plan.mockResolvedValue({ atespace: "ci", actorTemplate: { atespace: "ci", name: "ordinary" },

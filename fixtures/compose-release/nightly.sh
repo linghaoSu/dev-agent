@@ -82,6 +82,7 @@ case "$*" in
   compose*"check-egress.ts --targets")
     echo "Server -> Control  gateway.example.invalid:443 (TLS gRPC)"
     if [[ -n ${change_settings:-} ]]; then echo "# changed" >> .env; fi ;;
+  compose*"check-egress.ts --routes") echo 'Configured Codex routes for new tasks.' ;;
   compose*"check-egress.ts --callback") echo 'Anonymous callback rejected (HTTP 401).' ;;
   compose*"exec -T server curl "*"/healthz") [[ -z ${deny_server:-} ]]; echo "${server_health:-200}" ;;
   compose*"port web 80") echo 127.0.0.1:8080 ;;
@@ -348,6 +349,7 @@ guide "${connection[@]}" connect ''
 jq -e '.atespace == "demo" and .authority == "control.example.invalid" and .tokenFile' credentials/config.json >/dev/null
 grep -Fq 'Server -> Control' guide.log
 grep -Fq '/internal/substrate/' guide.log
+bash deploy/release.sh targets --routes | grep -Fq 'Configured Codex routes'
 bash deploy/release.sh targets --callback | grep -Fq 'Anonymous callback rejected'
 if db_running=1 db_counts='0|1|0|0' guide substrate check up; then exit 1; fi
 grep -Fq 'close open sessions' guide.log
