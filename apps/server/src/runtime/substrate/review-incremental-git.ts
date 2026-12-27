@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import type { IncrementalReviewGitEvidence } from "../../review-incremental.ts";
+import { reviewSourceTrees, type IncrementalReviewGitEvidence } from "../../review-incremental.ts";
 
 const exec = promisify(execFile);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -24,7 +24,7 @@ export async function readSubstrateIncrementalGit(input: {
   const cwd = await mkdtemp(join(tmpdir(), "ci-native-review-evidence-"));
   const git = (args: string[]) => exec("git", ["--no-replace-objects", "-c", "core.quotePath=false",
     "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd, signal,
-    timeout: 8000, maxBuffer: 768 * 1024, env: {
+    timeout: args[0] === "ls-tree" ? 3_000 : 8000, maxBuffer: args[0] === "ls-tree" ? 4 * 1024 * 1024 : 768 * 1024, env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: cwd, XDG_CONFIG_HOME: cwd,
       LANG: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1",
@@ -46,6 +46,7 @@ export async function readSubstrateIncrementalGit(input: {
     const diff = async (from: string) => (await git(["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
       "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", from, head, "--"])).stdout;
     const [incremental, full] = await Promise.all([diff(previousHead), diff(base)]);
-    return { ancestor: true, incremental, full };
+    const sources = incremental ? await reviewSourceTrees(async args => (await git(args)).stdout, head, previousHead) : undefined;
+    return { ancestor: true, incremental, full, sources };
   } finally { await rm(cwd, { recursive: true, force: true }); }
 }

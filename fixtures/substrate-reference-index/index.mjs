@@ -3,8 +3,9 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { buildCodeIndex } from "./ci-agent-code-index.mjs";
+import { reviewCases } from "./review/run.mjs";
 
 const bundledTrees = "/opt/reference-index/trees";
 const reference = "/mnt/ate-reference";
@@ -45,7 +46,10 @@ if (mode === "prepare") {
       assert(calls.some(edge => edge.line === 4), "missing Vue caller at line 4");
       results.push({ sha: identity.commits[side], compiler: result.typescript.version, volar: result.vue.version, calls });
     }
-    process.stdout.write(JSON.stringify({ project: identity.project, lock: identity.lock, results }));
+    const review = await reviewCases(mode, scratch, join(trees, "previous"));
+    // Retain the byte-for-byte Vue check. Timing observations travel separately.
+    process.stdout.write(JSON.stringify({ project: identity.project, lock: identity.lock, results }) + "\n" +
+      gzipSync(JSON.stringify(review)).toString("base64"));
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

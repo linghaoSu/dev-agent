@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { gzipSync, gunzipSync } from "node:zlib";
+import { buildBundledCodeIndex, buildCodeIndex } from "../ci-agent-code-index.mjs";
+import { CodeIndexStore, CODE_INDEX_VERSION } from "./services/code-index/code-index.js";
+import { codeImpactProvider } from "./services/code-index/code-impact.js";
+import { decideIncrementalReview, incrementalReviewStatement } from "./review-incremental.js";
+import { readSubstrateIncrementalGit } from "./runtime/substrate/review-incremental-git.js";
+
+const config = { enabled: true, maxChangedRatio: 0.3, fullEvery: 5, affectedMaxFiles: 30 };
+const elapsed = start => Math.round(100 * (performance.now() - start)) / 100;
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: {
+  PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "Fixture", GIT_COMMITTER_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test",
+  GIT_COMMITTER_EMAIL: "fixture@example.test", GIT_AUTHOR_DATE: "2020-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2020-01-01T00:00:00Z",
+} }).trim();
+
+function seed(cwd, large) {
+  const write = (path, text) => writeFileSync(join(cwd, path), text);
+  const commit = name => {
+    git(cwd, "add", "-A");
+    git(cwd, "commit", "--allow-empty", "-qm", name);
+    return git(cwd, "rev-parse", "HEAD");
+  };
+  mkdirSync(cwd);
+  git(cwd, "init", "-q", "--initial-branch=main", "--template=", "--object-format=sha1");
+  const base = commit("empty repository"), empty = commit("still empty");
+  const modules = large ? ["fees", "limits"] : ["fees"];
+  mkdirSync(join(cwd, "src"));
+  write("tsconfig.json", JSON.stringify({ compilerOptions: {
+    target: "ES2022", module: "ESNext", moduleResolution: "Bundler", noLib: true, types: [],
+    paths: { "@fixture/*": ["./packages/*/index.ts"] },
+  } }));
+  for (const name of modules) {
+    mkdirSync(join(cwd, "packages", name), { recursive: true });
+    write("packages/" + name + "/package.json", JSON.stringify({ name: "@fixture/" + name, exports: "./index.ts" }));
+    write("src/" + name + ".ts", 'import { amount } from "@fixture/' + name + '";\n' +
+      "export function receipt() {\n  const zero: 0 = amount();\n  return zero;\n}\n");
+  }
+  if (large) {
+    for (let i = 0; i < 128; i++) write("src/helper-" + i + ".ts", "export const id = " + i + ";\n");
+  }
+  const body = large ? Array.from({ length: 4096 }, (_, i) => "export const item" + i + " = " + i + ";\n").join("") : "";
+  const change = (n, names = modules) => {
+    for (const name of names) write("packages/" + name + "/index.ts",
+      "export function amount() {\n  return " + n + " as const;\n}\n" + (name === "fees" ? body : ""));
+  };
+  change(0);
+  const previous = commit("reviewed");
+  const cases = [];
+  if (large) {
+    change(1, ["fees"]);
+    cases.push(["large-file", previous, commit("large file only"), "incremental"]);
+  }
+  change(1);
+  const current = commit("regression");
+  cases.push([large ? "multiple-packages" : "small", previous, current, "incremental"]);
+  if (!large) {
+    const unchanged = commit("empty change");
+    renameSync(join(cwd, "src/fees.ts"), join(cwd, "src/moved.ts"));
+    const moved = commit("rename");
+    renameSync(join(cwd, "src/moved.ts"), join(cwd, "src/fees.ts"));
+    change(0);
+    write("src/legacy.cjs", 'module.exports = require("../packages/fees/index.ts").amount;\n');
+    const legacy = commit("reviewed with unindexed caller");
+    change(1);
+    const gap = commit("change consumed by script");
+    cases.push(["empty-repo", base, empty, "没有改动"], ["no-change", current, unchanged, "没有改动"],
+      ["rename", unchanged, moved, "重命名"], ["obsolete-index", previous, current, "没有代码索引"],
+      ["script-caller", legacy, gap, "未覆盖 src/legacy.cjs"]);
+  }
+  return { base, modules, cases };
+}
+
+// Independent oracle for the seeded defects. Ask the compiler for diagnostics
+// of the selected files, with the whole project's type resolution available.
+// This does not call a model or measure model recall.
+function diagnostics(ts, dir, paths) {
+  if (!paths.length) return [];
+  const config = JSON.parse(readFileSync(join(dir, "tsconfig.json"), "utf8"));
+  const parsed = ts.parseJsonConfigFileContent(config, ts.sys, dir);
+  assert.equal(parsed.errors.length, 0);
+  const program = ts.createProgram(parsed.fileNames, parsed.options);
+  const found = [];
+  for (const path of paths) {
+    const source = program.getSourceFile(join(dir, path));
+    assert(source, "Missing " + path);
+    for (const diagnostic of program.getSemanticDiagnostics(source)) {
+      const { line } = source.getLineAndCharacterOfPosition(diagnostic.start);
+      found.push(path + ":" + (line + 1) + ":TS" + diagnostic.code);
+    }
+  }
+  return found.sort();
+}
+
+export async function reviewCases(mode, root, compiler) {
+  process.env.TMPDIR = root;
+  const ts = createRequire(join(compiler, "package.json"))("typescript");
+  const native = mode === "gvisor";
+  const facts = [], measurements = [];
+  for (const large of [false, true]) {
+    const cwd = join(root, large ? "large" : "small");
+    const { base, modules, cases } = seed(cwd, large);
+    const built = new Map();
+    const snapshot = (sha, previous) => {
+      if (built.has(sha)) return built.get(sha);
+      const start = performance.now();
+      const dir = join(root, sha), out = dir + ".gz";
+      mkdirSync(dir);
+      git(cwd, "archive", "--output=" + dir + ".tar", sha);
+      execFileSync("tar", ["-xf", dir + ".tar", "-C", dir]);
+      const sources = git(cwd, "ls-tree", "-r", "--name-only", sha).split("\n").filter(Boolean);
+      const files = sources.filter(path => path.endsWith(".ts"));
+      const archiveMs = elapsed(start);
+      const options = { dir, out, fallbackTypescript: compiler };
+      // Exercise a previously stored ordinary index on both backends for
+      // the script caller: the native archive builder rejects CJS outright.
+      const indexStart = performance.now();
+      const bundled = native && !sources.includes("src/legacy.cjs");
+      const result = bundled ? buildBundledCodeIndex({ ...options, expectedSources: files })
+        : buildCodeIndex({ ...options, previous: previous?.out });
+      const indexMs = elapsed(indexStart);
+      const index = readFileSync(out);
+      measurements.push({ sha, archiveMs, indexMs, bundled, compressedBytes: index.length, ...result.stats });
+      const tree = { dir, files, index, out, tracked: sources.length };
+      built.set(sha, tree);
+      return tree;
+    };
+    for (const [name, previous, head, expected] of cases) {
+      const old = snapshot(previous);
+      const current = snapshot(head, old);
+      const changed = name === "large-file" ? ["fees"] : modules;
+      const storage = new CodeIndexStore({ root: join(root, "index-" + name) });
+      await storage.publishNewTransferred(1, head, current.index, 128 << 20);
+      if (name === "obsolete-index") {
+        const stale = { ...JSON.parse(gunzipSync(old.index)), version: CODE_INDEX_VERSION - 1 };
+        writeFileSync(storage.file(1, previous), gzipSync(JSON.stringify(stale)));
+        assert.equal(await storage.has(1, previous), false);
+      } else await storage.publishNewTransferred(1, previous, old.index, 128 << 20);
+      const impact = codeImpactProvider(storage);
+      const input = { config, task: { trigger: "MR_UPDATED_REVIEW", headSha: head }, cwd, baseSha: base,
+        previous: { headSha: previous, findings: [], streak: 0 } };
+      let first;
+      for (const round of [1, 2]) {
+        const full = await decideIncrementalReview({ ...input, config: { ...config, enabled: false } });
+        assert.equal(full.kind, "full");
+        const start = performance.now();
+        const baseline = diagnostics(ts, current.dir, current.files);
+        const fullCheckMs = elapsed(start);
+        const decisionStart = performance.now();
+        const decision = await decideIncrementalReview({ ...input, ...(native ? {
+          readGitEvidence: () => readSubstrateIncrementalGit({ previousHead: previous, head, base,
+            signal: AbortSignal.timeout(60_000), prepare: async dir => { git(dir, "fetch", "--quiet", "--no-tags", cwd, head); } }),
+          // Simulate no rebuild capacity for the unsupported previous format.
+          readCodeImpact: () => impact.snapshot(1, head, previous, async () => new Map()),
+        } : { codeImpact: await impact.snapshot(1, head, previous) }) });
+        const decisionMs = elapsed(decisionStart);
+        const narrowed = decision.kind === "incremental";
+        assert.equal(narrowed, expected === "incremental", name + ": " + decision.reason);
+        if (!narrowed) assert(decision.reason.includes(expected), name + ": " + decision.reason);
+        const scope = decision.scope;
+        const selected = narrowed ? [...new Set([...scope.files, ...scope.affected].map(entry => entry.path))].sort() : current.files;
+        if (narrowed) {
+          const prompt = incrementalReviewStatement(scope);
+          assert.equal(selected.length, 2 * changed.length);
+          for (const mod of changed) {
+            assert(prompt.includes("packages/" + mod + "/index.ts: lines 2"));
+            assert(prompt.includes("src/" + mod + ".ts#receipt calls packages/" + mod + "/index.ts#amount"));
+          }
+        }
+        const check = performance.now();
+        const found = diagnostics(ts, current.dir, selected);
+        const selectedCheckMs = elapsed(check);
+        assert.deepEqual(baseline, name === "empty-repo" ? [] : changed.map(mod =>
+          "src/" + (name === "rename" ? "moved" : mod) + ".ts:3:TS2322"));
+        assert.deepEqual(found, baseline, name + " omitted a seeded regression");
+        const row = { name, previous, head, mode: decision.kind, reason: decision.reason,
+          tracked: current.tracked, typeScriptFiles: current.files.length,
+          selected: narrowed ? selected : "all", changedRanges: scope?.files, calls: scope?.affected, baseline, found };
+        if (first) assert.deepEqual(row, first);
+        else { first = row; facts.push(row); }
+        measurements.push({ name, round, fullCheckMs, decisionMs, selectedCheckMs });
+      }
+    }
+  }
+  return { backend: mode, oracle: "synthetic TypeScript diagnostics", compiler: ts.version, facts, measurements };
+}

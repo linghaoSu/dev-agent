@@ -114,7 +114,24 @@ export function needsCodeIndex(path: string): boolean {
     || /^(?:vite|vitest|webpack|rollup)\.config\./u.test(name);
 }
 
-export type IncrementalReviewGitEvidence = { ancestor: false } | { ancestor: true; incremental: string; full: string };
+type ReviewSources = { head: string[]; previous: string[] };
+export type IncrementalReviewGitEvidence = { ancestor: false } | {
+  ancestor: true; incremental: string; full: string; sources?: ReviewSources;
+};
+
+/** Match the archive indexer's expectedSources. Older checkout indexes can
+ * omit a script entirely, leaving no file note to flag a missing caller. */
+export async function reviewSourceTrees(
+  git: (args: string[]) => Promise<string>, head: string, previous: string,
+): Promise<ReviewSources | undefined> {
+  const list = async (sha: string) => (await git(["ls-tree", "--full-tree", "-rz", "--name-only", sha, "--"]))
+    .split("\0").filter(path => /\.(?:ts|tsx|mts|cts|vue|js|jsx|mjs|cjs)$/.test(path)
+      && !path.endsWith(".d.ts") && !path.split("/").includes("node_modules"));
+  try {
+    const [current, prior] = await Promise.all([list(head), list(previous)]);
+    return { head: current, previous: prior };
+  } catch { return undefined; }
+}
 
 export interface DecideIncrementalReviewInput {
   config: ReviewIncrementalConfig;
@@ -142,8 +159,11 @@ export async function decideIncrementalReview(input: DecideIncrementalReviewInpu
   const missingIndex = (impact: CodeImpactSnapshotResult | undefined): IncrementalReviewDecision =>
     ({ kind: "full", reason: `${impact?.ok === false && impact.missing === "previous" ? "上次审查的提交" : "当前 head "}没有代码索引，无法可靠找出受影响的调用方` });
   if (!input.readCodeImpact && !input.codeImpact?.ok) return missingIndex(input.codeImpact);
+  const git = input.git ?? (async (args: string[]) => (await execFileAsync("git", ["-c", "core.quotePath=false", ...args], {
+    cwd: input.cwd, maxBuffer: args[0] === "ls-tree" ? 4 * 1024 * 1024 : 256 * 1024 * 1024,
+    timeout: args[0] === "ls-tree" ? 3_000 : 60_000,
+  })).stdout);
   const readLocalGit = async (): Promise<IncrementalReviewGitEvidence> => {
-    const git = input.git ?? (async (args: string[]) => (await execFileAsync("git", ["-c", "core.quotePath=false", ...args], { cwd: input.cwd, maxBuffer: 256 * 1024 * 1024, timeout: 60_000 })).stdout);
     const head = task.headSha!;
     try {
       await git(["merge-base", "--is-ancestor", previous.headSha, head]);
@@ -173,14 +193,25 @@ export async function decideIncrementalReview(input: DecideIncrementalReviewInpu
   if (!impact?.ok) return missingIndex(impact);
   // A changed file the index does not cover (config deciding module resolution, a file it could not
   // analyze, another language): its users cannot be found, so review it all (!254 review).
+  let checkSources = false;
   for (const [path, entry] of range.files) {
     if (!needsCodeIndex(path)) continue;
+    checkSources = true;
     const newCovered = entry.newPath === null || impact.snapshot.covers("head", entry.newPath);
     const oldCovered = entry.oldPath === null || impact.snapshot.covers("previous", entry.oldPath);
     if (!newCovered || !oldCovered) return { kind: "full", reason: `改动的 ${path} 不在代码索引里，找不出它的使用方` };
     if (impact.snapshot.incomplete) {
       const side = impact.snapshot.incomplete === "head" ? "当前提交" : "上轮提交";
       return { kind: "full", reason: `${side}的代码索引覆盖不完整，无法可靠找出受影响的调用方` };
+    }
+  }
+  if (checkSources) {
+    const sources = input.readGitEvidence ? evidence.sources : await reviewSourceTrees(git, task.headSha, previous.headSha);
+    if (!sources) return { kind: "full", reason: "无法核对两次提交的源码清单与代码索引" };
+    for (const side of ["head", "previous"] as const) {
+      const missing = sources[side].find(path => !impact.snapshot.covers(side, path));
+      if (missing) return { kind: "full", reason: (side === "head" ? "当前提交" : "上轮提交")
+        + "的代码索引未覆盖 " + missing + "，无法可靠找出受影响的调用方" };
     }
   }
   const newSide = new Map<string, Array<[number, number]>>();
