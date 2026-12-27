@@ -556,12 +556,12 @@ describe("POST /api/credentials", () => {
     probeExit = 0;
     const update = store.updateCredential.bind(store);
     let concurrent: unknown;
-    const publication = vi.spyOn(store, "updateCredential").mockImplementationOnce(async (...args) => {
+    const publication = vi.spyOn(store, "updateCredential").mockImplementationOnce(async (id, patch, guard) => {
       // The file is linked, but this login has not yet committed its fingerprint.
       expect(await readFile(account, "utf8")).toBe(original);
       const verify = await app.inject({ method: "POST", url: `/api/credentials/${credentialId}/verify`, headers });
       concurrent = verify.json().verified;
-      return update(...args);
+      return update(id, patch, guard);
     });
     try {
       await attempt("finish", "ok");
