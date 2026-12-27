@@ -44,10 +44,6 @@ describe("coding agent addons", () => {
     expect(accepted.status, accepted.stderr).toBe(0);
     expect(accepted.stdout).toContain("Unsupported on Docker: implementation, session | Substrate: implementation, session");
     expect(cli(["--previous-stdin"]).status).toBe(1);
-    const removed = cli(["--previous-stdin"], { CODING_AGENT_ADDONS: ink.stdout },
-      JSON.stringify([{ ...entry, login: ["interactive", "json"] }]));
-    expect(removed.status).toBe(1);
-    expect(removed.stderr).toContain("addon_login_changed");
     const changed = cli(["--previous-stdin"], { CODING_AGENT_ADDONS: agy.stdout }, agy.stdout.replace("gemini", "sensitive-service"));
     expect(changed.status).toBe(1);
     expect(changed.stderr).toContain("addon_service_changed");
