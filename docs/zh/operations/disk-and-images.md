@@ -31,7 +31,14 @@ bash deploy/release.sh inspect-restore deployment-manifest.json --expect-manifes
   archive.dump 7 synthetic/rollback 21 feature/inspect main /srv/offline/rollback.git
 ```
 
-两个临时容器均断网运行。`pg_restore` 仅输出 `Task` 和 `MergeRequestPlanArtifact` 的数据，读取程序复用 Server 的校验逻辑并只读挂载 Git 快照。整个过程不执行备份 SQL，不加载凭证表，不启动业务服务。任何结果都不会入队、签发令牌、推送提交或发送评论。原备份保持原样，切勿直接接入运行中的服务。
+两个临时容器均断网运行。`pg_restore` 仅向读取程序传递 `Task`、`MergeRequestPlanArtifact` 和 `CredentialBinding` 绑定元数据。读取程序复用 Server 的校验逻辑并只读挂载 Git 快照。整个过程不执行备份 SQL，不读取存放凭据或令牌的表，不启动业务服务。任何结果都不会入队、签发令牌、推送提交或发送评论。原备份保持原样，切勿直接接入运行中的服务。
+
+### 确认恢复点与影响范围
+
+1. 将 `archiveDigest` 与独立备份清单中的 SHA-256 和快照时间核对。`--expect-manifest` 仅校验本次检查使用的发布清单，无法证明备份完整可用。缺少可验证备份或恢复演练未通过时，暂停恢复。切回原镜像不会还原数据库或撤销迁移。
+2. 本次范围限于指定项目和 MR 已批准的实施任务。`results` 按已知的 `createdAt` 从新到旧列出 `taskId`，时间缺失的任务单独核对。逐条对照 `recordedRoute` 与目标接收端的 `bash deploy/release.sh targets --routes`。历史路由只能说明原任务的配置，实际执行端以任务回执为准。`unknown` 需要人工核对。
+3. `bindingCandidates` 按项目、上级群组和系统范围及执行器汇总备份中的候选绑定。值为 `null` 表示无法确认范围或绑定表，空列表表示没有匹配行。逐层对照当前授权和生效绑定，已撤销的授权保持停用。
+4. 对每个受影响的 MR 重复核对，另行清点其他任务和快照之后的写入。管理员确认恢复点、项目和影响后，再单独在隔离环境恢复。此命令始终返回 `restoreExecuted: false`。恢复后先按原清单逐项核对项目 ID 和路径，再核对路由、有效绑定、审批和近期任务结果，通过后再开放流量。
 
 - `history_matches` 表示 `taskId`、`approvedHead`、`planHash` 与审批记录和快照中的 `mirrorHead` 相符。`evidence` 标出 Substrate 发布回执或预览流程留下的推送确认。即使预览失败，也可能已有 `fixPreviewRetry`。保留现有提交。
 - `manual_review` 或命令失败表示无法确认发布状态。请用当前授权逐项核对 MR 提交、原审批评论、计划版本和任务历史。实施任务缺失时，可用返回的 `approvalNoteId` 定位原计划的审批评论。保留人工待办，不重放写入。该命令仅覆盖已批准的 MR 实施任务。

@@ -1,11 +1,12 @@
 // Run with the verified Server image as a library. No app entry point, database or queue.
 import { execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
+import { groupPathsOf } from "./src/credential-resolver.ts";
 import { isPinnedSubstrateReview, savedRunnerRoute } from "./src/runner-route.ts";
 import { nativeApprovalBinding } from "./src/runtime/substrate/approved-implementation.ts";
 import { readPublishedSubstrateApprovedMr } from "./src/runtime/substrate/approved-mr-publication.ts";
 
-const [projectId, projectPath, iid, source, target] = process.argv.slice(1);
+const [projectId, projectPath, iid, source, target, archiveDigest] = process.argv.slice(1);
 const sha = /^[0-9a-f]{40}$/;
 const positive = value => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
 if (!positive(projectId) || !positive(iid) || !projectPath || source === target) throw new Error("Invalid scope");
@@ -39,22 +40,41 @@ function decode(raw) {
 const tasks = [];
 const plans = [];
 const planSources = new Map();
+const groups = groupPathsOf(projectPath);
+const bindings = new Map();
+let bindingScopeKnown = false;
 let copy;
 const tables = new Set();
 for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
   if (!copy) {
-    const header = /^COPY public\."(Task|MergeRequestPlanArtifact)" \(([^)]+)\) FROM stdin;$/.exec(line);
+    const header = /^COPY public\."(Task|MergeRequestPlanArtifact|CredentialBinding)" \(([^)]+)\) FROM stdin;$/.exec(line);
     if (!header) continue;
     const [, table, columns] = header;
     if (tables.has(table)) throw new Error("Duplicate table");
     tables.add(table);
     copy = { table, columns: columns.replaceAll('"', "").split(", ") };
+    if (table === "CredentialBinding") {
+      bindingScopeKnown = copy.columns.includes("targetKind") && copy.columns.includes("targetRef");
+    }
     continue;
   }
   if (line === "\\.") { copy = undefined; continue; }
   const values = line.split("\t");
   if (values.length !== copy.columns.length) throw new Error("Incomplete COPY row");
   const field = key => decode(values[copy.columns.indexOf(key)]);
+  if (copy.table === "CredentialBinding") {
+    // Count candidate scopes only. Do not reconstruct a credential, its identity or active authorization.
+    const scope = field("targetKind"), ref = field("targetRef");
+    if (!bindingScopeKnown || !((scope === "project" && ref === projectId) ||
+        (scope === "group" && groups.includes(ref)) || (scope === "system" && ref === null))) continue;
+    const agent = field("runnerAgent");
+    const runner = ["codex", "claude", "opencode"].includes(agent) ? agent : "other_or_unspecified";
+    const key = scope + "/" + runner;
+    const summary = bindings.get(key) ?? { scope, runner, count: 0 };
+    summary.count++;
+    bindings.set(key, summary);
+    continue;
+  }
   if (field("projectId") !== projectId || field("mergeRequestIid") !== iid) continue;
   const task = copy.table === "Task";
   if (task && field("projectPath") !== projectPath) continue;
@@ -71,7 +91,12 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
     approvalActor: JSON.parse(field("approvalActorJson") ?? "null"),
   };
   if (task) {
-    tasks.push({ ...row, trigger: field("trigger"), payload: JSON.parse(field("payloadJson") ?? "null"),
+    // Prisma stores createdAt in a UTC timestamp without a timezone.
+    const created = field("createdAt");
+    const stamp = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,6})?$/.test(created)
+      ? Date.parse(created.replace(" ", "T") + "Z") : NaN;
+    tasks.push({ ...row, createdAt: Number.isFinite(stamp) ? new Date(stamp).toISOString() : null,
+      trigger: field("trigger"), payload: JSON.parse(field("payloadJson") ?? "null"),
       runnerExecution: JSON.parse(field("runnerExecutionJson") ?? "null"),
       sourceProjectId: field("sourceProjectId"), sourceProjectPath: field("sourceProjectPath"),
       mergeRequest: { sourceBranch: row.sourceBranch, targetBranch: row.targetBranch } });
@@ -84,7 +109,10 @@ if (copy || !tables.has("Task")) throw new Error("Unsupported or incomplete dump
 
 function inspect(task) {
   const taskId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(task.id) ? task.id : null;
-  const review = reason => ({ taskId, status: "manual_review", reason });
+  const native = isPinnedSubstrateReview(task);
+  const recordedRoute = native ? "substrate" : savedRunnerRoute(task) ?? "unknown";
+  const entry = { taskId, createdAt: task.createdAt, recordedRoute };
+  const review = reason => ({ ...entry, status: "manual_review", reason });
   if (!mirrorHead || !targetHead) return review("snapshot_incomplete");
   if (!taskId || !positive(task.generation) || !sha.test(task.headSha) ||
       task.sourceBranch !== source || task.targetBranch !== target ||
@@ -104,7 +132,6 @@ function inspect(task) {
     return review("approval_unverified");
   }
 
-  const native = isPinnedSubstrateReview(task);
   // Like retryPublishedPreview, accept only a marker for this task. Ordinary Docker tasks
   // need not have a saved route. Never infer an execution backend from an absent route.
   const marker = task.payload.fixPreviewRetry ?? task.payload.fixPreview;
@@ -119,7 +146,7 @@ function inspect(task) {
       return review("tree_mismatch");
     }
   } catch { return review("ancestry_unverified"); }
-  return { taskId, status: "history_matches", evidence: native ? "substrateApprovedMrPublication"
+  return { ...entry, status: "history_matches", evidence: native ? "substrateApprovedMrPublication"
     : task.payload.fixPreviewRetry ? "fixPreviewRetry" : "fixPreview",
     approvedHead: task.headSha, planHash: plan.planHash };
 }
@@ -138,8 +165,11 @@ function missingTask() {
   return review;
 }
 
+tasks.sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
 const results = tasks.length ? tasks.map(inspect) : [missingTask()];
 console.log(JSON.stringify({
+  archiveDigest, scope: "approved_mr_implementations", restoreExecuted: false,
   projectId: Number(projectId), mergeRequestIid: Number(iid), mirrorHead, results,
+  bindingCandidates: bindingScopeKnown && (tasks.length || planSources.size) ? [...bindings.values()] : null,
   currentAuthorization: "verify_project_access", replay: false,
 }));
