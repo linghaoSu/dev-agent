@@ -12,10 +12,8 @@ import { hasAxRuntimeState, InMemoryStore, type RetentionSweepResult, type TaskS
 /**
  * Docker deployments never write an AX route (`runnerSandbox` / an `ax` runner
  * execution checkpoint) or a controlled-runtime marker, and never set the AX
- * retirement hook. These cases pin that, for such rows, terminal retention
- * issues the same statements it did before the AX guard existed: no
- * transaction, no row lock, no AX/control table, and the same ids deleted.
- * No database is used.
+ * retirement hook. Ordinary retention locks Tasks to coordinate with
+ * createSession, without entering controlled retirement. No database is used.
  */
 
 const cutoff = "2026-01-01T00:00:00.000Z";
@@ -43,10 +41,15 @@ function recordingPrisma(rows: Array<ReturnType<typeof row>>) {
   };
   const deleted = (args: any) => ({ count: args?.where?.taskId?.in?.length ?? 0 });
   const prisma = {
-    $queryRaw: async (query: { sql: string }) => { calls.push({ name: "$queryRaw", args: query.sql }); return []; },
-    $transaction: async () => { throw new Error("ordinary retention must not open a transaction"); },
+    $queryRaw: async (query: { sql: string; values: string[] }) => {
+      calls.push({ name: "$queryRaw", args: query.sql });
+      return query.sql.includes("FOR UPDATE") ? query.values.map((id) => ({ id })) : [];
+    },
+    $transaction: async (run: (tx: unknown) => Promise<unknown>): Promise<unknown> => run(prisma),
     task: {
-      findMany: call("task.findMany", (args) => rows.slice(args.skip ?? 0, (args.skip ?? 0) + args.take)),
+      findMany: call("task.findMany", (args) => args.where.id
+        ? rows.filter((row) => args.where.id.in.includes(row.id))
+        : rows.slice(args.skip, args.skip + args.take)),
       deleteMany: call("task.deleteMany", (args) => ({ count: args.where.id.in.length })),
     },
     agentLog: { deleteMany: call("agentLog.deleteMany", deleted) },
@@ -66,7 +69,7 @@ const deletedIds = (calls: Array<{ name: string; args: any }>, name: string): st
     .flatMap((entry) => (name === "task.deleteMany" ? entry.args.where.id?.in : entry.args.where.taskId?.in) ?? []);
 
 describe("terminal retention for rows without AX or controlled state", () => {
-  it("deletes them with the same statements as before: no transaction, lock or control mutation", async () => {
+  it("locks ordinary tasks for session safety without entering controlled retirement", async () => {
     const { calls, store } = recordingPrisma([row("a"), row("b", { status: "FAILED" }), row("c", { payloadJson: {} })]);
     const result = await store.applyRetention(retention);
 
@@ -76,14 +79,13 @@ describe("terminal retention for rows without AX or controlled state", () => {
       expect(deletedIds(calls, name), name).toEqual(["a", "b", "c"]);
     }
     const raw = calls.filter((entry) => entry.name === "$queryRaw").map((entry) => String(entry.args));
-    expect(raw.some((sql) => /TaskControl|AxCredentialReservation|AxSessionRuntime|FOR UPDATE/.test(sql))).toBe(false);
+    expect(raw.some((sql) => /TaskControl|AxCredentialReservation|AxSessionRuntime/.test(sql))).toBe(false);
+    expect(raw.some((sql) => sql.includes("FOR UPDATE SKIP LOCKED"))).toBe(true);
 
-    // The candidate query keeps its predicates and paging, plus the clause that
-    // skips Tasks whose Session still holds an AX runtime row; it only reads two
-    // more columns so the AX guard can run in memory.
+    // Skip live Sessions and unretired AX runtimes before paging.
     const candidates = calls.find((entry) => entry.name === "task.findMany")!.args;
     expect(Object.keys(candidates.where).sort()).toEqual(["NOT", "OR", "completedAt", "session", "status"]);
-    expect(candidates.where.session).toEqual({ isNot: { axRuntime: { isNot: null } } });
+    expect(candidates.where.session).toEqual({ isNot: { OR: [{ status: "OPEN" }, { axRuntime: { isNot: null } }] } });
     expect(candidates).toMatchObject({ skip: 0, take: 500, orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       select: { id: true, payloadJson: true, runnerExecutionJson: true } });
     // Review views are still asked about exactly the same candidates.

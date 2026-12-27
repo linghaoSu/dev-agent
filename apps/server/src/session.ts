@@ -1670,6 +1670,7 @@ export class SessionManager {
     let keepalive: ReturnType<typeof setInterval> | undefined;
     const stopKeepalive = () => clearInterval(keepalive);
     const onData = (chunk: string) => {
+      if (socketDisconnected()) return;
       if (!liveOAuth()) { socket.close(4403, "Session authorization expired"); return; }
       sendOutput(redactor ? redactor.redact(chunk) : chunk);
     };
@@ -1696,7 +1697,8 @@ export class SessionManager {
     const onExit = () => { if (this.expiringDockerProcesses.has(process)) closeExpiredSocket(); };
     process.once("close", onExit);
     socket.on("message", (message, isBinary) => {
-      if (inputClosed) return;
+      // ws may deliver an in-flight frame between revocation and the close handshake.
+      if (inputClosed || socketDisconnected()) return;
       if (Date.parse(attachedSession.expiresAt) <= Date.now()) return closeExpiredSocket();
       if (!liveOAuth()) { inputClosed = true; socket.close(4403, "Session authorization expired"); return; }
       if (resize && this.terminalGeometryOwners.get(process) !== socket) return;

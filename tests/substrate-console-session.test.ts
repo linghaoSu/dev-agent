@@ -1,4 +1,4 @@
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 // @ts-expect-error the ws dependency ships no type declarations in this repo.
 import WebSocket from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +9,9 @@ import { createEnforceServerApp } from "./helpers/enforce-app.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import type { SubstrateInteractiveSessions, SubstrateSessionLaunchModel } from "../apps/server/src/session.ts";
 import { parseCodingAgentAddons } from "../apps/server/src/coding-agent-addons.ts";
+import { applyStoredStateRetention } from "../apps/server/src/retention.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
+import { tryAcquireMergeRequestLease, tryAcquireWorkspaceLease } from "../apps/server/src/workspace-lease.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
@@ -284,6 +286,146 @@ describe.each(["docker", "substrate"] as const)("%s task terminal", backend => {
       expect((await f.command("/session close")).json().status).toBe("session_closed");
       expect((await f.store.getSession(f.task.id))?.status).toBe("CLOSED");
     } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
+  it("denies a pre-revocation CLI reconnect and stops the remaining attachment when project access is withdrawn", async () => {
+    const f = await fixture({}, backend);
+    try {
+      const address = await f.app.listen({ host: "127.0.0.1", port: 0 });
+      expect((await f.post("open")).statusCode).toBe(200);
+      const first = new Socket(), remaining = Object.assign(new Socket(), { readyState: 1 });
+      await f.sessions.attach(f.task.id, user(), first);
+      await f.sessions.attach(f.task.id, user(), remaining);
+      f.process.emit("data", "private synthetic output");
+      expect(first.send).toHaveBeenCalledWith("private synthetic output");
+      remaining.emit("message", "before");
+      expect(f.process.write).toHaveBeenCalledWith("before");
+      const issued = await f.post("token");
+      expect(issued.statusCode).toBe(200);
+      const token = /^CI_AGENT_SESSION_TOKEN='?([A-Za-z0-9_-]+)/.exec(issued.json().cliCommand)?.[1];
+      expect(Boolean(token)).toBe(true);
+      f.access.mockResolvedValue(false);
+      first.emit("close");
+      const reconnect = new WebSocket(address.replace(/^http/, "ws") + `/api/tasks/${f.task.id}/session`,
+        { headers: { authorization: `Bearer ${token}` } });
+      const frames = vi.fn();
+      reconnect.on("message", frames);
+      try {
+        const [code] = await once(reconnect, "close", { signal: AbortSignal.timeout(3000) });
+        expect(code).toBe(4404);
+        expect(frames).not.toHaveBeenCalled();
+      } finally { reconnect.terminate(); }
+      expect((await f.post("open")).statusCode).toBe(404);
+      expect((await f.post("token")).statusCode).toBe(404);
+      remaining.close.mockImplementationOnce(() => {
+        remaining.readyState = 2; // CLOSING: peer has not yet acknowledged the close frame.
+        remaining.emit("message", "late input");
+        f.process.emit("data", "late output");
+      });
+      await f.sessions.revalidateAuthorizations();
+      expect(remaining.close).toHaveBeenCalledWith(4403, "Session authorization revoked");
+      expect(f.process.write).toHaveBeenCalledTimes(1);
+      expect(remaining.send).not.toHaveBeenCalledWith("late output");
+      expect(first.send).not.toHaveBeenCalledWith("late output");
+      expect(f.process.terminate).toHaveBeenCalledTimes(1);
+      expect(backend === "docker" ? f.runner.startInteractive : f.start).toHaveBeenCalledTimes(1);
+      expect((await f.store.getSession(f.task.id))?.status).toBe("CLOSED");
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
+  it("survives routine maintenance, reconnects the same opening and releases it at the original deadline", async () => {
+    const f = await fixture({}, backend);
+    const id = f.task.id, minute = 60_000;
+    const owner = { ...user(), accessTokenExpiresAt: new Date(Date.now() + 180 * minute).toISOString() };
+    const sweep = async () => {
+      await applyStoredStateRetention({ config: config(), store: f.store });
+      const closed = await f.sessions.closeExpired();
+      await f.sessions.revalidateAuthorizations();
+      return closed;
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      f.setUser(owner);
+      expect((await f.post("open")).statusCode).toBe(200);
+      const opening = (await f.store.getSession(id))!;
+      const opened = Date.parse(opening.createdAt), deadline = Date.parse(opening.expiresAt);
+      const first = new Socket();
+      await f.sessions.attach(id, owner, first);
+      const hold = f.start.mock.calls[0]?.[5];
+      expect(hold?.(f.process)).toBeUndefined(); // A connected terminal cannot suspend.
+      vi.setSystemTime(opened + 15 * minute);
+      expect(await sweep()).toEqual([]);
+      const maintainedAt = new Date().toISOString();
+      expect(await f.store.getSession(id)).toMatchObject({ id: opening.id, status: "OPEN" });
+      f.process.emit("data", "fixture after maintenance");
+      expect(first.send).toHaveBeenCalledWith("fixture after maintenance");
+      first.emit("close");
+
+      let resumedProcess = f.process, suspendedAt: string | null = null;
+      if (backend === "substrate") {
+        // Drive the runtime's checkpoint callback. PostgreSQL tests check the
+        // warning, reservation, snapshot and wake fences independently.
+        const finish = hold!(f.process)!;
+        const racing = new Socket();
+        await f.sessions.attach(id, owner, racing);
+        expect(racing.close).toHaveBeenCalledWith(1011, expect.any(String));
+        expect(racing.send).not.toHaveBeenCalled();
+        racing.emit("close");
+        vi.setSystemTime(opened + 16 * minute);
+        finish(true);
+        suspendedAt = new Date().toISOString();
+        resumedProcess = new Process();
+        f.start.mockResolvedValueOnce({ process: resumedProcess, redactor: createSecretRedactor([]) });
+      }
+      expect(await sweep()).toEqual([]);
+      expect(f.sessions.hasActiveProcess(id)).toBe(backend === "docker");
+      expect(f.process.terminate).not.toHaveBeenCalled();
+      vi.setSystemTime(opened + 17 * minute);
+      const resumed = new Socket();
+      await f.sessions.attach(id, owner, resumed);
+      const reconnectedAt = new Date().toISOString();
+      expect(resumed.close).not.toHaveBeenCalled();
+      expect(await f.store.getSession(id)).toMatchObject({ id: opening.id, createdAt: opening.createdAt,
+        expiresAt: opening.expiresAt, status: "OPEN", gitlabUserId: owner.id });
+      if (backend === "substrate") {
+        expect(f.start).toHaveBeenCalledTimes(2);
+        expect(f.start.mock.calls[1]![1]).toMatchObject({ id: opening.id, createdAt: opening.createdAt });
+        f.process.emit("close"); // A late event from the pre-checkpoint handle cannot close the wake.
+      } else {
+        expect(f.runner.startInteractive).toHaveBeenCalledTimes(1);
+        expect(tryAcquireWorkspaceLease(f.task.workspacePath!)).toBeUndefined();
+        expect(tryAcquireMergeRequestLease(123, 45)).toBeUndefined();
+      }
+      resumed.emit("message", "accepted after reconnect");
+      expect(resumedProcess.write).toHaveBeenCalledWith("accepted after reconnect");
+      vi.setSystemTime(deadline - 1);
+      expect(await sweep()).toEqual([]);
+      expect(f.sessions.hasActiveProcess(id)).toBe(true);
+      vi.setSystemTime(deadline);
+      expect(await sweep()).toEqual([id]);
+      expect(resumedProcess.terminate).toHaveBeenCalledTimes(1);
+      expect(f.sessions.hasActiveProcess(id)).toBe(false);
+      expect(f.sessions.hasPendingProcess(id)).toBe(false);
+      if (backend === "docker") {
+        const workspace = tryAcquireWorkspaceLease(f.task.workspacePath!), mr = tryAcquireMergeRequestLease(123, 45);
+        workspace?.(); mr?.();
+        expect(workspace).toBeDefined();
+        expect(mr).toBeDefined();
+      }
+      const releasedAt = new Date().toISOString();
+      expect(await f.store.getSession(id)).toMatchObject({ id: opening.id, status: "CLOSED" });
+      const late = new Socket();
+      await f.sessions.attach(id, owner, late);
+      expect(late.close).toHaveBeenCalledWith(4404, "No active session");
+      expect(late.send).not.toHaveBeenCalled();
+      expect(await sweep()).toEqual([]);
+      const expired = (await f.store.listAuditEvents({ taskId: id, actions: ["session_close"] })).filter(e => e.result === "expired");
+      expect(expired).toHaveLength(1);
+      expect(JSON.parse(expired[0]!.detail!)).toEqual({ sessionId: opening.id, openedAt: opening.createdAt,
+        expiresAt: opening.expiresAt, via: "sweep" });
+      console.info("Synthetic session maintenance (controlled clock, local handles)", { backend, openedAt: opening.createdAt,
+        maintainedAt, suspendedAt, reconnectedAt, expiresAt: opening.expiresAt, releasedAt });
+    } finally { vi.useRealTimers(); await f.sessions.close(id); await f.app.close(); }
   });
 
   it("closes the terminal after a write grant is downgraded", async () => {

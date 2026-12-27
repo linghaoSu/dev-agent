@@ -3,59 +3,11 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { cancelTaskIfActive } from "../../apps/server/src/http/task-enqueue.ts";
-import { publicMrQuestionDedupeSuffix } from "../../apps/server/src/review-question/public-task.ts";
 import { isPinnedSubstrateReview, projectCapacityWaitAttempts } from "../../apps/server/src/runner-route.ts";
-import type { CreateTaskInput, TaskStore } from "../../apps/server/src/store.ts";
-import type { WorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
+import type { TaskStore } from "../../apps/server/src/store.ts";
 import type { Task } from "../../packages/shared/src/types.ts";
-import { ENFORCE_FIXTURE_OWNER as owner, enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import type { harness } from "./queue.mts";
-
-export type QuestionReaders = (botUsername: string) => Pick<WorkerPreparationDependencies, "gitlabClient" | "userAuth">;
-const project = (id: number) => ({ id, pathWithNamespace: "fixture/project-" + id, defaultBranch: "main" });
-const mr = (iid: number) => ({ iid, sourceBranch: "change-" + iid, targetBranch: "main" });
-const triggerActor = { gitlabUserId: owner.id, username: owner.username };
-const credentialId = enforceCredentialId("codex");
-const message = (id: number) => `What changed in example ${id}?`;
-
-// The native Worker verifies both user and bot reads. No request leaves this process.
-function questionReaders(iid: number, head: string): QuestionReaders {
-  const base = "b".repeat(40);
-  const details = (projectId: number, number: number) => ({
-    id: number, project_id: projectId, iid: number, state: "opened", sha: head,
-    source_branch: mr(number).sourceBranch, target_branch: "main",
-    diff_refs: { base_sha: base, start_sha: base, head_sha: head },
-  });
-  const version = { id: 1, merge_request_id: iid, head_commit_sha: head, base_commit_sha: base, start_commit_sha: base,
-    state: "collected", diffs: [{ old_path: "sum.js", new_path: "sum.js", diff: "@@ -1 +1 @@\n-return a-b\n+return a+b\n" }] };
-  globalThis.fetch = async (input, init) => {
-    const url = new URL(String(input));
-    assert.equal(url.origin, "https://gitlab.example.invalid");
-    assert.equal(init?.method ?? "GET", "GET");
-    const path = "/api/v4/projects/11";
-    if (url.pathname === path) return Response.json({ id: 11, permissions: { project_access: { access_level: 30 } } });
-    if (url.pathname === `${path}/merge_requests/${iid}`) return Response.json(details(11, iid));
-    const note = Number(url.pathname.split("/").at(-1));
-    assert.equal(url.pathname, `${path}/merge_requests/${iid}/notes/${note}`);
-    return Response.json({ id: note, author: { id: owner.id }, body: "/ask " + message(note), system: false, internal: false });
-  };
-  return botUsername => ({
-    userAuth: {
-      authenticateUserId: async (id: number) => id === owner.id ? { ...owner, scopes: ["read_api"],
-        accessToken: "synthetic-read-only", accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() } : undefined,
-      hasWriteScope: () => false,
-    },
-    gitlabClient: {
-      getCurrentUser: async () => ({ id: 90, username: botUsername }),
-      getMergeRequest: async (projectId: number, number: number) => details(projectId, number),
-      getMergeRequestDiscussion: async () => ({ id: "fixture", notes: [{
-        id: 99, author: { id: 90 }, project_id: 11, noteable_id: iid, noteable_iid: iid, noteable_type: "MergeRequest",
-        body: "Check the arithmetic.", system: false, internal: false,
-      }] }),
-      listMergeRequestDiffVersions: async () => [version], getMergeRequestDiffVersion: async () => version,
-    },
-  } as ReturnType<QuestionReaders>);
-}
+import { mr, project, publishedQuestions, questionReaders, triggerActor } from "./workload.ts";
 
 type Role = "baseline" | "long" | "ask" | "cancel" | "first-review" | "normal";
 type Sample = { task: Task; role: Role; queued: number; started?: number; ended?: number };
@@ -64,13 +16,7 @@ export async function mixedTraffic(store: TaskStore, createHarness: typeof harne
   backend: "docker" | "substrate", round: number, headSha: string) {
   const native = backend === "substrate";
   const iid = (native ? 20_000 : 10_000) + round * 10;
-  const common = { agent: "codex" as const, headSha, generation: 1, triggerActor, project: project(11), mergeRequest: mr(iid) };
-  const source = await store.createTask({ ...common, trigger: "SLASH_REVIEW",
-    payload: { providerResolved: { actual: "default", nativeMethod: "oauth", credentialId } } });
-  await store.updateTask(source.id, { status: "COMPLETED", completedAt: new Date().toISOString(), reportStatus: "REPORTED", reportableGeneration: 1,
-    reportableHeadSha: headSha, publishedReviewDiscussions: [{ findingIndex: 0, discussionId: "fixture", noteUrl: "#note_99" }] });
-  await store.upsertMergeRequestLifecycle({ projectId: 11, mergeRequestIid: iid, headSha, lastReviewedSha: headSha,
-    generation: 1, status: "OPEN", containerId: "", workspacePath: "" });
+  const { common, question } = await publishedQuestions(store, iid, headSha, native);
 
   const samples = new Map<string, Sample>();
   const executions = new Map<string, number>();
@@ -128,10 +74,7 @@ export async function mixedTraffic(store: TaskStore, createHarness: typeof harne
     const asks: string[] = [];
     for (let index = 0; index < 4; index++) {
       const noteId = iid + index;
-      const input: CreateTaskInput = { ...common, trigger: "SESSION_ASK", command: { kind: "ask", message: message(noteId) },
-        ...(native ? { dedupeSuffix: publicMrQuestionDedupeSuffix(noteId), payload: { runnerSubstrateReview: true,
-          axPublicMrQuestion: { reviewTaskId: source.id, noteId, credentialId, gitlabUserId: owner.id }, providerRequest: { credentialId } } }
-          : { verifiedDockerAskNoteId: noteId, dedupeAcrossStatuses: true, payload: { object_kind: "note" } }) };
+      const input = question(noteId);
       const { task, created } = await store.tryCreateTask(input);
       assert(created);
       assert.equal((await store.tryCreateTask(input)).task.id, task.id);

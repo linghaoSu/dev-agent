@@ -1,7 +1,7 @@
 // Real queue, worker, credential gate and PostgreSQL lease. Only the checkout
 // and the two external execution adapters are synthetic. No model or GitLab.
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import Fastify from "fastify";
@@ -12,12 +12,9 @@ import { taskForOperatorApi } from "../../apps/server/src/http/operator-api.ts";
 import { createRouteAccess } from "../../apps/server/src/http/route-access.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { isPinnedSubstrateReview } from "../../apps/server/src/runner-route.ts";
-import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
-import type { AgentRunner, RunnerEvents } from "../../packages/runner/src/agent-runner.ts";
 import type { Task } from "../../packages/shared/src/types.ts";
-import { ENFORCE_FIXTURE_OWNER } from "../../tests/helpers/enforce-fixture.ts";
-import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
-import { mixedTraffic, type QuestionReaders } from "./mixed.mts";
+import { mixedTraffic } from "./mixed.mts";
+import { createWorkload, type QuestionReaders } from "./workload.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
@@ -45,49 +42,7 @@ app.get<{ Params: { id: string } }>("/task/:id", async (request, reply) => {
 
 export async function harness(backend: Backend, capped: boolean,
   execute: (id: string, route: Backend) => Promise<"ask" | void>, questions?: QuestionReaders) {
-  const config = loadConfig({
-    GITLAB_URL: "https://gitlab.example.invalid", RUNNER_DOCKER_NETWORK: "none",
-    CODEGRAPH_INIT_ENABLED: "0", REVIEW_VIEW_ENABLED: "0", REVIEW_VIEW_HOVER_ENABLED: "0",
-    AGENT_AUTH_MANAGER_USERS: ENFORCE_FIXTURE_OWNER.username, WORKSPACE_ROOT: join(root!, "checkouts"),
-    CREDENTIALS_ROOT: join(root!, "fixture-auth"), CREDENTIALS_ROOT_HOST: join(root!, "fixture-auth"),
-    TASK_QUEUE_CONCURRENCY: "2", TASK_QUEUE_PROJECT_CONCURRENCY: capped ? "1" : "",
-    WORKSPACE_BUSY_RETRY_INITIAL_SECONDS: "1", WORKSPACE_BUSY_RETRY_MAX_SECONDS: "1",
-  });
-  const queue = createTaskQueue(undefined, { concurrency: config.taskQueueConcurrency });
-  const review = { changeSummary: "Synthetic review complete", comments: [] };
-  const answer = "The example now adds the arguments.";
-  const runner = {
-    ensurePersistentContainer: async ({ containerName }: { containerName: string }) => containerName,
-    executePromptInContainer: async ({ taskId }: { taskId: string }, events: RunnerEvents) => {
-      const text = await execute(taskId, "docker") === "ask" ? answer : JSON.stringify(review);
-      events.onStdout(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }) + "\n");
-      return 0;
-    },
-  } as unknown as AgentRunner;
-  const worker = await createEnforceWorker(store, config, runner, undefined, {
-    ...questions?.(config.botUsername),
-    enqueueTask: (id, options) => queue.enqueue(id, options),
-    workspaceProvider: {
-      async prepareMergeRequest(_project, mr) {
-        const workspacePath = join(config.workspaceRoot, String(mr.iid));
-        await mkdir(workspacePath, { recursive: true });
-        return { headSha, workspacePath };
-      },
-      prepareIssue: async () => { throw Error("Unexpected Issue"); },
-      isWorkspaceDirty: async () => false, discardIssueWorkspace: async () => {},
-    },
-    substrateReview: backend === "substrate" ? {
-      modelProvider: "codex-native-oauth", supports: () => true, requiresInitialReview: task => task.trigger === "SLASH_REVIEW",
-      dispatch: async (task, runOwner, prompt, checkClaim) => {
-        await prompt();
-        await checkClaim();
-        assert.equal((await store.getTask(task.id))?.runOwner, runOwner);
-        if (await execute(task.id, "substrate") === "ask") return { status: "answered", targetSha: headSha, markdown: answer };
-        return { status: "completed", targetSha: headSha, review };
-      },
-    } : undefined,
-  });
-  return { queue, worker };
+  return createWorkload(store, root!, headSha, backend, capped, execute, questions);
 }
 
 async function run(backend: Backend, capped: boolean, round: number) {

@@ -5815,6 +5815,7 @@ export class InMemoryStore implements TaskStore {
     const terminalTaskIds = new Set(Array.from(this.tasks.values())
       .filter((task) =>
         !heldByDeferredViews.has(task.id) &&
+        this.sessions.get(task.id)?.status !== "OPEN" &&
         isTerminalTaskStatus(task.status) &&
         Boolean(task.completedAt) &&
         !hasRecoverableReportState(task.reportStatus) &&

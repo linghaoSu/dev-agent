@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { createServerApp as createServerAppBase } from "../apps/server/src/app.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
+import { exerciseCleanupOverlap } from "./helpers/cleanup-overlap.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { createAddonRunnerSupport } from "../apps/server/src/launch-runner-support.ts";
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
@@ -351,7 +352,10 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     const native = backend === "substrate";
     const pipeline = kind === "pipeline_auto_fix";
     const browser = kind === "slash_fix";
-    const root = await mkdtemp(join(tmpdir(), "automatic-mr-"));
+    const sandbox = await mkdtemp(join(tmpdir(), "automatic-mr-"));
+    // Native's synthetic remote is outside the local checkout sweep.
+    const root = scenario === "slash_fix" ? join(sandbox, native ? "remote" : "checkouts/123-mr-45") : sandbox;
+    if (root !== sandbox) await mkdir(root, { recursive: true });
     const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
       "-c", "user.name=Approver", "-c", "user.email=approver@example.test", "-c", "core.hooksPath=/dev/null", ...args,
     ], { cwd })).stdout.trim();
@@ -392,7 +396,9 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     const approver = { id: 79, username: "approver", name: "Approver", email: "approver@example.test" };
     const accessToken = "synthetic-approver-grant";
     const head = () => git(root, "rev-parse", ref);
+    let duringRepair: (() => Promise<void>) | undefined;
     const repair = async () => {
+      await duringRepair?.();
       await writeFile(file, "module.exports = (a, b, count) => a + b;\n");
       await git(root, "commit", "-am", "fix: remove refresh counter from sum");
       return git(root, "rev-parse", "HEAD");
@@ -510,7 +516,8 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     });
     try {
       if (browser) await once(verifier.listen(playwrightSocket), "listening");
-      vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(getMergeRequest);
+      const readMr = GitLabClient.prototype.getMergeRequest;
+      const readImplementation = vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(getMergeRequest);
       vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
         name: source, can_push: true, commit: { id: await head() },
       }));
@@ -614,6 +621,12 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(await head()).toBe(base);
       const approved = await post(approval);
       expect(approved.status).toBe("queued");
+      if (scenario === "slash_fix") {
+        // The question has a different MR and uses the fixture's read-only fetch.
+        duringRepair = async () => {
+          await readImplementation.withImplementation(readMr, () => exerciseCleanupOverlap(store, approved.taskId, native, sandbox));
+        };
+      }
       expect(requests).toHaveLength(0);
       if (scenario === "cancel_preview") {
         gitlabClient.listPipelineJobsWithArtifacts.mockImplementationOnce(async () => {
@@ -741,7 +754,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       verifier.close();
       vi.restoreAllMocks();
       await app.close();
-      await rm(root, { recursive: true, force: true });
+      await rm(sandbox, { recursive: true, force: true });
     }
   }, 20_000);
 });
