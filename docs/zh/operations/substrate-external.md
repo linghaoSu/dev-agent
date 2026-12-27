@@ -77,6 +77,18 @@ dev_agent_substrate config --quiet &&
 
 遇到 `PERMISSION_DENIED` 时核对 Atespace 和该范围内的授权。遇到 `UNAUTHENTICATED` 时核对挂载的身份凭据和有效期。遇到 `UNIMPLEMENTED` 时检查 gRPC 路由和 v1.1.0 协议兼容性。集群实际版本需另行核实。
 
+## 进程身份与工作区归属
+
+检出完成后，`/workspace` 中的文件归 `1000:1000` 所有。下表列出各进程在 Actor 容器内的实际身份。
+
+| 角色 | UID:GID | 文件归属与主目录 |
+| --- | --- | --- |
+| Codex 评审、实施和交互会话 | `0:0` | 工作区新建文件可能归 root 所有。交互会话使用独立的持久主目录。 |
+| AGY 非交互任务 | `0:0` | 适配器为本次运行创建临时主目录。 |
+| AGY 交互会话 | `1000:1000` | 终端使用临时主目录。会话启动器的引导私钥归 root 所有。 |
+
+Actor 模板决定挂载范围，出口策略决定可访问的目标。模型网关保管供应商凭据。安装依赖失败时，核对所选镜像中的工具和该 Actor 访问软件包仓库的出口规则。
+
 ## 启用评审和回退
 
 1. 将 `SUBSTRATE_ACTOR_JWT_ISSUER` 设为 HTTPS 签发方源地址。Server 需能访问并信任签发方的 `/openid/v1/jwks`，它与 Control 的 `caFile` 独立。Actor 通过出口网关携带对应的 JWT 访问 `review.reviewOrigin`。按[网关与出口说明](./substrate-egress)列出需放行的目标并检查签发方。不要把 Control 地址加入 Actor 出口白名单。

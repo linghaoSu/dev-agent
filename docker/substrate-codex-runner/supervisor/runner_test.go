@@ -15,7 +15,7 @@ import (
 
 func TestRestartDoesNotReplayPreviouslyStartedRun(t *testing.T) {
 	if os.Getuid() != 0 {
-		t.Skip("production supervisor runs as root to supervise a child with a different UID")
+		t.Skip("replay check uses the production supervisor's root-owned output directory")
 	}
 	output := t.TempDir()
 	request := StartRequest{Prompt: "synthetic", TargetSHA: "0123456789012345678901234567890123456789"}
@@ -57,7 +57,7 @@ func TestOnlyProjectReferenceUsesScratchRepoCheckOverride(t *testing.T) {
 
 func TestProjectReferenceHasItsOwnRootOwnedReadOnlyHead(t *testing.T) {
 	if os.Getuid() != 0 {
-		t.Skip("project reference verification uses the production root/UID 1000 boundary")
+		t.Skip("project reference verification requires a root-owned reference directory")
 	}
 	root, err := os.MkdirTemp("", "profile-reference-test-")
 	if err != nil {

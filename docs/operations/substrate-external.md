@@ -77,6 +77,18 @@ For a Kubernetes-hosted server, mount the same directory read-only from your sec
 
 For `PERMISSION_DENIED`, check the selected Atespace and the scoped grant. For `UNAUTHENTICATED`, check the mounted identity and its expiry. For `UNIMPLEMENTED`, confirm the gRPC route and API compatibility with v1.1.0. Check the cluster's actual version separately.
 
+## Process identity and workspace ownership
+
+After checkout, the files in `/workspace` belong to `1000:1000`. The following IDs describe the processes inside their Actor containers.
+
+| Role | UID:GID | Files and home directory |
+| --- | --- | --- |
+| Codex review, implementation and interactive session | `0:0` | New workspace files may belong to root. The session uses its own persistent home directory. |
+| AGY non-interactive task | `0:0` | The adapter creates a temporary home directory for the run. |
+| AGY interactive session | `1000:1000` | The terminal uses a temporary home directory. The session launcher owns the bootstrap key as root. |
+
+The Actor template controls mounts and the egress policy controls reachable destinations. The model gateway holds the provider credentials. If dependency installation fails, check the tools in the selected image and the package registry routes for that Actor.
+
 ## Enable reviews and roll back
 
 1. Set `SUBSTRATE_ACTOR_JWT_ISSUER` to the HTTPS issuer origin. The server must reach and trust its `/openid/v1/jwks` endpoint independently of `caFile`. Actors must reach `review.reviewOrigin` through the Substrate egress gateway with the expected Actor JWT. Follow the [gateway checklist](./substrate-egress) to list destinations and check the issuer. Keep the Control endpoint out of the Actor allowlist.

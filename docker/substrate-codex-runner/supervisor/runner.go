@@ -262,15 +262,14 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 	// Only the restored browser review mounts this package volume. The wrapper
 	// stays in the supervised process group and execs the original Codex argv.
 	if r.browserEnabled && !input.Implementation && !input.Commits && r.claude == nil && r.reference == "" {
-		// The root-owned output directory is read-only to the agent. Only the
-		// trusted wrapper inherits this optional status descriptor.
+		// The wrapper closes the optional status descriptor for pnpm and Codex.
 		const volume = "/run/ci-agent-vue-cache"
 		status, err := os.OpenFile(filepath.Join(r.output, "review-store.status"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0640)
 		if err == nil {
 			defer status.Close()
 		}
-		// The preparer owns this volume as uid 1000 with mode 0700.
-		// The supervisor lacks DAC_OVERRIDE. Only the child can inspect its contents.
+		// The preparer leaves the volume owned by UID 1000 with mode 0700.
+		// The wrapper checks the store and restores dependencies as UID 0.
 		if info, err := os.Lstat(volume); err == nil && info.IsDir() {
 			if status != nil {
 				cmd.ExtraFiles = []*os.File{status}
