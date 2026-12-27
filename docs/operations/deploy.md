@@ -153,6 +153,14 @@ migration.
 
 The `docker-capture` service uses the server image and keeps eligible Docker review executions attached while the `server` container restarts. When restarting only the API, restart the `server` service so the capture process can finish and write its private receipt. Both services share the existing workspace mount.
 
+### Draining before a restart
+
+Before changing the whole stack, let active tasks finish and ask terminal owners to close their sessions. Check that the deployment is idle before starting migrations or replacing `docker-capture`. A terminal connection does not move to the new API process.
+
+On SIGTERM or SIGINT the server pauses both queue lanes, webhook replay and schedulers. New webhooks, API writes and terminal connections receive HTTP 503 with `Retry-After`. Existing runner callbacks, cancellation and terminal closure keep their usual access checks. Substrate observers detach for recovery. Docker jobs drain without a runner cancellation request. The worker has 50 seconds, including the 45-second GitLab write budget. The server deadline is 65 seconds and Compose allows 75 seconds.
+
+Check the server log for `Server drain complete`. A timeout exits with an error and leaves unfinished claims for recovery. Check the task log and ownership before retrying a write. On startup the server reconciles old sessions, restores eligible tasks and schedules report retries for their remaining delay before it starts consuming jobs and listening for requests. Reopen a terminal only after checking its session state.
+
 ### Per-merge Dev builds
 
 A product change merged into `main` publishes a `v0.0.0-dev.<full commit SHA>` prerelease after CI and image verification. Deploy a test instance using that exact tag and the immutable digests in its `deployment-manifest.json`. The manifest lists the same four core images as a stable release. Deploy [Substrate role images](agent-addons.md) separately by their verified digests. Documentation-only changes follow the documentation workflow.
