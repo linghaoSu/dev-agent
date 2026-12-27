@@ -54,7 +54,12 @@ function cli() {
       const [program] = readFileSync(path + "/cmdline", "utf8").split("\0");
       if (program !== "/usr/local/bin/agy") continue;
       const stat = readFileSync(path + "/stat", "utf8").split(" ");
-      if (!readFileSync("/proc/" + stat[3] + "/cmdline", "utf8").split("\0").includes("/usr/local/bin/dev-agent-addon")) continue;
+      const parent = "/proc/" + stat[3];
+      if (readFileSync(parent + "/stat", "utf8").split(" ")[3] !== String(process.pid)) continue;
+      assert.deepEqual(readFileSync(parent + "/cmdline", "utf8").split("\0"), [
+        "/usr/bin/python3", "/opt/ci-agent/session/docker-session-pty.py", "--substrate-agy",
+        "/usr/local/bin/dev-agent-addon", "session", "--model", "gemini-3.8-flash", "",
+      ]);
       return { pid, started: stat[21], uid: statSync(path).uid };
     } catch (error) { if (error.code !== "ENOENT") throw error; }
   }

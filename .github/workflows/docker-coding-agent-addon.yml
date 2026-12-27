@@ -116,7 +116,7 @@ jobs:
           docker build --target substrate-session -t agy-terminal:fixture -f docker/agy-addon.Dockerfile --build-arg RUNNER_IMAGE="$base" .
           docker image inspect agy-terminal:fixture | jq -e '.[0].Config.Labels | .["io.dev-agent.agy-session"] == "v1" and .["io.dev-agent.agy-cli.version"] == "1.6.4"'
           for layout in default private; do
-            timeout 75s docker run --rm --init --network none --pull never \
+            timeout 75s docker run --rm --network none --pull never \
               -v "$PWD/fixtures/agy-addon/verify-session.mjs:/fixture.mjs:ro" \
               --entrypoint /bin/sh agy-terminal:fixture -ec '
                 if [ "$1" = private ]; then chmod 0700 /; fi
