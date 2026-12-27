@@ -518,7 +518,9 @@ const HELP_ENTRIES: Record<string, HelpEntry> = {
   },
   "plan revise": {
     summary: "根据反馈生成或修订计划。", context: "Issue 或 Merge Request", permission: "可发表评论", task: "是",
-    usage: ["/plan revise [--no-inherit-context] <反馈>"], options: ["`--no-inherit-context` 不继承上一次计划上下文。"], examples: ["/plan revise 增加回滚方案"], effects: "创建计划修订任务并回写新的审批入口。",
+    usage: ["/plan revise [--no-inherit-context] <反馈>", "/plan --agent codex revise <反馈>"],
+    options: ["Issue 可在 `revise` 前指定 `--agent codex`，已有计划需沿用原 Agent。", "`--no-inherit-context` 不继承上一次计划上下文。"],
+    examples: ["/plan revise 增加回滚方案"], effects: "创建计划修订任务并回写新的审批入口。",
   },
   "plan approve": {
     summary: "批准最新计划并开始实施。", context: "Issue 或 Merge Request", permission: "Developer 及以上", task: "是",

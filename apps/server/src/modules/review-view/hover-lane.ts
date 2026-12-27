@@ -69,11 +69,18 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
   const saveDiffFailed = (payload: ReviewViewDiffTaskPayload, message: string) =>
     store.saveReviewViewDiff({ viewId: payload.viewId, key: payload.key, fromSha: payload.fromSha, toSha: payload.toSha, status: "FAILED", error: message }).catch(() => undefined);
 
-  /** review-view-design §18.8.5: computes a view's hover index; resolves once the prepare budget is over (was worker.ts computeReviewViewHoverIn). */
-  const computeIn = async (task: Task, input: ReviewViewHoverInput, extra: Pick<ReviewViewHoverDeps, "signal" | "run" | "scopedExtract">) => {
-    await compute()(input, hoverDeps(task, extra)).catch((error: unknown) =>
-      store.addLog(task.id, "system", `类型信息计算失败：${messageOf(error)}`).catch(() => undefined),
-    );
+  /** Both immediate extraction and background backfill must deliver usable types. */
+  const computeIn = async (task: Task, input: ReviewViewHoverInput,
+    extra: Pick<ReviewViewHoverDeps, "signal" | "run" | "scopedExtract">): Promise<TaskSettlement> => {
+    const first = await compute()(input, hoverDeps(task, extra));
+    const final = await runningReviewViewHover(input.viewId, input.viewTaskId);
+    if (extra.signal?.aborted) return { endedElsewhere: true };
+    const index = final ?? first;
+    if (index && typeof index === "object" && "status" in index && index.status === "unavailable" &&
+        planHoverTargets(input.diff).targets.length) {
+      return { status: "FAILED", reason: "未生成可用的类型信息。请在审查视图查看原因并重新生成。" };
+    }
+    return { status: "COMPLETED", ...(final ? { summary: final.status } : {}) };
   };
 
   /**
@@ -308,17 +315,14 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
         }
         const hover = reviewViewHoverConfig(config)!;
         await ctx.markExecuting();
-        await computeIn(task, input, { ...extra, scopedExtract: async (targets, remainingMs) => {
+        return computeIn(task, input, { ...extra, scopedExtract: async (targets, remainingMs) => {
           const result = await native.run(ctx, { diff, targets, ...referencesRequestOf(hover), maxTokensPerFile: hover.maxTokensPerFile,
             fullFileMaxLines: hover.fullFileMaxLines, budgetMs: Math.min(remainingMs, 300_000) });
           if (result.status !== "ready") throw new Error(result.status === "workspace-dependencies-required"
-            ? "原生类型信息需要项目依赖" : "原生类型信息提取失败");
+            ? "原生类型信息需要项目依赖" + (result.vueFailure ? `（${result.vueFailure}）` : "") : "原生类型信息提取失败");
           return native.language === "go" || native.language === "vue" || native.language === "mixed" ? result.result as ExtractorResult
             : parseBundledHoverSnapshotResult(Buffer.from(JSON.stringify(result.result)), targets.some(target => target.oldPath !== null));
         } });
-        if (ctx.signal.aborted) return { endedElsewhere: true };
-        const final = await runningReviewViewHover(view.id, payload.viewTaskId);
-        return { status: "COMPLETED", ...(final ? { summary: final.status } : {}) };
       }
       if (payload.handoff === "postgres" && (task.headSha !== view.headSha || task.generation !== view.generation ||
           diff.headSha !== view.headSha || diff.baseSha !== view.baseSha || diff.startSha !== view.startSha ||
@@ -327,22 +331,18 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
       }
       const workspacePath = (await ctx.snapshotWorkspace({ shas: viewShas(view), readOnly: false })).path;
       await ctx.markExecuting();
-      await computeIn(task, { ...input, workspacePath }, extra);
-      const final = await runningReviewViewHover(view.id, payload.viewTaskId);
+      const outcome = await computeIn(task, { ...input, workspacePath }, extra);
       if (ctx.signal.aborted) return { endedElsewhere: true };
       await backfillCodeIndex(task, input, extra, workspacePath);
       if (ctx.signal.aborted) return { endedElsewhere: true };
-      return { status: "COMPLETED", ...(final ? { summary: final.status } : {}) };
+      return outcome;
     },
 
-    async onSettled(task, latestStatus: TaskStatus, _ports, { settledByThisRun }) {
+    async onSettled(task, latestStatus: TaskStatus) {
       const payload = reviewViewHoverTaskPayloadOf(task.payload);
       if (!payload) return;
       if (!(await removeHoverHandoff(store, hoverDiffs, task))) return;
-      // Never a `pending` row without a run behind it (the deploy idle gate counts them): this run's own failure drops it.
-      if (latestStatus === "FAILED" && settledByThisRun) await store.deleteReviewViewHover(payload.viewId, payload.viewTaskId ?? null).catch(() => undefined);
-      // Ended without completing (cancelled while its snapshot was prepared, superseded, failed): no `pending`
-      // row may outlive it — unless another hover task of the view (a regenerate) has taken the row over.
+      // Keep published failure details for the view. Only an orphaned pending index needs cleanup.
       if (latestStatus !== "COMPLETED") await dropOrphanedHoverRow(payload.viewId, payload.viewTaskId ?? null);
     },
   };

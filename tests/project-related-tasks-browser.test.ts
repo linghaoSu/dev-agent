@@ -15,16 +15,17 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 const visualRoot = process.env.CONSOLE_VISUAL_ARTIFACTS;
 
-type QueueScenario = "starred" | "all" | "empty" | "review" | "project";
+type QueueScenario = "starred" | "all" | "empty" | "review" | "project" | "attention";
 const capturePaths = new Map<string, QueueScenario>([
   ["/queue-capture", "starred"],
   ["/queue-capture/all", "all"],
   ["/queue-capture/empty", "empty"],
   ["/queue-capture/review", "review"],
   ["/queue-capture/project", "project"],
+  ["/queue-capture/attention", "attention"],
 ]);
 
-async function captureQueue(profile: string, root: string, scenario: QueueScenario): Promise<void> {
+async function captureQueue(profile: string, root: string | undefined, scenario: QueueScenario): Promise<void> {
   const empty = scenario === "empty";
   const prefix = scenario === "starred" ? "" : `${scenario}-`;
   const [port] = (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n");
@@ -48,9 +49,38 @@ async function captureQueue(profile: string, root: string, scenario: QueueScenar
     socket.send(JSON.stringify({ id, method, params }));
   });
 
-  const directory = path.join(root, "queue");
-  await mkdir(directory, { recursive: true });
   try {
+    if (scenario === "attention") {
+      for (const [width, height] of [[1440, 900], [1920, 1080]] as const) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        const layout = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `
+          document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+            const attention = document.querySelector(".queue-attention");
+            const table = document.querySelector(".queue-panel .task-table");
+            const links = attention.querySelectorAll("a");
+            const bottom = attention.getBoundingClientRect().bottom;
+            const fourth = links[3].getBoundingClientRect().bottom;
+            const queueTop = table.scrollTop;
+            const pageTop = scrollY;
+            attention.scrollTop = attention.scrollHeight;
+            const reachable = attention.scrollTop > 0 && links[links.length - 1].getBoundingClientRect().bottom <= bottom;
+            const independent = queueTop === table.scrollTop && scrollY === pageTop;
+            attention.scrollTop = 0;
+            resolve({ width: innerWidth, fourth, bottom, reachable, independent, plans: attention.clientHeight,
+              panel: attention.parentElement.clientHeight, queue: table.clientHeight, content: table.scrollHeight });
+          }))))` });
+        const size = (layout.result as { value?: { width: number; fourth: number; bottom: number; reachable: boolean;
+          independent: boolean; plans: number; panel: number; queue: number; content: number } }).value;
+        if (!size || size.width !== width || size.fourth > size.bottom || !size.reachable || !size.independent ||
+            size.plans > Math.ceil(size.panel * 0.4) || size.queue < 100 || size.content <= size.queue) {
+          throw new Error(`Pending plans and queue at ${width}×${height}: ${JSON.stringify(size)}`);
+        }
+      }
+      return;
+    }
+    if (!root) return;
+    const directory = path.join(root, "queue");
+    await mkdir(directory, { recursive: true });
     if (scenario === "project") {
       await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       const action = await cdp("Runtime.evaluate", { awaitPromise: true, expression: `
@@ -280,6 +310,7 @@ const plan = {
 };
 let myPlans = [plan];
 let approvalReads = 0;
+let holdApproval = false, releaseApproval;
 const realInterval = window.setInterval.bind(window);
 window.setInterval = (callback, delay, ...args) => realInterval(callback, delay === 10_000 ? 200 : delay, ...args);
 let detailUnavailable = false;
@@ -298,9 +329,14 @@ window.fetch = (input, options) => {
   }));
   if (url.pathname === "/api/approvals") {
     approvalReads++;
-    return Promise.resolve(Response.json({
+    const snapshot = Response.json({
       approvals: [...myPlans, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
-    }));
+    });
+    if (holdApproval) {
+      holdApproval = false;
+      return new Promise(resolve => { releaseApproval = () => resolve(snapshot); });
+    }
+    return Promise.resolve(snapshot);
   }
   if (url.pathname === "/api/task-groups/locate") {
     const groupKey = visualScenario ? "mr:203:205" : "mr:123:10";
@@ -517,28 +553,26 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   if (lookups.length !== 1 || lookups[0][1] || parents().length !== 51) throw new Error("Wrong scope or repeated page lookup");
   const toggleAttention = () => document.querySelector(".queue-attention-toggle").click();
   const attention = document.querySelector(".queue-attention");
-  const table = document.querySelector(".queue-panel .task-table");
-  myPlans = Array.from({ length: 8 }, (_, index) => ({ ...plan, id: "approval-" + index }));
+  myPlans = Array.from({ length: 100 }, (_, index) => ({ ...plan, id: "approval-" + index }));
   toggleAttention();
-  await waitFor(() => !attention.hidden && attention.querySelectorAll("li").length === 8, "Pending plans did not refresh");
-  const fourthPlan = attention.querySelectorAll("a")[3].getBoundingClientRect();
-  if (attention.clientHeight > Math.ceil(attention.parentElement.clientHeight * 0.4) ||
-      fourthPlan.bottom > attention.getBoundingClientRect().bottom ||
-      attention.scrollHeight <= attention.clientHeight || table.scrollHeight <= table.clientHeight || table.clientHeight < 100) {
-    throw new Error("Pending plans and queue heights: " + JSON.stringify({
-      fourth: fourthPlan.bottom, bottom: attention.getBoundingClientRect().bottom, plans: attention.clientHeight,
-      panel: attention.parentElement.clientHeight, queue: table.clientHeight, content: table.scrollHeight,
-    }));
-  }
+  await waitFor(() => !attention.hidden && attention.querySelectorAll("li").length === 100, "Pending plans did not refresh");
+  const sizes = await networkFetch("/queue-capture/attention");
+  if (!sizes.ok) throw new Error(await sizes.text());
   myPlans = [plan];
   await waitFor(() => attention.querySelectorAll("li").length === 1,
     "Approved plans remained in the open task queue until the next background refresh");
+  // Let an earlier poll finish after opening the list has read the approval result.
+  holdApproval = true;
+  await waitFor(() => releaseApproval, "No pending approval poll");
   toggleAttention();
   await waitFor(() => attention.hidden, "Pending plans did not close");
   myPlans = [];
   toggleAttention();
   await waitFor(() => !attention.hidden && attention.textContent.includes("没有需要你处理") && !link("Own plan"),
     "Finished plan remained after reopening the queue");
+  releaseApproval();
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (link("Own plan") || attention.querySelector("li")) throw new Error("Slow poll restored a finished plan");
   toggleAttention();
   await waitFor(() => attention.hidden, "Empty pending plans did not close");
   const tab = [...document.querySelectorAll(".detail-tabs button")].find(button => button.textContent === "技能");
@@ -899,7 +933,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? lightLogo : darkLogo);
     } else if (scenario) {
       try {
-        if (visualRoot) await captureQueue(profile, visualRoot, scenario);
+        if (visualRoot || scenario === "attention") await captureQueue(profile, visualRoot, scenario);
         response.writeHead(visualRoot && scenario === "project" ? 200 : 204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));
@@ -919,7 +953,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No project browser fixture socket");
   const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1440,900",
-    ...(visualRoot ? ["--remote-debugging-port=0"] : []),
+    "--remote-debugging-port=0",
     `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/projects/123`], { stdio: "ignore" });
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;

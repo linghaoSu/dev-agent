@@ -6,6 +6,8 @@ import { prewarmLedgerRows } from "./view-prewarm-receipt.ts";
 export interface HoverCacheScope {
   projectId: number;
   projectPath: string;
+  /** Ordinary hover receipts belong to one source review. Browser stores have their own lookup rules. */
+  reviewTaskId?: string;
   baseSha: string;
   startSha: string;
   headSha: string;
@@ -31,6 +33,7 @@ export function hoverPreparedCacheKey(scope: HoverCacheScope): string {
   }
   return createHash("sha256").update(JSON.stringify([
     projectId, projectPath, baseSha, startSha, headSha, dependencyDigest, imageDigest, preparerDigest, networkDigest, language,
+    ...(scope.reviewTaskId ? [scope.reviewTaskId] : []),
   ])).digest("hex");
 }
 

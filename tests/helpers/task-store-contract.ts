@@ -897,6 +897,38 @@ export function defineTaskStoreContract({
       });
     });
 
+    it.each(["docker", "substrate"] as const)("reserves a comment once across concurrent deliveries and terminal states (%s)", async backend => {
+      await withStore(createStore, async store => {
+        const route = backend === "substrate" ? { runnerSubstrateReview: true } : { runnerRoute: "docker" };
+        const webhook = { object_kind: "note", object_attributes: { id: 753 } };
+        const revision = createIssueInput({ trigger: "ISSUE_PLAN_REVISED", rerunReason: "plan_revision",
+          command: { kind: "plan", action: "revise", feedback: "update" }, payload: { ...route, ...webhook } });
+        const results = await Promise.all([store.tryCreateTask(revision), store.tryCreateTask(revision)]);
+        expect(results.filter(row => row.created)).toHaveLength(1);
+        const [first] = results;
+        expect(results.find(row => !row.created)).toMatchObject({ noteReplay: true, task: { id: first.task.id } });
+        await store.updateTask(first.task.id, { status: "COMPLETED" });
+        expect(await store.tryCreateTask({ ...revision, agent: "claude" })).toMatchObject({ created: false, noteReplay: true });
+        const other = { id: 456, pathWithNamespace: "group/other" };
+        expect((await store.tryCreateTask({ ...revision, project: other })).created).toBe(true);
+        const approval = createReviewInput({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION",
+          rerunReason: "mr_plan_approved", command: { kind: "plan", action: "approve" }, payload: { ...route, webhook } });
+        const task = await store.createTask(approval);
+        await store.updateTask(task.id, { status: "FAILED" });
+        expect(await store.tryCreateTask({ ...approval, headSha: "another", generation: 2, rerunReason: "mr_plan_approved_retry",
+          payload: { ...route, webhook: { object_attributes: { note_id: "753" } } } }))
+          .toMatchObject({ created: false, noteReplay: true, task: { id: task.id } });
+        expect((await store.tryCreateTask({ ...approval, rerunReason: "manual_task_rerun" })).created).toBe(true);
+
+        const event = { projectId: 123, action: "gitlab_note" as const, source: "gitlab" as const, result: "queued", detail: "GitLab note #753" };
+        const recorded = await store.createAuditEvent({ ...event, taskId: first.task.id });
+        await store.createAuditEvent({ ...event, projectId: other.id });
+        await store.createAuditEvent({ ...event, detail: "GitLab note #7530" });
+        expect(await store.listAuditEvents({ projectId: 123, detail: event.detail, actions: ["gitlab_note"], limit: 1 }))
+          .toEqual([recorded]);
+      });
+    });
+
     it("finds only no-plan tasks for the current MR head and generation", async () => {
       await withStore(createStore, async (store) => {
         const ordinary = await store.createTask(createReviewInput({
@@ -1333,6 +1365,8 @@ export function defineTaskStoreContract({
           approvedByUsername: winningInput.approvedByUsername,
         });
         await expect(store.retryIssuePlanArtifactImplementation(losingInput)).resolves.toBeUndefined();
+        await expect(store.retryIssuePlanArtifactImplementation({ ...winningInput, requireTransition: true }))
+          .resolves.toBeUndefined();
         await expect(store.retryIssuePlanArtifactImplementation({
           ...winningInput,
           approvalNoteId: "must-not-overwrite",
@@ -5193,11 +5227,17 @@ export function defineTaskStoreContract({
           await store.updateGroupSettings("org/sub", { promptLanguage: "none" });
           await store.updateProjectSettings(42, { promptLanguage: "zh-CN" });
           await store.updateProjectSettings(42, { projectPrompt: "Check changes" });
+          const overrides = await store.listPromptLanguageOverrides();
+          expect(overrides.projectIds).toContain(42);
+          expect(overrides.groupPaths).toEqual(expect.arrayContaining(["org", "org/sub"]));
           expect(await effective()).toEqual({ value: "zh-CN", source: { layer: "project" } });
           await store.updateProjectSettings(42, { promptLanguage: null });
           expect((await store.getProjectSettings(42)).projectPrompt).toBe("Check changes");
           expect(await effective()).toEqual({ value: "none", source: { layer: "group", groupPath: "org/sub" } });
           await store.updateGroupSettings("org/sub", { promptLanguage: null });
+          const cleared = await store.listPromptLanguageOverrides();
+          expect(cleared.projectIds).not.toContain(42);
+          expect(cleared.groupPaths).not.toContain("org/sub");
           expect(await effective()).toEqual({ value: "en", source: { layer: "group", groupPath: "org" } });
           await store.updateGroupSettings("org", { promptLanguage: null });
           expect(await effective()).toEqual({ value: "zh-CN", source: { layer: "system" } });

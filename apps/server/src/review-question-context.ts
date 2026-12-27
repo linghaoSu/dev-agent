@@ -73,8 +73,31 @@ export async function loadReviewQuestionContext(input: {
 
   const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
     baseSha: refs.base_sha, startSha: refs.start_sha };
+  let fileEvidence: { files: Array<{ oldPath: string; newPath: string; diff: string }>; incomplete: boolean } | undefined;
+  if (selection?.fileReferences) {
+    const unavailable = new Error("The selected files are unavailable in the pinned GitLab diff");
+    const references = selection.fileReferences;
+    const fragments = selection.scope === "review" ? 0 : selection.selections?.length ?? 1;
+    if (!input.selectionOnly || response.omittedAll || !references.length || references.length + fragments > maxFragments) throw unavailable;
+    // Reserve room for each requested file. Never replace an omitted reference with a general review.
+    const budget = Math.floor(40 * 1024 / references.length);
+    let incomplete = false;
+    const files = references.map(({ oldPath, newPath }) => {
+      const file = selectedFile({ oldPath, newPath }, response.detail.diffs!);
+      if (!file) throw unavailable;
+      const excerpt = { oldPath, newPath, diff: file.diff!.slice(0, 4096) };
+      while (Buffer.byteLength(JSON.stringify(excerpt)) + 1 > budget) {
+        if (!excerpt.diff) throw unavailable;
+        excerpt.diff = excerpt.diff.slice(0, Math.floor(excerpt.diff.length / 2));
+      }
+      if (excerpt.diff !== file.diff) incomplete = true;
+      return excerpt;
+    });
+    fileEvidence = { files, incomplete };
+  }
   if (selection?.scope === "review") {
     if (!input.selectionOnly) throw new Error("Review overview requires a private question");
+    if (fileEvidence) return JSON.stringify({ mergeRequest: binding, ...fileEvidence }) + "\n";
     const files: GitLabFileDiff[] = response.omittedAll ? [] : response.detail.diffs!;
     const excerpts = [];
     let remaining = 40 * 1024;
@@ -115,12 +138,12 @@ export async function loadReviewQuestionContext(input: {
       }
       throw unavailable;
     });
-    return JSON.stringify({ mergeRequest: binding, selections }) + "\n";
+    return JSON.stringify({ mergeRequest: binding, ...fileEvidence, selections }) + "\n";
   }
   const selected = selection ? evidenceForSelection(selection, response.omittedAll ? [] : response.detail.diffs!, input.selectionOnly) : undefined;
   if (input.selectionOnly) {
     if (selected?.status !== "available") throw new Error("The selected lines are unavailable in the pinned GitLab diff");
-    return JSON.stringify({ mergeRequest: binding, selection: selected }) + "\n";
+    return JSON.stringify({ mergeRequest: binding, ...fileEvidence, selection: selected }) + "\n";
   }
   const selectionField = selected ? { selection: selected } : {};
   if (response.omittedAll) {
@@ -168,7 +191,7 @@ export async function loadReviewQuestionContext(input: {
 
 type SelectedCode = Extract<ReviewViewAskSelection, { fileId: string }>;
 
-function selectedFile(position: SelectedCode["position"], files: GitLabFileDiff[]) {
+function selectedFile(position: Pick<SelectedCode["position"], "oldPath" | "newPath">, files: GitLabFileDiff[]) {
   const matches = files.filter(file => file?.old_path === position.oldPath && file.new_path === position.newPath);
   const file = matches[0];
   if (matches.length === 1 && file && !file.collapsed && !file.too_large && typeof file.diff === "string") return file;

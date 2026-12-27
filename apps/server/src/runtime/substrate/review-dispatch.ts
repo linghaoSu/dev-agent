@@ -8,6 +8,7 @@ import { publicMrQuestionFromTask } from "../../review-question/public-task.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import { commitsWithRebase, frozenRebaseRefs } from "../../rebase-task-payload.ts";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
+import { ExecutionPreparationError } from "../../task-execution-evidence.ts";
 import type { ProjectReferenceInput } from "../../ports/project-platform-input.ts";
 import { ActorCacheUnavailable, type ActorRun, type ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
@@ -56,6 +57,7 @@ interface ReviewDispatchDependencies {
 }
 
 type ViewRoundReceipt = Extract<SubstrateReviewResult, { status: "view-round-completed" | "failed" }>;
+type ObserveReceipt = (runId: string, actorUid: string) => void;
 const RETRYABLE_CONTROL_ERRORS = new Set([4, 8, 10, 14]);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
@@ -68,7 +70,7 @@ export function substratePlanKind(task: Pick<Task, "trigger">): SubstrateReviewI
 
 function hasSelectedSlashAgent(task: SubstrateReviewScope): boolean {
   const request = (task.payload as Record<string, unknown> | undefined)?.providerRequest as Record<string, unknown> | undefined;
-  return ["SLASH_REVIEW", "MR_FIX_PLAN", "SLASH_FIX", "SLASH_BATCH", "CI_REBASE", "CI_COMMITS"].includes(task.trigger)
+  return ["SLASH_REVIEW", "MR_FIX_PLAN", "ISSUE_PLAN_REVISED", "SLASH_FIX", "SLASH_BATCH", "CI_REBASE", "CI_COMMITS"].includes(task.trigger)
     && request?.agent === task.agent && Object.keys(request).length === 1;
 }
 
@@ -81,7 +83,17 @@ function supportsTaskContext(task: SubstrateReviewScope, reuse: ReturnType<typeo
     || reuse?.target !== (issue ? "issue_plan" : "mr_fix_plan")) return false;
   const previous = reuse.previous;
   if (!reuse.inheritContext) return true;
-  if (!previous) return false;
+  if (!previous) {
+    // A first Issue revision has no source. A malformed reference must not
+    // be silently treated as a request to start without history.
+    const raw = (task.payload as { runnerContextReuse?: { previous?: unknown } }).runnerContextReuse;
+    return issue && raw?.previous === undefined;
+  }
+  if (issue && previous.source === "task") {
+    return Boolean(previous.taskId) && !previous.sessionId && !previous.staleLifecycleReference
+      && previous.mergeRequestIid === undefined && previous.issueIid === task.issue?.iid
+      && String(previous.projectId) === String(task.project.id);
+  }
   return previous.source === "plan_artifact" && !previous.sessionId && !previous.staleLifecycleReference
     && Boolean(previous.artifactId && previous.planHash && previous.taskId)
     && String(previous.projectId) === String(task.project.id)
@@ -280,9 +292,21 @@ export class SubstrateReviewDispatcher {
       && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.nativeResume;
   }
 
+  // Only a verified result joined to the actual Actor can identify an execution.
+  // Evidence collection must never turn an accepted candidate into a retried write.
+  private async observeReceipt(task: Task, runId: string, observe?: ObserveReceipt): Promise<void> {
+    if (!observe) return;
+    try {
+      const run = await this.deps.runs.get(runId);
+      if (run?.runId === runId && run.taskId === task.id && run.targetSha === task.headSha && run.progress.actorUid) {
+        observe(run.runId, run.progress.actorUid);
+      }
+    } catch { /* Missing evidence fails strict acceptance only. */ }
+  }
+
   async dispatchViewRound(task: Task, runOwner: string, baseSha: string, round: NonNullable<SubstrateReviewInput["viewRound"]>,
     prompt: () => Promise<string>, assertClaim: () => Promise<unknown>, cancellation: AbortSignal,
-    readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>): Promise<ViewRoundReceipt> {
+    readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>, observe?: ObserveReceipt): Promise<ViewRoundReceipt> {
     const { actors, runs, receipts } = this.deps;
     if (!task.headSha || !this.supportsViewGeneration(task) || !actors.cleanup) throw new Error("Task is outside native view generation");
     const runId = substrateViewRoundRunId(task.id, round.attempt);
@@ -321,6 +345,7 @@ export class SubstrateReviewDispatcher {
           await this.verifyMergeRequest(task, signal, staged);
           await assertClaim();
           if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Native view round is no longer current");
+          await this.observeReceipt(task, runId, observe);
           return result;
         }
       } else {
@@ -333,7 +358,11 @@ export class SubstrateReviewDispatcher {
           await assertClaim();
           if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Native view round cannot start without an active claim");
           try { await actors.start(plan, signal); }
-          catch (error) { if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error; }
+          catch (error) {
+            if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) {
+              throw new ExecutionPreparationError("runner-start", error);
+            }
+          }
         }
       }
       await delay(1000, undefined, { signal });
@@ -354,7 +383,7 @@ export class SubstrateReviewDispatcher {
     gitIdentity?: SubstrateReviewInput["gitIdentity"],
     viewExplanation?: SubstrateReviewInput["viewExplanation"],
     onWorkerWait?: (waiting: boolean) => Promise<void>,
-    onProgress?: (message: string) => Promise<void>): Promise<SubstrateReviewResult
+    onProgress?: (message: string) => Promise<void>, observe?: ObserveReceipt): Promise<SubstrateReviewResult
       | { status: "git-candidate"; targetSha: string; candidate: SubstrateGitCandidate }> {
     if (!this.supports(task)) throw new Error("Task is outside the Substrate review trial");
     const started = Date.now();
@@ -383,8 +412,10 @@ export class SubstrateReviewDispatcher {
     };
     try {
       await progress("准备任务输入");
-      return await this.dispatchRun(task, runOwner, prompt, assertClaim, signal, progress,
+      const result = await this.dispatchRun(task, runOwner, prompt, assertClaim, signal, progress,
         projectInput, readSkills, gitIdentity, viewExplanation, onWorkerWait);
+      if (result.targetSha === task.headSha) await this.observeReceipt(task, task.id, observe);
+      return result;
     } catch (error) {
       if (deadline.aborted && signal.reason === deadline.reason && !cancellation.aborted) {
         throw new Error(`Substrate 任务超过 30 分钟总时限，最后阶段为${timing(Date.now())}`, { cause: error });
@@ -545,7 +576,9 @@ export class SubstrateReviewDispatcher {
             await this.verifyMergeRequest(task, signal, staged);
             continue;
           }
-          if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error;
+          if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) {
+            throw new ExecutionPreparationError("runner-start", error);
+          }
           await progress("重试启动沙箱");
         }
       } else {
@@ -566,7 +599,8 @@ export class SubstrateReviewDispatcher {
           managerWaitSince ??= Date.now();
           const waitedSec = Math.floor((Date.now() - managerWaitSince) / 1000);
           if (Date.now() - managerWaitSince >= MANAGER_READY_TIMEOUT_MS) {
-            throw new Error(`Substrate 沙箱 Manager 启动超时（已运行 ${waitedSec} 秒仍未注册 managerKey，可能镜像版本不匹配、启动校验失败或容器已退出）`);
+            const timeout = new Error(`Substrate 沙箱 Manager 启动超时（已运行 ${waitedSec} 秒仍未注册 managerKey，可能镜像版本不匹配、启动校验失败或容器已退出）`);
+            throw new ExecutionPreparationError("runner-start", Object.assign(timeout, { code: "ETIMEDOUT" }));
           }
         } else if (diag?.managerReady === true) {
           managerWaitSince = undefined;

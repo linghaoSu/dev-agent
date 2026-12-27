@@ -11,7 +11,7 @@
 ::: tip 命令没有任何回复？
 以下情况机器人**不会回复**，也不会执行：
 
-- 命令格式错误，例如 `/review --integration --no-integration`、不带清单的 `/batch`、不带问题的 `/ask`、`/clear-context fix all`、给不接受 `--agent` 的命令（如 `/plan`）加了 `--agent`。
+- 命令格式错误，例如 `/review --integration --no-integration`、不带清单的 `/batch`、不带问题的 `/ask`、`/clear-context fix all`、`/plan --agent codex approve`。
 - 在 Issue 上使用仅限 MR 的命令（`/review`、`/fix`、`/batch`、`/ci-rebase`、`/ci-commits`、`/session`、`/ask`、`/cancel`）。
 - 未知命令，包括已删除的 `/status`、`/skill`。
 
@@ -19,6 +19,15 @@
 :::
 
 这个 MR 已经 `/cancel`，或者已合并、关闭、移除了机器人时，发起任务或操作计划的命令都不会执行，机器人会回一条评论说明原因和恢复办法（`/help` 照常回复），直到再次请求机器人评审。
+
+## 追踪 GitLab 评论
+
+登录 Dev Agent 控制台，在同一站点打开 `/api/projects/123/gitlab-notes/741`。把 `123` 换成 GitLab 项目 ID，`741` 换成评论链接中 `#note_` 后的数字。启用 GitLab 登录时，需要该项目的 Reporter 或更高权限。权限不足或没有留存记录时，接口返回 404。Webhook 令牌校验失败的投递不会留下追踪记录。
+
+- `events` 最多返回最近 60 条记录。按 `createdAt` 和 `result` 查看接收 `received`、命令匹配（如 `matched:plan_revise`）和入队 `queued`。并发冲突导致的暂存记为 `accepted:deferred_transaction_conflict`，补跑记为 `replayed`。未启动任务时，`ignored:unknown_command` 表示命令无法识别，`ignored:developer_access_required` 表示权限不足。
+- 用 `taskId` 对照 `tasks[].id`。`status` 表示执行状态，`statusNoteId` 和 `statusNoteState` 表示 GitLab 状态评论编号和创建进度。`reportStatus` 和 `reportAttempts` 表示结果回写状态和尝试次数。`RETRY_SCHEDULED` 表示等待重试，`REPORTED` 表示回写成功。相关字段会随处理进度出现，追踪记录不含评论原文和凭据。
+
+计划命令显示 `duplicate` 时，原任务已存在。重投原审批评论无法批准后续的新计划。实施失败后，先解决报错，用 `/plan status` 核对当前计划，再用**新评论**发送 `/plan approve` 重试。
 
 ## 一览表
 
@@ -61,7 +70,7 @@
 - 必须写在**选项区**：命令名之后、正文之前，可以和其他 `--` 选项任意顺序；`/session` 允许动作词（`open`）在前。
 - 正文里出现的 `--agent` 不会被识别，例如 `/fix 修正文档里的 --agent claude 示例` 是把整句当要求。
 - 单独的 `--` 结束选项区。
-- `/plan approve` 不接受，实现固定用写计划的 agent。
+- 在 Issue 上可用 `/plan --agent codex revise <要求>` 选择 Codex。已有计划的修订和审批实施都沿用原计划的 Agent。
 - `/ask` 和旧版 Docker 的 `/session open` 在 MR 已有活跃会话时沿用该会话的 agent，指定不同的 agent 会被拒绝。
 - 普通新任务与需要选 agent 的 Docker 会话先按控制台中的 `项目 > group > 系统默认` 确定 agent。
 
@@ -165,7 +174,7 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 
 在支持实施诊断的 Substrate 部署中，Agent 拒绝提交已批准的 MR 或 Issue 计划时，任务日志会显示它主动报告的原因类别，例如必要验证未通过或无法运行。没有明确原因时只显示失败阶段。
 
-在新 Issue 上首次手动生成计划时，使用 `/plan revise --no-inherit-context <你的要求>`。原生 Substrate 无法继承尚不存在的计划。已有计划时，使用 `/plan revise <修改意见>` 保留原计划上下文。
+在新 Issue 上使用 `/plan revise <你的要求>` 生成首份计划。要指定 Codex，请把 `--agent codex` 写在 `revise` 前面。放在后面时，这几个词会成为反馈正文。后续修订优先使用已归档的计划。尚未生成计划时，可继承上一次 Issue 任务的上下文。原生 Substrate 会先核对来源，再读取历史文本。如需从头开始，请使用 `/plan revise --no-inherit-context <你的要求>`。
 
 ```text
 /plan status

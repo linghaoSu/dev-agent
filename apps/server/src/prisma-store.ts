@@ -134,6 +134,7 @@ import {
   gitLabJoinedReviewNoteMessage,
   gitLabReviewNoteSource,
   verifiedGitLabReviewNoteId,
+  gitLabCommandNote,
   MERGE_REQUEST_SESSION_SOURCE_TRIGGERS,
   isSubstrateSessionSource,
   newProfileBackfill,
@@ -704,6 +705,7 @@ interface PrismaRunPreferenceDelegate {
 }
 
 interface PrismaProjectSettingDelegate {
+  findMany(args: Prisma.ProjectSettingFindManyArgs): Promise<Pick<PrismaProjectSettingRow, "projectId">[]>;
   findUnique(args: Prisma.ProjectSettingFindUniqueArgs): Promise<PrismaProjectSettingRow | null>;
   upsert(args: Prisma.ProjectSettingUpsertArgs): Promise<PrismaProjectSettingRow>;
 }
@@ -1027,6 +1029,7 @@ export class PrismaTaskStore implements TaskStore {
     const rows = await this.prisma.auditEvent.findMany({
       where: {
         taskId: filter.taskId,
+        detail: filter.detail,
         projectId: filter.projectId,
         credentialId: filter.credentialId,
         // An empty `actions` means "no action filter"; `{ in: [] }` would mean
@@ -2885,6 +2888,15 @@ export class PrismaTaskStore implements TaskStore {
     return count > 0;
   }
 
+  async listPromptLanguageOverrides() {
+    const where = { promptLanguage: { in: [...PROMPT_LANGUAGES] } };
+    const [projects, groups] = await Promise.all([
+      this.prisma.projectSetting.findMany({ where, select: { projectId: true } }),
+      this.prisma.groupSetting.findMany({ where, select: { groupPath: true } }),
+    ]);
+    return { projectIds: projects.map(row => row.projectId), groupPaths: groups.map(row => row.groupPath) };
+  }
+
   async getProjectSettings(projectId: number): Promise<ProjectSettingsRecord> {
     const row = await this.prisma.projectSetting.findUnique({ where: { projectId } });
     return row ? projectSettingsFromRow(row) : defaultProjectSettings(projectId);
@@ -4413,7 +4425,9 @@ export class PrismaTaskStore implements TaskStore {
         ) {
           return undefined;
         }
-        if (current.implementationTaskId === input.implementationTaskId) return issuePlanArtifactFromRow(current);
+        if (current.implementationTaskId === input.implementationTaskId) {
+          return input.requireTransition ? undefined : issuePlanArtifactFromRow(current);
+        }
         if (current.draftMergeRequestIid || current.implementationTaskId !== input.expectedPreviousImplementationTaskId) {
           return undefined;
         }
@@ -4454,9 +4468,9 @@ export class PrismaTaskStore implements TaskStore {
     return issuePlanActionFromRow(row);
   }
 
-  async listIssuePlanActions(projectId: number, issueIid: number): Promise<IssuePlanAction[]> {
+  async listIssuePlanActions(projectId: number, issueIid: number, gitlabNoteId?: string): Promise<IssuePlanAction[]> {
     const rows = await this.prisma.issuePlanAction.findMany({
-      where: { projectId, issueIid },
+      where: { projectId, issueIid, gitlabNoteId },
       orderBy: { createdAt: "asc" },
     });
     return rows.map(issuePlanActionFromRow);
@@ -4660,9 +4674,9 @@ export class PrismaTaskStore implements TaskStore {
     return mergeRequestPlanActionFromRow(row);
   }
 
-  async listMergeRequestPlanActions(projectId: number, mergeRequestIid: number): Promise<MergeRequestPlanAction[]> {
+  async listMergeRequestPlanActions(projectId: number, mergeRequestIid: number, gitlabNoteId?: string): Promise<MergeRequestPlanAction[]> {
     const rows = await this.prisma.mergeRequestPlanAction.findMany({
-      where: { projectId, mergeRequestIid },
+      where: { projectId, mergeRequestIid, gitlabNoteId },
       orderBy: { createdAt: "asc" },
     });
     return rows.map(mergeRequestPlanActionFromRow);
@@ -5883,6 +5897,22 @@ export class PrismaTaskStore implements TaskStore {
     if (reviewNoteId !== undefined) {
       const replay = await this.lookupGitLabReviewNote(tx, input, reviewNoteId);
       if (replay) return { task: replay, created: false };
+    }
+    const note = gitLabCommandNote(input);
+    if (note) {
+      // This check and the insert share the serializable transaction. The
+      // delivery identity survives changes to the agent, MR head or plan.
+      const replay = await tx.task.findFirst({
+        where: {
+          projectId: input.project.id, trigger: input.trigger, issueIid: input.issue?.iid ?? null,
+          mergeRequestIid: input.mergeRequest?.iid ?? null, rerunReason: { in: note.reasons },
+          OR: ["id", "note_id"].flatMap(field => [note.id, String(note.id)].map(value => ({
+            payloadJson: { path: [...note.path, field], equals: value },
+          }))),
+        },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      });
+      if (replay) return { task: taskFromRow(replay), created: false, noteReplay: true };
     }
     const replayFirst = input.dedupeAcrossStatuses || isAxPublicMrQuestionNoteInput(input);
     if (replayFirst || (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {

@@ -32,7 +32,7 @@ import { anchorRows } from "./comments.ts";
 import { findChatCode, revealChatCode, type ChatTarget } from "./question-jump.ts";
 import { NativeQuestionSelection } from "./NativeQuestionSelection.tsx";
 import { PrivateReviewQuestions } from "./PrivateReviewQuestions.tsx";
-import { questionAnchorLabel, questionRevision, type QuestionSelection } from "./private-questions.ts";
+import { questionAnchorLabel, questionDraftScope, questionFileReference, questionReferenceKey, questionRevision, type QuestionReference, type QuestionSelection } from "./private-questions.ts";
 import { fileFetcher, useComments, useHoverFiles, useLazyLines, type CommentActions, type CommentsState } from "./hooks.ts";
 import { fileWithLines } from "./lazy.ts";
 import { currentHover, hoverToolbarState, hoverTurnedFinal, isHistoricalView, probeApplies, probePollDelay, reconcileHover, showsHistoricalHoverLine } from "./hover.ts";
@@ -68,7 +68,7 @@ import {
   type DockState,
 } from "./model.ts";
 import { FILES_ONLY_PROGRESS_SEARCH, filesOnlyContent, filesOnlyNotice, filesOnlyPinSearch, filesOnlyRoute, filesOnlyState, isProgressRoute, type FilesOnlyState } from "./files-only.ts";
-import { applyViewed, diffViewedProgress, fileToggleIds, gitLabFileOrder, hasGroupLevel, homeSearch, resolveRoute, unitSearch, type Progress } from "./navigation.ts";
+import { applyViewed, diffViewedProgress, filesSearch, fileToggleIds, gitLabFileOrder, hasGroupLevel, homeSearch, resolveRoute, unitSearch, type Progress } from "./navigation.ts";
 import { adjacentUnit, drillGroups, generatedHunkCount, unitProgress, type Step } from "./groups.ts";
 import { Breadcrumb, GroupGraphView, GroupMap, GroupPage } from "./GroupViews.tsx";
 import { DependencyGraphView, GuideCard, OverviewPage, SideNote, UnitMap } from "./ReadabilityViews.tsx";
@@ -872,16 +872,28 @@ function ReviewWorkspace({
   const questionFiles = useMemo(() => new Map(changeFiles.map(file => [file.fileId, file])), [changeFiles]);
   const lines = useLineComposer(index, omitted, lazy, comments.controls.comment.enabled);
   const { composer, gapComposer, composerTarget, dragging, gapDragging } = lines;
-  const questionScope = JSON.stringify([data.currentUser?.username, view.id, view.headSha, view.viewTaskId, fullDiff.baseSha, fullDiff.startSha]);
-  const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; items: QuestionSelection[] } | null>(null);
+  const questionScope = questionDraftScope(data.currentUser?.username, view, questionVersion);
+  const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; items: QuestionReference[]; denied?: boolean } | null>(null);
   const privateDialog = questionDialog?.scope === questionScope ? questionDialog : null;
-  const setQuestions = (items: QuestionSelection[], open = privateDialog?.open ?? false) =>
+  const denied = privateDialog?.denied === true;
+  useEffect(() => {
+    setQuestionDialog(current => current?.scope === questionScope ? current : null);
+  }, [questionScope]);
+  // Discard references in the workspace and remount the composer to discard text,
+  // pending image reads, reply targets and history together. Retry only on reopen.
+  const forgetQuestions = useCallback(() => {
+    setQuestionDialog(current => current?.scope === questionScope
+      ? { ...current, items: [], denied: true } : current);
+  }, [questionScope]);
+  const setQuestions = (items: QuestionReference[], open = privateDialog?.open ?? false) =>
     setQuestionDialog({ scope: questionScope, open, items });
-  const addQuestions = (items: QuestionSelection[]) => {
+  const addQuestions = (items: QuestionReference[]) => {
     const updated = [...(privateDialog?.items ?? [])];
+    const seen = new Set(updated.map(questionReferenceKey));
     for (const item of items) {
-      if (!updated.some(old => old.fileId === item.fileId && old.start === item.start && old.end === item.end &&
-        JSON.stringify(old.anchor) === JSON.stringify(item.anchor))) updated.push(item);
+      const key = questionReferenceKey(item);
+      if (!seen.has(key)) updated.push(item);
+      seen.add(key);
     }
     setQuestions(updated);
   };
@@ -950,11 +962,11 @@ function ReviewWorkspace({
     main.scrollTop += element.getBoundingClientRect().top - main.getBoundingClientRect().top - jumpOffset(main, element) - 41;
     setPendingScroll(null);
   });
-  const [reference, setReference] = useState<ChatTarget | null>(null);
+  const [reference, setReference] = useState<(ChatTarget & { scope: string }) | null>(null);
   const revealReference = (target: ChatTarget) => {
     const { hunkId, line, side } = target.anchor;
     if (!mainRef.current || !hunkId || !index.hunkById.has(hunkId)) return setToast("当前视图无法定位这段代码。");
-    setReference({ ...target });
+    setReference({ fileId: target.fileId, anchor: target.anchor, start: target.start, end: target.end, scope: questionScope });
     if (findChatCode(mainRef.current, target).length) return;
     openAndScroll([hunkId, fileFoldKey(target.fileId)], null);
     const next = new URLSearchParams(searchParams);
@@ -966,6 +978,10 @@ function ReviewWorkspace({
   useEffect(() => {
     const main = mainRef.current;
     if (!reference || !main) return;
+    if (reference.scope !== questionScope || denied) {
+      setReference(null);
+      return;
+    }
     let done = false;
     let dispose: (() => void) | undefined;
     const locate = () => {
@@ -984,7 +1000,7 @@ function ReviewWorkspace({
       setReference(null);
     }, 3500);
     return () => { cancelAnimationFrame(frame); observer.disconnect(); clearTimeout(timer); dispose?.(); };
-  }, [reference, setToast, questionScope]);
+  }, [reference, setToast, questionScope, denied]);
 
   const foldClosed = (hunkId: string | null, fileId: string | null) => {
     const ref = hunkId ? index.hunkById.get(hunkId) : undefined;
@@ -1043,8 +1059,9 @@ function ReviewWorkspace({
     composer,
     gapComposer,
     composerTarget: anchors && composerTarget ? { ...composerTarget, publishAnchor: anchors.toFull(composerTarget.anchor) } : composerTarget,
-    ...(questionVersion ? { askQuestion: {
+    ...(questionVersion && !denied ? { askQuestion: {
       target: lines.questionTarget,
+      addFile: file => addQuestions([questionFileReference(file, questionVersion)]),
       open: ({ fileId, anchor }) => {
         if (!anchor.hunkId) return;
         const hunk = lines.linedHunk(anchor.hunkId);
@@ -1374,16 +1391,22 @@ function ReviewWorkspace({
           <ViewBanners data={data} filesOnly={progressRoute ? null : (filesOnly?.state ?? null)} />
           <div className="rv-main-inner">
             {(privateDialog || (!comparison && data.currentUser && view.status === "READY" && view.viewTaskId && data.diff?.headSha === view.headSha)) && <>
-              {questionVersion && <NativeQuestionSelection key={"selection-" + questionScope}
+              {questionVersion && !denied && <NativeQuestionSelection key={"selection-" + questionScope}
                 files={questionFiles} revision={questionVersion} add={addQuestions} />}
               <PrivateReviewQuestions
-                key={questionScope} viewer={data.currentUser?.username} onJump={revealReference} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
+                key={denied ? "denied-" + questionScope : questionScope} denied={denied} onAccessLost={forgetQuestions}
+                viewer={data.currentUser?.username} onJump={revealReference} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
+                onJumpFile={fileId => {
+                  openAndScroll([fileFoldKey(fileId)], "rv-file-" + fileId);
+                  setSearchParams(filesSearch(fileId));
+                }}
                 items={privateDialog?.items ?? []} onRemove={index => setQuestions((privateDialog?.items ?? []).filter((_, i) => i !== index))}
                 onSent={sent => setQuestionDialog(current => current?.scope === questionScope
                   ? { ...current, items: current.items.filter(item => !sent.includes(item)) }
                   : current)}
                 files={questionFiles} onRestore={addQuestions}
-                onOpen={() => setQuestions(privateDialog?.items ?? [], true)} onClose={() => setQuestions(privateDialog?.items ?? [], false)}
+                onOpen={() => setQuestions(privateDialog?.items ?? [], true)}
+                onClose={() => setQuestionDialog(current => current && { ...current, open: false })}
               />
             </>}
             {home && !fullscreen ? (

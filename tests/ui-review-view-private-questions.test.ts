@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { DiffHunk } from "../packages/shared/src/index.ts";
+import type { DiffFile, DiffHunk } from "../packages/shared/src/index.ts";
 import { dragTo, extendLineSelection, selectionAnchor } from "../apps/web/src/views/review/comments.ts";
-import { cancelPrivateQuestion, pastePrivateImages, listPrivateQuestions, postPrivateQuestion, questionAnchorLabel, questionAttempt, questionRevision, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
+import { cancelPrivateQuestion, pastePrivateImages, listPrivateQuestions, postPrivateQuestion, questionAnchorLabel, questionAttempt, questionDraftScope, questionFileReference, questionRevision, recoverQuestionSelections, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
 
 const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
 const diff = { headSha, baseSha, startSha };
@@ -26,6 +26,21 @@ describe("review view private question contract", () => {
     expect(questionRevision({ ...response(true), currentUser: null })).toBeNull();
     expect(questionRevision(response(true))).toEqual({ ...diff, viewTaskId: view.viewTaskId });
     expect(questionRevision({ ...response(true), view: { ...response(true).view, status: "SUPERSEDED" } })).toBeNull();
+  });
+
+  it("isolates unsent questions by viewer, project, review and exact diff even when file and line IDs match", () => {
+    const target = { ...view, projectId: 25, mergeRequestIid: 3 };
+    const revision = questionRevision(response(true))!;
+    const scope = questionDraftScope("reader", target, revision);
+    expect(questionDraftScope("reader", target, { ...revision })).toBe(scope);
+    expect(questionDraftScope("other", target, revision)).not.toBe(scope);
+    expect(questionDraftScope("reader", { ...target, projectId: 27 }, revision)).not.toBe(scope);
+    expect(questionDraftScope("reader", { ...target, mergeRequestIid: 4 }, revision)).not.toBe(scope);
+    expect(questionDraftScope("reader", { ...target, id: "regenerated" }, revision)).not.toBe(scope);
+    expect(questionDraftScope("reader", target, null)).not.toBe(scope);
+    for (const field of ["headSha", "baseSha", "startSha", "viewTaskId"]) {
+      expect(questionDraftScope("reader", target, { ...revision, [field]: "changed" })).not.toBe(scope);
+    }
   });
 
   it.each(["old", "new"] as const)("keeps the selected %s side when the same lines exist on both sides", side => {
@@ -85,7 +100,7 @@ describe("review view private question contract", () => {
     const revision = questionRevision(response(true))!;
     const anchor = { hunkId: "f1.h1", side: "old" as const, line: 7, endLine: 8 };
     const requestId = "c35975bf-e286-48d6-8648-5c4f58602b91";
-    const selection = { ...revision, label: "previous.ts:−7–−8", fileId: "f1", anchor };
+    const selection = { ...revision, label: "previous.ts:−7–−8", fileId: "f1", anchor, excerpt: "local source" };
     await expect(postPrivateQuestion("test/view", selection, "Why?", requestId)).resolves.toBe("question");
     const [url, opts] = fetch.mock.calls[0]!;
     expect(url).toBe("/api/review-views/test%2Fview/questions");
@@ -99,6 +114,37 @@ describe("review view private question contract", () => {
     await expect(cancelPrivateQuestion("view", "active")).rejects.toMatchObject({ status: 409 });
     expect(fetch).toHaveBeenCalledWith("/api/review-views/view/questions/active/cancel",
       expect.objectContaining({ credentials: "same-origin", method: "POST", body: "{}" }));
+  });
+
+  it("resubmits just file IDs and exact anchors with an explicit parent, never local text or paths", async () => {
+    const fetch = vi.fn(async () => Response.json({ id: "sent" }, { status: 202 }));
+    vi.stubGlobal("fetch", fetch);
+    const revision = questionRevision(response(true))!;
+    const ref = { ...revision, fileId: "f2", label: "local-only.ts" };
+    const anchor = { hunkId: "f1.h1", side: "old" as const, line: 7 };
+    const line = { ...revision, fileId: "f1", label: "old.ts", anchor, excerpt: "private local fragment" };
+    const context = { revision, replyToQuestionId: "parent" };
+    await postPrivateQuestion("view", [ref], "File?", "first", context);
+    await postPrivateQuestion("view", [ref, line], "Both?", "second", context);
+    const requests = (fetch.mock.calls as unknown as [string, RequestInit][]).map(([, init]) => JSON.parse(String(init.body)));
+    expect(requests).toEqual([
+      { ...revision, scope: "review", fileIds: ["f2"], question: "File?", requestId: "first", replyToQuestionId: "parent" },
+      { ...revision, fileIds: ["f2"], fileId: "f1", anchor, question: "Both?", requestId: "second", replyToQuestionId: "parent" },
+    ]);
+    await expect(postPrivateQuestion("view", [ref, { ...line, viewTaskId: "stale" }], "Both?", "third", context))
+      .rejects.toThrow("不在同一审查版本");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers cancelled file references only as a complete set on the original commit", () => {
+    const revision = questionRevision(response(true))!;
+    const file = { fileId: "f1", oldPath: "old.ts", newPath: "new.ts", hunks: [hunk] } as DiffFile;
+    const files = new Map([[file.fileId, file]]);
+    const row = { id: "stopped", question: "Why?", status: "CANCELLED" as const, answer: null,
+      scope: "review" as const, position: diff, fileIds: ["f1"] };
+    expect(recoverQuestionSelections(row, revision, files)).toEqual([questionFileReference(file, revision)]);
+    expect(recoverQuestionSelections({ ...row, fileIds: ["f1", "missing"] }, revision, files)).toBeUndefined();
+    expect(recoverQuestionSelections(row, { ...revision, headSha: "d".repeat(40) }, files)).toBeUndefined();
   });
 
   it("rejects excess or unsupported images before attempting a read", async () => {

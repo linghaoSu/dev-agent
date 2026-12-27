@@ -2,6 +2,17 @@ import { expect, it } from "vitest";
 import { encodeHistory } from "../apps/server/src/modules/review-view/question-history.ts";
 import { buildPrivateReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 
+it.each(["zh-CN", "en", "none"] as const)("applies the shared Docker and Substrate language %s once per first or follow-up request", language => {
+  const history = encodeHistory("follow-up", "first", [{ id: "first", parent: null, question: "First?", answer: "Earlier answer" }])!;
+  for (const turn of [{ question: "First?" }, { question: "Next?", history }]) {
+    const prompt = buildPrivateReviewQuestionPrompt({ ...turn, promptLanguageSnapshot: language }, "{}");
+    expect(prompt.match(/Final output language contract:/g) ?? []).toHaveLength(language === "none" ? 0 : 1);
+    expect(prompt.includes("使用简体中文")).toBe(language === "zh-CN");
+    expect(prompt.includes("human-facing JSON text in English")).toBe(language === "en");
+    expect(prompt).not.toMatch(/browser|playwright|selenium/i);
+  }
+});
+
 it("includes only complete explicit turns in chronological order within the UTF-8 budget", () => {
   const latest = { id: "b", parent: "a", question: "改看并发", answer: null };
   const earlier = { id: "a", parent: null, question: "重试吗？", answer: "会" };

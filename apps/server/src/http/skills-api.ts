@@ -655,6 +655,7 @@ export function registerSkillRoutes(fastify: FastifyInstance, deps: SkillRoutesD
       });
       return {
         draftApplied: Boolean(draft),
+        promptLanguage: language.effective,
         lint: lintBindingRoles((draft ?? saved)?.roles),
         previews,
       };

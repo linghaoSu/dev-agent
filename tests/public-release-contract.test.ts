@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -144,8 +145,20 @@ esac
     expect(smoke.permissions).toEqual({ contents: "read" });
   });
 
-  it("publishes paired Substrate manager, checkout, and runner add-ons together on release", () => {
+  it("builds independent Substrate roles alongside core images and attaches only verified receipts after publication", () => {
+    const prepare = release.jobs["prepare-substrate-addons"];
     const addons = release.jobs["substrate-addons"];
+    expect(prepare.needs).toEqual(["validate", "cli", "postgres", "prerelease-state"]);
+    expect(prepare.permissions).toEqual({ contents: "read", packages: "write", attestations: "write", "id-token": "write" });
+    expect(prepare.strategy.matrix).toEqual(addons.strategy.matrix);
+    expect(prepare.steps.at(-2).uses).toMatch(/^actions\/attest@/);
+    expect(prepare.steps.at(-1).with.name).toBe(addons.steps[1].with.name);
+    expect(prepare.steps.at(-1).with.path).toBe("${{ steps.prepare.outputs.receipt }}");
+    expect(addons.needs).toEqual(["prerelease-state", "prepare-substrate-addons", "publish-prerelease"]);
+    expect(addons.permissions).toEqual({ contents: "write", attestations: "read" });
+    expect(addons.if).toContain("needs.publish-prerelease.result == 'success' || needs.prerelease-state.outputs.published == 'true'");
+    expect(addons.steps.at(-1).run).toMatch(/verify-substrate-addon-image\.sh[\s\S]+gh release upload/);
+    expect(addons.steps.at(-1).run).not.toContain("--clobber");
     expect(addons.strategy.matrix.component).toEqual(
       expect.arrayContaining([
         "manager",
@@ -161,6 +174,79 @@ esac
     const session = release.jobs["substrate-codex-session"];
     expect(session.needs).toEqual(["prerelease-state", "substrate-addons"]);
     expect(session.env.COMPONENT).toBe("codex-session");
+  });
+
+  it("holds a staged role until the same release is published and retries without replacing or rebuilding an asset", () => {
+    const root = mkdtempSync(join(tmpdir(), "staged-addon-"));
+    const sha = "a".repeat(40);
+    const tag = "v0.0.0-dev." + sha;
+    const asset = `substrate-manager-${tag}-${sha}.json`;
+    const output = join(root, "outputs");
+    const staged = join(root, "substrate-receipt", asset);
+    const releaseFile = join(root, "release.json");
+    const published = { id: 7, tag_name: tag, target_commitish: sha, prerelease: true, draft: false, published_at: "2027-01-01", assets: [] };
+    const run = (phase: string, extra: Record<string, string> = {}) => {
+      writeFileSync(output, "");
+      return spawnSync("bash", ["scripts/publish-substrate-addon-image.sh", phase], { encoding: "utf8", env: {
+        PATH: root + ":" + process.env.PATH, RUNNER_TEMP: root, GITHUB_OUTPUT: output, GITHUB_SHA: sha,
+        GITHUB_REPOSITORY: "linghaoSu/dev-agent", GITHUB_REF: "refs/heads/main", GH_TOKEN: "fixture",
+        GITHUB_WORKFLOW_REF: "linghaoSu/dev-agent/.github/workflows/ci-and-release.yml@refs/heads/main",
+        GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1", GITHUB_ACTOR: "fixture", CODEX_VERSION: "",
+        COMPONENT: "manager", RELEASE_TAG: tag, RELEASE_ID: "7", RELEASE_PUBLISHED: "false", ...extra,
+      } });
+    };
+    try {
+      mkdirSync(join(root, "substrate-receipt"));
+      writeFileSync(join(root, "git"), '#!/bin/sh\n[ "$*" = "rev-parse HEAD" ] && echo "$GITHUB_SHA"\n', { mode: 0o755 });
+      writeFileSync(join(root, "gh"), `#!/usr/bin/env bash
+set -eu
+case "$*" in
+  "api repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG") cat "$RUNNER_TEMP/release.json" ;;
+  "api repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG --jq .sha") echo "$GITHUB_SHA" ;;
+  "release download "*) cp "$RUNNER_TEMP/substrate-receipt/${asset}" "\${!#}/" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+      writeFileSync(join(root, "docker"), `#!/usr/bin/env bash
+set -eu
+case "$1 $2" in
+  "login ghcr.io") cat >/dev/null ;;
+  "buildx create") ;;
+  "buildx build")
+    while [[ $1 != --metadata-file ]]; do shift; done
+    echo '{"containerimage.digest":"sha256:${"b".repeat(64)}"}' > "$2"
+    echo build >> "$RUNNER_TEMP/builds" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+      expect(run("--prepare", { GITHUB_REF: "refs/heads/topic" }).status).not.toBe(0);
+      const build = run("--prepare");
+      expect(build.status, build.stderr).toBe(0);
+      const source = readFileSync(output, "utf8").match(/^receipt=(.+)$/m)![1]!;
+      expect(source.endsWith("/" + asset)).toBe(true);
+      const receipt = readFileSync(source);
+      writeFileSync(staged, receipt);
+      for (const invalid of [{ draft: true }, { id: 8 }, { tag_name: "v0.0.0-nightly.20270101" }, { target_commitish: "c".repeat(40) }]) {
+        writeFileSync(releaseFile, JSON.stringify({ ...published, ...invalid }));
+        expect(run("--attach").status).not.toBe(0);
+      }
+      writeFileSync(releaseFile, JSON.stringify(published));
+      expect(run("--attach", { COMPONENT: "checkout" }).status).not.toBe(0);
+      const attach = run("--attach");
+      expect(attach.status, attach.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("upload=true");
+      const digest = "sha256:" + createHash("sha256").update(receipt).digest("hex");
+      writeFileSync(releaseFile, JSON.stringify({ ...published, assets: [{ name: asset, digest, state: "uploaded" }] }));
+      expect(run("--attach").status).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("upload=false");
+      expect(run("--prepare", { RELEASE_PUBLISHED: "true" }).status).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("built=false");
+      writeFileSync(staged, "{}");
+      expect(run("--attach").status).not.toBe(0);
+      expect(readFileSync(join(root, "builds"), "utf8")).toBe("build\n");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -407,7 +493,8 @@ describe("nightly prerelease", () => {
   });
 
   it("bypasses implicit skipped ancestry without bypassing failures or cancellation", () => {
-    const workflowJobs = ["prerelease-state", "images", "publish-prerelease", "deployment-manifest", "nightly-receiver"];
+    const workflowJobs = ["prerelease-state", "images", "publish-prerelease", "deployment-manifest",
+      "prepare-substrate-addons", "substrate-addons", "nightly-receiver"];
     for (const name of workflowJobs) {
       const job = release.jobs[name];
       const condition = job.if.replace(/\s+/g, " ");

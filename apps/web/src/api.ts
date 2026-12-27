@@ -8,6 +8,7 @@ import type {
   AgentTokenUsageSummary,
   MergeRequestReviewViewRef,
   PromptLanguage,
+  PromptLanguagePreview,
   PromptLanguageSettings,
   PromptLayer,
   PromptSegment,
@@ -2323,6 +2324,14 @@ export async function promptLanguageSettings(scope: PreferenceScope, promptLangu
   return response.json() as Promise<PromptLanguageSettings>;
 }
 
+export async function previewPromptLanguage(scope: PreferenceScope, choice: PromptLanguage | null, signal: AbortSignal) {
+  const response = await fetch(preferencePath(scope) + "/prompt-language?preview=" + (choice ?? "inherit"), {
+    credentials: "same-origin", cache: "no-store", signal,
+  });
+  if (!response.ok) throw new CodedApiError(response.status, "暂时无法预览输出语言。");
+  return response.json() as Promise<PromptLanguagePreview>;
+}
+
 export async function fetchPreference(scope: PreferenceScope): Promise<PreferenceView> {
   const response = await fetch(preferencePath(scope), { credentials: "same-origin" });
   if (!response.ok) throw await codedError(response, "无法读取运行偏好");
@@ -2887,6 +2896,7 @@ export interface BindingPreviewRequest {
 
 export interface BindingPreviewView {
   draftApplied: boolean;
+  promptLanguage?: PromptLanguageSettings["effective"];
   lint: SlotTextLintView[];
   previews: SlotPreviewView[];
 }

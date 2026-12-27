@@ -491,28 +491,30 @@ jobs:
             image-results/*/image.json > deployment-manifest.json
           bash scripts/github-prerelease.sh publish
 
-  substrate-addons:
+  # These roles do not consume the core images. The validated prerelease candidate is enough to build them.
+  prepare-substrate-addons:
     if: >-
-      ${{ always() && !cancelled() && github.repository == 'linghaoSu/dev-agent' &&
+      ${{ !cancelled() && github.repository == 'linghaoSu/dev-agent' &&
           github.ref == 'refs/heads/main' && needs.prerelease-state.result == 'success' &&
-          (needs.publish-prerelease.result == 'success' ||
-            (needs.prerelease-state.outputs.published == 'true' && needs.validate.result == 'success' &&
-             needs.cli.result == 'success' && needs.postgres.result == 'success')) }}
-    needs: [validate, cli, postgres, prerelease-state, publish-prerelease]
+          needs.validate.result == 'success' && needs.cli.result == 'success' && needs.postgres.result == 'success' &&
+          (needs.prerelease-state.outputs.published == 'true' || needs.prerelease-state.outputs.published == 'false') }}
+    needs: [validate, cli, postgres, prerelease-state]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
-      contents: write
+      contents: read
       packages: write
       attestations: write
       id-token: write
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &substrate_addon_roles
         component: [manager, rebase-manager, checkout, profile-checkout, codex, codex-playwright, playwright, claude-review]
-    env:
+    env: &substrate_addon_env
       COMPONENT: ${{ matrix.component }}
       RELEASE_TAG: ${{ needs.prerelease-state.outputs.tag }}
+      RELEASE_ID: ${{ needs.prerelease-state.outputs.id }}
+      RELEASE_PUBLISHED: ${{ needs.prerelease-state.outputs.published }}
       CODEX_BASE: ""
       CODEX_BASE_RECIPE_COMMIT: ""
       SUBSTRATE_ADDON_SIGNER_WORKFLOW: .github/workflows/ci-and-release.yml
@@ -521,7 +523,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Resolve Codex CLI version for runner add-ons
+      - &substrate_addon_version
+        name: Resolve Codex CLI version for runner add-ons
         id: version
         run: |
           set -euo pipefail
@@ -536,24 +539,61 @@ jobs:
         id: prepare
         env:
           CODEX_VERSION: ${{ steps.version.outputs.codex }}
-        run: bash scripts/publish-substrate-addon-image.sh
+        run: bash scripts/publish-substrate-addon-image.sh --prepare
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         if: steps.prepare.outputs.built == 'true'
         with:
           subject-name: ${{ steps.prepare.outputs.repository }}
           subject-digest: ${{ steps.prepare.outputs.digest }}
           push-to-registry: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: substrate-receipt-${{ matrix.component }}
+          path: ${{ steps.prepare.outputs.receipt }}
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  substrate-addons:
+    if: >-
+      ${{ !cancelled() && github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main' &&
+          needs.prerelease-state.result == 'success' && needs.prepare-substrate-addons.result == 'success' &&
+          (needs.publish-prerelease.result == 'success' || needs.prerelease-state.outputs.published == 'true') }}
+    needs: [prerelease-state, prepare-substrate-addons, publish-prerelease]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      attestations: read
+    strategy:
+      fail-fast: false
+      matrix: *substrate_addon_roles
+    env: *substrate_addon_env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: substrate-receipt-${{ matrix.component }}
+          path: ${{ runner.temp }}/substrate-receipt
+      - *substrate_addon_version
+      - name: Match this role to the published release and its existing receipts
+        id: prepare
+        env:
+          CODEX_VERSION: ${{ steps.version.outputs.codex }}
+        run: bash scripts/publish-substrate-addon-image.sh --attach
       - name: Verify signed provenance and attach the release receipt
         env:
           RECEIPT: ${{ steps.prepare.outputs.receipt }}
           RELEASE_COMMIT: ${{ steps.prepare.outputs.release-commit }}
           IMAGE_VERSION: ${{ steps.prepare.outputs.image-version }}
           IMAGE: ${{ steps.prepare.outputs.image }}
-          BUILT: ${{ steps.prepare.outputs.built }}
+          UPLOAD: ${{ steps.prepare.outputs.upload }}
         run: |
           set -euo pipefail
           bash scripts/verify-substrate-addon-image.sh "$RECEIPT" "$COMPONENT" "$RELEASE_TAG" "$RELEASE_COMMIT" "$GITHUB_SHA" "$IMAGE_VERSION" "$IMAGE"
-          if [[ "$BUILT" == true ]]; then
+          if [[ "$UPLOAD" == true ]]; then
             gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$RECEIPT"
           fi
 

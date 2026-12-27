@@ -1,8 +1,8 @@
-import type { AgentLog, Task } from "@ci-agent/shared";
+import { executionFailureCategories, executionFailureStages, type AgentLog, type Task } from "@ci-agent/shared";
 
 export const reportIssueUrl = "https://github.com/linghaoSu/dev-agent/issues/new";
 
-type DiagnosticTask = Pick<Task, "agent" | "status" | "trigger" | "runnerExecution">;
+type DiagnosticTask = Pick<Task, "agent" | "status" | "trigger" | "runnerExecution" | "execution">;
 
 const runtimeSignals: ReadonlyArray<[RegExp, string]> = [
   [/^Preparing (?:merge request|issue|project) workspace\b/, "Preparing workspace"],
@@ -22,9 +22,15 @@ export function formatTaskDiagnostics(task: DiagnosticTask, logs: ReadonlyArray<
     `Agent: ${task.agent}`,
     `Trigger: ${task.trigger}`,
     `Status: ${task.status}`,
-    `Runtime: ${task.runnerExecution?.backend ?? "unknown"}`,
-    "",
+    `Runtime: ${task.execution?.backend ?? task.runnerExecution?.backend ?? "unknown"}`,
   ];
+  const failure = task.execution?.failure;
+  if (failure && executionFailureStages.includes(failure.stage) && executionFailureCategories.includes(failure.category)) {
+    lines.push(`Failure stage: ${failure.stage}`, `Failure category: ${failure.category}`);
+    if (Number.isInteger(failure.exitCode)) lines.push(`Exit code: ${failure.exitCode}`);
+  }
+  lines.push("");
+  const headerLength = lines.length;
 
   const firstTimestamp = Date.parse(logs[0]?.timestamp ?? "");
   for (const log of logs) {
@@ -38,7 +44,7 @@ export function formatTaskDiagnostics(task: DiagnosticTask, logs: ReadonlyArray<
     lines.push(`${prefix}[${log.stream}] ${label}`);
   }
 
-  if (lines.length === 6) lines.push("No recognized diagnostic events in the loaded logs.");
+  if (lines.length === headerLength) lines.push("No recognized diagnostic events in the loaded logs.");
   return `${lines.join("\n")}\n`;
 }
 

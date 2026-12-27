@@ -378,13 +378,13 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
     assert.equal((await read(owner)).canAskReview, true);
     queued = Promise.withResolvers<string>();
     processed = Promise.withResolvers<string>();
-    const follow = (who: number) => fetch(questionsUrl, { method: "POST",
+    const follow = (who: number, fileIds?: string[]) => fetch(questionsUrl, { method: "POST",
       headers: { ...headers(who), "content-type": "application/json", origin: address },
       body: JSON.stringify({ requestId: randomUUID(), question, scope: "review", headSha, baseSha, startSha,
-        viewTaskId: selection.viewTaskId, replyToQuestionId: id, images: [reviewImage] }),
+        viewTaskId: selection.viewTaskId, replyToQuestionId: id, fileIds, images: [reviewImage] }),
     });
-    assert.equal((await follow(owner + 1)).status, 422);
-    const response2 = await follow(owner);
+    assert.equal((await follow(owner + 1, [selection.fileId])).status, 422);
+    const response2 = await follow(owner, [selection.fileId]);
     assert.equal(response2.status, 202);
     const secondId = (await response2.json()).id;
     const secondTask = await queued.promise;
@@ -393,10 +393,13 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
     assert.equal(second.status, "COMPLETED");
     assert.equal(second.scope, "review");
     assert.equal(second.replyToQuestionId, id);
+    assert.deepEqual(second.fileIds, [selection.fileId]);
+    assert.match(native.expected.prompt ?? "", /\+privateNew/);
+    assert.doesNotMatch(native.expected.prompt ?? "", /unrelatedFileChange/);
     assert.equal(second.attachmentCount, 1);
     assert.equal((await read(owner + 1)).questions.some((item: { id: string }) => item.id === secondId), false);
     await database.assertNoTaskContext(secondTask, question);
-    console.log("Docker private overview, explicit history, encrypted image and owner isolation verified");
+    console.log("Docker private file reference, explicit history, encrypted image and owner isolation verified");
 
     unavailable = true;
     for (const isReply of [false, true]) {

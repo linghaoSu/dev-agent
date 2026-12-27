@@ -4,6 +4,17 @@ import { formatTaskDiagnostics } from "../apps/web/src/task-diagnostics.ts";
 import type { AgentLog } from "../packages/shared/src/index.ts";
 
 describe("shareable task diagnostics", () => {
+  it("shows the observed backend, normalized stage and safe category without a run identifier", () => {
+    const text = formatTaskDiagnostics({
+      agent: "codex", status: "FAILED", trigger: "SLASH_REVIEW",
+      execution: { backend: "docker", runId: "private-run-reference",
+        failure: { stage: "runner-start", category: "EACCES", exitCode: 126 } },
+    }, []);
+    expect(text).toContain("Runtime: docker\nFailure stage: runner-start\nFailure category: EACCES\nExit code: 126");
+    expect(text).toContain("No recognized diagnostic events");
+    expect(text).not.toContain("private-run-reference");
+  });
+
   it("keeps recognized diagnostic events and omits private details even on matching lines", () => {
     const logs: AgentLog[] = [
       {
