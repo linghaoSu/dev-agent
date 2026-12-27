@@ -110,12 +110,13 @@ interface QuestionAvailability {
   currentUser: Pick<NonNullable<ReviewViewResponse["currentUser"]>, "username"> | null;
   view: Pick<ReviewViewResponse["view"], "headSha" | "viewTaskId" | "status">;
   diff?: Pick<NonNullable<ReviewViewResponse["diff"]>, "headSha" | "baseSha" | "startSha"> | null;
-  capabilities: Pick<ReviewViewResponse["capabilities"], "comment" | "privateQuestions">;
+  capabilities: Pick<ReviewViewResponse["capabilities"], "comment" | "privateQuestions" | "privateQuestionHistory">;
 }
 
-export function questionRevision({ currentUser, view, diff, capabilities }: QuestionAvailability): QuestionRevision | null {
-  if (!currentUser || !diff || !view.viewTaskId || view.status !== "READY" ||
-      capabilities.privateQuestions !== true || diff.headSha !== view.headSha) return null;
+export function questionRevision({ currentUser, view, diff, capabilities }: QuestionAvailability, archived = false): QuestionRevision | null {
+  if (!currentUser || !diff || !view.viewTaskId || diff.headSha !== view.headSha) return null;
+  if (archived ? !capabilities.privateQuestionHistory || (view.status !== "SUPERSEDED" && view.status !== "READY")
+    : capabilities.privateQuestions !== true || view.status !== "READY") return null;
   return { headSha: view.headSha, baseSha: diff.baseSha, startSha: diff.startSha, viewTaskId: view.viewTaskId };
 }
 
@@ -140,8 +141,11 @@ function viewerHeaders(viewer?: string): Record<string, string> {
   return viewer ? { "x-review-viewer": encodeURIComponent(viewer) } : {};
 }
 
-export async function listPrivateQuestions(viewId: string, signal?: AbortSignal, viewer?: string, before?: string) {
-  const url = path(viewId) + (before ? "?before=" + encodeURIComponent(before) : "");
+export async function listPrivateQuestions(viewId: string, signal?: AbortSignal, viewer?: string, before?: string, archived = false) {
+  const params = new URLSearchParams();
+  if (before) params.set("before", before);
+  if (archived) params.set("history", "1");
+  const url = path(viewId) + (params.size ? "?" + params : "");
   const response = await fetch(url, { credentials: "same-origin", cache: "no-store", signal, ...(viewer && { headers: viewerHeaders(viewer) }) });
   if (!response.ok) throw new ApiError(response.status, "无法读取私有提问");
   const { questions, canAskReview, nextBefore } = await response.json() as {
@@ -158,7 +162,7 @@ export function matchesPrivateQuestion(row: ReviewQuestion, query: string) {
 // These are authorized question snapshots, never partial provider output. Read
 // through the last known message and any active turns before replacing the log.
 export async function readQuestionHistory(viewId: string, revision: QuestionRevision, signal: AbortSignal, viewer: string | undefined,
-  options: { through: string[]; stopped: ReadonlySet<string>; query: string; minimum: number }) {
+  options: { through: string[]; stopped: ReadonlySet<string>; query: string; minimum: number; archived?: boolean }) {
   const pending = new Set(options.through);
   const rows = new Map<string, ReviewQuestion>();
   const cursors = new Set<string>();
@@ -166,7 +170,7 @@ export async function readQuestionHistory(viewId: string, revision: QuestionRevi
   let canAskReview = false;
   let matching = 0;
   do {
-    const page = await listPrivateQuestions(viewId, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), viewer, nextBefore);
+    const page = await listPrivateQuestions(viewId, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), viewer, nextBefore, options.archived);
     signal.throwIfAborted();
     if (!nextBefore) canAskReview = page.canAskReview;
     for (const item of page.questions) {

@@ -61,7 +61,7 @@ async function readAuthorizedResource<T>(read: () => Promise<T>): Promise<T | un
 
 /** Internal service. The HTTP route can expose it once a private executor is available. */
 export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
-  async function authorize(request: FastifyRequest, viewId: string) {
+  async function authorize(request: FastifyRequest, viewId: string, mode: "current" | "history" | "availability" = "current") {
     const user = oauthUserFromRequest(request);
     if (!user || !hasReadScope(user)) return { ok: false, error: "gitlab_login_required" } as const;
     // This optional stale-page check can only deny. OAuth remains authoritative.
@@ -77,7 +77,9 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       gitlab.getProjectAccessLevel?.(original.projectId, user.id))?.catch(() => "unavailable" as const);
     if (access === "unavailable") return { ok: false, error: "gitlab_unavailable" } as const;
     if ((access ?? 0) < REPORTER_ACCESS) return { ok: false, error: "review_view_not_found" } as const;
-    if (original.status !== "READY" || !original.viewTaskId) return { ok: false, error: "review_view_stale" } as const;
+    const stale = { ok: false, error: "review_view_stale" } as const;
+    const eligible = (view: ReviewViewRecord) => view.status === "READY" || (mode !== "current" && view.status === "SUPERSEDED");
+    if (!original.viewTaskId || !eligible(original)) return stale;
 
     let mr: GitLabMergeRequestDetails | undefined;
     try {
@@ -89,19 +91,24 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
     if (!mr) return { ok: false, error: "review_view_not_found" } as const;
     const refs = mr.diff_refs;
     if ((mr.target_project_id ?? mr.project_id) !== original.projectId || mr.iid !== original.mergeRequestIid ||
-        mr.state !== "opened" || mr.sha !== original.headSha || refs?.head_sha !== original.headSha ||
-        refs?.base_sha !== original.baseSha || refs?.start_sha !== original.startSha) {
-      return { ok: false, error: "review_view_stale" } as const;
-    }
+        mr.state !== "opened" || !mr.sha || !refs || refs.head_sha !== mr.sha || !refs.base_sha || !refs.start_sha) return stale;
+    // A new head can leave the previous view READY while the next one is being generated.
+    // A change to only the base or start of the same head is still a stale snapshot.
+    const history = mr.sha !== original.headSha;
+    if (history && mode === "current") return stale;
+    if (!history && (mode === "history" || refs.base_sha !== original.baseSha || refs.start_sha !== original.startSha)) return stale;
 
     const [view, lifecycle, ready] = await Promise.all([
       deps.views.getReviewView(viewId),
       deps.views.getMergeRequestLifecycle(original.projectId, original.mergeRequestIid),
-      deps.views.listReviewViews({ projectId: original.projectId, mergeRequestIid: original.mergeRequestIid,
+      history ? [] : deps.views.listReviewViews({ projectId: original.projectId, mergeRequestIid: original.mergeRequestIid,
         generation: original.generation, statuses: ["READY"] }),
     ]);
-    if (!view || view.status !== "READY" || !sameSnapshot(original, view) || lifecycle?.headSha !== view.headSha ||
-        notCurrentReason(view, lifecycle, ready[0])) return { ok: false, error: "review_view_stale" } as const;
+    if (!view || !sameSnapshot(original, view) || !lifecycle || lifecycle.headSha !== mr.sha) return stale;
+    if (history) {
+      if (!eligible(view) || lifecycle.status !== "OPEN" || lifecycle.generation !== view.generation ||
+          !view.diff || view.diff.headSha !== view.headSha || view.diff.baseSha !== view.baseSha || view.diff.startSha !== view.startSha) return stale;
+    } else if (view.status !== "READY" || notCurrentReason(view, lifecycle, ready[0])) return stale;
 
     async function readRoute(): Promise<PrivateQuestionRoute | undefined> {
       if (!mr?.source_branch || !mr.target_branch || !mr.source_project_id || !gitlab.getProject) return;
@@ -120,14 +127,16 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         targetBranch: mr.target_branch, sourceProject } };
     }
 
-    return { ok: true, view, readRoute, scope: { viewId: view.id, projectId: view.projectId, gitlabUserId: user.id } } as const;
+    return { ok: true, view, readRoute, liveHeadForHistory: history ? mr.sha : undefined,
+      scope: { viewId: view.id, projectId: view.projectId, gitlabUserId: user.id } } as const;
   }
 
   return {
     async available(request: FastifyRequest, viewId: string) {
       if (!deps.acceptsRoute) return false;
-      const owner = await authorize(request, viewId);
+      const owner = await authorize(request, viewId, "availability");
       if (!owner.ok || !owner.view.diff) return false;
+      if (owner.liveHeadForHistory) return "history" as const;
       try {
         const route = await owner.readRoute();
         return Boolean(route && await deps.acceptsRoute(route, owner.scope, owner.view));
@@ -211,20 +220,20 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         throw error;
       }
     },
-    async list(request: FastifyRequest, viewId: string, before?: string) {
-      const owner = await authorize(request, viewId);
+    async list(request: FastifyRequest, viewId: string, before?: string, history = false) {
+      const owner = await authorize(request, viewId, history ? "history" : "current");
       if (!owner.ok) return owner;
       const { view } = owner;
-      const page = await deps.questions.listForOwner(owner.scope, { before, peek: true });
+      const page = await deps.questions.listForOwner(owner.scope, { before, peek: true, liveHeadForHistory: owner.liveHeadForHistory });
       const rows = page.slice(0, questionPageSize).filter(({ selection }) => belongsToView(selection, view));
-      const canAskReview = await deps.canAskReview?.(view);
+      const canAskReview = !history && await deps.canAskReview?.(view);
       const nextBefore = page.length > questionPageSize && rows.at(-1)?.id;
       return { ok: true, ...(nextBefore && { nextBefore }), ...(canAskReview && { canAskReview }), questions: rows.map(({ id, question, answer, selection, status, createdAt, canFollowUp, canSteer, admissionFailed, failureReason }) => ({
         id, question, answer: status === "COMPLETED" ? answer : null, status, createdAt, viewTaskId: selection.viewTaskId,
         ...(status === "FAILED" && admissionFailed && { admissionFailed: true }),
         ...(status === "FAILED" && failureReason && { failureReason }),
         ...(canSteer && canAskReview && deps.direct ? { canSteer: true } : {}),
-        ...(canFollowUp && deps.cancel && { canFollowUp: true }),
+        ...(!history && canFollowUp && deps.cancel && { canFollowUp: true }),
         ...(selection.replyToQuestionId && { replyToQuestionId: selection.replyToQuestionId }),
         ...(selection.imageHashes && { attachmentCount: selection.imageHashes.length }),
         ...(selection.scope === "review" && { scope: selection.scope }),

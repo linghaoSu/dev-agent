@@ -1334,6 +1334,8 @@ export interface ReviewViewStartResponse {
 export interface ReviewViewCapabilities {
   /** The current viewer can submit a private question on this exact AX view. */
   privateQuestions?: boolean;
+  /** The viewer may read their own retained questions on this older view, without continuing a turn. */
+  privateQuestionHistory?: boolean;
   regenerate: boolean;
   approve: boolean;
   adopt: boolean;

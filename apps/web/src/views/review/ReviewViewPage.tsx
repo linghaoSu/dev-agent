@@ -879,11 +879,13 @@ function ReviewWorkspace({
   const previousCard = (compact: boolean) =>
     previous ? <PreviousSuggestions compact={compact} comparison={previous} evidenceById={evidenceOf} onOpenEvidence={openEvidence} versions={versions} /> : null;
 
-  const questionVersion = useMemo(() => comparison ? null : questionRevision(data), [comparison, data]);
+  const archivedQuestions = data.capabilities.privateQuestionHistory === true;
+  const questionSource = useMemo(() => comparison ? null : questionRevision(data, archivedQuestions), [comparison, data, archivedQuestions]);
+  const questionVersion = archivedQuestions ? null : questionSource;
   const questionFiles = useMemo(() => new Map(changeFiles.map(file => [file.fileId, file])), [changeFiles]);
   const lines = useLineComposer(index, omitted, lazy, comments.controls.comment.enabled);
   const { composer, gapComposer, composerTarget, dragging, gapDragging } = lines;
-  const questionScope = questionDraftScope(data.currentUser?.username, view, questionVersion);
+  const questionScope = (archivedQuestions ? "history-" : "") + questionDraftScope(data.currentUser?.username, view, questionSource);
   const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; items: QuestionReference[]; denied?: boolean } | null>(null);
   const privateDialog = questionDialog?.scope === questionScope ? questionDialog : null;
   const denied = privateDialog?.denied === true;
@@ -1070,6 +1072,7 @@ function ReviewWorkspace({
     composer,
     gapComposer,
     composerTarget: anchors && composerTarget ? { ...composerTarget, publishAnchor: anchors.toFull(composerTarget.anchor) } : composerTarget,
+    archivedQuestions: archivedQuestions && !denied,
     ...(questionVersion && !denied ? { askQuestion: {
       target: lines.questionTarget,
       addFile: file => addQuestions([questionFileReference(file, questionVersion)]),
@@ -1421,12 +1424,13 @@ function ReviewWorkspace({
           <JumpReturnBar canForward={Boolean(jumpReturn?.anchor)} scope={positionScope} />
           <ViewBanners data={data} filesOnly={progressRoute ? null : (filesOnly?.state ?? null)} />
           <div className="rv-main-inner">
-            {(privateDialog || (!comparison && data.currentUser && view.status === "READY" && view.viewTaskId && data.diff?.headSha === view.headSha)) && <>
+            {(privateDialog || questionSource || (!comparison && data.currentUser && view.status === "READY" && view.viewTaskId && data.diff?.headSha === view.headSha)) && <>
               {questionVersion && !denied && <NativeQuestionSelection key={"selection-" + questionScope}
                 files={questionFiles} revision={questionVersion} add={addQuestions} />}
               <PrivateReviewQuestions
                 key={denied ? "denied-" + questionScope : questionScope} denied={denied} onAccessLost={forgetQuestions}
-                viewer={data.currentUser?.username} onJump={revealReference} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
+                viewer={data.currentUser?.username} onJump={revealReference} viewId={view.id} revision={questionSource}
+                archived={archivedQuestions} onReload={onReload} open={privateDialog?.open ?? false}
                 onJumpFile={fileId => {
                   openAndScroll([fileFoldKey(fileId)], "rv-file-" + fileId);
                   setSearchParams(filesSearch(fileId));

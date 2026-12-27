@@ -175,6 +175,7 @@ export interface DiffEnv {
   composer: ComposerState | null;
   gapComposer?: GapComposerState | null;
   composerTarget: ComposerTarget | null;
+  archivedQuestions?: boolean;
   askQuestion?: { target: ComposerTarget | null; open: (target: ComposerTarget) => void; addFile: (file: DiffFile) => void };
   closeComposer: () => void;
   suggestion: () => Promise<string | null>;
@@ -917,7 +918,7 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
     return (
       <>
         {isChange(row) ? <MoveMarker hunk={hunk} line={row.line} /> : null}
-        <code data-question-file={env.askQuestion ? file.fileId : undefined}
+        <code data-question-file={env.askQuestion || env.archivedQuestions ? file.fileId : undefined}
           data-side={row.kind === "del" ? "old" : side}
           data-number={row.kind === "del" || side === "old" ? row.oldLine : row.newLine}>
           {row.kind === "reindent"

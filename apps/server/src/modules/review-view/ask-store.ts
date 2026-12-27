@@ -4,7 +4,13 @@ import type { ReviewViewAskSelection } from "./ask-selection.ts";
 export type AskScope = { viewId: string; projectId: number; gitlabUserId: number };
 export type AskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 export const questionPageSize = 50;
-export type AskWindow = { before?: string; peek?: boolean; id?: string };
+export type AskWindow = {
+  before?: string;
+  peek?: boolean;
+  id?: string;
+  /** Read-only history of an older view. Supplied by the service from the live MR, never from a client. */
+  liveHeadForHistory?: string;
+};
 
 export interface VisibleQuestion {
   admissionFailed?: boolean;
