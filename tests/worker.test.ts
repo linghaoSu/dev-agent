@@ -3449,6 +3449,7 @@ describe("Worker", () => {
         name: "topic", can_push: true, commit: { id: remoteHead },
       }));
       const releaseWriter = vi.fn(async () => undefined);
+      const enqueueReportRetry = vi.fn(async () => undefined);
       const publishVerifiedRebase = vi.fn(async (input: PublishVerifiedRebaseInput) => {
         if (commits) {
           expect(releaseWriter).not.toHaveBeenCalled();
@@ -3499,6 +3500,7 @@ describe("Worker", () => {
       const worker = await createEnforceWorker(store, createConfig(),
         { executePrompt, ensurePersistentContainer, executePromptInContainer, stopPersistentContainer: vi.fn() } as unknown as DockerAgentRunner,
         { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
+          enqueueReportRetry,
           ownDockerMrWorkspace: async () => releaseWriter,
           substrateReview: { supports: () => supported && !docker, requiresRebase: () => !docker, modelProvider: "codex-native-oauth",
             dispatch: async (_task, _owner, prompt) => {
@@ -3552,7 +3554,9 @@ describe("Worker", () => {
       if (interrupted) {
         if (interrupted !== "push") expect(failed).toBe(true);
         expect(await store.getTask(task.id)).toMatchObject({ status: "COMPLETED", reportStatus: "PENDING" });
+        expect(enqueueReportRetry).toHaveBeenCalledWith(task.id, 0);
         await worker.processReportRetry(task.id, new Date());
+        expect(await store.getTask(task.id)).toMatchObject({ status: "COMPLETED", reportStatus: "REPORTED" });
       }
       if (commits && published) expect(remoteHead).toBe(candidateSha);
       expect(publishVerifiedRebase).toHaveBeenCalledTimes(published ? 1 : 0);
