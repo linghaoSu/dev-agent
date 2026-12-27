@@ -1566,7 +1566,7 @@ export class Worker {
     };
     const rounds = nativeViewRoundRunner({
       task: () => task, signal,
-      dispatch: (taskView, attempt, roundSignal) => {
+      dispatch: async (taskView, attempt, roundSignal) => {
         const files = input.files(taskView);
         const serialized = JSON.stringify(files);
         if (state.persistRedactor.redact(serialized) !== serialized) throw new Error("Native view inputs contain credentials");
