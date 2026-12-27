@@ -4198,6 +4198,66 @@ describePrisma("PrismaTaskStore", () => {
     expect(await store.getMergeRequestLifecycle(123, 45)).toEqual(winner);
   });
 
+  it("skips a locked terminal host without stalling the rest of the retention batch", async () => {
+    const owner: PrismaTaskStoreClient = await freshPrismaClient();
+    const store = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
+    const expired = async (headSha: string) => {
+      const task = await store.createTask(createReviewInput({ headSha }));
+      await store.updateTask(task.id, { status: "COMPLETED", completedAt: new Date(1_000).toISOString() });
+      return task.id;
+    };
+    const opening = await expired("opening");
+    const free = await expired("free");
+    const cutoff = new Date(500_000).toISOString();
+    const sweep = () => store.applyRetention({
+      terminalTaskCompletedBefore: cutoff, closedLifecycleClosedBefore: cutoff,
+      closedSessionExpiredBefore: cutoff, promptTextCreatedBefore: cutoff, maxLogsPerTask: 100,
+    });
+    await owner.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Task" WHERE id = ${opening} FOR UPDATE`;
+      expect((await sweep()).terminalTasksDeleted).toBe(1);
+      expect(await store.getTask(opening)).toBeDefined();
+      expect(await store.getTask(free)).toBeUndefined();
+    });
+    expect((await sweep()).terminalTasksDeleted).toBe(1);
+    expect(await store.getTask(opening)).toBeUndefined();
+  });
+
+  it.each(["task", "agentSession"])("preserves a terminal reopened after listing expired %s rows", async (delegate) => {
+    const prisma = await freshPrismaClient();
+    const owner = new PrismaTaskStore(prisma);
+    const task = await owner.createTask(createReviewInput({ headSha: "retention-race" }));
+    const old = new Date(1_000).toISOString();
+    const cutoff = new Date(500_000).toISOString();
+    await owner.updateTask(task.id, { status: "COMPLETED", completedAt: delegate === "task" ? old : new Date().toISOString() });
+    const log = await owner.addLog(task.id, "system", "terminal host");
+    const first = await owner.createSession(task.id, "codex", undefined, old);
+    await owner.closeSession(task.id, first.id);
+    let reopened = false;
+    const cleaner = new PrismaTaskStore(stubClient(prisma, {
+      methods: { [delegate]: {
+        findMany: (read) => async (...args) => {
+          const rows = await read(...args);
+          if (!reopened && Array.isArray(rows) && rows.length) {
+            reopened = true;
+            const session = await owner.createSession(task.id, "codex", undefined, new Date(Date.now() + 60_000).toISOString());
+            expect(session.id).toBe(first.id);
+          }
+          return rows;
+        },
+      } },
+    }));
+    const result = await cleaner.applyRetention({
+      terminalTaskCompletedBefore: cutoff, closedLifecycleClosedBefore: cutoff,
+      closedSessionExpiredBefore: cutoff, promptTextCreatedBefore: cutoff, maxLogsPerTask: 100,
+    });
+    expect(reopened).toBe(true);
+    expect(result).toMatchObject({ terminalTasksDeleted: 0, sessionsDeleted: 0 });
+    expect(await owner.getTask(task.id)).toMatchObject({ status: "COMPLETED" });
+    expect(await owner.getSession(task.id)).toMatchObject({ id: first.id, status: "OPEN" });
+    expect(await owner.getLogs(task.id)).toEqual([log]);
+  });
+
   it("applies retention in the Prisma-backed store without deleting active report work", async () => {
     const prisma = await freshPrismaClient();
     const store = new PrismaTaskStore(prisma);

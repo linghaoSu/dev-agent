@@ -4846,36 +4846,35 @@ export class PrismaTaskStore implements TaskStore {
     // ends. Candidates are paged past held ones (checked a page at a time, so
     // no query carries more ids than a page), so a backlog of held tasks never
     // fills every batch and stalls the rest of retention.
+    // A terminal task can still host a live console. The session owner closes
+    // it, and AX cleanup releases any remaining runtime, before task expiry.
+    const expiredTask: Prisma.TaskWhereInput = {
+      status: { in: [...TERMINAL_TASK_STATUSES] },
+      session: { isNot: { OR: [{ status: "OPEN" }, { axRuntime: { isNot: null } }] } },
+      completedAt: { lt: new Date(input.terminalTaskCompletedBefore) },
+      OR: [
+        { reportStatus: null },
+        { reportStatus: { notIn: [...RECOVERABLE_REPORT_STATUSES] } },
+      ],
+      // Inside NOT, a bare `statusNoteState = 'CREATING'` is NULL for a task
+      // without a status note, which made NOT(...) NULL and kept every such
+      // task forever. IS NOT NULL keeps the comparison two-valued.
+      NOT: {
+        AND: [
+          { reportStatus: null },
+          {
+            OR: [
+              { statusNoteId: { not: null } },
+              { statusNoteState: { not: null, equals: "CREATING" } },
+            ],
+          },
+        ],
+      },
+    };
     const terminalTaskRows: RetentionCandidate[] = [];
     for (let page = 0; page < RETENTION_MAX_CANDIDATE_PAGES && terminalTaskRows.length < RETENTION_BATCH_SIZE; page += 1) {
       const candidates = await this.prisma.task.findMany({
-        where: {
-          status: { in: [...TERMINAL_TASK_STATUSES] },
-          // An unresolved AX Session runtime (ON DELETE RESTRICT) keeps its
-          // Session, and so its Task, until AX cleanup removes it; deleting the
-          // Task here would drop its logs and then fail on the Session delete.
-          // Docker Sessions have no runtime row, so this holds for every one.
-          session: { isNot: { axRuntime: { isNot: null } } },
-          completedAt: { lt: new Date(input.terminalTaskCompletedBefore) },
-          OR: [
-            { reportStatus: null },
-            { reportStatus: { notIn: [...RECOVERABLE_REPORT_STATUSES] } },
-          ],
-          // Inside NOT, a bare `statusNoteState = 'CREATING'` is NULL for a task
-          // without a status note, which made NOT(...) NULL and kept every such
-          // task forever. IS NOT NULL keeps the comparison two-valued.
-          NOT: {
-            AND: [
-              { reportStatus: null },
-              {
-                OR: [
-                  { statusNoteId: { not: null } },
-                  { statusNoteState: { not: null, equals: "CREATING" } },
-                ],
-              },
-            ],
-          },
-        },
+        where: expiredTask,
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         skip: page * RETENTION_BATCH_SIZE,
         take: RETENTION_BATCH_SIZE,
@@ -4893,10 +4892,10 @@ export class PrismaTaskStore implements TaskStore {
     }
     // Rows with controlled-runtime markers also own a TaskControl aggregate,
     // whose FK is ON DELETE RESTRICT: they are removed together with it, under
-    // the Task lock, only once their retirement is proven. All other rows take
-    // the ordinary path below, unchanged.
+    // the Task lock, only once their retirement is proven.
     const controlledTaskIds = terminalTaskRows.filter((task) => task.controlled).map((task) => task.id);
-    const terminalTaskIds = terminalTaskRows.filter((task) => !task.controlled).map((task) => task.id);
+    const ordinaryTaskIds = terminalTaskRows.filter((task) => !task.controlled).map((task) => task.id);
+    const terminalTaskIds: string[] = [];
 
     let logsDeleted = 0;
     let sessionsDeleted = 0;
@@ -4910,17 +4909,31 @@ export class PrismaTaskStore implements TaskStore {
     });
     let promptBlocksDeleted = expiredPromptBlocks.count;
 
-    if (terminalTaskIds.length > 0) {
-      const terminalLogs = await this.prisma.agentLog.deleteMany({ where: { taskId: { in: terminalTaskIds } } });
-      const terminalSessions = await this.prisma.agentSession.deleteMany({ where: { taskId: { in: terminalTaskIds } } });
-      const terminalSkills = await this.prisma.skillSnapshot.deleteMany({ where: { taskId: { in: terminalTaskIds } } });
-      await this.prisma.promptBlockSnapshot.deleteMany({ where: { taskId: { in: terminalTaskIds } } });
-      await this.prisma.gitLabContextSnapshot.deleteMany({ where: { taskId: { in: terminalTaskIds } } });
-      const terminalTasks = await this.prisma.task.deleteMany({ where: { id: { in: terminalTaskIds } } });
-      logsDeleted += terminalLogs.count;
-      sessionsDeleted += terminalSessions.count;
-      skillSnapshotsDeleted += terminalSkills.count;
-      terminalTasksDeleted += terminalTasks.count;
+    if (ordinaryTaskIds.length > 0) {
+      const removed = await this.prisma.$transaction(async (tx) => {
+        // createSession takes this same lock. Skip busy tasks and re-read the
+        // session in a fresh statement before removing even the first log.
+        const locked = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          SELECT id FROM "Task" WHERE id IN (${Prisma.join(ordinaryTaskIds)}) ORDER BY id FOR UPDATE SKIP LOCKED`);
+        const ids = (await tx.task.findMany({
+          where: { ...expiredTask, id: { in: locked.map((task) => task.id) } },
+          select: { id: true },
+        })).map((task) => task.id);
+        if (!ids.length) return { ids, logs: 0, sessions: 0, skills: 0, tasks: 0 };
+        const where = { taskId: { in: ids } };
+        const logs = await tx.agentLog.deleteMany({ where });
+        const sessions = await tx.agentSession.deleteMany({ where });
+        const skills = await tx.skillSnapshot.deleteMany({ where });
+        await tx.promptBlockSnapshot.deleteMany({ where });
+        await tx.gitLabContextSnapshot.deleteMany({ where });
+        const tasks = await tx.task.deleteMany({ where: { id: { in: ids } } });
+        return { ids, logs: logs.count, sessions: sessions.count, skills: skills.count, tasks: tasks.count };
+      }, { isolationLevel: "ReadCommitted" });
+      terminalTaskIds.push(...removed.ids);
+      logsDeleted += removed.logs;
+      sessionsDeleted += removed.sessions;
+      skillSnapshotsDeleted += removed.skills;
+      terminalTasksDeleted += removed.tasks;
     }
     if (controlledTaskIds.length > 0) {
       const removed = await this.deleteRetiredControlledTasks(controlledTaskIds, new Date(input.terminalTaskCompletedBefore));
@@ -4931,13 +4944,15 @@ export class PrismaTaskStore implements TaskStore {
       terminalTasksDeleted += removed.tasks;
     }
 
+    // Legacy runners can reopen the same UUID between selection and deletion.
+    const expiredSession: Prisma.AgentSessionWhereInput = {
+      status: "CLOSED",
+      axRuntime: { is: null },
+      expiresAt: { lt: new Date(input.closedSessionExpiredBefore) },
+    };
     const closedSessionRows = await this.prisma.agentSession.findMany({
       where: {
-        status: "CLOSED",
-        // An AX runtime row (ON DELETE RESTRICT) keeps its Session until AX
-        // cleanup confirms the remote runtime is gone. Docker Sessions have none.
-        axRuntime: { is: null },
-        expiresAt: { lt: new Date(input.closedSessionExpiredBefore) },
+        ...expiredSession,
         ...(terminalTaskIds.length > 0 ? { taskId: { notIn: terminalTaskIds } } : {}),
       },
       take: RETENTION_BATCH_SIZE,
@@ -4958,7 +4973,7 @@ export class PrismaTaskStore implements TaskStore {
       : { count: 0 };
     if (closedSessionRows.length > 0) {
       const closedSessions = await this.prisma.agentSession.deleteMany({
-        where: { id: { in: closedSessionRows.map((session) => session.id) }, axRuntime: { is: null } },
+        where: { id: { in: closedSessionRows.map((session) => session.id) }, ...expiredSession },
       });
       sessionsDeleted += closedSessions.count;
     }

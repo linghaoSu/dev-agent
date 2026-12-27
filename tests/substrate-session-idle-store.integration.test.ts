@@ -1,10 +1,14 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
+import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
+import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
+import { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import { SubstrateSessionIdleStore } from "../apps/server/src/runtime/substrate/session-idle-store.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 
 const integration = process.env.TEST_DATABASE_URL ? describe : describe.skip;
-type Db = ConstructorParameters<typeof SubstrateSessionIdleStore>[0] & Parameters<typeof truncateAllTables>[0] & {
+type Db = ConstructorParameters<typeof SubstrateSessionIdleStore>[0] & Parameters<typeof truncateAllTables>[0]
+  & Parameters<typeof createSubstrateActorSweep>[0] & ConstructorParameters<typeof PrismaActorRunStore>[0] & {
   $queryRawUnsafe<T>(query: string): Promise<T>;
   $executeRawUnsafe(query: string, ...params: unknown[]): Promise<number>;
   $disconnect(): Promise<void>;
@@ -87,6 +91,20 @@ integration("Substrate idle close against the owned Session", () => {
     expect(await peer.suspension({ ...owner, actorUid: "wrong-actor" })).toBeUndefined();
     expect(await peer.suspension({ ...owner, gitlabUserId: 8 })).toBeUndefined();
     expect(await peer.closeSuspended(suspension)).toBe(false);
+    const runs = new PrismaActorRunStore(other);
+    const actor = { metadata: { name: "fixture-session", atespace: "fixture", uid: owner.actorUid, version: "1" },
+      actorTemplate: { name: "session-fixture", atespace: "fixture" }, status: { state: 4, assignedNode: "" } };
+    let exists = true;
+    const deleteActor = vi.fn(async () => actor), resumeActor = vi.fn(), onError = vi.fn();
+    const service = new SubstrateActorService(runs, {
+      getActor: async () => exists ? actor : undefined, deleteActor, resumeActor,
+      createActor: vi.fn(), getActorEgressPolicy: vi.fn(), createActorEgressPolicy: vi.fn(),
+    });
+    const sweep = createSubstrateActorSweep(other, service, "fixture", onError);
+    const signal = new AbortController().signal;
+    await sweep(signal);
+    expect(deleteActor).not.toHaveBeenCalled();
+    expect(await peer.suspension(owner)).toMatchObject({ closeAt: reservation!.closeAt, snapshotUid: "snapshot-one" });
     await db.$executeRawUnsafe(`UPDATE "SubstrateSessionIdle" SET "suspendCloseAt" = $1 WHERE "sessionId" = $2`,
       new Date(now - minute), owner.sessionId);
     expect(await peer.closeSuspended({ ...suspension, reservationId: "old-reservation" })).toBe(false);
@@ -97,6 +115,25 @@ integration("Substrate idle close against the owned Session", () => {
     expect(await gate.closeSuspended(suspension)).toBe(true);
     expect(await peer.closeSuspended(suspension)).toBe(false);
     expect((await store.getSession(task.id))?.status).toBe("CLOSED");
+    expect(await peer.beginSuspendedWake(suspension, minute)).toBeUndefined();
+    expect(await gate.pendingSuspensions("fixture")).toEqual([]);
+    await sweep(signal);
+    expect(deleteActor).toHaveBeenCalledWith(actor.metadata, signal);
+    // An acknowledged delete is not a release until the control plane reports absence.
+    expect((await runs.get(owner.sessionId))?.progress.state).toBe("cleanup");
+    exists = false;
+    await sweep(signal);
+    await sweep(signal);
+    expect((await runs.get(owner.sessionId))?.progress.state).toBe("released");
+    expect(deleteActor).toHaveBeenCalledTimes(1);
+    expect(resumeActor).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    const timing = await db.$transaction(async tx => {
+      const idleRow = await tx.substrateSessionIdle.findUniqueOrThrow({ where: { sessionId: owner.sessionId } });
+      const run = await tx.substrateActorRun.findUniqueOrThrow({ where: { runId: owner.sessionId } });
+      return { openedAt: idleRow.openedAt, observerReleasedAt: idleRow.runClaimUntil, actorReleasedAt: run.updatedAt };
+    });
+    console.info("Synthetic suspended Session (advanced idle deadline, simulated Control)", timing);
   });
 
   it.each([true, false])("recovers only an expired observer on a matching boot (reserved=%s)", async reserved => {

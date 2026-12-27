@@ -2476,6 +2476,28 @@ export function defineTaskStoreContract({
       });
     });
 
+    it("retains the task and log of an open terminal past task expiry until close", async () => {
+      await withStore(createStore, async (store) => {
+        const task = await store.createTask(createReviewInput({ headSha: "terminal-held" }));
+        await store.updateTask(task.id, { status: "COMPLETED", completedAt: new Date(1_000).toISOString() });
+        const log = await store.addLog(task.id, "system", "terminal host");
+        const session = await store.createSession(task.id, "codex", undefined, new Date(Date.now() + 60_000).toISOString());
+        const cutoff = new Date(500_000).toISOString();
+        const sweep = () => store.applyRetention({
+          terminalTaskCompletedBefore: cutoff, closedLifecycleClosedBefore: cutoff,
+          closedSessionExpiredBefore: cutoff, promptTextCreatedBefore: cutoff, maxLogsPerTask: 100,
+        });
+        expect(await sweep()).toMatchObject({ terminalTasksDeleted: 0, sessionsDeleted: 0 });
+        expect(await store.getTask(task.id)).toMatchObject({ status: "COMPLETED" });
+        expect(await store.getSession(task.id)).toEqual(session);
+        expect(await store.getLogs(task.id)).toEqual([log]);
+        await store.closeSession(task.id, session.id);
+        expect(await sweep()).toMatchObject({ terminalTasksDeleted: 1, sessionsDeleted: 1 });
+        expect(await store.getTask(task.id)).toBeUndefined();
+        expect(await store.getSession(task.id)).toBeUndefined();
+      });
+    });
+
     it("keeps context-reuse deltas after the predecessor is retention-deleted", async () => {
       await withStore(createStore, async (store) => {
         const previous = await store.createTask(createReviewInput({ headSha: "token-prev-retained" }));
