@@ -53,6 +53,14 @@ const outcomeNames = {
 };
 const backendNames = { docker: "Docker", substrate: "Substrate", unknown: "未确认", mixed: "多种后端" };
 
+function requestResult({ outcome, rateLimitRetryAt }: TokenUsageTaskEvidence["requests"][number]) {
+  if (outcome !== "rejected" || rateLimitRetryAt === undefined) return outcomeNames[outcome];
+  if (!rateLimitRetryAt) return "模型限流 · 重试时间未知";
+  // Display whole seconds without inviting a retry before a fractional delay has elapsed.
+  const time = new Date(Math.ceil(Date.parse(rateLimitRetryAt) / 1000) * 1000);
+  return <>模型限流 · 上游建议 <time dateTime={rateLimitRetryAt}>{time.toLocaleString("zh-CN", { timeZoneName: "short" })}</time> 后重试</>;
+}
+
 export function UsageTaskDetails({ taskId, taskRef, taskHref }: { taskId: string; taskRef: string; taskHref?: string }) {
   const [evidence, setEvidence] = useState<TokenUsageTaskEvidence | null>();
   const [outcome, setOutcome] = useState("");
@@ -108,7 +116,7 @@ export function UsageTaskDetails({ taskId, taskRef, taskHref }: { taskId: string
           <tbody>
             {rows.map(row => <tr key={row.requestRef}>
               <td>{row.gateway === "substrate_actor" ? "Substrate Actor" : "任务令牌"}</td>
-              <td>{outcomeNames[row.outcome]}</td>
+              <td>{requestResult(row)}</td>
               <td className="num">{row.durationMs.toLocaleString("zh-CN")}</td>
               <td className="num">{row.totalTokens?.toLocaleString("zh-CN") ?? "未知"}</td>
             </tr>)}

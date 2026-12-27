@@ -310,10 +310,14 @@ const plan = {
 };
 let myPlans = [plan];
 let approvalReads = 0;
-let holdApproval = false, releaseApproval;
+let holdApproval = false, releaseApproval, approvalUnavailable = false;
 const realInterval = window.setInterval.bind(window);
 window.setInterval = (callback, delay, ...args) => realInterval(callback, delay === 10_000 ? 200 : delay, ...args);
 let detailUnavailable = false;
+let sessionReadback, holdSessionRead, releaseSessionRead;
+let holdRunningRead = false, releaseRunningRead, releaseCancel;
+let waitStatus, cancelFailure;
+let cancelWrites = 0;
 let queueUnavailable = false;
 let runningDetailReads = 0;
 let recordingState;
@@ -329,6 +333,7 @@ window.fetch = (input, options) => {
   }));
   if (url.pathname === "/api/approvals") {
     approvalReads++;
+    if (approvalUnavailable) return Promise.resolve(Response.json({ error: "fixture-offline" }, { status: 503 }));
     const snapshot = Response.json({
       approvals: [...myPlans, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
     });
@@ -372,17 +377,57 @@ window.fetch = (input, options) => {
       : url.searchParams.get("filter") === "failed" ? [{ task: older }] : [review, { task: older }];
     return Promise.resolve(Response.json({ tasks }));
   }
+  if (url.pathname === "/api/tasks/gallery-running/cancel" && options?.method === "POST") {
+    cancelWrites++;
+    if (cancelFailure === "denied") {
+      waitStatus.advice = { canCancel: false };
+      return Promise.resolve(new Response(null, { status: 403 }));
+    }
+    if (cancelFailure === "lost") {
+      detailUnavailable = true;
+      return Promise.reject(new Error("Lost cancellation response"));
+    }
+    return new Promise(resolve => {
+      releaseCancel = () => resolve(Response.json({ ok: true, cancelled: true, lifecycleClosed: false }));
+    });
+  }
   if (url.pathname.startsWith("/api/tasks/")) {
     const task = [recent, older, issueRun, nested, comparison, ...gallery.flat(), galleryView, galleryCompare].find((item) => url.pathname.endsWith("/" + item.id));
     if (task === galleryRunning) {
       runningDetailReads += 1;
+      if (detailUnavailable) return Promise.resolve(new Response(null, { status: 503 }));
+      if (waitStatus) return Promise.resolve(Response.json({
+        task: { ...task, status: "PENDING", waitingReason: "project_capacity", processAfter: waitStatus.next },
+        queueWait: waitStatus.advice, logs: [],
+      }));
+      if (holdRunningRead) {
+        holdRunningRead = false;
+        return new Promise(resolve => { releaseRunningRead = () => resolve(Response.json({ task, logs: [] })); });
+      }
       if (recordingState) {
         const cancelled = { ...task, status: "CANCELLED", trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", agent: "codex" };
         return Promise.resolve(Response.json({ task: cancelled, logs: [], ...(recordingState === "pending"
           ? { browserRecordingPending: true }
           : { browserArtifacts: { available: true, operations: [{ action: "open", status: "ok" }] } }) }));
       }
-      if (detailUnavailable) return Promise.resolve(new Response(null, { status: 503 }));
+    }
+    if (task === galleryReview && sessionReadback) {
+      // A completed review can still be polling while its report is sent.
+      // The expired session never connects to a terminal in this fixture.
+      const { polling, status } = sessionReadback;
+      const response = Response.json({
+        task: { ...task, reportStatus: polling ? "SENDING" : "REPORTED", reportAttempts: holdSessionRead ? 1 : 2 },
+        sessionTerminalOpen: true, session: { id: "fixture-session", status,
+          expiresAt: "2000-01-01T00:00:00Z", gitlabUsername: "alice" },
+        logs: [], auditEvents: [],
+      });
+      if (holdSessionRead) {
+        holdSessionRead = false;
+        return new Promise(resolve => {
+          releaseSessionRead = () => resolve(polling ? response : new Response(null, { status: 404 }));
+        });
+      }
+      return Promise.resolve(response);
     }
     if (task === galleryReview) {
       const findings = [
@@ -561,6 +606,16 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   myPlans = [plan];
   await waitFor(() => attention.querySelectorAll("li").length === 1,
     "Approved plans remained in the open task queue until the next background refresh");
+  const approvalFailure = () => attention.querySelector('[role="alert"]');
+  approvalUnavailable = true;
+  await waitFor(approvalFailure, "A failed check left the old plan available");
+  if (attention.querySelector("a") || attention.textContent.includes("没有需要你处理") ||
+      document.querySelector(".queue-attention-toggle strong").textContent !== "—") throw new Error("Unconfirmed approval state shown as current");
+  setLanguage("en");
+  await waitFor(() => approvalFailure()?.textContent.includes("Check again"), "Missing approval retry in English");
+  setLanguage("zh-CN");
+  approvalUnavailable = false;
+  await waitFor(() => !approvalFailure() && link("Own plan"), "An identical successful poll did not restore the plan");
   // Let an earlier poll finish after opening the list has read the approval result.
   holdApproval = true;
   await waitFor(() => releaseApproval, "No pending approval poll");
@@ -575,6 +630,16 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   if (link("Own plan") || attention.querySelector("li")) throw new Error("Slow poll restored a finished plan");
   toggleAttention();
   await waitFor(() => attention.hidden, "Empty pending plans did not close");
+  approvalUnavailable = true;
+  toggleAttention();
+  await waitFor(approvalFailure, "An unavailable list was shown as empty");
+  if (attention.textContent.includes("没有需要你处理") || !approvalFailure().textContent.includes("重新检查")) {
+    throw new Error("Failed approval read has no retry");
+  }
+  approvalUnavailable = false;
+  approvalFailure().querySelector("button").click();
+  await waitFor(() => attention.textContent.includes("没有需要你处理"), "Manual approval check did not recover");
+  toggleAttention();
   const tab = [...document.querySelectorAll(".detail-tabs button")].find(button => button.textContent === "技能");
   tab.click();
   const retained = () => tab.isConnected && tab.getAttribute("aria-selected") === "true" &&
@@ -666,6 +731,11 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   setLanguage("zh-CN");
   await waitFor(() => archive.isConnected && archive.textContent === "归档并关闭" &&
     card().textContent.includes("Plannotator 审阅") && location.search.includes("aactor=all"), "Approval filter or selection changed");
+  approvalUnavailable = true;
+  await waitFor(() => !card() && document.querySelector('.view-scroll [role="alert"] button'), "Stale approval page link after read failure");
+  approvalUnavailable = false;
+  document.querySelector('.view-scroll [role="alert"] button').click();
+  await waitFor(() => card() && location.search.includes("aactor=all"), "Retry lost the approval page filter");
 }
 
 
@@ -767,6 +837,33 @@ try {
   await waitFor(() => document.querySelector("#task-detail-panel-transcript"), "Trace link did not open run history");
   document.querySelector("#task-detail-tab-overview").click();
   await waitFor(report, "Could not return to review overview");
+  // Both an older direct refresh (stable task) and a poll can finish
+  // after the terminal's own status read. Neither can replace the new state.
+  document.querySelector("#task-detail-tab-terminal").click();
+  const refreshSessionTask = () => document.querySelector('button[aria-label="刷新"]').click();
+  const sessionClosed = () => document.querySelector(".terminal-session-bar")?.textContent.includes("会话已关闭");
+  for (const polling of [false, true]) {
+    sessionReadback = { polling, status: "OPEN" };
+    refreshSessionTask();
+    const observeSession = () => [...document.querySelectorAll(".terminal-session-actions button")]
+      .find(button => button.textContent === "继续观察");
+    await waitFor(observeSession, "Expired session did not offer observation");
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    releaseSessionRead = undefined;
+    holdSessionRead = true;
+    if (polling) document.dispatchEvent(new Event("visibilitychange"));
+    else refreshSessionTask();
+    await waitFor(() => releaseSessionRead, "Missing delayed task read");
+    sessionReadback.status = "CLOSED";
+    observeSession().click();
+    await waitFor(sessionClosed, "Terminal refresh did not see the closed session");
+    releaseSessionRead();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (!sessionClosed() || !location.search.includes("task=gallery-review") || document.querySelector(".terminal-body"))
+      throw new Error("A stale task read replaced the confirmed session or selected another task");
+  }
+  sessionReadback = undefined;
+  document.querySelector("#task-detail-tab-overview").click();
   parents()[0].click();
   await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0 &&
     document.querySelector(".detail-title h2")?.textContent === runningTitle, "Running task detail did not render");
@@ -776,12 +873,51 @@ try {
       !toolbar.querySelector(".task-mobile-return")) throw new Error("Running task lost cancel or showed rerun controls");
   const notice = () => document.querySelector(".topbar-notice")?.textContent;
   const refreshDetailPoll = () => document.dispatchEvent(new Event("visibilitychange"));
+  const waiting = () => document.querySelector('[data-testid="task-wait"]')?.textContent;
+  const cancellation = () => document.querySelector('[data-testid="task-cancellation"]')?.textContent;
+  const range = () => document.querySelector('[data-testid="queue-wait-estimate"]')?.textContent;
+  waitStatus = { next: new Date(Date.now() + 45_000).toISOString(), advice: { canCancel: true,
+    estimate: { lowMinutes: 2, highMinutes: 6, samples: 40, validation: { earlier: 1, within: 8, later: 1 } } } };
+  refreshDetailPoll();
+  await waitFor(() => range()?.includes("2–6 分钟") && waiting()?.includes("8 例在区间内") &&
+    waiting()?.includes("重新排队") && toolbar.querySelector('[aria-label="取消"]'), "Missing validated wait or cancellation guidance");
+  setLanguage("en");
+  await waitFor(() => range()?.includes("2–6 min") && waiting()?.includes("will not rejoin the queue"),
+    "Queue guidance lost the selected language");
+  setLanguage("zh-CN");
+  await waitFor(() => toolbar.querySelector('[aria-label="取消"]'), "Missing Chinese cancellation control");
+  cancelFailure = "denied";
+  toolbar.querySelector('[aria-label="取消"]').click();
+  await waitFor(() => cancellation()?.includes("当前账号无法取消") && !toolbar.querySelector(".danger-button"),
+    "A denial left cancellation available");
+  waitStatus.advice = { canCancel: true };
+  document.querySelector('[data-testid="task-cancellation"] button').click();
+  await waitFor(() => waiting() && toolbar.querySelector('[aria-label="取消"]'), "Fresh permission did not lift a stale denial");
+  cancelFailure = "lost";
+  toolbar.querySelector('[aria-label="取消"]').click();
+  await waitFor(() => cancellation()?.includes("取消结果待核对") && notice() === "Failed to load task detail",
+    "A lost reply and failed readback hid the uncertain cancellation");
+  detailUnavailable = false;
+  cancelFailure = undefined;
+  document.querySelector('[data-testid="task-cancellation"] button').click();
+  await waitFor(() => !notice() && !cancellation() && waiting() && toolbar.querySelector('[aria-label="取消"]'),
+    "A successful readback did not restore queue guidance");
+  waitStatus.advice = { canCancel: false };
+  refreshDetailPoll();
+  await waitFor(() => !range() && waiting()?.includes("联系有权限的成员") && !toolbar.querySelector(".danger-button"),
+    "Sparse history or a read-only task retained a forecast or cancellation");
+  waitStatus = undefined;
+  document.querySelector('[data-testid="task-wait"] button').click();
+  await waitFor(() => !waiting() && toolbar.querySelector('[aria-label="取消"]'), "Running detail kept a stale wait");
+  if (cancelWrites !== 2) throw new Error("Observing the queue submitted a cancellation");
   detailUnavailable = true;
   refreshDetailPoll();
   await waitFor(() => notice() === "Failed to load task detail", "Temporary task detail failure did not surface");
+  const observe = document.querySelector('[data-testid="task-recovery"] button');
+  if (!observe || toolbar.querySelector('[aria-label="取消"]')) throw new Error("A stale run allowed a write or lost observation");
   detailUnavailable = false;
-  refreshDetailPoll();
-  await waitFor(() => !notice(), "Identical successful task detail left the failure banner visible");
+  observe.click();
+  await waitFor(() => !notice() && toolbar.querySelector('[aria-label="取消"]'), "Identical successful task detail left the failure banner visible");
   const recoveredDetail = location.search.includes("task=gallery-running");
   queueUnavailable = true;
   document.querySelector('button[aria-label="刷新"]').click();
@@ -790,12 +926,24 @@ try {
   refreshDetailPoll();
   await waitFor(() => runningDetailReads > beforeSuccess, "Recovered task detail stopped refreshing");
   const queueErrorPreserved = notice() === "Fixture queue temporarily unavailable";
-  // The task becomes terminal before its final signed recording is committed.
-  // Resume the existing poller without navigating or pressing Refresh.
-  recordingState = "pending";
+  // A pre-cancel read must not reinstall running controls after the terminal reply.
+  holdRunningRead = true;
   refreshDetailPoll();
+  await waitFor(() => releaseRunningRead, "Could not hold the old running snapshot");
+  const cancel = toolbar.querySelector('[aria-label="取消"]');
+  cancel.click();
+  await waitFor(() => releaseCancel && cancel.disabled && cancellation()?.includes("正在申请取消"), "No cancellation progress");
+  cancel.click();
+  recordingState = "pending";
+  releaseCancel();
   await waitFor(() => !document.querySelector('.detail-toolbar [aria-label="取消"]') &&
-    document.querySelector("#task-detail-tab-recording"), "Cancelled Issue detail was not applied");
+    cancellation()?.includes("不再占用项目运行名额") && document.querySelector("#task-detail-tab-recording"),
+    "Cancelled Issue detail was not applied");
+  releaseRunningRead();
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (cancelWrites !== 3 || !cancellation()?.includes("尚无执行器退出的确认记录") ||
+      !cancellation()?.includes("不会自动重新入队") || toolbar.querySelector('[aria-label="取消"]'))
+    throw new Error("Duplicate cancellation, fabricated runner exit or stale status");
   if (document.querySelector("#task-detail-tab-recording .tab-dot")) throw new Error("Premature recording indication");
   recordingState = "ready";
   refreshDetailPoll();
@@ -881,6 +1029,13 @@ try {
   await waitFor(() => scope() === "all" && !projectLabel() && new URL(location.href).searchParams.get("filter") === "failed" &&
     filter("失败").getAttribute("aria-pressed") === "true" && document.activeElement === scopeButton("全部项目"),
     "Leaving the empty project lost the failed filter or scope focus");
+  go("?project=201&filter=failed&q=table");
+  const clearAll = () => document.querySelector(".queue-empty button:not(.primary-button)");
+  await waitFor(() => projectLabel() && clearAll(), "Missing combined filter reset");
+  clearAll().click();
+  await waitFor(() => scope() === "all" && !projectLabel() && parents().length === 4 &&
+    !new URL(location.href).searchParams.has("filter") && new URL(location.href).searchParams.get("q") === "table" &&
+    document.activeElement === scopeButton("全部项目"), "Could not clear project and status in one step");
   scopeScenario = { name: "empty-stars", stars: [999] };
   go();
   await waitFor(() => scope() === "all" && parents().length === 4, "Starred projects without tasks did not fall back");

@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
+import { enforceGateDeps, ENFORCE_FIXTURE_OWNER } from "./helpers/enforce-fixture.ts";
+import { createAddonRunnerSupport } from "../apps/server/src/launch-runner-support.ts";
+import { createTaskLaunchGate } from "../apps/server/src/task-launch-request.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { mergeRunnerContextReusePayload, runnerContextReuseEnabled } from "../apps/server/src/context-reuse.ts";
 import { payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
@@ -52,6 +55,48 @@ it.each(["MR_ASSIGNED_REVIEW", "SLASH_REVIEW"] as const)("confirms only the curr
 });
 
 describe("operator review rerun API", () => {
+  it.each([
+    ["docker", "SLASH_REVIEW", "addon-agy"], ["substrate", "SLASH_REVIEW", "addon-agy"],
+    ["docker", "MR_ASSIGNED_REVIEW", "addon-ink"], ["substrate", "MR_ASSIGNED_REVIEW", "addon-ink"],
+  ] as const)("rechecks the original addon on a %s %s rerun (%s)", async (backend, trigger, agent) => {
+    const store = new InMemoryStore(), config = createConfig(), queue = createQueue();
+    const headSha = "a".repeat(40);
+    const image = "example.test/review@sha256:" + "b".repeat(64);
+    config.codingAgentAddons = [{ id: agent, displayName: "Synthetic review", login: ["apikey"], operations: ["review"],
+      image: "example.test/cli@sha256:" + "a".repeat(64),
+      ...(agent === "addon-agy" ? { substrateGeminiImage: image } : { substrateAnthropicImage: image }) }];
+    const owner = ENFORCE_FIXTURE_OWNER;
+    const credential = await store.createCredential({ id: "fixture-review", agent, method: "apikey", label: "Review",
+      ownerGitlabUserId: owner.id, ownerUsername: owner.username, storageDir: "fixture-review" });
+    await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: agent, targetKind: "system", boundByUserId: owner.id });
+    const source = await store.createTask(createReviewInput({ agent, trigger, headSha,
+      ...(trigger === "SLASH_REVIEW" && { command: { kind: "review", scope: "diff", agent } }) }));
+    await store.updateTask(source.id, { status: "FAILED" });
+    const dispatcher = backend === "substrate" ? new SubstrateReviewDispatcher({
+      project: source.project, modelProvider: "codex-native-oauth", codingAgentAddons: config.codingAgentAddons,
+      gitlab: {}, receipts: {},
+    } as unknown as ConstructorParameters<typeof SubstrateReviewDispatcher>[0]) : undefined;
+    const app = await createEnforceServerApp({ config, store, queue, runner: createRunner() as unknown as DockerAgentRunner,
+      nativeReviewScope: task => dispatcher?.supportsScope(task) ?? false,
+      gitlabClient: { getMergeRequest: async () => ({ state: "opened", iid: 45, project_id: 123, source_project_id: 123,
+        source_branch: "feature", target_branch: "main", sha: headSha, diff_refs: { head_sha: headSha } }) },
+      launchGate: createTaskLaunchGate({ ...enforceGateDeps(store, config), store, config, memoTtlMs: 0,
+        runnerSupport: createAddonRunnerSupport(config, dispatcher) }),
+    });
+    try {
+      const retry = () => app.inject({ method: "POST", url: `/api/tasks/${source.id}/rerun`, payload: {} });
+      const response = await retry();
+      expect(response.statusCode, response.body).toBe(200);
+      const { taskId } = response.json<{ taskId: string }>();
+      expect(await store.getTask(taskId)).toMatchObject({ trigger: "SLASH_REVIEW", agent,
+        ...(dispatcher && { headSha }), payload: { providerRequest: { agent }, providerPreResolved: { agent, credentialId: credential.id } } });
+      await store.updateTask(taskId, { status: "FAILED" });
+      config.codingAgentAddons = [];
+      expect((await retry()).statusCode).toBe(409);
+      expect(queue.enqueue).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
+
   it.each(["docker", "substrate"] as const)("retains the started language and no-integration on a %s review retry", async backend => {
     const store = new InMemoryStore();
     const head = "a".repeat(40);

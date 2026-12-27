@@ -200,7 +200,7 @@ describe("task detail transcript navigation", () => {
 
   it("ignores stale manual detail refresh responses after the selected task changes", () => {
     expect(appComponentSource).toContain("const taskId = selectedId;");
-    expect(appComponentSource).toContain("if (selectedIdRef.current === taskId) setDetail(next);");
+    expect(appComponentSource).toMatch(/if \(selectedIdRef\.current === taskId\) \{\s*setDetail\(next\);\s*return next;/);
     expect(appComponentSource).toContain("if (handleUnauthorized(loadError) || handleMissingTask(loadError, taskId) || selectedIdRef.current !== taskId) return;");
   });
 

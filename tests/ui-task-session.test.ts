@@ -72,6 +72,8 @@ describe("console task sessions", () => {
     const html = render(task(), terminalDetail(task(), { ...session, expiresAt: "2000-01-01T00:00:00Z" }));
     expect(html).toContain("会话时限已到，请刷新确认状态。");
     expect(html).not.toContain("会话已关闭");
+    expect(html).not.toContain("生成 CLI / iTerm 令牌");
+    expect(html).toContain("继续观察");
   });
 
   it("uses the generated CLI token’s own deadline and identifies single use", () => {
@@ -87,8 +89,15 @@ describe("console task sessions", () => {
     expect(html).not.toContain("生成 CLI / iTerm 令牌");
   });
 
-  it("disables close when the observed session belongs to another logged-in user", () => {
-    const html = render(task(), terminalDetail(task(), session), "other-user");
-    expect(html).toMatch(/<button[^>]+disabled=""[^>]+title="只能关闭当前登录用户的会话"[^>]*>关闭会话<\/button>/);
+  it("does not expose recovery, CLI tokens, or close after an owner or capability change", () => {
+    for (const html of [
+      render(task(), terminalDetail(task(), session), "other-user"),
+      render(task(), { ...detail(task(), session), sessionTerminalOpen: false }),
+    ]) {
+      expect(html).toContain("当前无法");
+      expect(html).not.toContain("关闭会话");
+      expect(html).not.toContain("生成 CLI / iTerm 令牌");
+      expect(html).not.toContain("@owner");
+    }
   });
 });

@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
+import type { CancelPhase } from "../components/TaskProgress.tsx";
 import { TaskDetail } from "../components/TaskDetail.tsx";
 import { LinkedReviewReceipt } from "../components/onboarding/QueueGuide.tsx";
 import { TaskQueuePanel, type QueueProjectScope } from "../components/TaskQueuePanel.tsx";
@@ -11,6 +12,7 @@ import type { TaskGroupQueue } from "../use-task-groups.ts";
 export interface TasksViewProps {
   detail: TaskDetailData | null;
   attention: ApprovalItem[];
+  attentionNotice?: ReactNode;
   onOpenAttention: () => void;
   filter: Filter;
   logs: AgentLog[];
@@ -22,6 +24,11 @@ export interface TasksViewProps {
   /** The grouped queue (docs/design/task-list-grouping.md). */
   queue: TaskGroupQueue;
   onCancelTask: (task: Task) => void;
+  onObserve?: () => void;
+  cancelPhase?: CancelPhase;
+  canWrite?: boolean;
+  stale?: boolean;
+  approval?: ApprovalItem;
   onFilterChange: (filter: Filter) => void;
   onRerunTask: (task: Task, agent?: Task["agent"]) => void;
   onSelectTask: (taskId: string) => void;
@@ -32,6 +39,7 @@ export interface TasksViewProps {
 export function TasksView({
   detail,
   attention,
+  attentionNotice,
   onOpenAttention,
   filter,
   logs,
@@ -42,6 +50,11 @@ export function TasksView({
   rerunningTaskId,
   queue,
   onCancelTask,
+  onObserve,
+  cancelPhase,
+  canWrite = true,
+  stale,
+  approval,
   onFilterChange,
   onRerunTask,
   onSelectTask,
@@ -64,6 +77,7 @@ export function TasksView({
       <div className={`tasks-body${mobileDetail ? " mobile-detail-open" : ""}`}>
         <TaskQueuePanel
           attention={attention}
+          attentionNotice={attentionNotice}
           onOpenAttention={onOpenAttention}
           expanded={queue.expanded}
           projectId={projectId}
@@ -104,6 +118,11 @@ export function TasksView({
           selectedRow={selectedRow?.row}
           selectedTask={selectedTask}
           onCancelTask={onCancelTask}
+          onObserve={onObserve}
+          cancelPhase={cancelPhase}
+          canWrite={canWrite}
+          stale={stale}
+          approval={approval}
           onRerunTask={onRerunTask}
           onSessionChange={onSessionChange}
           currentUsername={currentUsername}

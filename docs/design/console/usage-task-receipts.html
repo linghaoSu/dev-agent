@@ -156,7 +156,8 @@ const taskRows = [
 const labels = {processed:"已处理", rejected:"上游拒绝", usage_missing:"用量未知", unconfirmed:"结果未确认"}
 const colors = {processed:"good", rejected:"bad", usage_missing:"warn", unconfirmed:"subtle"}
 const receipts = [
-  ["processed",1684,127330], ["rejected",302,null], ["usage_missing",812,null], ["unconfirmed",461,null], ["processed",0,0],
+  ["rejected",302,null,"2026-12-10T06:21:17.000Z"], ["rejected",322,null,null], ["rejected",178,null],
+  ["processed",1684,127330], ["usage_missing",812,null], ["unconfirmed",461,null], ["processed",0,0],
 ]
 const scene = q("#scene")
 const theme = q("#theme")
@@ -190,8 +191,11 @@ function receiptPanel() {
   if (missing) return head
   const options = Object.entries(labels).map(([key,label]) =>
     '<option value="'+key+'" '+(filtered === key ? 'selected' : '')+'>'+label+'</option>').join("")
-  const rows = records.filter(([name]) => !filtered || filtered === name).map(([name,duration,tokens]) =>
-    '<tr><td>'+(docker ? "任务令牌" : "Substrate Actor")+'</td><td class="'+colors[name]+'"><span class="dot"></span>'+labels[name]+'</td>'+
+  const label = (name, retryAt) => name !== "rejected" || retryAt === undefined ? labels[name] :
+    retryAt === null ? "模型限流 · 重试时间未知" :
+      '模型限流 · 上游建议 <time datetime="'+retryAt+'">2026/12/10 14:21:17 GMT+8</time> 后重试'
+  const rows = records.filter(([name]) => !filtered || filtered === name).map(([name,duration,tokens,retryAt]) =>
+    '<tr><td>'+(docker ? "任务令牌" : "Substrate Actor")+'</td><td class="'+colors[name]+'"><span class="dot"></span>'+label(name,retryAt)+'</td>'+
     '<td class="num">'+format(duration)+'</td><td class="num">'+format(tokens)+'</td></tr>').join("")
   return head+'<label>请求结果　<select id="outcome"><option value="">全部</option>'+options+'</select></label>'+
     (rows ? '<div class="requests" tabindex="0"><table aria-label="请求回执"><thead><tr><th>网关</th><th>请求结果</th><th class="num">耗时（ms）</th><th class="num">Token</th></tr></thead><tbody>'+rows+'</tbody></table></div>'

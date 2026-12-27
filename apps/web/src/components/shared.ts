@@ -32,6 +32,11 @@ export function isTaskDetailStable(task: Task): boolean {
 }
 
 export function canRerunTask(task: Task | null): boolean {
+  // The approved AGY proposal and its publication cannot be copied via /rerun.
+  if (task?.agent === "addon-agy" && task.payload && typeof task.payload === "object" && "agyMrPatch" in task.payload) {
+    if ((task.trigger === "MR_FIX_PLAN" && task.payload.agyMrPatch === "plan") ||
+        (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && task.payload.agyMrPatch === "publish")) return false;
+  }
   // Mirrors the server's rerun rule (isRerunnableTaskTrigger plus the profile's console hook, P2-6): a notice draft is
   // regenerated from the notices page.
   return Boolean(task && isTerminalStatus(task.status) && !(task.trigger === "MR_AUTO_FIX" && task.status === "IGNORED") &&

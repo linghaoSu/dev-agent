@@ -101,6 +101,8 @@ export function startPoller<T>({ intervalMs, load, onData, onError, isHidden, la
       }
     } catch (error) {
       if (inFlight === request) {
+        // Recovery must clear the error even when the next snapshot is identical.
+        lastJson.current = null;
         onError?.(error);
       }
     } finally {

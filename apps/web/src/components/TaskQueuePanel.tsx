@@ -1,5 +1,5 @@
 import { Crosshair, Star, X } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import type { ApprovalItem } from "../api.ts";
@@ -25,6 +25,7 @@ export interface QueueProjectScope {
 
 export function TaskQueuePanel({
   attention,
+  attentionNotice,
   onOpenAttention,
   expanded,
   filter,
@@ -49,6 +50,7 @@ export function TaskQueuePanel({
   onSelectTask,
 }: {
   attention: ApprovalItem[];
+  attentionNotice?: ReactNode;
   onOpenAttention: () => void;
   expanded: ReadonlySet<string>;
   filter: Filter;
@@ -86,7 +88,7 @@ export function TaskQueuePanel({
   useLayoutEffect(() => {
     if (restoreFocus.current) allButton.current?.focus({ preventScroll: true });
     restoreFocus.current = false;
-  }, [projectId]);
+  }, [projectId, filter]);
   const projectPath = projectId === undefined ? undefined
     : groups.find((group) => group.project.id === projectId)?.project.pathWithNamespace || `项目 #${projectId}`;
   const clearProject = () => {
@@ -105,7 +107,7 @@ export function TaskQueuePanel({
             onClick={() => {
               if (!attentionOpen) onOpenAttention();
               setAttentionOpen(!attentionOpen);
-            }} type="button">{text.attention} <strong>{attention.length}</strong></button>
+            }} type="button">{text.attention} <strong>{attentionNotice ? "—" : attention.length}</strong></button>
         </div>
         {projectPath ? <div className="queue-project" role="group" aria-label="任务项目范围">
           <span title={projectPath}>{projectPath.split("/").at(-1)}</span>
@@ -129,7 +131,7 @@ export function TaskQueuePanel({
       </div>
 
       <section lang={locale} aria-label={text.attention} className="queue-attention" hidden={!attentionOpen} id={attentionId}>
-        {attention.length ? <>
+        {attentionNotice ?? (attention.length ? <>
           <h3>{text.plans}</h3>
           <ul>{attention.map((item) => (
             <li key={item.id}>
@@ -139,7 +141,7 @@ export function TaskQueuePanel({
               </a>
             </li>
           ))}</ul>
-        </> : <p>{text.noPlans}</p>}
+        </> : <p>{text.noPlans}</p>)}
       </section>
 
       {locatedNotice ? (
@@ -154,6 +156,13 @@ export function TaskQueuePanel({
 
       <TaskTable
         emptyAction={filter === "all" ? undefined : () => onFilterChange("all")}
+        resetFilters={filter !== "all" && (projectPath || projectScope?.starredOnly) ?
+          <button type="button" className="text-button" onClick={() => {
+            const next = new URLSearchParams(allProjects);
+            next.delete("filter");
+            restoreFocus.current = true;
+            setSearchParams(next);
+          }}>{locale === "en" ? "Clear all filters" : "清除全部筛选"}</button> : null}
         showAllProjects={projectPath ? { from: "project", onClick: clearProject }
           : projectScope?.starredOnly ? { from: "starred", onClick: () => projectScope.change(false) } : undefined}
         expanded={expanded}

@@ -18,10 +18,13 @@ const fixture = String.raw`
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
-import { App } from "./src/App.tsx";
+import { Root } from "./src/App.tsx";
 
 Object.defineProperty(navigator, "language", { configurable: true, value: "zh-CN" });
-const repo = { id: 71, name: "UI", pathWithNamespace: "sample/ui", webUrl: "https://gitlab.example/sample/ui" };
+const [role, backend] = new URLSearchParams(location.search).get("scenario").split("-");
+const direct = role === "admin" || role === "member";
+const projectPath = direct ? "sample/示例商城" : "sample/ui";
+const repo = { id: 71, name: "示例商城", pathWithNamespace: projectPath, webUrl: "https://gitlab.example/" + projectPath };
 const config = {
   gitlabUrl: "https://gitlab.example", publicBaseUrl: location.origin,
   webhookUrl: location.origin + "/gitlab/webhook", sslVerification: true,
@@ -30,20 +33,26 @@ const config = {
 const source = { scopeKind: "system" };
 const agent = "addon-agy";
 const writes = [];
-const [role, backend] = new URLSearchParams(location.search).get("scenario").split("-");
-const direct = role === "admin" || role === "member";
+const credentialLabel = "sample-key";
 let connected = direct, credential, rejected = false;
-let binding = direct ? { id: "binding-1", credentialId: "owned", label: "sample-key", method: "apikey", agent,
+let binding = direct ? { id: "binding-1", credentialId: "owned", label: credentialLabel, method: "apikey", agent,
   runnerAgent: agent, verifiedOk: true, verifiedAt: "2026-12-01T00:00:00Z" } : undefined;
 const review = {
   id: "review-71", trigger: "SLASH_REVIEW", status: "COMPLETED", agent,
   project: { id: repo.id, pathWithNamespace: repo.pathWithNamespace }, createdAt: "2026-12-01T01:00:00Z",
   dedupeKey: "review-71", payload: {}, execution: { backend },
-  authSource: { actual: "custom", source: "project", label: "fixture-private", credentialId: "fixture-private" },
-  mergeRequest: { iid: 8, sourceBranch: "topic", targetBranch: "main", title: "Review example" },
+  authSource: { actual: "custom", source: "project", label: credentialLabel, credentialId: "fixture-private", model: "gemini-3.8-flash" },
+  mergeRequest: { iid: 8, sourceBranch: "fix/cart-total", targetBranch: "main", title: "修复购物车小计未刷新的问题" },
   generation: 2, reportableGeneration: 2, headSha: "a".repeat(40), reportableHeadSha: "a".repeat(40),
   statusNoteId: "91", reportStatus: "REPORTED",
 };
+const logs = [{ id: "review-output", taskId: review.id, stream: "stdout", timestamp: review.createdAt,
+  message: JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({
+    changeSummary: "修改商品数量后，购物车会重新计算小计。", comments: [
+      { category: "测试", title: "补充数量归零时的小计断言", path: "src/cart.spec.ts", line: 28,
+        body: "将商品数量改为零，确认小计同时归零。" },
+    ],
+  }) } }) }];
 const group = { key: "mr:71:8", kind: "mr", iid: 8, project: review.project, title: review.mergeRequest.title,
   latestTask: review, taskCount: 1, lastActivityAt: review.createdAt, expandable: false };
 let reads = 0, revoked = false;
@@ -51,10 +60,41 @@ let distribution = "highest_quota";
 const checkedModes = new Set();
 let hookMissing = false, bindingDenied = false, siteUnavailable = false;
 const probes = { site: 0, connection: 0, settings: 0, binding: 0 };
+// These panels load alongside the credential editor. Keep their read fixtures
+// separate from the connection, storage, verification and access failures below.
+const project = { projectId: 71, role: role === "member" ? "reporter" : "maintainer" };
+const system = { layer: "system" };
+const off = { enabled: false, source: system };
+const mode = { scope: "project", projectId: 71, mode: "inherit", lock: null, effective: off, inherited: off };
+const timing = { timing: "on_open", source: system };
+const empty = { taskCount: 0, totalTokens: 0, uncachedTokens: 0 };
+const since = "2026-11-01T00:00:00Z";
+const projectReads = {
+  "/api/projects/71/profile/harvest": { ...project, schedulerEnabled: false, runs: [],
+    outcomeCounts: { accepted: 0, rejected: 0, ignored: 0, since },
+    state: { projectId: 71, enabled: false, monthTokens: 0, monthlyTokenCap: 100000, runInputTokenCap: 20000, consecutiveFailures: 0 } },
+  "/api/projects/71/profile/output-filter": { ...project, enabled: false, readiness: "unavailable", threshold: 0.85,
+    since, filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [] },
+  "/api/preferences/project/71/prompt-language": { promptLanguage: null, effective: { value: "zh-CN", source: system } },
+  "/api/projects/71/review-view": { ...mode, timing: "inherit", effectiveTiming: timing, inheritedTiming: timing },
+  "/api/projects/71/review-view/usage": { windowDays: 30, since, until: "2026-12-01T00:00:00Z", view: empty, review: empty,
+    viewParts: { generate: empty, autoCompare: empty, manualCompare: empty }, ratio: { total: null, uncached: null } },
+  "/api/projects/71/review-auto-resolve": mode,
+  "/api/projects/71/review-visual-verification": { mode: null, effective: off,
+    effectiveRules: { all: false, promptKeywords: [], mrKeywords: [], mrLabels: [], issueLabels: [] } },
+  "/api/projects/71/prompt": { prompt: "", canEdit: true },
+  "/api/projects/71/environment-variables": { names: [] },
+  "/api/projects/71/test-egress-origins": { origins: [], canWrite: true },
+  "/api/projects/71/review-view/ignore-rules": { scope: { layer: "project", projectId: 71 },
+    rules: [], inherited: [], effective: [], readOnly: false },
+};
 const network = window.fetch.bind(window);
 window.fetch = async (input, options) => {
   const url = new URL(input, location.origin);
   const post = options?.method === "POST";
+  if ((options?.method ?? "GET") === "GET" && Object.hasOwn(projectReads, url.pathname)) {
+    return revoked ? Response.json({}, { status: 403 }) : Response.json(projectReads[url.pathname]);
+  }
   switch (url.pathname) {
     case "/api/auth/gitlab/me": return Response.json({
       user: { id: 42, username: "alice" }, canWrite: true, canManageAgentAuth: role === "admin",
@@ -66,7 +106,7 @@ window.fetch = async (input, options) => {
       return Response.json({ groups, statusCounts: { all: groups.length, completed: groups.length, running: 0, failed: 0, blocked: 0 } });
     }
     case "/api/task-groups/locate": return Response.json({ groupKey: group.key, rowTaskId: review.id, group });
-    case "/api/tasks/review-71": return Response.json({ task: review, logs: [] });
+    case "/api/tasks/review-71": return Response.json({ task: review, logs });
     case "/api/tasks/review-71/review-receipt":
       if (options?.cache !== "no-store" || post) throw Error("Receipt must be rechecked without writes or caching");
       if (++reads === 2) return Response.json({}, { status: 409 });
@@ -94,7 +134,7 @@ window.fetch = async (input, options) => {
       writes.push(JSON.parse(options.body).projectIds);
       return Response.json({ results: [{ ...repo, status: "ok", member: { action: "added" }, hook: { action: "created" } }] });
     case "/api/projects/71/profile": return revoked ? Response.json({}, { status: 403 }) : Response.json({
-      projectId: 71, projectPath: repo.pathWithNamespace, settings: DEFAULT_PROFILE_SETTINGS, role: role === "member" ? "reporter" : "maintainer", rules: [],
+      ...project, projectPath: repo.pathWithNamespace, settings: DEFAULT_PROFILE_SETTINGS, rules: [],
     });
     case "/api/projects/71/settings/effective":
       probes.settings++;
@@ -122,7 +162,7 @@ window.fetch = async (input, options) => {
         return Response.json({ code: "credential_storage_write_failed" }, { status: 500 });
       }
       writes.push("create");
-      credential = { id: "owned", agent, label: "sample-key", method: "apikey", ownerGitlabUserId: 42, ownerUsername: "alice",
+      credential = { id: "owned", agent, label: credentialLabel, method: "apikey", ownerGitlabUserId: 42, ownerUsername: "alice",
         createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" };
       return Response.json(credential);
     case "/api/credentials/owned/verify":
@@ -130,7 +170,7 @@ window.fetch = async (input, options) => {
       credential.verifiedOk = credential.verifiedOk === false;
       credential.verifiedAt = new Date().toISOString();
       return Response.json({ verified: { ok: credential.verifiedOk, at: credential.verifiedAt,
-        message: credential.verifiedOk ? "验证成功" : "请重试" } });
+        message: credential.verifiedOk ? "验证成功" : "验证请求超时，请重试" } });
     case "/api/projects/71/credential-bindings":
       if (!post && binding && location.pathname === "/profile/71/connection") {
         probes.binding++;
@@ -168,7 +208,7 @@ function mark(stage, outcome = "ready") {
   previousClicks = clicks;
   started = end;
 }
-createRoot(document.getElementById("fixture")).render(<BrowserRouter><App /></BrowserRouter>);
+createRoot(document.getElementById("root")).render(<BrowserRouter><Root /></BrowserRouter>);
 const get = selector => document.querySelector(selector);
 const find = (selector, label) => [...document.querySelectorAll(selector)].find(item => item.textContent.includes(label));
 const title = ".console-guide .driver-popover-title";
@@ -188,6 +228,10 @@ async function capture(selector) {
   // count waiting for the frame, fonts or debugger as an onboarding operation.
   const paused = performance.now();
   await wait(() => get(selector), "Missing screenshot target");
+  await wait(() => get(".brand-mark img")?.complete, "Console logo did not finish loading");
+  if (get("#review-settings")) {
+    await wait(() => !find('#review-settings [role="status"]', "正在读取"), "Project review settings are still loading");
+  }
   await document.fonts.ready;
   const response = await network("/capture", { method: "POST" });
   if (!response.ok) throw Error("Could not capture onboarding step");
@@ -232,7 +276,7 @@ async function followProject(returning = false) {
   mark("existing-receipt", "matched");
   const summary = get(".console-guide .driver-popover-description").textContent;
   if (!["审查代次 2", "GitLab 回执 #91", backend === "docker" ? "Docker" : "Substrate",
-    "镜像版本未知", "凭证来源 项目"].every(label => summary.includes(label)) || summary.includes("fixture-private")) {
+    "镜像版本未知", "凭证来源 项目"].every(label => summary.includes(label)) || summary.includes("fixture-private") || summary.includes(credentialLabel)) {
     throw Error("Incorrect receipt facts");
   }
   if (!returning) await capture(".detail-panel .panel-head");
@@ -361,7 +405,7 @@ async function setupProject() {
   await step("使用 Codex 交互式登录");
   choose('[data-testid="cred-source-select"]', agent);
   await step("Gemini API Key");
-  type(".cred-dialog input[type='text']", "sample-key");
+  type(".cred-dialog input[type='text']", credentialLabel);
   type(".cred-dialog input[type='password']", "fixture-material");
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   await wait(() => !get(title) && get(".cred-dialog .guide-button"), "paused inside credential dialog");
@@ -466,13 +510,22 @@ it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substr
     alias: { "@": path.resolve("apps/web/src") },
     stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") },
   });
-  const css = await Promise.all(["node_modules/driver.js/dist/driver.css", "src/styles.css", "src/components/onboarding/guide.css"]
+  const css = await Promise.all(["node_modules/driver.js/dist/driver.css", "src/styles.css", "src/components/onboarding/guide.css",
+    "src/views/settings/system-settings.css"]
     .map(file => readFile(path.resolve("apps/web", file), "utf8")));
+  const [index, lightLogo, darkLogo] = await Promise.all([
+    readFile("apps/web/index.html", "utf8"), readFile("apps/web/public/logo.svg"), readFile("apps/web/public/logo-dark.svg"),
+  ]);
+  const html = index.replace("</head>", '<link rel="stylesheet" href="/console.css"></head>');
   let report!: (value: unknown) => void;
   const receipt = new Promise<unknown>(resolve => { report = resolve; });
   const server = createServer(async (request, response) => {
-    if (request.url === "/fixture.js") {
+    if (request.url === "/src/main.tsx") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
+    } else if (request.url === "/console.css") {
+      response.writeHead(200, { "content-type": "text/css; charset=utf-8" }).end(css.join("\n"));
+    } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
+      response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? lightLogo : darkLogo);
     } else if (request.url === "/capture" && request.method === "POST") {
       const name = pending.shift();
       if (!name) return void response.writeHead(409).end();
@@ -484,7 +537,24 @@ it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substr
         : `!document.querySelector(".cred-dialog")`;
       try {
         await captureConsoleVisual(profile, origin, "onboarding", `${name}-zh-1440x900.png`, undefined, {
-          width: 1440, height: 900, check: `!!document.querySelector('.console-guide[lang="zh-CN"]') && (${safe})`,
+          width: 1440, height: 900, check: `(() => {
+            const get = selector => document.querySelector(selector);
+            if (!get('.console-guide[lang="zh-CN"]') || !(${safe})) return "Unexpected guide or form state";
+            const logo = get(".brand-mark img");
+            if (!logo?.complete || !logo.naturalWidth || !logo.naturalHeight) return "Console logo did not load";
+            const shell = get("#root > .app-shell")?.getBoundingClientRect();
+            if (!shell || shell.top !== 0 || shell.bottom !== innerHeight || innerWidth !== 1440 || innerHeight !== 900)
+              return "Console shell does not fill the desktop viewport";
+            if (get(".tasks-view") && [".queue-panel", ".detail-panel"].some(selector =>
+              get(selector)?.getBoundingClientRect().bottom !== innerHeight)) return "Task panels do not fill the viewport";
+            if (/Not part of this fixture|加载失败/.test(get("#root").innerText)) return "Unresolved fixture response";
+            if (get("#root").innerText.includes("fixture-private")) return "Unexpected credential identifier";
+            if ("${name}" === "05-project-binding" && !["审查视图", "评审讨论自动 resolve", "浏览器视觉验证"]
+              .every(label => get("#review-settings")?.innerText.includes(label))) return "Missing project review settings";
+            if ("${name}" === "06-review-receipt" && (!get(".detail-panel")?.innerText.includes("示例商城") ||
+              !get(".detail-panel")?.innerText.includes("修复购物车小计"))) return "Missing sample review";
+            return true;
+          })()`,
         });
         response.writeHead(204).end();
       } catch (error) {
@@ -497,8 +567,7 @@ it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substr
       report(JSON.parse(body));
       response.writeHead(204).end();
     } else {
-      response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
-        .end('<!doctype html><style>' + css.join("\n") + '</style><main id="fixture"></main><script type="module" src="/fixture.js"></script>');
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
     }
   });
   const profile = await mkdtemp(path.join(os.tmpdir(), "onboarding-chromium-"));

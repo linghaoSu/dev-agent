@@ -7,6 +7,7 @@ import { credentialSourceLabel, operationalStatusLabel, reportNoticeTone, report
 import { RecordingText } from "./RecordingReference.tsx";
 import { TaskFact } from "./BrowserArtifactsPanel.tsx";
 import { FixPreviewSummary, previewOf } from "./FixPreviewSummary.tsx";
+import { reportMatchesTask } from "./TaskProgress.tsx";
 import { Link, useInRouterContext, useLocation } from "react-router-dom";
 import { AuditTimeline } from "./AuditTimeline.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
@@ -463,7 +464,7 @@ export function TaskSummary({
   );
 
   if (reviewOverview) {
-    const reportComplete = task.status === "COMPLETED" && task.reportStatus === "REPORTED";
+    const reportComplete = task.status === "COMPLETED" && reportMatchesTask(task);
     const hasOpenReport = Boolean(task.reportStatus && task.reportStatus !== "REPORTED");
     return (
       <div className="task-summary review-overview">

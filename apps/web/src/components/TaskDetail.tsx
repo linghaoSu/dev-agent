@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { taskMessages, useTaskMessages, type TaskLocale } from "./task-i18n.ts";
 import { TaskProfileFiltered } from "./ProfileFilteredList.tsx";
 import { filteredFindingBlobUrl } from "./profile-filtered-shared.ts";
@@ -21,10 +21,13 @@ import { LogPanel } from "./LogPanel.tsx";
 import { PromptProvenancePanel, buildFunnelView } from "./PromptProvenancePanel.tsx";
 import { ReviewViewAction } from "./ReviewViewLink.tsx";
 import { credentialAttributionFact, modelFactFor, TaskSummary } from "./TaskSummary.tsx";
+import { TaskProgress, type CancelPhase } from "./TaskProgress.tsx";
+import { taskWaitReason } from "../task-status.ts";
 import { TerminalTab } from "./TerminalTab.tsx";
 import { StatusChip } from "./status.tsx";
-import { canRerunTask, getTaskTargetLabel, getTaskTitle, isTerminalStatus } from "./shared.ts";
-import type { Task, TaskDetail as TaskDetailData } from "../api.ts";
+import { canRerunTask, getTaskTargetLabel, getTaskTitle, isTerminalStatus, labelForAgent } from "./shared.ts";
+import { PREFERENCE_AGENTS, type ApprovalItem, type Task, type TaskDetail as TaskDetailData } from "../api.ts";
+import { CodingAgentAddons } from "../coding-agent-addons.ts";
 import type { TaskGroupChildRow } from "../task-groups.ts";
 import { parseObservedModels, reviewViewOwnerTaskId } from "@ci-agent/shared";
 
@@ -58,6 +61,11 @@ export function TaskDetail({
   loading,
   rerunInProgress,
   onCancelTask,
+  onObserve,
+  cancelPhase,
+  canWrite = true,
+  stale,
+  approval,
   onRerunTask,
   onSessionChange,
   currentUsername,
@@ -73,13 +81,19 @@ export function TaskDetail({
   loading: boolean;
   rerunInProgress: boolean;
   onCancelTask: (task: Task) => void;
+  onObserve?: () => void;
+  cancelPhase?: CancelPhase;
+  canWrite?: boolean;
+  stale?: boolean;
+  approval?: ApprovalItem;
   onRerunTask: (task: Task, agent?: Task["agent"]) => void;
-  onSessionChange?: () => Promise<void>;
+  onSessionChange?: () => Promise<TaskDetailData | void>;
   currentUsername?: string;
   onSelectTask?: (taskId: string) => void;
   onReturnToQueue?: () => void;
 }) {
   const { locale, text } = useTaskMessages();
+  const addons = useContext(CodingAgentAddons);
   const [activeTab, setActiveTab] = useState<DetailTab>("overview");
   // The terminal unmounts on tab navigation; keep the last live confirmation
   // here so an idle detail poll does not discard the current Session's hint.
@@ -186,6 +200,8 @@ export function TaskDetail({
   const autoFollowKey = `${selectedTask.id}-${selectedTask.status}`;
   const taskTitle = getTaskTitle(selectedTask) ?? selectedTask.project.pathWithNamespace;
   const run = provenanceTask ?? selectedTask;
+  const canCancel = canWrite && !stale && !isTerminalStatus(run.status) && cancelPhase !== "denied"
+    && (!taskWaitReason(run) || selectedDetail?.queueWait?.canCancel === true);
   const published = run.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && run.payload !== null &&
     typeof run.payload === "object" && ("fixPreviewRetry" in run.payload || "fixPreview" in run.payload);
   const rerunLabel = published ? (rerunInProgress ? text.verifyingPreview : text.retryPreview)
@@ -195,6 +211,14 @@ export function TaskDetail({
   const reviewOverview = isTerminalStatus(run.status) && (
     run.trigger === "MR_ASSIGNED_REVIEW" || run.trigger === "MR_UPDATED_REVIEW" || run.trigger === "SLASH_REVIEW"
   );
+  // The server resolves the new route and rechecks credentials on every rerun.
+  // An old or withdrawn addon must never make the browser select the first CLI.
+  const chosen = rerunAgent ?? run.agent;
+  const choices = addons.filter(({ id, capabilities }) => {
+    if (!reviewOverview || !capabilities) return id === run.agent;
+    return capabilities.docker.includes("review") || capabilities.substrate.includes("review");
+  });
+  const unavailable = !PREFERENCE_AGENTS.includes(chosen) && !choices.some(entry => entry.id === chosen);
   const reviewView = selectedRow?.task.id === selectedTask.id || selectedRow?.task.id === reviewViewOwnerTaskId(selectedTask)
     ? selectedRow?.reviewView
     : undefined;
@@ -206,7 +230,7 @@ export function TaskDetail({
     </a>
   );
   const targetType = selectedTask.mergeRequest ? "MR" : selectedTask.issue ? "Issue" : undefined;
-  const agent = run.agent === "codex" ? "Codex" : run.agent === "claude" ? "Claude Code" : run.agent;
+  const agent = labelForAgent(run.agent);
   const model = modelFactFor(run, observedModels, locale)?.value ?? text.missing;
   const credential = credentialAttributionFact(run.authSource, locale)?.value ?? text.missing;
 
@@ -255,39 +279,42 @@ export function TaskDetail({
           </div>
           <div className="detail-actions">
             <ReviewViewAction task={run} view={reviewView} child={reviewChild} />
-            {canRerunTask(selectedTask) && (!published || run.status === "FAILED") ? (
+            {canWrite && !stale && canRerunTask(run) && (!published || run.status === "FAILED") ? (
               <>
                 {!published && <select
                   aria-label={text.runner}
                   className="agent-select rerun-agent-select"
                   disabled={rerunInProgress}
-                  title={text.runnerHint}
-                  value={rerunAgent ?? selectedTask.agent}
+                  title={unavailable ? text.runnerUnavailable : text.runnerHint}
+                  value={chosen}
                   onChange={(event) => setRerunChoice({ taskId: selectedTask.id, agent: event.currentTarget.value as Task["agent"] })}
                 >
-                  <option value="codex">Codex</option>
-                  <option value="claude">Claude Code</option>
-                  <option value="opencode">opencode</option>
+                  {unavailable && <option value={chosen} disabled>{chosen} · {text.runnerUnavailable}</option>}
+                  {PREFERENCE_AGENTS.map(name => <option key={name} value={name}>{labelForAgent(name)}</option>)}
+                  {choices.map(({ id, displayName }) => <option key={id} value={id}>{displayName} · {id}</option>)}
                 </select>}
                 <button
                   aria-label={rerunLabel}
                   className="text-button"
-                  disabled={rerunInProgress}
-                  onClick={() => onRerunTask(selectedTask, !published && rerunAgent !== selectedTask.agent ? rerunAgent : undefined)}
+                  disabled={rerunInProgress || (!published && unavailable)}
+                  onClick={() => onRerunTask(run, !published && chosen !== run.agent ? chosen : undefined)}
                   type="button"
                 >
                   <RotateCw size={15} />
                   <span>{rerunLabel}</span>
                 </button>
               </>
-            ) : !isTerminalStatus(selectedTask.status) ? (
+            ) : canCancel ? (
               <button
                 aria-label={text.cancel}
                 className="danger-button"
-                title={locale === "en"
+                title={taskWaitReason(run) ? (locale === "en"
+                  ? "Once cancelled, this task will not rejoin the queue. To run later, submit a new task."
+                  : "确认取消后本任务不会重新入队。改期需另行发起新任务。") : locale === "en"
                   ? "Stop this task and revoke its temporary tokens. The account credential stays available."
                   : "停止本任务并撤销其临时令牌，保留账号凭证和绑定。"}
-                onClick={() => onCancelTask(selectedTask)}
+                disabled={cancelPhase === "sending" || cancelPhase === "accepted" || cancelPhase === "unknown"}
+                onClick={() => onCancelTask(run)}
                 type="button"
               >
                 <CircleStop size={15} />
@@ -315,7 +342,7 @@ export function TaskDetail({
               </Tooltip.Portal>
             </Tooltip.Root>
           </Tooltip.Provider>
-          <StatusChip task={selectedTask} locale={locale} />
+          <StatusChip task={run} locale={locale} />
         </div>
         <dl aria-label={text.summary} className="detail-run-facts">
           <div><dt>Agent</dt><dd>{agent}{run.runnerExecution?.backend && ` · ${run.runnerExecution.backend.toUpperCase()}`}</dd></div>
@@ -368,6 +395,12 @@ export function TaskDetail({
         role="tabpanel"
         tabIndex={0}
       >
+        {(activeTab === "overview" || stale || cancelPhase) && (
+          <TaskProgress task={run} detail={selectedDetail} stale={stale} approval={approval} canCancel={canCancel}
+            cancelPhase={cancelPhase} onObserve={onObserve}
+            onTerminal={selectedDetail?.sessionTerminalOpen && onSessionChange && (!session?.gitlabUsername || session.gitlabUsername === currentUsername)
+              ? () => focusTab(tabs.findIndex(tab => tab.id === "terminal")) : undefined} />
+        )}
         {loading ? (
           <LoadingPanel label={text.loading} />
         ) : (
@@ -427,7 +460,7 @@ export function TaskDetail({
               />
             ) : null}
 
-            {activeTab === "terminal" ? (
+            {activeTab === "terminal" && !stale ? (
               <TerminalTab detail={detail} selectedTask={selectedTask} onSessionChange={onSessionChange}
                 currentUsername={currentUsername} confirmedResizeIdentity={confirmedResizeIdentity}
                 onResizeConfirmed={rememberTerminalResize} />

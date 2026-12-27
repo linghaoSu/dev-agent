@@ -39,6 +39,7 @@ export type TaskTableState = "loading" | "error" | "ready";
  */
 export function TaskTable({
   emptyAction,
+  resetFilters,
   expanded,
   groups,
   hasMore = false,
@@ -58,6 +59,7 @@ export function TaskTable({
 }: {
   /** Shown on the empty state when a filter hides everything: back to 全部. */
   emptyAction?: () => void;
+  resetFilters?: ReactNode;
   expanded: ReadonlySet<string>;
   groups: TaskGroup[];
   /** Whether the server reported another page after the current one. */
@@ -151,6 +153,7 @@ export function TaskTable({
         </div>
       ) : groups.length === 0 ? (
         <QueueEmptyState
+          resetFilters={resetFilters}
           action={showAllProjects ? { label: "查看全部项目", onClick: showAllProjects.onClick, primary: true }
             : emptyAction ? { label: "查看全部任务", onClick: emptyAction, primary: true } : undefined}
           hint={showAllProjects?.from === "project" ? "当前项目范围内没有任务符合所选状态。"
@@ -446,11 +449,13 @@ function NestedViewRow({ active, child, onSelect }: { active: boolean; child: Re
 
 function QueueEmptyState({
   action,
+  resetFilters,
   hint,
   icon,
   title,
 }: {
   action?: { label: string; onClick: () => void; primary?: boolean };
+  resetFilters?: ReactNode;
   hint: string;
   icon: ReactNode;
   title: string;
@@ -465,6 +470,7 @@ function QueueEmptyState({
           {action.label}
         </button>
       ) : null}
+      {resetFilters}
     </div>
   );
 }

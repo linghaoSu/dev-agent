@@ -21,6 +21,7 @@ const browser = process.env.WEBTTY_TEST_CHROMIUM;
 const checkLayout = String.raw`
   import { createRoot } from "react-dom/client";
   import { TaskDetail } from "./src/components/TaskDetail.tsx";
+  import { CodingAgentAddons } from "./src/coding-agent-addons.ts";
   const fixture = document.querySelector("#fixture");
   const root = createRoot(fixture);
   const panel = () => document.querySelector(".detail-body");
@@ -28,7 +29,7 @@ const checkLayout = String.raw`
   let detailRefreshes = 0;
   let serverClosed = false;
   function renderTask(id, fixed = true, sessionId = fixed ? "active-fixture" : undefined) {
-    const task = { id, agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
+    const task = { id, agent: sessionId === "lookup-fixture" ? "agy" : "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
       createdAt: "2026-12-03T00:00:00Z", project: { id: 1, path: "project", pathWithNamespace: id + "/project" },
       ...(fixed ? { runnerExecution: { backend: "ax", phase: "exited" } } : {}) };
     const detail = { task, sessionTerminalOpen: true, auditEvents: [], logs: [], skills: [],
@@ -38,6 +39,7 @@ const checkLayout = String.raw`
         detailRefreshes++;
         if (sessionId === null) renderTask(id, fixed, fixed ? "active-fixture" : "docker-fixture");
         else if (serverClosed) renderTask(id, fixed, sessionId);
+        else return detail;
       }} currentUsername="fixture" />);
   }
   const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -119,6 +121,50 @@ const checkLayout = String.raw`
     await waitFor(() => panel()?.id === "task-detail-panel-" + name);
     await paint();
   }
+  async function exerciseRerunChoice() {
+    const addons = [
+      { id: "addon-agy", displayName: "AGY", capabilities: { docker: ["review"], substrate: ["review"] } },
+      { id: "addon-ink", displayName: "Ink", capabilities: { docker: ["review"], substrate: [] } },
+      { id: "addon-term", displayName: "Terminal", capabilities: { docker: ["session"], substrate: [] } },
+    ];
+    const calls = [];
+    const render = async (trigger, agent, payload = {}) => {
+      const task = { id: trigger + agent, agent, trigger, status: "FAILED", payload,
+        createdAt: "2026-12-03T00:00:00Z", project: { id: 1, pathWithNamespace: "fixture/project" },
+        mergeRequest: { iid: 205, title: "Review change" } };
+      root.render(<CodingAgentAddons.Provider value={addons}>
+        <TaskDetail detail={{ task, logs: [], skills: [], auditEvents: [] }} logs={[]}
+          selectedTask={{ ...task, agent: "codex" }} loading={false} rerunInProgress={false}
+          onCancelTask={() => {}} onRerunTask={(run, override) => calls.push([run.agent, override])} />
+      </CodingAgentAddons.Provider>);
+      await paint();
+    };
+    const picker = () => fixture.querySelector(".rerun-agent-select");
+    const rerun = () => fixture.querySelector('.detail-actions button[aria-label="重跑"]');
+    await render("SLASH_REVIEW", "addon-agy");
+    if (picker().value !== "addon-agy" || !picker().selectedOptions[0].textContent.includes("AGY") ||
+        picker().querySelector('[value="addon-term"]')) throw Error("Review picker lost the original addon or offered a session-only addon");
+    rerun().click();
+    picker().value = "addon-ink";
+    picker().dispatchEvent(new Event("change", { bubbles: true }));
+    await paint();
+    rerun().click();
+    await render("MR_ASSIGNED_REVIEW", "addon-ink");
+    if (picker().value !== "addon-ink") throw Error("Automatic review lost its original addon");
+    rerun().click();
+    await render("SLASH_REVIEW", "addon-removed");
+    if (picker().value !== "addon-removed" || !rerun().disabled) throw Error("Unavailable addon fell back to a builtin");
+    rerun().click();
+    for (const [trigger, role] of [["MR_FIX_PLAN", "plan"], ["MR_FIX_PLAN_APPROVED_IMPLEMENTATION", "publish"]]) {
+      await render(trigger, "addon-agy", { agyMrPatch: role });
+      if (picker() || rerun()) throw Error("Restricted AGY task offered a copy");
+    }
+    await render("MR_FIX_PLAN_APPROVED_IMPLEMENTATION", "codex", { fixPreviewRetry: {} });
+    if (picker() || rerun()) throw Error("Preview verification offered another runner");
+    fixture.querySelector('.detail-actions button[aria-label="仅复验预览"]').click();
+    if (JSON.stringify(calls) !== JSON.stringify([["addon-agy", null], ["addon-agy", "addon-ink"], ["addon-ink", null], ["codex", null]]))
+      throw Error("Rerun submitted an unexpected agent override");
+  }
   async function exerciseTaskDetails() {
     const project = { id: 1, path: "project", pathWithNamespace: "fixture/project" };
     const base = { agent: "codex", status: "COMPLETED", createdAt: "2026-12-03T00:00:00Z", project };
@@ -189,7 +235,9 @@ const checkLayout = String.raw`
   }
   async function run() {
     fixture.style.height = "844px";
+    await exerciseRerunChoice();
     renderTask("fixture");
+    await paint();
     await waitFor(() => panel()?.id === "task-detail-panel-overview");
     const taskDetails = await exerciseTaskDetails();
     fixture.style.height = "720px";
@@ -260,10 +308,15 @@ const checkLayout = String.raw`
     const fixedReconnect = () => [...mount().querySelectorAll(".terminal-toolbar button")]
       .find(button => button.textContent === "以固定尺寸重连");
     await waitFor(() => fixedReconnect(), "offer a fixed reconnect");
+    const interrupted = fixture.querySelector('[data-testid="terminal-disconnected"]');
+    if (!interrupted?.textContent.includes("写入待核对") || !interrupted.textContent.includes("任务执行") ||
+        !actions().some(button => button.textContent === "继续观察"))
+      throw Error("Missing confirmed operations or pending writes after disconnect");
     const fixedToolbarVisible = hit(fixedReconnect());
     await paint();
     fixedReconnect().click();
     await waitFor(() => mount().querySelector('[role="status"]').textContent.includes("终端已连接"), "confirm fixed reconnect");
+    if (fixture.querySelector('[data-testid="terminal-disconnected"]')) throw Error("Reconnect left a stale interruption notice");
     await paint();
     const readyBeforeReplay = focused(frame);
     await fetch("/release-replay", { method: "POST" });
@@ -570,8 +623,27 @@ const checkLayout = String.raw`
     const close = await fetch("/close-session", { method: "POST" });
     if (!close.ok) throw new Error("Missing live terminal to close");
     await waitFor(() => fixture.textContent.includes("会话已关闭") && !mount(), "read the closed session without reconnecting");
+    const dockerDetailRefreshes = detailRefreshes - axDetailRefreshes;
+    serverClosed = false;
+    renderTask("fixture", true, "lookup-fixture");
+    const observe = () => actions().find(b => b.textContent === "继续观察" && !b.disabled);
+    await waitFor(() => observe() && fixture.textContent.includes("凭证注入查询异常") && !mount(),
+      "keep a transient credential failure fenced after automatic readback");
+    if (generationNumber !== 11) throw Error("Automatic readback retried the connection");
+    observe().click();
+    await terminalReady();
+    if (generationNumber !== 12 || wire.inputs || fixture.querySelector('[data-testid="terminal-disconnected"]'))
+      throw Error("Manual readback did not reconnect the same session exactly once without input");
+    actions().find(b => b.textContent === "重新连接").click();
+    await waitFor(() => observe() && fixture.textContent.includes("当前会话的凭据不可用") && !mount(),
+      "block an unavailable credential");
+    const beforeCheck = detailRefreshes;
+    observe().click();
+    await waitFor(() => detailRefreshes > beforeCheck && observe(), "read back a blocked session");
+    await paint();
+    if (generationNumber !== 13 || mount()) throw Error("Observation retried a denied credential");
     await fetch("/result", { method: "POST", body: JSON.stringify({
-      observed, writableFrames, taskDetails, actionLayout, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
+      observed, writableFrames, taskDetails, actionLayout, axDetailRefreshes, dockerDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
       overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: synchronizedBeforeClose, dockerUsedGitLabLogin,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
       historyBefore, historyAfter, replayLiveOffset, rowHeight,
@@ -719,6 +791,13 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     }, request: { url?: string }) => {
       if (socket.protocol !== SESSION_TERMINAL_PROTOCOL) return;
       const connection = ++connectionCount;
+      if (connection === 11) { socket.close(4409, "credential_lookup_error"); return; }
+      if (connection === 12) {
+        socket.send(JSON.stringify({ type: "ready", resize: false }));
+        socket.send(JSON.stringify({ type: "data", data: "fixture prompt> " }));
+        return;
+      }
+      if (connection >= 13) { socket.close(4409, "no_credential_bound"); return; }
       resizeRequests.push(Boolean(request.url?.includes("terminalResize=1")));
       if (connection === 2) { socket.close(1011, "Session attach failed"); return; }
       if (connection === 4) idleSocket = socket;

@@ -14,7 +14,9 @@ type WebTerminalProps = {
   backend?: "docker" | "ax" | "sandbox";
   resizeOnConnect?: boolean;
   onResizeConfirmed?: () => void;
-  onDisconnect?: () => void;
+  onDisconnect?: (event: CloseEvent) => void;
+  onReady?: () => void;
+  allowReconnect?: boolean;
 };
 
 export function WebTerminal(props: WebTerminalProps) {
@@ -43,7 +45,7 @@ const terminalStatusMessage: Record<TerminalStatus, string> = {
   disconnected: "连接已断开。",
 };
 
-function TaskWebTerminal({ connectTarget, taskId, oauth = false, backend, resizeOnConnect = false, onResizeConfirmed, onDisconnect }: WebTerminalProps) {
+function TaskWebTerminal({ connectTarget, taskId, oauth = false, backend, resizeOnConnect = false, onResizeConfirmed, onDisconnect, onReady, allowReconnect = true }: WebTerminalProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
@@ -62,6 +64,8 @@ function TaskWebTerminal({ connectTarget, taskId, oauth = false, backend, resize
   const preferResize = oauth && (backend !== "ax" || resizeOnConnect);
   // Detail polling can pick up a later resize receipt. It must not reopen a live socket.
   const initialResize = useRef(preferResize);
+  const onReadyRef = useRef(onReady);
+  useEffect(() => { onReadyRef.current = onReady; }, [onReady]);
   const onDisconnectRef = useRef(onDisconnect);
   useEffect(() => { onDisconnectRef.current = onDisconnect; }, [onDisconnect]);
   const onResizeConfirmedRef = useRef(onResizeConfirmed);
@@ -151,6 +155,7 @@ function TaskWebTerminal({ connectTarget, taskId, oauth = false, backend, resize
       isCurrent: () => socketRef.current === socket,
       onStatus: (next) => {
         setStatus(next);
+        if (next === "ready") onReadyRef.current?.();
         if (next === "error" || next === "disconnected") setIdleDeadline(null);
       },
       onIdleWarning: (remaining) => {
@@ -185,7 +190,7 @@ function TaskWebTerminal({ connectTarget, taskId, oauth = false, backend, resize
         setActiveSocket(null);
         const message = sessionTerminalCloseMessage(event);
         setCloseMessage(message);
-        onDisconnectRef.current?.();
+        onDisconnectRef.current?.(event);
         terminalRef.current?.writeln(`\r\n${message}`);
       },
     });
@@ -198,7 +203,7 @@ function TaskWebTerminal({ connectTarget, taskId, oauth = false, backend, resize
 
   const connectButton = (
     <button className={connectTarget && oauth ? "text-button" : undefined} onClick={() => connect(preferResize)} type="button">
-      {activeSocket ? "重新连接" : "连接"}
+      {activeSocket || status === "disconnected" ? "重新连接" : "连接"}
     </button>
   );
   const fixed = backend === "ax" && !resizeSupported;
@@ -211,11 +216,11 @@ function TaskWebTerminal({ connectTarget, taskId, oauth = false, backend, resize
           placeholder="来自 /session open 的会话令牌"
           aria-label="会话令牌"
         />}
-        {connectTarget && oauth ? createPortal(connectButton, connectTarget) : connectButton}
-        {fixed && oauth && status === "ready" ? (
+        {allowReconnect && (connectTarget && oauth ? createPortal(connectButton, connectTarget) : connectButton)}
+        {allowReconnect && fixed && oauth && status === "ready" ? (
           <button onClick={() => connect(true)} type="button">尝试同步尺寸</button>
         ) : null}
-        {offerFixedReconnect ? (
+        {allowReconnect && offerFixedReconnect ? (
           <button onClick={() => connect(false)} type="button">以固定尺寸重连</button>
         ) : null}
         {/* A toolbar reflow resizes the PTY and can make the TUI query xterm.
