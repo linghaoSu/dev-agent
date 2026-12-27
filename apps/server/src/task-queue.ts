@@ -10,6 +10,7 @@ export interface TaskQueueAdapter {
 
 interface ProcessQueueOptions {
   delayMs?: number;
+  recoverPending?: true;
   /** An expired claim with a persisted publication may only reconcile the original push. */
   recoverPublication?: true;
 }
@@ -279,7 +280,17 @@ class BullMqTaskQueue implements TaskQueueAdapter {
       attempts: 1,
       delay: delayMs,
     };
-    await this.queue.add("process-task", { taskId }, jobOptions);
+    const job = await this.queue.add("process-task", { taskId }, jobOptions);
+    // A failed first task read leaves the original ID in BullMQ's failed set.
+    // Adding that ID again only returns it. Retry in place without duplicating waiting jobs.
+    if (options.recoverPending && await job.isFailed()) {
+      try {
+        await job.retry("failed");
+      } catch (error) {
+        // A concurrent sweep may already have moved this job back to waiting.
+        if (await job.isFailed()) throw error;
+      }
+    }
   }
 
   async enqueueReportRetry(taskId: string, delayMs: number, retry?: ReportRetryQueueOptions): Promise<void> {

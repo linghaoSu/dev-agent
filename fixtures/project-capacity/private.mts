@@ -2,6 +2,7 @@
 // and settlements. Only the external credentials, execution and receipts are synthetic.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { setTimeout as sleep } from "node:timers/promises";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { postgresReviewViewQuestions } from "../../apps/server/src/modules/review-view/ask-store-postgres.ts";
@@ -12,6 +13,7 @@ import { createSubstrateQuestionDispatch } from "../../apps/server/src/modules/r
 import { postgresSubstrateQuestions } from "../../apps/server/src/modules/review-view/substrate-question-postgres.ts";
 import type { DispatchPrivateQuestion } from "../../apps/server/src/ports/review-view-question.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { reconcileProcessTasks } from "../../apps/server/src/reconciliation.ts";
 import { projectCapacityWaitAttempts } from "../../apps/server/src/runner-route.ts";
 import { PrismaActorRunStore } from "../../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { CODEX_EVIDENCE_MODEL } from "../../packages/runner/src/agents/codex.ts";
@@ -84,6 +86,7 @@ export async function privateTraffic(db: PrismaClient, createHarness: typeof har
   const store = stores[0]!;
   const deadline = AbortSignal.timeout(35_000);
   const hold = Promise.withResolvers<void>(), holdReview = Promise.withResolvers<void>();
+  const failBeforeClaim = new Set<string>();
   const executions = new Map<string, number>(), terminalDeliveries = new Set<string>();
   let firstPrivate: string | undefined, ownReview: string | undefined, reviewStarted = false;
   const execute = async (id: string) => {
@@ -124,6 +127,7 @@ export async function privateTraffic(db: PrismaClient, createHarness: typeof har
         privateQuestions: native ? { dispatchSubstrate: adapter.dispatchSubstrate } : { dispatchDocker: adapter.dispatchDocker } });
       consumers.push(consumer);
       consumer.queue.start(async id => {
+        if (failBeforeClaim.delete(id)) throw new Error("Fixture first read unavailable");
         const status = (await replica.getTask(id))?.status;
         await consumer.worker.processTask(id);
         if (status === "CANCELLED" || status === "COMPLETED") terminalDeliveries.add(id);
@@ -151,8 +155,8 @@ export async function privateTraffic(db: PrismaClient, createHarness: typeof har
       assert.deepEqual(duplicate, first);
       return first;
     };
-    const review = async (id: number) => {
-      const { task } = await store.reserveMergeRequestReviewTask({ project: project(id), mergeRequest: mr(iid + id),
+    const review = async (id: number, number = iid + id) => {
+      const { task } = await store.reserveMergeRequestReviewTask({ project: project(id), mergeRequest: mr(number),
         agent: "codex", trigger: "SLASH_REVIEW", generation: 1, headSha, command: { kind: "review", scope: "diff" },
         triggerActor: { gitlabUserId: id, username: "fixture-" + id }, payload: { object_kind: "note" } });
       assert(task);
@@ -206,7 +210,28 @@ export async function privateTraffic(db: PrismaClient, createHarness: typeof har
     const history = postgresReviewViewQuestions(db);
     assert.equal((await history.listForOwner(viewer)).filter(row => row.answer === answer).length, 3);
     assert.equal((await history.listForOwner({ ...viewer, gitlabUserId: 99 })).length, 0);
-    return { backend, otherCompletedMs, totalMs: Date.now() - started, otherCompletedBeforeRelease: true,
+    const totalMs = Date.now() - started;
+
+    // A failed delivery before the task is claimed retains its original ID.
+    const require = createRequire(new URL("../../apps/server/package.json", import.meta.url));
+    const { Queue } = require("bullmq");
+    const inspector = new Queue(name, { connection: { host: "127.0.0.1", port: Number(new URL(redisUrl).port) } });
+    try {
+      const ids = [(await submit()).taskId, await review(otherId, iid + otherId + 1)];
+      for (const id of ids) {
+        failBeforeClaim.add(id);
+        await queue.enqueue(id);
+        await wait("retained failure", async () => await inspector.getJobState(id) === "failed");
+        assert.equal((await store.getTask(id))?.status, "PENDING");
+      }
+      await Promise.all(consumers.map(({ queue }, i) => reconcileProcessTasks({ store: stores[i]!, queue })));
+      await Promise.all(ids.map(done));
+      for (const id of ids) assert.equal(executions.get(id), 1);
+      assert.equal((await history.listForOwner(viewer)).filter(row => row.answer === answer).length, 4);
+    } finally {
+      await inspector.close();
+    }
+    return { backend, otherCompletedMs, totalMs, otherCompletedBeforeRelease: true, recoveredBeforeClaim: 2,
       cancelledExecutions: 0, duplicateExecutions: 0, timings };
   } finally {
     hold.resolve();

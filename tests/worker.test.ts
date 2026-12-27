@@ -436,7 +436,7 @@ describe("Worker", () => {
       close: async () => undefined,
     };
     await reconcileProcessTasks({ store, queue, now: new Date(retryAt + 1) });
-    expect(queue.enqueue).toHaveBeenCalledWith(task.id, { delayMs: 0 });
+    expect(queue.enqueue).toHaveBeenCalledWith(task.id, { delayMs: 0, recoverPending: true });
   });
 
   it("continues execution when startup audit persistence has a serialization conflict", async () => {
@@ -974,7 +974,7 @@ describe("Worker", () => {
     const enqueue = vi.fn(async () => undefined);
     await reconcileProcessTasks({ store, queue: { enqueue } });
     expect(enqueue).toHaveBeenCalledOnce();
-    expect(enqueue).toHaveBeenCalledWith(pending.id, { delayMs: 0 });
+    expect(enqueue).toHaveBeenCalledWith(pending.id, { delayMs: 0, recoverPending: true });
   });
 
   it("does not let an expired worker complete a task after another owner reclaims it", async () => {
