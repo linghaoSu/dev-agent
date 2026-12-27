@@ -5,6 +5,7 @@ import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSear
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
 import { isTaskDetailStable } from "./components/shared.ts";
 import { QuickAccessPalette, isMacPlatform } from "./components/QuickAccessPalette.tsx";
+import { ConsoleLanguageSelect } from "./components/ConsoleLanguageSelect.tsx";
 import { TaskLocaleContext, useBrowserTaskLocale } from "./components/task-i18n.ts";
 import { GuideButton, GuideProvider } from "./components/onboarding/Guide.tsx";
 import { QueueGuide } from "./components/onboarding/QueueGuide.tsx";
@@ -37,21 +38,12 @@ export { TranscriptStream, turnStaysOpen } from "./components/transcript.tsx";
 type View = "tasks" | "dashboard" | "approvals" | "skills" | "profile" | "settings";
 
 const navItems = [
-  { to: "/tasks", label: "任务", icon: ListChecks, primary: true },
-  { to: "/projects", label: "项目", icon: FolderOpen, primary: true },
-  { to: "/dashboard", label: "用量", icon: Activity, primary: true },
-  { to: "/skills", label: "技能包", icon: Package, primary: true },
-  { to: "/approvals", label: "待审批", icon: Bell },
+  { to: "/tasks", view: "tasks" as const, icon: ListChecks, primary: true },
+  { to: "/projects", view: "profile" as const, icon: FolderOpen, primary: true },
+  { to: "/dashboard", view: "dashboard" as const, icon: Activity, primary: true },
+  { to: "/skills", view: "skills" as const, icon: Package, primary: true },
+  { to: "/approvals", view: "approvals" as const, icon: Bell },
 ];
-
-const viewCopy: Record<View, { title: string }> = {
-  tasks: { title: "任务" },
-  dashboard: { title: "用量" },
-  approvals: { title: "待审批" },
-  skills: { title: "技能包" },
-  profile: { title: "项目" },
-  settings: { title: "设置" },
-};
 
 const APPROVAL_NOTIFICATION_KEY = "ci-agent.approvalNotificationsEnabled";
 const APPROVAL_NOTIFICATION_SCOPE_KEY = "ci-agent.approvalNotificationScope";
@@ -84,17 +76,6 @@ function viewFromPath(pathname: string): View {
     return "settings";
   }
   return "tasks";
-}
-
-const settingsSubTitles: Array<[string, string]> = [
-  ["/settings/credentials", "我的凭证"],
-  ["/settings/group", "群组设置"],
-  ["/settings/system", "系统管理"],
-];
-
-function settingsTitle(pathname: string, canManageAgentAuth: boolean): string {
-  if (pathname.startsWith("/settings/system") && !canManageAgentAuth) return "部署状态";
-  return settingsSubTitles.find(([prefix]) => pathname.startsWith(prefix))?.[1] ?? "个人设置";
 }
 
 function readParam<T extends string>(params: URLSearchParams, key: string, allowed: Set<T>, fallback: T): T {
@@ -144,7 +125,14 @@ export function App() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [theme, toggleTheme] = useTheme();
   const taskLocale = useBrowserTaskLocale();
-  const taskPages = getQuickAccessMessages(taskLocale).pages;
+  const en = taskLocale === "en";
+  const quickAccessMessages = getQuickAccessMessages(taskLocale);
+  const pages = quickAccessMessages.pages;
+  useEffect(() => {
+    const previous = document.documentElement.lang;
+    document.documentElement.lang = taskLocale;
+    return () => { document.documentElement.lang = previous; };
+  }, [taskLocale]);
 
   /** For the 404 fallback, which runs from a poll callback that must not depend on the queue. */
   const tasksRef = useRef<Task[]>([]);
@@ -586,9 +574,6 @@ export function App() {
       });
     } else setDefaultedParam("filter", next, "all");
   }, [filter, preferGroup, selectedId, selectedTask, setDefaultedParam, updateParams]);
-  const activeCopy = activeView === "settings"
-    ? { title: groupPath ? `${groupPath.split("/").at(-1)} · 群组设置` : settingsTitle(location.pathname, Boolean(auth?.canManageAgentAuth)) }
-    : activeView === "tasks" || activeView === "approvals" ? { title: taskPages[activeView] } : viewCopy[activeView];
   const visibleError = activeView === "approvals"
     ? approvalsError
     : activeView === "dashboard"
@@ -619,9 +604,20 @@ export function App() {
 
   const inPreferences = location.pathname === "/settings/personal";
   const personalSettings = inPreferences || location.pathname === "/settings/credentials";
-  const quickAccessMessages = getQuickAccessMessages();
+  const viewTitles: Record<View, string> = {
+    tasks: pages.tasks, dashboard: pages.usage, approvals: pages.approvals,
+    skills: pages.skills, profile: pages.projects, settings: en ? "Settings" : "设置",
+  };
+  const preferencesLabel = en ? pages.preferences : "偏好";
+  const credentialsLabel = en ? "Credentials" : "凭证";
+  const personalLabel = en ? "My settings" : "我的设置";
+  const systemLabel = auth.canManageAgentAuth ? pages.systemAdmin : pages.deploymentStatus;
+  const activeTitle = personalSettings ? (inPreferences ? preferencesLabel : credentialsLabel)
+    : groupPath ? `${groupPath.split("/").at(-1)} · ${en ? "Group settings" : "群组设置"}`
+    : activeView === "settings" ? systemLabel : viewTitles[activeView];
+  const docsLabel = en ? "Documentation (opens in a new tab)" : "文档（在新标签页打开）";
   const quickAccessShortcutHint = isMacPlatform() ? "⌘K" : "Ctrl K";
-  const returnTitle = viewCopy[viewFromPath(settingsReturn.pathname ?? "/tasks")].title;
+  const returnTitle = viewTitles[viewFromPath(settingsReturn.pathname ?? "/tasks")];
   const visibleNav = navItems.filter((item) =>
     (item.to !== "/skills" || auth.skillRegistryEnabled));
   // Queue groups already have the viewer's access checks and activity order.
@@ -640,7 +636,7 @@ export function App() {
       to={{ pathname: item.to, search: location.search }}
     >
       <item.icon aria-hidden="true" size={15} />
-      <span>{item.to === "/tasks" ? taskPages.tasks : item.to === "/approvals" ? taskPages.approvals : item.label}</span>
+      <span>{viewTitles[item.view]}</span>
       {item.to === "/approvals" && approvalCount > 0 ? <em className="nav-badge">{approvalCount}</em> : null}
     </NavLink>
   );
@@ -654,25 +650,25 @@ export function App() {
           </div>
           <div>
             <strong>CI Agent</strong>
-            <span>GitLab 机器人</span>
+            <span>{en ? "GitLab bot" : "GitLab 机器人"}</span>
           </div>
         </div>
         {personalSettings ? (
-          <nav aria-label="个人设置导航" className="nav-list personal-settings-nav">
-            <Link aria-label={`返回${returnTitle}`} className="nav-item settings-return" to={settingsReturn}>
+          <nav aria-label={en ? "Personal settings navigation" : "个人设置导航"} className="nav-list personal-settings-nav">
+            <Link aria-label={en ? `Back to ${returnTitle}` : `返回${returnTitle}`} className="nav-item settings-return" to={settingsReturn}>
               <ChevronLeft aria-hidden="true" size={14} />
               <span>{returnTitle}</span>
             </Link>
             <div className="personal-settings-owner">
-              <strong>我的设置</strong>
+              <strong>{personalLabel}</strong>
               <span title={instanceCrumb(auth.user)}>@{auth.user.username}</span>
             </div>
-            <NavLink className="nav-item" state={{ settingsReturn }} to="/settings/personal#preferences">偏好</NavLink>
-            <NavLink className="nav-item" state={{ settingsReturn }} to="/settings/credentials">我的凭证</NavLink>
+            <NavLink className="nav-item" state={{ settingsReturn }} to="/settings/personal#preferences">{preferencesLabel}</NavLink>
+            <NavLink className="nav-item" state={{ settingsReturn }} to="/settings/credentials">{pages.credentials}</NavLink>
           </nav>
         ) : <nav
           className="nav-list"
-          aria-label="主导航"
+          aria-label={en ? "Main navigation" : "主导航"}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setMoreNavOpen(false);
           }}
@@ -686,14 +682,14 @@ export function App() {
           <button
             aria-controls="nav-extras"
             aria-expanded={moreNavOpen}
-            aria-label="更多导航"
+            aria-label={en ? "More navigation" : "更多导航"}
             className="nav-item nav-more"
             onClick={() => setMoreNavOpen((open) => !open)}
             ref={moreButton}
             type="button"
           >
             <Ellipsis aria-hidden="true" size={18} />
-            <span className="nav-more-label">更多</span>
+            <span className="nav-more-label">{en ? "More" : "更多"}</span>
           </button>
           <div className="nav-extras" data-open={moreNavOpen} id="nav-extras">
             {visibleNav.filter((item) => !item.primary).map(renderNavItem)}
@@ -703,19 +699,19 @@ export function App() {
               to="/settings/system"
             >
               <Server aria-hidden="true" size={15} />
-              <span>{auth.canManageAgentAuth ? "系统管理" : "部署状态"}</span>
+              <span>{systemLabel}</span>
             </NavLink>
             {auth.user.profileUrl ? (
               <a className="nav-item nav-profile" href={auth.user.profileUrl} target="_blank" rel="noreferrer">
                 <ExternalLink aria-hidden="true" size={15} />
-                <span>GitLab 个人资料</span>
+                <span>{pages.gitlabProfile}</span>
               </a>
             ) : null}
           </div>
         </nav>}
         {!personalSettings && recentProjects.length > 0 && (
-          <nav aria-label="最近项目" className="recent-projects">
-            <h2>最近项目</h2>
+          <nav aria-label={quickAccessMessages.groups.recentProjects} className="recent-projects">
+            <h2>{quickAccessMessages.groups.recentProjects}</h2>
             {recentProjects.map(({ id, pathWithNamespace }) => (
               <Link className="nav-item" key={id} title={pathWithNamespace} to={`/profile/${id}`}>
                 <FolderGit2 aria-hidden="true" size={15} />
@@ -730,12 +726,12 @@ export function App() {
         <header className="topbar">
           <div className="topbar-copy">
             {groupPath && <GroupBreadcrumbs path={groupPath} />}
-            {personalSettings && <span className="personal-crumb">我的设置<ChevronRight aria-hidden="true" size={14} /></span>}
-              <h1 title={groupPath ?? instanceCrumb(auth.user)}>{personalSettings ? (inPreferences ? "偏好" : "凭证") : activeCopy.title}</h1>
+            {personalSettings && <span className="personal-crumb">{personalLabel}<ChevronRight aria-hidden="true" size={14} /></span>}
+              <h1 title={groupPath ?? instanceCrumb(auth.user)}>{activeTitle}</h1>
             {activeView === "settings" && !personalSettings
-              ? <Link className="settings-return" to={settingsReturn}>返回</Link>
+              ? <Link className="settings-return" to={settingsReturn}>{en ? "Back" : "返回"}</Link>
               : managingProjects || (projectSettings && settingsOrigin)
-                ? <Link className="settings-return" to={settingsOrigin ?? "/projects"}>返回</Link>
+                ? <Link className="settings-return" to={settingsOrigin ?? "/projects"}>{en ? "Back" : "返回"}</Link>
                 : null}
           </div>
           <div className="topbar-actions">
@@ -752,23 +748,23 @@ export function App() {
               <kbd className="topbar-kbd">{quickAccessShortcutHint}</kbd>
             </button>
             <a
-              aria-label="文档（在新标签页打开）"
+              aria-label={docsLabel}
               className="text-button topbar-docs"
               href={auth.docsUrl}
               rel="noopener noreferrer"
               target="_blank"
-              title="文档（在新标签页打开）"
+              title={docsLabel}
             >
-              文档
+              {pages.docs}
               <ExternalLink aria-hidden="true" size={12} />
             </a>
-            <button className="icon-button" onClick={() => void refreshAll()} aria-label="刷新" type="button">
+            <button className="icon-button" onClick={() => void refreshAll()} aria-label={en ? quickAccessMessages.actions.refreshData : "刷新"} type="button">
               <RefreshCw size={15} />
             </button>
             <button
               className="icon-button"
               onClick={toggleTheme}
-              aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+              aria-label={theme === "dark" ? quickAccessMessages.actions.switchToLight : quickAccessMessages.actions.switchToDark}
               type="button"
             >
               {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
@@ -786,6 +782,7 @@ export function App() {
                     accountButton.current?.focus();
                     return;
                   }
+                  if (event.target instanceof HTMLSelectElement) return;
                   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
                   event.preventDefault();
                   const links = [...event.currentTarget.querySelectorAll<HTMLAnchorElement>(".account-links a")];
@@ -800,7 +797,7 @@ export function App() {
                 <button
                   aria-controls="account-links"
                   aria-expanded={accountOpen}
-                  aria-label={`@${auth.user.username} 的个人菜单`}
+                  aria-label={en ? `Account menu for @${auth.user.username}` : `@${auth.user.username} 的个人菜单`}
                   className="operator-identity"
                   title={instanceCrumb(auth.user)}
                   onClick={() => setAccountOpen((open) => !open)}
@@ -813,14 +810,15 @@ export function App() {
                     <span aria-hidden="true" className="operator-initials">{initials(auth.user.username)}</span>
                   )}
                 </button>
-                <nav aria-label="个人菜单" className="account-links" hidden={!accountOpen} id="account-links"
-                  onClick={() => setAccountOpen(false)}>
+                <nav aria-label={en ? "Account menu" : "个人菜单"} className="account-links" hidden={!accountOpen} id="account-links"
+                  onClick={event => { if (event.target instanceof Element && event.target.closest("a")) setAccountOpen(false); }}>
                   <Link className="nav-item" state={{ settingsReturn }} to="/settings/personal#preferences">
-                    <Settings aria-hidden="true" size={15} />偏好
+                    <Settings aria-hidden="true" size={15} />{preferencesLabel}
                   </Link>
                   <Link className="nav-item" state={{ settingsReturn }} to="/settings/credentials">
-                    <KeyRound aria-hidden="true" size={15} />凭证
+                    <KeyRound aria-hidden="true" size={15} />{credentialsLabel}
                   </Link>
+                  {accountOpen && <ConsoleLanguageSelect />}
                 </nav>
               </div>
               {!auth.canWrite ? (
@@ -828,7 +826,7 @@ export function App() {
                   className="text-button"
                   href={`/api/auth/gitlab/start?returnTo=${encodeURIComponent(window.location.pathname + window.location.search + window.location.hash)}`}
                 >
-                  提升授权
+                  {en ? "Grant write access" : "提升授权"}
                 </a>
               ) : null}
               <button
@@ -841,7 +839,7 @@ export function App() {
                 }
                 type="button"
               >
-                退出
+                {en ? "Sign out" : "退出"}
               </button>
             </div>
           </div>

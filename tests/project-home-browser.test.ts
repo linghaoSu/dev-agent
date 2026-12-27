@@ -20,6 +20,7 @@ import { BrowserRouter, Link } from "react-router-dom";
 import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
 import { App } from "./src/App.tsx";
 
+Object.defineProperty(navigator, "language", { configurable: true, value: "zh-CN" });
 const reads = [];
 const reviewReads = [];
 const repositoryRequests = [];
@@ -43,6 +44,8 @@ const reviewSettings = { ...projectMode, timing: "immediate",
 };
 const fieldWrites = [];
 let promptLanguage = null;
+let languageWrites = 0;
+let languagePreviews = 0;
 const credentialWrites = [];
 let releaseIgnore;
 let ignorePreview;
@@ -193,6 +196,7 @@ window.fetch = (input, options) => {
   }
   if (url.pathname === "/api/preferences/project/123/prompt-language" || url.pathname === "/api/preferences/project/789/prompt-language") {
     if (url.searchParams.has("preview")) {
+      languagePreviews++;
       const candidate = url.searchParams.get("preview");
       const selected = candidate === "inherit" ? null : candidate;
       const system = { layer: "system" };
@@ -206,6 +210,7 @@ window.fetch = (input, options) => {
       ], impact: { changed: selected === promptLanguage ? 0 : 1, unknown: 0 } }));
     }
     if (options?.method === "PUT") {
+      languageWrites++;
       const patch = JSON.parse(options.body);
       if (Object.keys(patch).join() !== "promptLanguage") throw new Error("Language save overwrote another setting");
       promptLanguage = patch.promptLanguage;
@@ -862,6 +867,32 @@ try {
           return !save.disabled && preview?.includes("平台 · 简体中文") && preview.includes("群组 sample/moved · English") &&
             preview.includes("1 个已接入项目") && preview.includes(choice ? "不注入语言指令" : "继承 · English");
         }, "Language preview did not show every level and the affected project count");
+        const before = [location.href, languageWrites, languagePreviews].join("|");
+        const account = document.querySelector(".operator-identity");
+        account.click();
+        await waitFor(() => document.querySelector("#account-links .console-language"), "Missing console language selector");
+        const language = document.querySelector("#account-links .console-language");
+        const changeLocale = value => {
+          language.value = value;
+          language.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        changeLocale("en");
+        await waitFor(() => {
+          const preview = select.closest(".group-preference-field").querySelector('[aria-label="Output language by scope"]')?.textContent;
+          return document.documentElement.lang === "en" && preview?.includes("Platform · Simplified Chinese") &&
+            preview.includes("Group sample/moved · English") && preview.includes(choice ? "No language instruction added" : "Inherit · English") &&
+            document.querySelector(".topbar-quick-access").textContent.includes("Quick access");
+        }, "The console and language preview did not switch together");
+        window.dispatchEvent(new Event("languagechange"));
+        await new Promise(requestAnimationFrame);
+        if (document.documentElement.lang !== "en" || localStorage.getItem("ci-agent.consoleLanguage") !== "en")
+          throw new Error("Browser language replaced the explicit display preference");
+        changeLocale("browser");
+        await waitFor(() => document.documentElement.lang === "zh-CN" && editor("language") === select, "Lost output language editor");
+        if (select.value !== choice || save.disabled || localStorage.getItem("ci-agent.consoleLanguage") !== null ||
+            before !== [location.href, languageWrites, languagePreviews].join("|"))
+          throw new Error("Display preference changed the project draft or sent another request");
+        account.click();
         save.click();
         await waitFor(() => !editor("language") && row("输出语言").textContent.includes(label) &&
           row("输出语言").textContent.includes(origin) &&

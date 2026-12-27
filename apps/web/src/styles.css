@@ -7932,6 +7932,7 @@ a.actor-badge:hover .actor-name {
 .account-links .nav-item { font-size: 13px; }
 .account-links .nav-item + .nav-item { margin-top: 2px; }
 .account-links .nav-item:focus-visible { background: var(--surface-3); outline-offset: -1px; }
+.account-links .console-language { min-width: 154px; margin-top: 4px; font-size: 13px; }
 
 .settings-return {
   white-space: nowrap;

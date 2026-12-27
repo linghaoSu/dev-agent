@@ -1,5 +1,6 @@
 import { VisualVerificationSetting } from "../../components/VisualVerificationSetting.tsx";
 import { useState } from "react";
+import { useTaskMessages } from "../../components/task-i18n.ts";
 import { AdminCredentialsSection } from "../../components/AdminCredentialsSection.tsx";
 import { WorkerAssignments } from "../../components/WorkerAssignments.tsx";
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
@@ -16,6 +17,7 @@ import { RunnerSection, deploymentVariables, focusSystemSection } from "../Setti
 import { useSettingsContext } from "./SettingsLayout.tsx";
 
 export function SystemSettingsPage() {
+  const en = useTaskMessages().locale === "en";
   const [searchParams] = useSearchParams();
   const { hash } = useLocation();
   const [routeRequest, setRouteRequest] = useState<{ agent: AgentName }>();
@@ -82,19 +84,21 @@ export function SystemSettingsPage() {
   const review = useSystemReviewViewSettings(onUnauthorized);
   const canReviewScopes = review.settings?.readOnly === false;
   const sections = {
-    runners: "Runner 状态",
-    ...(canManageAgentAuth ? { workers: "Worker 占用", routes: "部署级路由", variables: "部署变量", version: "版本信息", registry: "全部凭证" } : {}),
-    defaults: "运行偏好", review: "评审设置", ...(canReviewScopes ? { override: "按范围修改审查视图" } : {}),
-    ignore: "忽略规则", ...(skillRegistryEnabled ? { skills: "技能绑定" } : {}),
+    runners: en ? "Runners" : "Runner 状态",
+    ...(canManageAgentAuth ? { workers: en ? "Worker usage" : "Worker 占用", routes: en ? "Default routes" : "部署级路由", variables: en ? "Variables" : "部署变量", version: en ? "Version" : "版本信息", registry: en ? "All credentials" : "全部凭证" } : {}),
+    defaults: en ? "Run preferences" : "运行偏好", review: en ? "Review settings" : "评审设置", ...(canReviewScopes ? { override: en ? "Review overrides" : "按范围修改审查视图" } : {}),
+    ignore: en ? "Ignore rules" : "忽略规则", ...(skillRegistryEnabled ? { skills: en ? "Skill bindings" : "技能绑定" } : {}),
   };
   return (
     <div className="set-group system-settings">
       <div className="set-group-head">
-        <h2>{canManageAgentAuth ? "部署级操作" : "部署状态"}</h2>
-        <span title="部署级管理需要 AGENT_AUTH_MANAGER_USERS 白名单和写权限">部署配置对所有用户生效，具体权限见各分区。</span>
+        <h2>{en ? (canManageAgentAuth ? "Deployment settings" : "Deployment status") : (canManageAgentAuth ? "部署级操作" : "部署状态")}</h2>
+        <span title={en ? "Administration requires write access and membership in AGENT_AUTH_MANAGER_USERS." : "部署级管理需要 AGENT_AUTH_MANAGER_USERS 白名单和写权限"}>
+          {en ? "These settings apply to all users. Permissions vary by section." : "部署配置对所有用户生效，具体权限见各分区。"}
+        </span>
       </div>
 
-      <nav className="system-rail" aria-label="部署设置分区">
+      <nav className="system-rail" aria-label={en ? "Deployment settings" : "部署设置分区"}>
         {Object.entries(sections).map(([key, label]) => <button key={key} type="button"
           aria-current={activeSection === key ? "location" : undefined} aria-controls={"system-" + key} onClick={() => focusSystemSection(key)}>{label}</button>)}
       </nav>

@@ -5,6 +5,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import { fetchConnectedProjects } from "../../api.ts";
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
+import { useTaskMessages } from "../../components/task-i18n.ts";
 import { ScopeSections } from "../../components/ScopeSections.tsx";
 import { GroupRows, useGroupField } from "../../components/GroupEditor.tsx";
 import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
@@ -27,10 +28,11 @@ function parents(path: string) {
 
 export function GroupBreadcrumbs({ path, fromProject = false }: { path: string; fromProject?: boolean }) {
   const { state, pathname, search, hash } = useLocation();
+  const en = useTaskMessages().locale === "en";
   const targetState = fromProject ? { settingsReturn: { pathname, search, hash } } : state;
   const ancestors = fromProject ? [...parents(path), path] : parents(path);
-  return <nav className="group-crumbs" aria-label="群组路径">
-    <Link to="/projects">项目</Link>
+  return <nav className="group-crumbs" aria-label={en ? "Group path" : "群组路径"}>
+    <Link to="/projects">{en ? "Projects" : "项目"}</Link>
     {ancestors.map((parent) => (
       <Link key={parent} state={targetState} title={parent} to={groupUrl(parent)}>{parent.split("/").at(-1)}</Link>
     ))}
@@ -71,6 +73,7 @@ function useChildGroups(path: string) {
 export function GroupSettingsPage({ path }: { path: string }) {
   const { gitlabUserId, overview, runnersRefreshToken, skillRegistryEnabled, onUnauthorized } = useSettingsContext();
   const [params] = useSearchParams();
+  const en = useTaskMessages().locale === "en";
   const { state, hash } = useLocation();
   const [revision, setRevision] = useState(0);
   const [copyStatus, setCopyStatus] = useState("");
@@ -83,28 +86,28 @@ export function GroupSettingsPage({ path }: { path: string }) {
   return <article className="group-settings" aria-labelledby="group-title">
     <header>
       <h2 id="group-title">{path.split("/").at(-1)}</h2>
-      <Link className="text-button scope-switch" state={state} to="/projects/manage">切换范围</Link>
+      <Link className="text-button scope-switch" state={state} to="/projects/manage">{en ? "Switch scope" : "切换范围"}</Link>
       <p>{path} <button aria-label="复制群组路径" className="text-button" type="button"
         onClick={async () => setCopyStatus(await copyText(path) ? "已复制" : "复制失败")}><Copy size={12} /></button>
         <span role="status">{copyStatus}</span></p>
     </header>
     <details className="group-inheritance">
-      <summary>查看继承顺序</summary>
-      <div><strong>{path}</strong>本群组</div>
+      <summary>{en ? "Show inheritance order" : "查看继承顺序"}</summary>
+      <div><strong>{path}</strong>{en ? "This group" : "本群组"}</div>
       {parents(path).reverse().map(parent => <div key={parent}>
-        <Link state={state} to={groupUrl(parent)}>{parent}</Link>上级群组
+        <Link state={state} to={groupUrl(parent)}>{parent}</Link>{en ? "Parent group" : "上级群组"}
       </div>)}
-      <div><span>系统级</span>由管理员设置</div>
+      <div><span>{en ? "Platform" : "系统级"}</span>{en ? "Managed by administrators" : "由管理员设置"}</div>
     </details>
     <ScopeSections scope="group" skills={Boolean(skillRegistryEnabled)} subgroups={Boolean(childGroups)}>
       <GroupRows value={activeField}>
         <section id="defaults">
-          <h3 className="group-default-heading">默认行为
+          <h3 className="group-default-heading">{en ? "Defaults" : "默认行为"}
             <button type="button" className="text-button group-preference-more" aria-expanded={showMore}
               onClick={() => {
                 if (showMore && activeField[0].startsWith("more.") && !activeField[1]("")) return;
                 setShowMore(!showMore);
-              }}>{showMore ? "收起其他模型与推理设置" : "其他模型与推理设置"}</button>
+              }}>{en ? (showMore ? "Hide model settings" : "More model settings") : (showMore ? "收起其他模型与推理设置" : "其他模型与推理设置")}</button>
           </h3>
           <RunPreferenceSection scope={scope} scopeLabel={path} refreshToken={runnersRefreshToken + revision} showMoreAgents={showMore}
             opencodeCatalog={overview?.agents.find(agent => agent.agent === "opencode")?.catalog?.models} {...auth} />
