@@ -5,8 +5,8 @@ import { pathToFileURL } from "node:url";
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const entries = { preparer: "./cache-entry.mjs", checkout: "./checkout.mjs", manager: "./manager.mjs", playwright: "browser-owner" };
 
-// Only the fixed entrypoints mount this directory. Never expose it
-// through the package store, which the unprivileged agent can modify.
+// Only the fixed entrypoints mount this directory. Keep the marker
+// separate from the package store that the agent can modify.
 export async function activeEntry(role, uid, directory) {
   if (!Object.hasOwn(entries, role) || !uuid.test(uid)) throw new Error("Missing review store identity");
   const marker = directory + "/producer";

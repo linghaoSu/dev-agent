@@ -8,7 +8,7 @@ The checkout verifies that both commit objects exist and that the MR base is an 
 
 | Path | Owners and consumers |
 | --- | --- |
-| `/workspace` | Checkout writes the Git workspace, then sets ownership to UID/GID 1000 for Codex. Checkout needs `CHOWN` to prepare the volume |
+| `/workspace` | Checkout uses `CHOWN` to assign the checked-out tree to `1000:1000`. The Runner starts Codex as `0:0` inside the task container, so new files may belong to root |
 | `/run/ci-agent-checkout` | Checkout publishes an atomic `checkout.json`. Manager reads the matching run and SHAs before starting Codex |
 | `/run/ci-agent-control` | Manager generates the Runner control token before waiting for readiness. Manager and Runner are the only containers needing this mount |
 | `/run/ci-agent-output` | Runner records process state. Manager runs as UID 0/GID 1000 to read the final answer without additional filesystem capabilities |

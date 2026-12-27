@@ -1,6 +1,6 @@
 #!/bin/bash -p
 # Called only for an already checked-out browser MR with the dedicated Tag.
-# The caller has dropped to uid 1000. Keep stdin and stdout for Codex alone.
+# This wrapper and Codex run as UID 0 in the task container. Reserve stdin and stdout for Codex.
 restore() {
   local store=/run/ci-agent-vue-cache/store
   [[ -d "$store" && ! -L "$store" && -r "$store" && -x "$store" ]] || return 1
