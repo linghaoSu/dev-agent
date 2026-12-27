@@ -34,6 +34,8 @@ CODING_AGENT_ADDONS='[{"id":"addon-ink","serviceId":"ink-public","displayName":"
 
 修改 `displayName`、调整 `login` 顺序或添加登录方式，原有匹配凭证仍可用。移除凭证采用的登录方式或变更 `serviceId` 后，Docker 和 Substrate 都会拒绝使用该凭证。「我的凭证」会提示新建凭证、重新授权并绑定。新导入的 JSON 凭证不能用交互登录覆盖。恢复匹配配置后，原绑定可以再次使用。
 
+扩展每次交互登录都使用独立的空目录，服务端验证通过后才保存新凭证。取消、超时或验证失败会保留原账号和绑定。完全相同的 `auth.json` 可以再次验证。文件内容发生变化时，即使只是令牌轮换，`auth check` 也无法确认是否为同一账号。请在「我的凭证」中新建独立凭证，在服务商页面确认账号，验证通过后手动切换需要更新的绑定。
+
 升级 Server 和 Worker 前先应用新增可空登录方式字段的迁移。旧版 OAuth 凭证未区分 JSON 导入和交互登录。在同一授权域内，只要保留任一 OAuth 入口，就继续兼容这些旧凭证。已有部署切换到不兼容的协议时，请同步更换 `serviceId` 或扩展 ID，让旧凭证也必须重新授权。
 
 运行中的服务通过 `/api/runners` 和 `/api/auth/gitlab/me` 返回每个扩展的 `login`、`capabilities.docker` 和 `capabilities.substrate`。在有权访问的项目中，读取 `/api/projects/:projectId/settings/effective` 的 `addonReviewBackend` 来确定首评适用哪一列。字段缺失时路由尚未确认。其他操作可能使用不同的后端。已声明的能力仍需匹配的凭证绑定和模型。

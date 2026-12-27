@@ -1,6 +1,7 @@
 import { authorizeSubstrateClaudeReview } from "../apps/server/src/runtime/substrate/review-claude-binding.ts";
 import { resolveCredentialInjection } from "../apps/server/src/credential-injection.ts";
 import { enforceLaunchGate } from "./helpers/enforce-fixture.ts";
+import { EventEmitter } from "node:events";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -502,6 +503,90 @@ describe("POST /api/credentials", () => {
     const replacement = (await create("ink-two")).json().id;
     expect((await bind(replacement)).statusCode).toBe(201);
     expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: true, credentialId: replacement });
+  });
+
+  it("isolates addon device attempts and preserves the verified account and system binding on every failed retry", async () => {
+    const agent = "addon-ink";
+    const material = (key: string) => JSON.stringify({ apiKey: key, accountId: "synthetic-claimed-id" });
+    const original = material("synthetic-one"), other = material("synthetic-two");
+    let candidate = original, probeExit = 0, mount = "";
+    const probes: string[] = [];
+    harness = await credentialsApp({ managers: [ALICE.username], runner: {
+      async startInteractiveLogin({ volumeMounts }) {
+        expect(volumeMounts).toHaveLength(1);
+        mount = volumeMounts![0]!.source;
+        expect(await readdir(mount)).toEqual([]);
+        await writeFile(path.join(mount, "auth.json"), candidate, { mode: 0o600 });
+        return Object.assign(new EventEmitter(), { terminate: async () => undefined }) as never;
+      },
+      async checkAuth({ volumeMounts }) {
+        probes.push(volumeMounts![0]!.source);
+        return probeExit;
+      },
+    } });
+    const { app, headers, config, store } = harness;
+    config.credentialsRootHost = config.credentialsRoot;
+    config.codingAgentAddons = [{ id: agent, displayName: "Ink", login: ["interactive"], serviceId: "ink",
+      image: "example.org/ink@sha256:" + "a".repeat(64), substrateAnthropicImage: "example.org/native@sha256:" + "b".repeat(64) }];
+    const created = await app.inject({ method: "POST", url: "/api/credentials", headers,
+      payload: { agent, method: "oauth", label: "Trial", source: "interactive" } });
+    expect(created.statusCode).toBe(201);
+    const credentialId = created.json().id as string;
+    const live = path.join(config.credentialsRoot!, credentialId);
+    const account = path.join(live, "auth.json");
+    const url = `/api/credentials/${credentialId}/interactive-login`;
+    const attempt = async (action: "finish" | "cancel" | "timeout", expected: string) => {
+      config.interactiveLoginTimeoutMs = action === "timeout" ? 0 : 60_000;
+      const started = await app.inject({ method: "POST", url, headers });
+      expect(started.statusCode).toBe(201);
+      expect(mount).not.toBe(live);
+      const end = await app.inject({ method: "DELETE", headers,
+        url: url + "?sessionId=" + started.json().sessionId + (action === "cancel" ? "&abandon=1" : "") });
+      expect(end.statusCode).toBe(204);
+      await vi.waitFor(async () => {
+        const result = await app.inject({ url, headers });
+        expect(result.json().session).toMatchObject({ status: "closed", verified: { code: expected } });
+        expect(result.body).not.toMatch(/synthetic-(one|two|claimed-id)|login-[a-zA-Z0-9]{6}/);
+      });
+      await expect(stat(mount)).rejects.toMatchObject({ code: "ENOENT" });
+    };
+    probeExit = 1;
+    await attempt("finish", "exit_nonzero");
+    await expect(stat(account)).rejects.toMatchObject({ code: "ENOENT" });
+    probeExit = 0;
+    await attempt("finish", "ok");
+    expect(probes.at(-1)).toBe(mount);
+    expect((await stat(account)).mode & 0o777).toBe(0o600);
+    const bound = await app.inject({ method: "POST", url: "/api/system/credential-bindings", headers,
+      payload: { runnerAgent: agent, credentialId } });
+    expect(bound.statusCode).toBe(201);
+    const bindingId = bound.json().id, binding = await store.getCredentialBinding(bindingId);
+    const before = await store.getCredential(credentialId);
+    expect(before?.verifiedOk).toBe(true);
+    const gate = enforceLaunchGate(store, config);
+    const unchanged = async () => {
+      expect(await readFile(account, "utf8")).toBe(original);
+      expect(await store.getCredential(credentialId)).toEqual(before);
+      expect(await store.getCredentialBinding(bindingId)).toEqual(binding);
+      expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: true, credentialId, bindingId });
+    };
+    candidate = other; // Even an identical, self-asserted accountId cannot authorize replacement.
+    await attempt("cancel", "login_abandoned");
+    await unchanged();
+    await attempt("timeout", "login_expired");
+    await unchanged();
+    await attempt("finish", "addon_identity_unconfirmed");
+    await unchanged();
+    expect(probes).toHaveLength(2);
+    candidate = original;
+    probeExit = 1;
+    await attempt("finish", "exit_nonzero");
+    await unchanged();
+    probeExit = 0;
+    await attempt("finish", "ok");
+    expect(probes).toHaveLength(4);
+    expect(await readFile(account, "utf8")).toBe(original);
+    expect(await store.getCredentialBinding(bindingId)).toEqual(binding);
   });
 
   it("keeps unclassified legacy OAuth on either OAuth login path and enforces newly selected paths", async () => {

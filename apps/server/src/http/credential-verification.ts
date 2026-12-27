@@ -21,7 +21,7 @@ import { interactiveLoginEnv, interactiveLoginMounts, runnerExecutables, runnerI
 import { credentialHostDir, credentialServerDir } from "../credential-dirs.ts";
 import { credentialFingerprintForDir, readCredentialTokenFields, readAddonSecrets } from "../credential-storage.ts";
 import { CODEX_LIVE_AUTH_REFRESHED_LINE, CredentialProbeRefusedError, liveAuthProbeResult, runCredentialAuthProbe, verificationTextFor, type CredentialProbeRefusal, type CredentialVerifyOutcome } from "../credential-verify.ts";
-import { InteractiveLoginManager, interactiveLoginHandshakeRefusal } from "../interactive-login.ts";
+import { InteractiveLoginManager, interactiveLoginHandshakeRefusal, type InteractiveLoginVerifyOptions } from "../interactive-login.ts";
 import { CopilotCredentialUnusableError, type CopilotAuthManager } from "../provider-auth.ts";
 import { decryptCustomProviderSecret, discoverCustomProviderModels, isCustomProviderMethod, probeCustomProviderModel } from "../custom-provider.ts";
 import { customProviderConnection } from "../gateway-registry.ts";
@@ -51,7 +51,7 @@ export interface CredentialVerification {
   verifyCredentialById(
     credential: AgentCredentialRecord,
     user: AuthenticatedGitLabUser | undefined,
-    options?: { auditDetail?: "interactive_login" },
+    options?: InteractiveLoginVerifyOptions,
   ): Promise<{ outcome: CredentialVerifyOutcome } | { refusal: CredentialProbeRefusal }>;
   runNativeProbe(
     agent: AuthConfigurableAgent,
@@ -112,7 +112,7 @@ export function createCredentialVerification({
   const verifyCredentialById = async (
     credential: AgentCredentialRecord,
     user: AuthenticatedGitLabUser | undefined,
-    options?: { auditDetail?: "interactive_login" },
+    options?: InteractiveLoginVerifyOptions,
   ): Promise<{ outcome: CredentialVerifyOutcome } | { refusal: CredentialProbeRefusal }> => {
     // `result` is at most three enum segments and nothing else: every segment
     // is a closed-set value (method / probe code / optional source marker),
@@ -131,6 +131,7 @@ export function createCredentialVerification({
       if (issue) throw new CredentialProbeRefusedError(issue, addonCredentialMessages[issue]);
       const outcome = await runCredentialAuthProbe(credential, {
         store,
+        stagedLogin: options?.stagedLogin,
         probeNative: runCredentialNativeProbe,
         probeCopilot: async (row) => {
           try {
