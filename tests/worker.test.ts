@@ -169,6 +169,8 @@ describe("Worker", () => {
       { executePrompt } as unknown as DockerAgentRunner, undefined, { enqueueTask });
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
+      // A duplicate delivery saw RUNNING immediately before the owner returned the task to the queue.
+      vi.spyOn(store, "getTask").mockResolvedValueOnce({ ...next, status: "RUNNING" });
       await worker.processTask(next.id);
       const delayed = (await store.getTask(next.id))!;
       const firstDelay = Date.parse(delayed.processAfter!) - Date.now();

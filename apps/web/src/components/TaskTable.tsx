@@ -18,7 +18,8 @@ import {
   type TaskGroupChildRow,
 } from "../task-groups.ts";
 import { reviewViewStatusLabel } from "../views/review/model.ts";
-import { operationalStatusClass, operationalStatusLabel } from "../task-status.ts";
+import { operationalStatusClass, operationalStatusLabel, taskWaitReason } from "../task-status.ts";
+import { useTaskMessages } from "./task-i18n.ts";
 
 /**
  * How close to the bottom (in px) the list must be before the next page is
@@ -237,6 +238,7 @@ function GroupBlock({
   onLoadMore?: () => void;
   onSelectTask: (taskId: string, recording?: boolean) => void;
 }) {
+  const { locale } = useTaskMessages();
   const latest = group.latestTask;
   const lone = group.kind === "task";
   const expandable = isExpandableGroup(group);
@@ -273,7 +275,7 @@ function GroupBlock({
               <span className="group-meta">
                 <code className="cell-trigger">{latest.trigger}</code>
                 {PROJECT_TRIGGER_LABELS[latest.trigger] ? <span className="solo-trigger-label">{PROJECT_TRIGGER_LABELS[latest.trigger]}</span> : null}
-                <StatusChip task={latest} />
+                <StatusChip task={latest} locale={locale} />
               </span>
             </span>
             <span className="group-side">
@@ -309,7 +311,7 @@ function GroupBlock({
                 <strong className="group-title">{group.kind === "scan" ? scanBatchTitle(group) : group.title ?? label}</strong>
                 <span className="queue-object-meta" title={group.project.pathWithNamespace}>
                   {group.kind === "scan" ? scanBatchProgress(group) : group.project.pathWithNamespace.split("/").at(-1)}
-                  {" · "}{operationalStatusLabel(latest)}
+                  {" · "}{operationalStatusLabel(latest, locale)}
                 </span>
               </span>
             </span>
@@ -380,7 +382,9 @@ const queueStatusIcons: Record<string, typeof CheckCircle2> = {
 
 function ChildRow({ active, row, onSelect }: { active: boolean; row: TaskGroupChildRow; onSelect: (taskId: string) => void }) {
   const { task, reviewView } = row;
-  const waitingForWorker = task.waitingReason === "substrate_worker_ready";
+  const { locale } = useTaskMessages();
+  const waiting = taskWaitReason(task);
+  const status = operationalStatusLabel(task, locale);
   const readyChild = reviewView?.status === "READY" &&
     row.viewTasks?.some((child) => child.task.id === reviewView.viewTaskId && child.status === "READY");
   return (
@@ -389,16 +393,16 @@ function ChildRow({ active, row, onSelect }: { active: boolean; row: TaskGroupCh
       className={`task-row child-row${active ? " active" : ""}`}
       data-task-id={task.id}
       onClick={() => onSelect(task.id)}
-      title={`${task.trigger} · ${operationalStatusLabel(task)}`}
+      title={`${task.trigger} · ${status}`}
       type="button"
     >
       <span className="child-main">
         <span className="child-top">
           <QueueStatusIcon task={task} />
           <code className="cell-trigger">{task.trigger}</code>
-          {!waitingForWorker ? <span className="sr-only">{operationalStatusLabel(task)}</span> : null}
+          {!waiting ? <span className="sr-only">{status}</span> : null}
         </span>
-        {waitingForWorker ? <small>{operationalStatusLabel(task)}</small>
+        {waiting ? <small>{status}</small>
           : reviewView ? !readyChild && <small>审查视图 · {reviewViewStatusLabel(reviewView.status as ReviewViewStatus)}</small>
           : task.trigger === "PROFILE_DEPENDENCY_SCAN" ? <small>{scanRowLabel(task)}</small>
           : projectTaskRowLabel(task) ? <small>{projectTaskRowLabel(task)}</small> : null}

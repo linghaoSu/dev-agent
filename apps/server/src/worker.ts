@@ -782,7 +782,7 @@ export class Worker {
 
   private projectCapacity(task: Task, now: Date): ClaimProcessTaskInput["projectCapacity"] {
     const limit = this.config.taskQueueProjectConcurrency;
-    if (!limit || task.status !== "PENDING") return undefined;
+    if (!limit) return undefined;
     const attempts = projectCapacityWaitAttempts(task) + 1;
     const delayMs = workspaceBusyRetryDelayMs(attempts, workspaceBusyConfig(this.config));
     return {
