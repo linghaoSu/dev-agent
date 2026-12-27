@@ -172,25 +172,34 @@ export function effectiveRemainingPercent(quota?: CredentialQuota, now = Date.no
   return Math.max(0, Math.min(100, Math.min(...active.map((w) => w.remaining))));
 }
 
-/**
- * Whether a subscription credential should be skipped because any active window
- * is exhausted (0%) or has reached the owner's personal reserve floor for that window.
- */
+function blockingWindows(quota: CredentialQuota | undefined, reserve: QuotaReserveInput, now: number) {
+  return activeSubscriptionWindows(quota, now).filter(window => {
+    const floor = reserveForWindow(window, reserve);
+    return window.remaining <= 0 || (floor > 0 && window.remaining <= floor);
+  });
+}
+
+/** Every blocking window must reset before this credential is usable. Unknown means no time estimate. */
+export function quotaRetryAt(quota: CredentialQuota | undefined, reserve: QuotaReserveInput, now: number): string | undefined {
+  const blocked = blockingWindows(quota, reserve, now);
+  if (!blocked.length) return;
+  let retryAt = now;
+  for (const { resetsAt } of blocked) {
+    if (resetsAt === undefined || !Number.isSafeInteger(resetsAt) || !Number.isFinite(new Date(resetsAt).getTime())) return;
+    retryAt = Math.max(retryAt, resetsAt);
+  }
+  return new Date(retryAt).toISOString();
+}
+
+/** Skip a credential on exhaustion or when a window reaches its owner's reserve floor. */
 export function quotaUnavailableReason(
   quota?: CredentialQuota,
   reserve?: QuotaReserveInput,
   now = Date.now(),
 ): "exhausted" | "reserved" | undefined {
-  const active = activeSubscriptionWindows(quota, now);
-  if (active.length === 0) return undefined;
-  if (active.some((w) => w.remaining <= 0)) return "exhausted";
-  if (active.some((w) => {
-    const floor = reserveForWindow(w, reserve);
-    return floor > 0 && w.remaining <= floor;
-  })) {
-    return "reserved";
-  }
-  return undefined;
+  const blocked = blockingWindows(quota, reserve, now);
+  if (blocked.length === 0) return undefined;
+  return blocked.some(w => w.remaining <= 0) ? "exhausted" : "reserved";
 }
 
 // API rate limits can be model-specific. Only a fresh, explicitly exhausted

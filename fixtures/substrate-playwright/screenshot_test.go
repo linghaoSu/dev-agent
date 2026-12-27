@@ -92,11 +92,13 @@ func TestSubstratePlaywright(t *testing.T) {
 	}
 	defer router.Close()
 	var proof struct {
-		Marker  string
-		Layout  string
-		PNG     []byte
-		Preview []byte
-		Video   []byte
+		Marker     string
+		Layout     string
+		PNG        []byte
+		Preview    []byte
+		Video      []byte
+		Profile    json.RawMessage
+		AfterClose json.RawMessage
 	}
 	for {
 		response, err := router.PostJSON(ctx, ref, "/result", []byte("{}"))
@@ -153,6 +155,24 @@ func TestSubstratePlaywright(t *testing.T) {
 	}
 	if _, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref.ToObjectRef()}); status.Code(err) != codes.NotFound {
 		t.Fatalf("actor deletion not confirmed: %v", err)
+	}
+	limits := make(map[string]string)
+	for _, limit := range template.GetResources().GetLimits() {
+		limits[limit.GetName()] = limit.GetQuantity()
+	}
+	receipt, err := json.Marshal(map[string]any{
+		"profile": proof.Profile, "afterClose": proof.AfterClose, "templateLimits": limits,
+		"actorRemoved": true, "workerCgroup": "unmeasured",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("PLAYWRIGHT_RECEIPT_DIR"), "substrate-pressure.json"), receipt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var profile struct{ Passed bool }
+	if json.Unmarshal(proof.Profile, &profile) != nil || !profile.Passed || limits["memory"] == "" {
+		t.Fatal("mixed workload or recovery failed, see substrate-pressure.json")
 	}
 	t.Logf("playwright actor=%s worker_pod=%s png=%d jpeg=%d webm=%d browser=closed actor=removed",
 		actor.GetMetadata().GetUid(), placement.GetWorkerPodUid(), len(proof.PNG), len(proof.Preview), len(proof.Video))

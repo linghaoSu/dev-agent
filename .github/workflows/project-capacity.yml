@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/project-capacity.yml'
       - 'fixtures/project-capacity/**'
+      - 'fixtures/docker-workspace/session-lifecycle.mts'
+      - 'fixtures/docker-workspace/interactive-child.mjs'
   workflow_dispatch:
 
 permissions:
@@ -26,6 +28,13 @@ jobs:
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d capacity_fixture"
           --health-interval 5s --health-timeout 3s --health-retries 12
+      redis:
+        image: docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -45,10 +54,17 @@ jobs:
         run: |
           pnpm --filter @ci-agent/server exec prisma migrate deploy
           pnpm exec tsx fixtures/project-capacity/queue.mts
+      - name: Exercise private and public claims on two Redis consumers
+        if: ${{ !cancelled() }}
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/capacity_fixture
+          REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}
+        run: pnpm exec tsx fixtures/project-capacity/queue.mts --private
       - name: Check the existing Substrate and subscription limits without external services
         if: ${{ !cancelled() }}
         run: |
           pnpm exec tsx fixtures/project-capacity/limits.mts
+          pnpm exec vitest run tests/docker-question-dispatch.test.ts tests/substrate-question-dispatch.test.ts
           pnpm exec vitest run tests/substrate-worker-pool.test.ts tests/substrate-actor-service.test.ts tests/substrate-review-dispatch.test.ts
       - name: Compare CPU, memory and Chromium load without egress
         if: ${{ !cancelled() }}
@@ -66,6 +82,12 @@ jobs:
           1 768 1
           1 1024 2
           CASES
+          name="capacity-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker run --init --name "$name" --rm --pull never --network none --cpus 1 --memory 1024m --memory-swap 1024m \
+            --shm-size 128m --mount "type=bind,source=$PWD/fixtures/project-capacity,target=/fixture,readonly" \
+            --entrypoint node "$IMAGE" /fixture/docker-pressure.mjs > "$RUNNER_TEMP/capacity/docker-pressure.json"
+          test -z "$(docker container ls -aq --filter "name=^/$name$")"
+          pnpm exec tsx fixtures/docker-workspace/session-lifecycle.mts --post-peak "$IMAGE" "$name"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:

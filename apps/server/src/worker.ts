@@ -835,8 +835,16 @@ export class Worker {
       const dispatch = native ? this.preparation.privateQuestions?.dispatchSubstrate : this.preparation.privateQuestions?.dispatchDocker;
       if (task.trigger === "SESSION_ASK" && task.agent === "codex" && !task.command &&
           (task.status === "PENDING" || task.runOwner)) {
+        const now = new Date();
+        if (projectCapacityWaitAttempts(task) && processDelayMs(task.processAfter, now) > 0) {
+          await this.queueCapacityRetry(task);
+          return undefined;
+        }
+        // Expired executions must settle or clean up even at the project limit.
+        const projectCapacity = task.status === "PENDING" && this.projectCapacity(task, now);
         const runOwner = processTaskRunOwner();
-        await dispatch?.({
+        const result = await dispatch?.({
+          ...(projectCapacity && { projectCapacity: { ...projectCapacity, transactionRetry: this.config.transactionRetry } }),
           ...(native && task.headSha ? { targetSha: task.headSha } : {}),
           taskId, runOwner, signal: runnerAbortController.signal,
           expiredRunOwner: task.status === "RUNNING" ? task.runOwner : undefined,
@@ -846,6 +854,9 @@ export class Worker {
           // The database owns retries. A failed BullMQ job retains this task's stable job ID.
           if (!native) await this.store.addLog(taskId, "system", "Private Docker question delivery interrupted; waiting for recovery").catch(() => undefined);
         });
+        if (result === "deferred" && projectCapacity) {
+          await this.queueCapacityRetry({ ...task, processAfter: projectCapacity.retryAt });
+        }
       }
       return undefined;
     }

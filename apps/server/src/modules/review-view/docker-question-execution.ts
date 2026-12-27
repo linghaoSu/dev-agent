@@ -19,7 +19,7 @@ import type { postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTask
 export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEvidenceAccess & {
   store: Pick<TaskStore, "getTask">;
   questions: Pick<ReturnType<typeof postgresPrivateQuestionTasks>,
-    "readPendingDockerAdmission" | "claimPendingDockerAdmission" | "readClaimedDockerQuestion" | "failUnusableDockerAdmission">;
+    "readPendingDockerAdmission" | "claimPendingDockerAdmission" | "readClaimedDockerQuestion" | "failUnusableDockerAdmission" | "deferDockerIfFull">;
   authorize: ReturnType<typeof createDockerPrivateQuestionProvider>;
   nativeOAuth?: ReturnType<typeof createDockerPrivateQuestionOAuth>;
   grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
@@ -28,6 +28,8 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
   imageId: string;
 }): DispatchDockerPrivateQuestion {
   return async (task) => {
+    if (!task.expiredRunOwner && task.projectCapacity &&
+        await deps.questions.deferDockerIfFull(task.taskId, task.projectCapacity)) return "deferred";
     const root = deps.socketRoot;
     const info = await stat(root);
     if (!/^\/[A-Za-z0-9_./-]+$/.test(root) || await realpath(root) !== root || !info.isDirectory() ||
@@ -57,7 +59,8 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
       ...task,
       admissions: {
         readPendingDockerAdmission: deps.questions.readPendingDockerAdmission,
-        claimPendingDockerAdmission: (admission, owner, until) => deps.questions.claimPendingDockerAdmission(admission, owner, until, runtimeId),
+        claimPendingDockerAdmission: (admission, owner, until) =>
+          deps.questions.claimPendingDockerAdmission(admission, owner, until, runtimeId, task.projectCapacity),
       },
       onUnclaimed: admission => deps.questions.failUnusableDockerAdmission(task.taskId, admission),
       async authorize(admission, signal) {

@@ -12,7 +12,7 @@ const admission: DockerPrivateQuestionAdmission = {
 function fixture(limit = 1_800_000) {
   const admissions = {
     readPendingDockerAdmission: vi.fn(async () => admission),
-    claimPendingDockerAdmission: vi.fn(async () => true),
+    claimPendingDockerAdmission: vi.fn(async (): Promise<boolean | "deferred"> => true),
   };
   return { admissions, onUnclaimed: vi.fn(async () => {}), taskId: admission.taskId,
     runOwner: "worker", claimUntil: new Date(Date.now() + limit) };
@@ -20,6 +20,15 @@ function fixture(limit = 1_800_000) {
 
 describe("private Docker question dispatch", () => {
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it("keeps a capacity wait separate from the one-shot Docker authorization retry", async () => {
+    const task = fixture();
+    const execute = vi.fn(async () => "done");
+    task.admissions.claimPendingDockerAdmission.mockResolvedValueOnce("deferred");
+    expect(await dispatchDockerPrivateQuestion({ ...task, authorize: async () => execute })).toBe("deferred");
+    expect(task.onUnclaimed).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
 
   it.each([60_000, 300_000])("bounds authorization and execution within a %i ms worker lease", async limit => {
     const now = Date.now();

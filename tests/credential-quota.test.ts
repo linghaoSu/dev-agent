@@ -11,6 +11,7 @@ import {
   probeQuota,
   quotaObserver,
   quotaPlanMultiplier,
+  quotaRetryAt,
   quotaUnavailableReason,
   usableRemainingCapacity,
 } from "../apps/server/src/credential-quota.ts";
@@ -26,6 +27,7 @@ describe("per-credential quota", () => {
     }), "api");
     expect(rate?.windows).toMatchObject([{ unit: "requests", remaining: 0 }, { unit: "tokens", remaining: 3000 }]);
     expect(exhausted(rate)).toBe(false);
+    expect(quotaRetryAt(rate, undefined, Date.now())).toBeUndefined();
     expect(headerQuota(new Headers(), "api")).toBeUndefined();
     expect(probeQuota("CODEX_QUOTA [[-1,300,123]]")).toBeUndefined();
     const snapshot = headerQuota(new Headers({ "x-quota-snapshot-premium_interactions": "rem=32.5&rst=2030-01-01T00:00:00Z&note=private" }), "copilot");
@@ -173,6 +175,9 @@ describe("per-credential quota", () => {
     expect(quotaUnavailableReason(codexQuota, { shortPercent: 30 }, now)).toBeUndefined();
     expect(quotaUnavailableReason(codexQuota, { shortPercent: 30, weeklyPercent: 20 }, now)).toBe("reserved");
     expect(quotaUnavailableReason(codexQuota, { shortPercent: 70, weeklyPercent: 10 }, now)).toBe("reserved");
+    expect(quotaRetryAt(codexQuota, { shortPercent: 70, weeklyPercent: 10 }, now)).toBe(new Date(now + 3600_000).toISOString());
+    expect(quotaRetryAt(codexQuota, { shortPercent: 70, weeklyPercent: 20 }, now)).toBe(new Date(now + 86400_000).toISOString());
+    expect(quotaRetryAt(codexQuota, 20, now + 86400_000)).toBeUndefined();
     // Once both windows reset, it becomes available again
     expect(quotaUnavailableReason(codexQuota, 20, now + 86400_001)).toBeUndefined();
 
@@ -183,6 +188,9 @@ describe("per-credential quota", () => {
     };
     expect(quotaUnavailableReason(copilotEmpty, undefined, now)).toBe("exhausted");
     expect(exhausted(copilotEmpty, now)).toBe(true);
+    expect(quotaRetryAt({ ...copilotEmpty, windows: [
+      ...copilotEmpty.windows, { unit: "percent", remaining: 0 },
+    ] }, undefined, now)).toBeUndefined();
     expect(quotaUnavailableReason(undefined, 20, now)).toBeUndefined();
   });
 

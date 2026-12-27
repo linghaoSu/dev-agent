@@ -108,7 +108,11 @@ export function credentialAttributionNoteLine(attribution: CredentialAttribution
   return `- 凭证：${label}，来自 ${sourceLabelOrRaw(source)}`;
 }
 
-export const quotaExhaustedMessage = "已绑定凭证，但额度已耗尽。请在额度恢复后重新触发，或配置其他可用凭证。";
+export function quotaExhaustedMessage(retryAt?: string): string {
+  return retryAt
+    ? `当前模型额度不足。提供方报告的重置时间为 ${retryAt}，届时可重新触发。`
+    : "已绑定凭证，但额度已耗尽。请在额度恢复后重新触发，或配置其他可用凭证。";
+}
 
 /** Keep permission failures generic. Only the aggregate quota notice above
  * may distinguish exhaustion, without naming a credential or its owner. */

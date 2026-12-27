@@ -22,7 +22,8 @@ export function modelRequestReceipt(
   durationMs: number,
   outcome: { result: "processed"; responseId: string; totalTokens: number }
     | { result: "usage_missing"; responseId?: string }
-    | { result: "unconfirmed" | "rejected" },
+    | { result: "unconfirmed" }
+    | { result: "rejected"; rateLimitRetryAt?: string | null },
 ): ModelRequestReceipt {
   const response = ("responseId" in outcome && outcome.responseId) || randomUUID();
   const id = createHash("sha256").update(JSON.stringify(["model_request", taskId, response])).digest("hex");
@@ -31,6 +32,7 @@ export function modelRequestReceipt(
     detail: JSON.stringify({
       gateway, durationMs: Math.max(0, Math.round(durationMs)),
       totalTokens: outcome.result === "processed" ? outcome.totalTokens : null,
+      ...(outcome.result === "rejected" && { rateLimitRetryAt: outcome.rateLimitRetryAt }),
     }),
   };
 }
@@ -50,9 +52,13 @@ export function modelRequestEvidence(task: Task, events: AuditEvent[]) {
     if ((detail?.gateway !== "task_token" && detail?.gateway !== "substrate_actor") ||
         !Number.isSafeInteger(detail.durationMs) || detail.durationMs < 0 ||
         (event.result === "processed" && (!Number.isSafeInteger(detail.totalTokens) || detail.totalTokens < 0))) return [];
+    const retryAt: unknown = detail.rateLimitRetryAt;
+    const validTime = typeof retryAt === "string" && Number.isFinite(Date.parse(retryAt))
+      && new Date(retryAt).toISOString() === retryAt;
     return [{
       requestRef: event.id, gateway: detail.gateway, outcome: event.result,
       durationMs: detail.durationMs, totalTokens: event.result === "processed" ? detail.totalTokens : null,
+      ...(event.result === "rejected" && (retryAt === null || validTime) && { rateLimitRetryAt: retryAt }),
     }];
   });
 }

@@ -1,4 +1,5 @@
 import { exhausted } from "./credential-quota.ts";
+import { projectCapacityDelay, type ProjectCapacity } from "./project-capacity.ts";
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import type { VisualRules } from "./review-visual-verification.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
@@ -281,16 +282,10 @@ export interface ClaimProcessTaskInput {
   /** Agent dispatch only. Lanes have no runner selection. */
   substrateReview?: boolean;
   /** Set only by the deployment's agent worker. Recovery never waits for its own slot. */
-  projectCapacity?: { limit: number; excludedTriggers: TriggerType[]; retryAt: string; attempts: number };
+  projectCapacity?: ProjectCapacity;
   promptLanguage?: PromptLanguage;
   reviewBrowserOff?: boolean;
   now: string;
-}
-
-export function projectCapacityDelay(taskId: string, payload: unknown, capacity: NonNullable<ClaimProcessTaskInput["projectCapacity"]>) {
-  const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { webhook: payload };
-  const { retryAt, attempts } = capacity;
-  return { processAfter: retryAt, payload: { ...record, [PROJECT_CAPACITY_WAIT_KEY]: { taskId, retryAt, attempts } } };
 }
 
 function withPromptPreferences(payload: unknown, taskId: string, value?: PromptLanguage, browserOff?: boolean) {
@@ -2695,6 +2690,15 @@ export interface DockerRetainedExecutionIntent {
   commandHash?: string;
 }
 
+export interface ProjectQueueHistoryQuery {
+  projectId: number;
+  trigger: TriggerType;
+  agent: Task["agent"];
+  since: string;
+  before: string;
+  limit: number;
+}
+
 export interface TaskQueueStore {
   recordDockerRetainedExecution(input: DockerRetainedExecutionIntent): Promise<boolean>;
   /** Applied Prisma migrations (系统设置 · 版本信息); absent on stores without a migration table. */
@@ -2806,6 +2810,8 @@ export interface TaskQueueStore {
   getProjectTaskSummary(projectId: number): Promise<ProjectTaskSummary>;
   /** A project's tasks of one trigger, newest first. */
   listProjectTasksByTrigger(projectId: number, trigger: TriggerType, limit: number): Promise<Task[]>;
+  /** Public first claims, newest creation first. Never read prompts or task payloads for queue estimates. */
+  listProjectQueueHistory(input: ProjectQueueHistoryQuery): Promise<{ createdAt: string; startedAt: string }[]>;
   /**
    * Project profile §2.7.1: ids of the projects that have any task besides
    * the profile's own system tasks (`PROFILE_SYSTEM_TRIGGERS`), ascending.
@@ -3691,7 +3697,7 @@ export class InMemoryStore implements TaskStore {
     const capacity = input.projectCapacity;
     if (capacity && task.status === "PENDING") {
       const running = [...this.tasks.values()].filter(other =>
-        other.status === "RUNNING" && other.project.id === task.project.id && !other.privateReviewQuestion &&
+        other.status === "RUNNING" && other.project.id === task.project.id &&
         !capacity.excludedTriggers.includes(other.trigger));
       if (running.length >= capacity.limit) {
         this.tasks.set(task.id, { ...task, ...projectCapacityDelay(task.id, task.payload, capacity) });
@@ -4888,6 +4894,16 @@ export class InMemoryStore implements TaskStore {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
       .slice(0, Math.max(0, limit))
       .map((task) => structuredClone(task));
+  }
+
+  async listProjectQueueHistory(input: ProjectQueueHistoryQuery) {
+    return Array.from(this.tasks.values())
+      .filter(task => task.project.id === input.projectId && task.trigger === input.trigger && task.agent === input.agent &&
+        !task.privateReviewQuestion && task.status !== "CANCELLED" && task.status !== "IGNORED" &&
+        task.createdAt >= input.since && task.createdAt < input.before && task.startedAt && task.startedAt < input.before)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+      .slice(0, input.limit)
+      .map(task => ({ createdAt: task.createdAt, startedAt: task.startedAt! }));
   }
 
   async listIntegratedProjectIds(): Promise<number[]> {

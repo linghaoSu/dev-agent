@@ -112,6 +112,7 @@ export type PreflightResult =
     admit: false;
     blockedTaskId?: string;
     noteText: string;
+    quotaRetryAt?: string;
     /** 运行环境拒绝（阶段二 2.0 E2a）：这种任务在它会路由到的运行环境下不支持；noteText 是给用户的说明，不建任何任务行。 */
     runnerUnsupported?: true;
   };
@@ -287,6 +288,7 @@ interface MemoEntry {
 interface DeniedOutcome {
   reason: CredentialDeniedReason;
   retryable: boolean;
+  quotaRetryAt?: string;
   preResolved: ProviderPreResolved;
 }
 
@@ -512,6 +514,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
       denied: {
         reason: raced.reason,
         retryable: raced.retryable,
+        quotaRetryAt: raced.quotaRetryAt,
         preResolved: { ...base, denied: { reason: raced.reason, retryable: raced.retryable } },
       },
     };
@@ -629,6 +632,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
       denied: {
         reason: raced.reason,
         retryable: raced.retryable,
+        quotaRetryAt: raced.quotaRetryAt,
         preResolved: { ...base, denied: { reason: raced.reason, retryable: raced.retryable } },
       },
     };
@@ -681,14 +685,13 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
    * exclusivity check entirely, so `tryCreateTask` can only ever hand back a
    * previous record of this same gate.
    */
-  async function recordDenied(intent: LaunchIntent, denied: DeniedOutcome): Promise<string | undefined> {
+  async function recordDenied(intent: LaunchIntent, denied: DeniedOutcome, noteText: string): Promise<string | undefined> {
     // The effective agent: under enforce-obey the credential was resolved for
     // the preference agent, so the record task, the throttle window, the
     // dedupe key and the operator log must all name THAT agent. Keying any of
     // them on `intent.agent` would let two different preferred agents on the
     // same merge request collide on one record, one note and one window.
     const agent = denied.preResolved.agent;
-    const noteText = denied.reason === "quota_exhausted" ? quotaExhaustedMessage : credentialDeniedNoteText();
     const throttleKey = throttleKeyOf(intent, agent);
     const lastAt = throttle.get(throttleKey);
     if (lastAt !== undefined && now() - lastAt < DENIED_RECORD_THROTTLE_MS) {
@@ -832,11 +835,13 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
         return { admit: true, payload: { providerPreResolved: denied.preResolved } };
       }
 
-      const blockedTaskId = await recordDenied(intent, denied);
+      const noteText = denied.reason === "quota_exhausted" ? quotaExhaustedMessage(denied.quotaRetryAt) : credentialDeniedNoteText();
+      const blockedTaskId = await recordDenied(intent, denied, noteText);
       return {
         admit: false,
         ...(blockedTaskId !== undefined ? { blockedTaskId } : {}),
-        noteText: denied.reason === "quota_exhausted" ? quotaExhaustedMessage : credentialDeniedNoteText(),
+        ...(denied.quotaRetryAt && { quotaRetryAt: denied.quotaRetryAt }),
+        noteText,
       };
     },
 
@@ -946,6 +951,7 @@ export async function preflightLaunch(
   return {
     status: "blocked",
     reason: "credential_scope_denied",
+    ...(result.quotaRetryAt && { quotaRetryAt: result.quotaRetryAt }),
     ...(result.blockedTaskId !== undefined ? { taskId: result.blockedTaskId } : {}),
   };
 }

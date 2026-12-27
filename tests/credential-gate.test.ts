@@ -104,6 +104,18 @@ async function runGate(input: {
 }
 
 describe("runCredentialScopeGate", () => {
+  it.each(["2030-02-01T00:00:00.000Z", undefined])("blocks without scheduling a worker retry for reset %s", async (reset) => {
+    const { outcome } = await runGate({
+      resolution: deniedResolution("quota_exhausted", reset ? { quotaRetryAt: reset } : {}),
+    });
+    if (outcome.kind !== "blocked") throw new Error("expected blocked");
+    expect(outcome.halt).toBe(true);
+    expect(outcome).not.toHaveProperty("delayMs");
+    expect(outcome.errorMessage).toBe(outcome.comment);
+    if (reset) expect(outcome.comment).toContain(reset);
+    else expect(outcome.comment).toBe("已绑定凭证，但额度已耗尽。请在额度恢复后重新触发，或配置其他可用凭证。");
+  });
+
   it("allows a successful resolution in enforce without a log line", async () => {
     // The attribution line is P1-8's job at stamp time; the gate must not
     // duplicate it or every launch would log the credential twice.

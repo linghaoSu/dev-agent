@@ -17,7 +17,7 @@ export async function dispatchDockerPrivateQuestion<T>(input: {
   onUnclaimed?(admission?: Readonly<DockerPrivateQuestionAdmission>): Promise<void>;
   authorize(admission: Readonly<DockerPrivateQuestionAdmission>, signal: AbortSignal): Promise<
     ((scope: Readonly<DockerQuestionScope>) => Promise<T>) | undefined>;
-}): Promise<T | undefined> {
+}): Promise<T | "deferred" | undefined> {
   if (input.signal?.aborted) return;
   const { until, bounded } = privateQuestionDeadline(input.claimUntil, input.signal);
   const admission = await input.admissions.readPendingDockerAdmission(input.taskId);
@@ -33,7 +33,10 @@ export async function dispatchDockerPrivateQuestion<T>(input: {
     input.authorize(admission, bounded).catch(() => undefined),
   ]);
   if (input.signal?.aborted) return;
-  if (!execute || bounded.aborted || !await input.admissions.claimPendingDockerAdmission(admission, input.runOwner, until)) {
+  const claim = execute && !bounded.aborted &&
+    await input.admissions.claimPendingDockerAdmission(admission, input.runOwner, until);
+  if (claim === "deferred") return claim;
+  if (!execute || !claim) {
     if (!input.signal?.aborted) await input.onUnclaimed?.(admission);
     return;
   }

@@ -144,6 +144,17 @@ export interface RunnerExecutionCheckpoint {
   exitCode?: number;
 }
 
+/** Task detail only. No other task IDs, timestamps or queue positions. */
+export interface QueueWaitAdvice {
+  canCancel: boolean;
+  estimate?: {
+    lowMinutes: number;
+    highMinutes: number;
+    samples: number;
+    validation: { earlier: number; within: number; later: number };
+  };
+}
+
 /** Public diagnostics contain only fixed categories and an opaque run reference. */
 export const executionFailureStages = [
   "checkout", "runner-start", "runner-receipt", "process", "model", "final-answer",

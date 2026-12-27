@@ -1,5 +1,6 @@
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { exhausted } from "./credential-quota.ts";
+import { projectCapacityDelay, runningProjectTasks } from "./project-capacity.ts";
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import { visualRules } from "./review-visual-verification.ts";
 import { cancelledUpload, reserveBrowserSeal } from "./runtime/substrate/browser-seal.ts";
@@ -142,10 +143,10 @@ import {
   newProfileBackfill,
   PROFILE_REVIEW_TRIGGERS,
   processClaimRoute,
-  projectCapacityDelay,
   nativeMrClaimWorkspace,
   type ClaimProcessTaskInput,
   type ProjectTaskSummary,
+  type ProjectQueueHistoryQuery,
   type CancelMergeRequestReviewTaskInput,
   type CancelMergeRequestReviewTaskResult,
   type CloseMergeRequestLifecycleOptions,
@@ -1786,10 +1787,8 @@ export class PrismaTaskStore implements TaskStore {
         if (capacity && row.status === "PENDING") {
           // Count and claim share a Serializable transaction across server
           // processes. A stale owner must reconcile before its run frees a slot.
-          const [running] = await tx.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: {
-            projectId: row.projectId, status: "RUNNING", privateReviewQuestion: false,
-            trigger: { notIn: capacity.excludedTriggers },
-          } });
+          const [running] = await tx.task.groupBy({ by: ["projectId"], _count: { _all: true },
+            where: runningProjectTasks(row.projectId, capacity) });
           if ((running?._count._all ?? 0) >= capacity.limit) {
             await tx.task.update({ where: { id: row.id },
               data: taskPatchData(projectCapacityDelay(row.id, row.payloadJson, capacity)) });
@@ -3709,6 +3708,21 @@ export class PrismaTaskStore implements TaskStore {
       take: limit,
     });
     return rows.map(taskFromRow);
+  }
+
+  async listProjectQueueHistory(input: ProjectQueueHistoryQuery) {
+    const rows = await this.prisma.task.findMany({
+      where: {
+        projectId: input.projectId, trigger: input.trigger, ...agentFields(input.agent), privateReviewQuestion: false,
+        status: { notIn: ["CANCELLED", "IGNORED"] },
+        createdAt: { gte: new Date(input.since), lt: new Date(input.before) },
+        startedAt: { lt: new Date(input.before) },
+      },
+      select: { createdAt: true, startedAt: true },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: input.limit,
+    });
+    return rows.map(row => ({ createdAt: row.createdAt.toISOString(), startedAt: row.startedAt!.toISOString() }));
   }
 
   async listIntegratedProjectIds(): Promise<number[]> {

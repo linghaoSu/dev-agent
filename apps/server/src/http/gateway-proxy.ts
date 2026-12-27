@@ -537,6 +537,8 @@ type CodexResponsesAuthorization = {
 
 const nativeCodexResponses = "https://chatgpt.com/backend-api/codex/responses";
 
+type CodexAttempt = (url: string, init: RequestInit, redactor: SecretRedactor) => Promise<Response>;
+
 /** Invoked inside the retry boundary so an upstream rejection and retry
  * remain separate attempts. Only the review binding owns a token ledger
  * writer. Other lanes already meter agent output independently. */
@@ -546,11 +548,11 @@ function observeCodexRequests(fetcher: GatewayFetcher, log: FastifyBaseLogger, s
   recordModelRequest?(receipt: ModelRequestReceipt): Promise<void>;
   recordUsage?(usage: ReviewModelUsage): Promise<void>;
   reviewStream?: boolean;
-}): GatewayFetcher {
+}): CodexAttempt {
   const { recordModelRequest, recordUsage, taskId } = scope;
   const bound = taskId && recordModelRequest;
   if (!bound && !recordUsage && scope.reviewStream === undefined) return fetcher;
-  return async (url, init) => {
+  return async (url, init, redactor) => {
     const start = performance.now();
     const record = async (outcome: Parameters<typeof modelRequestReceipt>[3]) => {
       if (!taskId || !recordModelRequest) return;
@@ -564,7 +566,11 @@ function observeCodexRequests(fetcher: GatewayFetcher, log: FastifyBaseLogger, s
       throw error;
     }
     if (!response.ok) {
-      await record({ result: response.status >= 400 && response.status < 500 ? "rejected" : "unconfirmed" });
+      if (response.status === 429) {
+        await record({ result: "rejected", rateLimitRetryAt: rateLimitRetryAt(response.headers, redactor) });
+      } else {
+        await record({ result: response.status >= 400 && response.status < 500 ? "rejected" : "unconfirmed" });
+      }
       return response;
     }
     const review = scope.reviewStream !== undefined && url === nativeCodexResponses;
@@ -601,7 +607,7 @@ function observeCodexRequests(fetcher: GatewayFetcher, log: FastifyBaseLogger, s
   };
 }
 
-function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fetcher: GatewayFetcher,
+function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fetcher: CodexAttempt,
   entry: CodexResponsesAuthorization, body: Uint8Array<ArrayBuffer>, lease?: AbortSignal) {
   const headers: Record<string, string> = { authorization: `Bearer ${entry.bearer}`, "content-type": "application/json" };
   for (const name of PASSTHROUGH_REQUEST_HEADERS) {
@@ -630,7 +636,7 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
         return Response.json({ error: "Expired gateway credential" }, { status: 401 });
       }
       try {
-        return await fetcher(url, init);
+        return await fetcher(url, init, redactor);
       } catch (error) {
         const cause = error instanceof TypeError ? error.cause : undefined;
         if (init.signal?.aborted || !(cause instanceof Error) ||
@@ -964,6 +970,32 @@ const RETRY_ADVICE_HEADERS = [
   { name: "retry-after-ms", valid: (value: string) => /^\d{1,12}(?:\.\d{1,3})?$/.test(value) },
 ] as const;
 
+function retryAdvice(headers: Headers, redactor: SecretRedactor) {
+  const safe: Record<string, string> = {};
+  for (const { name, valid } of RETRY_ADVICE_HEADERS) {
+    const value = headers.get(name)?.trim();
+    // A numeric key may be echoed as an otherwise valid retry delay.
+    if (value && valid(value) && redactor.redact(value) === value) safe[name] = value;
+  }
+  return safe;
+}
+
+/** A provider hint for this one rejected attempt. Never schedule a task from it. */
+function rateLimitRetryAt(headers: Headers, redactor: SecretRedactor): string | null {
+  const advice = retryAdvice(headers, redactor);
+  const now = Date.now();
+  const retry = advice["retry-after"];
+  const ms = advice["retry-after-ms"];
+  let next = ms ? now + Math.ceil(Number(ms)) : -Infinity;
+  // Respect both hints if the provider sends them together.
+  if (retry && /^\d+$/.test(retry)) next = Math.max(next, now + Number(retry) * 1_000);
+  else if (retry) {
+    const date = new Date(retry);
+    if (date.toUTCString() === retry) next = Math.max(next, date.getTime());
+  }
+  return next >= now ? new Date(next).toISOString() : null;
+}
+
 /**
  * Redacts what an upstream error relays: it may echo the request, including the real key this server added and the key
  * or per-task token the client presented. Both by value, every per-task token by its shape, and the generic secret shapes.
@@ -990,11 +1022,7 @@ function upstreamErrorRedactor(apiKey: string, presented: string | undefined): S
  */
 async function relayUpstreamError(reply: FastifyReply, upstream: Response, signal: AbortSignal, redactor: SecretRedactor,
   shape: UpstreamErrorShape): Promise<FastifyReply> {
-  for (const { name, valid } of RETRY_ADVICE_HEADERS) {
-    const value = upstream.headers.get(name)?.trim();
-    // A header value that redaction would change (e.g. an all-digit real key echoed here) is dropped, not rewritten.
-    if (value && valid(value) && redactor.redact(value) === value) reply.header(name, value);
-  }
+  for (const [name, value] of Object.entries(retryAdvice(upstream.headers, redactor))) reply.header(name, value);
   const fields = await readUpstreamErrorFields(upstream.body, signal).catch(() => undefined);
   if (signal.aborted) return reply; // client is gone
   const bounded = (value: string | undefined, limit: number) => value === undefined ? undefined : redactor.redact(value).slice(0, limit);

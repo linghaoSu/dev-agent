@@ -100,6 +100,29 @@ export function defineTaskStoreContract({
   pagedLogTimeoutMs,
 }: TaskStoreContractOptions): SuiteCollector {
   return describeFn(`TaskStore contract (${name})`, () => {
+    it("selects only public first-claim times from the same project, trigger and Agent", async () => {
+      await withStore(createStore, async store => {
+        const base = createReviewInput({ agent: "addon-agy" });
+        const kept = await store.createTask(base);
+        const startedAt = new Date(Date.now() + 60_000).toISOString();
+        await store.updateTask(kept.id, { startedAt, status: "COMPLETED" });
+        const rows = [
+          { ...base, project: { id: 456, pathWithNamespace: "other/private" } },
+          { ...base, agent: "addon-other" },
+          { ...base, trigger: "SLASH_REVIEW" },
+          base,
+        ] as const;
+        for (const [index, input] of rows.entries()) {
+          const row = await store.createTask({ ...input, rerunReason: "sample-" + index });
+          await store.updateTask(row.id, { startedAt, status: index === 3 ? "CANCELLED" : "COMPLETED" });
+        }
+        const query = { projectId: kept.project.id, trigger: kept.trigger, agent: kept.agent,
+          since: kept.createdAt, before: new Date(Date.now() + 120_000).toISOString(), limit: 10 };
+        expect(await store.listProjectQueueHistory(query)).toEqual([{ createdAt: kept.createdAt, startedAt }]);
+        expect(await store.listProjectQueueHistory({ ...query, before: startedAt })).toEqual([]);
+      });
+    });
+
     it("refuses session creation and reopen under an AX retirement owner even after lease expiry", async () => {
       await withStore(createStore, async (store) => {
         const task = await store.createTask(createReviewInput());

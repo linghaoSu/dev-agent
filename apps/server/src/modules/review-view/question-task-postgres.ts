@@ -2,6 +2,9 @@ import { privateQuestionContext } from "./question-history.ts";
 import { sealReviewQuestionImages, type ReviewQuestionImage } from "../../review-question-images.ts";
 import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
+import { projectCapacityDelay, runningProjectTasks, type ProjectCapacity } from "../../project-capacity.ts";
+import { PROJECT_CAPACITY_WAIT_KEY } from "../../runner-route.ts";
+import { withTransactionRetry } from "../../transaction-retry.ts";
 import type { DockerPrivateEvidenceFailureReceipt, DockerPrivateEvidenceIdentity, DockerPrivateEvidenceResult } from "@ci-agent/runner/src/docker-private-evidence.ts";
 
 import type { DockerPrivateQuestionAdmission, DockerPrivateQuestionLaunch, PrivateQuestionRoute, PrivateReviewQuestionPromptInput, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
@@ -167,13 +170,44 @@ async function dockerPrompt(db: Pick<PrismaClient, "$queryRaw">, scope: DockerQu
   if (context) return { ...prompt, ...context };
 }
 
-export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transaction" | "$queryRaw" | "$executeRaw">, imageKey?: Buffer): {
+type QuestionDb = Pick<PrismaClient, "$transaction" | "$queryRaw" | "$executeRaw">;
+
+/** An optional early check can avoid Docker authorization, but only the transaction
+ * containing the backend's complete claim may start a turn. No network calls in retries. */
+export async function claimPrivateQuestion(db: QuestionDb, taskId: string, capacity: ProjectCapacity | undefined,
+  claim?: Prisma.Sql): Promise<boolean | "deferred"> {
+  if (!capacity) return !!claim && (await db.$executeRaw(claim)) === 1;
+  return withTransactionRetry(() => db.$transaction(async tx => {
+    const [row] = await tx.$queryRaw<Array<{ projectId: number; processAfter: Date | null; payloadJson: Prisma.JsonObject }>>(Prisma.sql`
+      SELECT "projectId", "processAfter", "payloadJson" FROM "Task"
+      WHERE id = ${taskId} AND "privateReviewQuestion" AND trigger = 'SESSION_ASK' AND status = 'PENDING'
+        AND "startedAt" IS NULL AND "runOwner" IS NULL AND "runClaimUntil" IS NULL
+        AND ("processAfter" IS NULL OR "processAfter" <= (clock_timestamp() AT TIME ZONE 'UTC'))`);
+    if (!row) return false;
+    const running = await tx.task.count({ where: runningProjectTasks(row.projectId, capacity) });
+    if (running < capacity.limit) return !!claim && (await tx.$executeRaw(claim)) === 1;
+
+    // A Docker authorization retry can precede any number of capacity waits.
+    // Preserve that fact so a delay neither spends nor renews its one retry.
+    const wait = row.payloadJson[PROJECT_CAPACITY_WAIT_KEY] as { retryAt?: string; priorDelay?: boolean } | undefined;
+    const priorDelay = !!row.processAfter && (wait?.retryAt !== row.processAfter.toISOString() || wait.priorDelay === true);
+    const delay = projectCapacityDelay(taskId, row.payloadJson, capacity, priorDelay);
+    await tx.task.update({ where: { id: taskId }, data: {
+      processAfter: delay.processAfter, payloadJson: delay.payload as Prisma.InputJsonValue,
+    } });
+    return "deferred" as const;
+  }, { isolationLevel: "Serializable" }), { policy: capacity.transactionRetry });
+}
+
+export function postgresPrivateQuestionTasks(db: QuestionDb, imageKey?: Buffer): {
   createDocker(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
     route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch, images?: ReviewQuestionImage[]): Promise<{ questionId: string; taskId: string } | undefined>;
   readPendingDockerAdmission(taskId: string): Promise<DockerPrivateQuestionAdmission | undefined>;
   readClaimedDockerQuestion(scope: DockerQuestionScope): Promise<PrivateReviewQuestionPromptInput | undefined>;
   failUnusableDockerAdmission(taskId: string, admission?: DockerPrivateQuestionAdmission): Promise<void>;
-  claimPendingDockerAdmission(admission: DockerPrivateQuestionAdmission, runOwner: string, claimUntil: Date, runtimeId?: string): Promise<boolean>;
+  deferDockerIfFull(taskId: string, capacity: ProjectCapacity): Promise<boolean>;
+  claimPendingDockerAdmission(admission: DockerPrivateQuestionAdmission, runOwner: string, claimUntil: Date, runtimeId?: string,
+    capacity?: ProjectCapacity): Promise<boolean | "deferred">;
 } {
   return {
     createDocker: privateQuestionProducer(db, undefined, imageKey),
@@ -198,7 +232,9 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
       // The producer leaves processAfter unset. Permit one delayed recheck of a
       // transient refusal, never a replay of a claimed task or a stale view.
       if (admission && admission.taskId !== taskId) return;
-      const retry = admission ? Prisma.sql`t."processAfter" IS NULL AND ${currentDockerView}
+      const retry = admission ? Prisma.sql`(t."processAfter" IS NULL OR
+        (t."payloadJson"->'projectCapacityWait'->>'taskId' = t.id AND
+          t."payloadJson"->'projectCapacityWait'->>'priorDelay' IS NULL)) AND ${currentDockerView}
         AND EXISTS (SELECT 1 FROM "AgentCredential" c WHERE c.id = ${admission.credentialId}
           AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.agent = 'codex'
           AND c.method::text = ${admission.oauth ? "oauth" : "apikey"} AND c."disabledReason" IS NULL)` : Prisma.sql`FALSE`;
@@ -211,6 +247,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
           FOR UPDATE OF t, q
         ), updated AS (
           UPDATE "Task" t SET status = CASE WHEN c.retry THEN t.status ELSE 'FAILED' END,
+            "payloadJson" = t."payloadJson" - 'projectCapacityWait',
             "processAfter" = CASE WHEN c.retry THEN (clock_timestamp() AT TIME ZONE 'UTC') + INTERVAL '30 seconds' END,
             "completedAt" = CASE WHEN c.retry IS NOT TRUE THEN clock_timestamp() AT TIME ZONE 'UTC' END
           FROM candidate c WHERE t.id = c.id RETURNING c."questionId", t.status
@@ -218,9 +255,12 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
         UPDATE "ReviewViewQuestion" q SET status = 'FAILED', images = NULL FROM updated
         WHERE q.id = updated."questionId" AND updated.status = 'FAILED'`);
     },
-    async claimPendingDockerAdmission(admission, runOwner, claimUntil, runtimeId) {
+    async deferDockerIfFull(taskId, capacity) {
+      return await claimPrivateQuestion(db, taskId, capacity) === "deferred";
+    },
+    async claimPendingDockerAdmission(admission, runOwner, claimUntil, runtimeId, capacity) {
       if (!runOwner || !validDockerLaunch(admission) || !Number.isFinite(claimUntil.getTime())) return false;
-      return (await db.$executeRaw(Prisma.sql`
+      return claimPrivateQuestion(db, admission.taskId, capacity, Prisma.sql`
         WITH credential AS MATERIALIZED (
           SELECT id, "ownerGitlabUserId" FROM "AgentCredential"
           WHERE id = ${admission.credentialId} AND agent = 'codex'
@@ -228,12 +268,12 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
           FOR SHARE
         )
         UPDATE "Task" t SET status = 'RUNNING', "runOwner" = ${runOwner}, "processAfter" = NULL,
-          "payloadJson" = t."payloadJson" || jsonb_build_object('privateDockerRuntimeId', ${runtimeId ?? null}::text),
+          "payloadJson" = (t."payloadJson" - 'projectCapacityWait') || jsonb_build_object('privateDockerRuntimeId', ${runtimeId ?? null}::text),
           "runClaimUntil" = ${claimUntil}, "startedAt" = clock_timestamp() AT TIME ZONE 'UTC', "workerPhase" = 'PREPARING'
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
           JOIN credential c ON c."ownerGitlabUserId" = q."gitlabUserId"
         WHERE t.id = ${admission.taskId} AND ${dockerAdmissionMatches(admission)} AND ${pendingDockerBinding}
-          AND ${claimUntil} > (clock_timestamp() AT TIME ZONE 'UTC')`)) === 1;
+          AND ${claimUntil} > (clock_timestamp() AT TIME ZONE 'UTC')`);
     },
   };
 }

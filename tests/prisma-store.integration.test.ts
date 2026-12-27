@@ -2963,6 +2963,25 @@ describePrisma("private review view questions", () => {
     expect(await tasks.getTask(orphaned.taskId)).toMatchObject({ status: "CANCELLED", privateReviewQuestion: true });
     expect(await tasks.getTask(running.taskId)).toMatchObject({ status: "RUNNING" });
     expect(await tasks.getTask(live.taskId)).toMatchObject({ status: "PENDING" });
+    // A full project blocks both the cheap precheck and the post-authorization claim.
+    // Move the check time into the past to exercise retries without a wall-clock sleep.
+    await tasks.createCredential({ id: launch.credentialId, agent: "codex", method: "apikey",
+      label: "private fixture", ownerGitlabUserId: scope.gitlabUserId, ownerUsername: "owner" });
+    const capacity = { limit: 1, attempts: 1, excludedTriggers: [], retryAt: new Date(Date.now() - 2_000).toISOString() };
+    const admission = (await privateTasks.readPendingDockerAdmission(live.taskId))!;
+    expect(await privateTasks.claimPendingDockerAdmission(admission, "waiting", expiresAt, undefined, capacity)).toBe("deferred");
+    expect(await privateTasks.deferDockerIfFull(live.taskId, capacity)).toBe(true);
+    await privateTasks.failUnusableDockerAdmission(live.taskId, admission);
+    const recheck = (await tasks.getTask(live.taskId))!;
+    expect(recheck.status).toBe("PENDING");
+    expect(Date.parse(recheck.processAfter!)).toBeGreaterThan(Date.now());
+    expect(recheck.payload).not.toHaveProperty("projectCapacityWait");
+    expect(await privateTasks.deferDockerIfFull(live.taskId, capacity)).toBe(false);
+    await db.task.update({ where: { id: live.taskId }, data: { processAfter: new Date(0) } });
+    expect(await privateTasks.deferDockerIfFull(live.taskId, capacity)).toBe(true);
+    expect(await privateTasks.deferDockerIfFull(live.taskId, capacity)).toBe(true);
+    await privateTasks.failUnusableDockerAdmission(live.taskId, admission);
+    expect((await tasks.getTask(live.taskId))?.status).toBe("FAILED");
     expect(await db.$queryRawUnsafe('SELECT id FROM "ReviewViewQuestion" WHERE id IN ($1, $2)',
       expiring.questionId, running.questionId)).toEqual([{ id: running.questionId }]);
     await db.$executeRawUnsafe('DELETE FROM "Task" WHERE id = $1', producer.id);
@@ -3581,6 +3600,20 @@ function createMergeRequest(iid: number): NonNullable<CreateTaskInput["mergeRequ
 }
 
 describePrisma("PrismaTaskStore", () => {
+  it("excludes private review questions from project wait history before applying the sample limit", async () => {
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    const project = { id: 71, pathWithNamespace: "sample/web" };
+    const created = await store.createTask({ trigger: "SESSION_ASK", project, agent: "codex", payload: {} });
+    const startedAt = new Date(Date.now() + 60_000);
+    await db.task.update({ where: { id: created.id }, data: { status: "COMPLETED", startedAt } });
+    const query = { projectId: project.id, agent: created.agent, trigger: created.trigger,
+      since: created.createdAt, before: new Date(Date.now() + 120_000).toISOString(), limit: 1 };
+    expect(await store.listProjectQueueHistory(query)).toHaveLength(1);
+    await db.task.update({ where: { id: created.id }, data: { privateReviewQuestion: true } });
+    expect(await store.listProjectQueueHistory(query)).toEqual([]);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });

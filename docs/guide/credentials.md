@@ -8,7 +8,9 @@ This page covers: entering a credential, the ways to do so (including logging in
 
 Your personal credentials page and runner list show the most recent provider observation. No extra inference requests are made. Use **验证并刷新用量** in the binding list or **验证** on a Codex ChatGPT login to update its subscription windows. Subsequent gateway calls can also update them. Copilot shows the remaining percentage when its response includes a quota snapshot. OpenAI and Anthropic-compatible gateways can report request or token rate limits, which do not indicate a billing balance. Providers without a supported signal show **额度未知**.
 
-A new task skips an exhausted Codex subscription window only when its reset time is still in the future and the observation is less than 15 minutes old. Unknown, stale or reset windows do not disqualify a credential. A short-term API rate limit or a Copilot percentage alone does not cause a switch. Running tasks are never automatically replayed.
+New tasks skip a Codex or Copilot credential when an active subscription window is empty or has reached your reserve. The resolver checks other eligible credentials first. Short-term API request and token limits do not affect this selection.
+
+If quota blocks the launch, check the task notice or the launch response’s `quotaRetryAt` field (UTC). It shows the last reset among the blocking windows of the first otherwise eligible credential. If any of those windows lacks a reset time, the response omits the field. Trigger a new task after capacity returns. The blocked task stays closed. When a worker pool is busy, the original task waits for a slot.
 
 ## Step 1: enter a credential
 

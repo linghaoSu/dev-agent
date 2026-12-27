@@ -17,7 +17,7 @@ import type { AgentName, CredentialDistributionMode, TaskAuthCredentialSource } 
 import { addonCredentialIssue, type CodingAgentAddon } from "./coding-agent-addons.ts";
 
 import type { CredentialAttribution } from "./credential-attribution.ts";
-import { orderCandidatesByDistribution } from "./credential-quota.ts";
+import { orderCandidatesByDistribution, quotaRetryAt } from "./credential-quota.ts";
 import { credentialCandidatesForAgent } from "./credential-system-fallback.ts";
 import type {
   CredentialBindingTarget,
@@ -70,6 +70,8 @@ export interface CredentialResolutionOk {
 export interface CredentialResolutionDenied {
   ok: false;
   reason: CredentialDeniedReason;
+  /** Provider observation for manual retry only. It never schedules a worker retry. */
+  quotaRetryAt?: string;
   /** True means transient: P2-3 should retry instead of recording BLOCKED_CREDENTIAL_SCOPE. */
   retryable: boolean;
   exclusions: CredentialExclusion[];
@@ -580,7 +582,11 @@ export async function resolveCredential(input: ResolveCredentialInput | LiveCred
       if (!matchesRetained(binding)) continue;
       if (await evaluateCandidate(context, binding) === "ok") {
         context.exclusions.push(exclusionOf(binding, "quota_exhausted"));
-        return { ok: false, reason: "quota_exhausted", retryable: false, exclusions: context.exclusions };
+        const reset = quotaRetryAt(binding.quota, {
+          shortPercent: binding.credential.reserveQuotaPercent, weeklyPercent: binding.credential.reserveQuotaWeeklyPercent,
+        }, now());
+        return { ok: false, reason: "quota_exhausted", retryable: false, exclusions: context.exclusions,
+          ...(reset && { quotaRetryAt: reset }) };
       }
     }
   }
