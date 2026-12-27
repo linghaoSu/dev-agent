@@ -93,6 +93,38 @@ The probe first checks the configured review rules. Remove any direct Actor rout
 
 HTTP 2xx, 401, 404 or 405 confirms HTTPS reachability only. Check DNS, certificate trust and [egress restrictions](./substrate-egress) on failure. Verify sign-in and the routed review separately.
 
+### Try a review adapter on one project
+
+Keep the stable registry entry, including its explicit `serviceId`, login methods and grants. A `pilot` can replace only existing image roles for assigned initial reviews and `/review`. The project ID and path must both match. Other projects, model settings, login and implementation keep the stable adapter.
+
+Verify the publisher, source commit, signatures and image availability through your existing release process. Use a separate approved build record with this shape. The sample values are synthetic. Choose `substrateAnthropicImage` for an Anthropic adapter or omit the native image on Docker-only installations.
+
+```json
+{"id":"addon-agy","serviceId":"gemini","login":["apikey"],"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","image":"registry.example.test/agy@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","substrateGeminiImage":"registry.example.test/agy-review@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+```
+
+Export `ADDON_ID`, `ADDON_PROJECT_ID`, `ADDON_PROJECT_PATH`, `ADDON_COMMIT`, `ADDON_DOCKER_IMAGE` and, for native reviews, `ADDON_SUBSTRATE_IMAGE` from the proposed deployment. From the configured Compose project, compare them with the approved record. Keep credentials out of both inputs.
+
+```bash
+preview_addon_pilot() {
+  docker compose exec -T -w /app/apps/server \
+    -e ADDON_ID -e ADDON_PROJECT_ID -e ADDON_PROJECT_PATH -e ADDON_COMMIT \
+    -e ADDON_DOCKER_IMAGE -e ADDON_SUBSTRATE_IMAGE server \
+    node --import tsx src/check-coding-agent-addons.ts --pilot-stdin "$@" < approved-build.json
+}
+preview_addon_pilot
+# After checking the project, login methods, digests and counts, use the printed hash.
+preview_addon_pilot --confirm "$REVIEW_HASH"
+```
+
+To compare the releases in **System settings → Agent add-ons**, run `preview_addon_pilot --preview-json > addon-preview.json` before confirmation. For a declaration alone, pass `-e ADDON_ID` to the offline preflight container and append `--preview-json` or `--previous-stdin --preview-json` to the checker command. Only open a successful preview export in the console. Keep the registry, build record, credentials and confirmation hash on the deployment side.
+
+The read-only viewer shows reviews waiting for their first claim, reviews already claimed or pinned, and direct binding records for the selected project. A review claimed before pilot setup keeps the stable release even if it returns to the queue. Direct bindings exclude group and system bindings and do not establish authorization. Digest counts cover only recognized pins for the two releases. Offline previews without `DATABASE_URL` show unavailable counts. Always recheck live impact at the CLI before confirming.
+
+Confirmation prints only the `pilot` object. Add it to the same registry entry, run the preflight and deploy the same configuration to Server and Worker. The approval fingerprint catches configuration drift. Publisher verification stays with your release process.
+
+**Withdraw** by setting `pilot.enabled` to `false` on both services. Reviews select an image at first claim, including queued work waiting for its first claim. Keep both sets of pins while previously claimed tasks or retained sessions still need them. A missing original image blocks recovery. Compatible bindings survive withdrawal. Removing a project's grant still denies new launches.
+
 ### Adapter contract
 
 Use a compatible runner image with `sh`, `script`, and an executable at `/usr/local/bin/dev-agent-addon`. The platform passes arguments directly. A small adapter in the image translates these calls into the vendor CLI. In Docker, `DEV_AGENT_AUTH_DIR` points at one user's mounted credential directory for this agent.

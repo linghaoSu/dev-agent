@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'; form-action 'none'">
+<title>Dev Agent · 扩展接入与试点</title>
+<style>
+/* Same tokens as apps/web/src/styles.css, Phase 4 desktop. */
+:root{color-scheme:light;--bg:#eeece8;--raise:#f5f3ef;--panel:#faf8f4;--hover:#efede8;--line:#dedcd9;--hard:#c8c4c0;--ink:#292630;--sub:#50505a;--muted:#646371;--ac:#5146a1;--link:#514193;--tint:#eeebfb;--ok:#2a765d;--warn:#885114;--bad:#a83850;--focus:#5c4bae;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;--label:clamp(172px,14vw,202px)}
+:root[data-theme=dark]{color-scheme:dark;--bg:#141318;--raise:#1a191f;--panel:#211f26;--hover:#29272f;--line:#37343d;--hard:#47434f;--ink:#f1eef4;--sub:#bdbcc6;--muted:#a19faa;--ac:#5753ab;--link:#c1bbff;--tint:#302b45;--ok:#78cfaa;--warn:#dfb672;--bad:#f0949f;--focus:#aaa1ff}
+*{box-sizing:border-box;min-width:0}
+body,button,input,select,textarea{font:14px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);margin:0}
+body{background:var(--bg);font-variant-numeric:tabular-nums} h1,h2,h3,p,ul{margin:0}h1{font-size:22px;letter-spacing:-.4px}h2{font-size:16px}h3{font-size:14px}b,strong,h1,h2,h3{font-weight:620}
+small,.muted{color:var(--muted);font-size:12px} .sub{color:var(--sub);font-size:13px} .good{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+code,.mono{font:12px/1.55 var(--mono)}code{color:var(--sub)}.truncate{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button,a,summary,select{cursor:pointer}button,a{color:inherit;text-decoration:none}button{background:none;border:0;padding:0}svg{display:inline-block;flex:0 0 auto;vertical-align:middle}
+button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.57;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:5px}
+.btn,.icon,.tag,.tab,.side,.jump,.crumb,.chip,.slot{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:6px}
+.btn,.icon,.chip{flex:0 0 auto;align-self:center;white-space:nowrap;padding:5px 12px;min-height:32px;border:1px solid var(--hard);font-size:13px;line-height:20px;font-weight:530;background:var(--panel)}
+.btn:not(:disabled):hover,.icon:hover,.side:hover,.jump:hover,.slot:hover,.crumb:hover,.chip:hover,summary:hover{background:var(--hover)}
+.btn.primary{background:var(--ac);border-color:var(--ac);color:white}.btn.primary:not(:disabled):hover,.btn.danger:not(:disabled):hover{filter:brightness(1.12)}
+header,nav,.row,footer{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{padding:12px 28px;border-bottom:1px solid var(--line);background:var(--raise)}
+main{width:min(1250px,95%);margin:30px auto}
+nav{margin:22px 0;border-bottom:1px solid var(--line)}
+nav span{padding:11px 14px}
+.on{color:var(--link);border-bottom:2px solid}
+article{display:grid;grid-template-columns:150px 1fr;gap:26px}
+aside div{padding:9px 12px;font-size:13px;color:var(--sub)}
+aside .active,button[aria-pressed=true]{color:var(--link);background:var(--tint);border-radius:6px}
+section{border:1px solid var(--line);border-radius:9px;margin:10px 0 24px;background:var(--panel)}
+.row{padding:14px 16px;border-bottom:1px solid var(--line);font-size:13px}
+.row:last-child{border:0}
+.row span:first-child{width:205px;color:var(--sub)}
+.row small,header .btn{margin-left:auto}
+fieldset{margin:0;padding:0;border:1px solid var(--line);border-radius:7px;background:var(--bg)}
+fieldset button{padding:6px 15px;font-size:13px}
+fieldset button:hover{background:var(--hover)}
+h2+p{margin-top:6px}
+footer{border-top:1px dashed var(--hard);padding-top:16px}
+select{padding:7px 12px;background:var(--bg);border:1px solid var(--hard);border-radius:6px;min-width:158px}
+.edit{display:flex;align-items:center;gap:12px;background:var(--raise)}
+.edit button:last-child{background:var(--ac);color:white}
+
+
+main{max-width:1216px;margin:20px auto}nav{margin:8px 0 20px}aside div{padding-block:7px}
+.row{padding:11px 16px;gap:10px 16px}.row .grow{flex:1}.row select{font-size:13px;padding-block:5px}
+h2{margin-bottom:8px}section{margin-top:0}.row.heading{background:var(--raise);border-radius:9px 9px 0 0}
+table{width:100%;font-size:13px;border-collapse:collapse;table-layout:fixed;text-align:left}
+td,th{padding:11px 16px;border-bottom:1px solid var(--line);vertical-align:middle}
+thead th{font-size:12px;color:var(--muted);background:var(--raise);font-weight:500}
+td small,th small{display:block;font-weight:400}td code,.row code{overflow-wrap:anywhere}
+summary{color:var(--link)}details[open] summary{margin-bottom:4px}
+label{display:flex;align-items:center;gap:10px}input{accent-color:var(--ac)}
+.stats{display:flex;align-items:center;gap:30px;flex-wrap:wrap}.stats b{margin-left:6px;font-size:16px}
+#hint{max-width:58%}#withdrawal{line-height:22px}#guide{color:var(--sub)}[hidden]{display:none!important}
+@media(max-width:1290px){article{grid-template-columns:1fr;gap:14px}aside{display:flex;flex-wrap:wrap}aside div{padding:5px 9px}}
+</style>
+<header><strong>Dev Agent</strong> <span class="sub">控制台　 /　 系统设置</span>
+  <small>Open Design · 合成场景</small>
+  <select id="scene" aria-label="合成场景">
+    <option value="pilot">项目试点</option><option value="registry">扩展声明</option><option value="offline">离线预览</option>
+    <option value="docker">仅 Docker</option><option value="missing">缺少试点条件</option><option value="invalid">文件无效</option>
+    <option value="withdrawn">已撤回</option><option value="empty">初次打开</option>
+  </select>
+  <button id="theme" class="btn">切换明暗</button>
+</header>
+<main>
+<nav><span>我的设置</span><span>我的凭证</span><span class="on">系统设置</span></nav>
+<article>
+<aside><div>Runner 状态</div><div>Worker 占用</div><div>部署级路由</div><div>部署变量</div><div>版本信息</div><div>全部凭证</div><div class="active">助手扩展</div><div>运行偏好</div><div>评审设置</div><div>忽略规则</div></aside>
+<div id="system-addons">
+<h2>助手扩展</h2>
+<section>
+  <div class="row heading"><div class="grow"><strong>接入与项目试点</strong><p class="muted">只在本页读取 CLI 导出的脱敏预览。请勿选择注册配置、凭证或构建回执。</p></div>
+    <button id="clear" class="btn">清除</button><button id="open" class="btn primary">打开预览文件</button></div>
+  <div class="row"><details><summary>如何生成预览文件</summary>
+    <p>在部署端设置 ADDON_ID，检查扩展声明和镜像摘要。升级时加上 --previous-stdin 核对旧版登录方式。</p>
+    <code>node --import tsx src/check-coding-agent-addons.ts --preview-json &gt; addon-preview.json</code>
+    <p>试点时，先在部署环境核对项目和可信构建回执，再用运维文档中的命令导出。</p>
+    <code>preview_addon_pilot --preview-json &gt; addon-preview.json</code>
+  </details></div>
+  <p id="error" class="row bad" hidden>无法读取试点预览。请在部署端检查 pilot.commit 并重新导出。</p>
+  <div id="content" data-testid="addon-preview">
+    <div class="row"><strong>addon-ink</strong><label>登录方式 <select id="login"><option value="interactive">交互式登录</option><option value="apikey">API 密钥</option><option value="json">JSON 导入</option></select></label>
+      <div id="hint" class="sub"></div></div>
+    <div class="row" id="target"><b>项目 #17</b><code>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code><small id="state">当前未试点</small></div>
+    <table><thead><tr><th>执行端及声明能力</th><th>稳定版摘要</th><th class="candidate">试点版摘要</th><th class="candidate">已锁定版本</th></tr></thead>
+      <tbody><tr><th>Docker<small>评审、实施、会话</small></th><td id="d1"></td><td class="candidate" id="d2"></td><td class="candidate" id="pd"></td></tr>
+      <tr><th>Substrate<small id="native">需启用原生评审</small></th><td id="s1"></td><td class="candidate" id="s2"></td><td class="candidate" id="ps"></td></tr></tbody></table>
+    <div class="row sub" id="notes"></div>
+    <div id="impact">
+      <div class="row stats"><div>项目直接绑定 <b id="bindings">3</b></div><div>待首次领取 <b id="waiting">2</b></div><div>已锁定或运行中 <b id="protected">1</b></div></div>
+      <p class="row sub" id="scope"></p>
+      <div class="row"><label><input type="checkbox" id="ack">已核对项目、提交、登录方式、镜像摘要和影响范围</label>
+        <code id="confirm">preview_addon_pilot --confirm "$REVIEW_HASH"</code></div>
+      <div class="row"><details id="withdrawal"><summary>撤回试点</summary>
+        <p>在 Server 与 Worker 同步设置 <code>pilot.enabled=false</code>。之后首次领取的评审会使用稳定版。保留两版镜像直到已锁定任务和会话结束。兼容绑定保留，撤销授权将阻止新任务使用它。</p></details></div>
+    </div>
+  </div>
+</section>
+<p class="muted">所有数据均为合成示例。文件只供对照，实际切换需要重新在部署端核验。</p>
+</div></article></main>
+<script>
+const $=id=>document.getElementById(id);
+const q=new URLSearchParams(location.search);
+const scene=$("scene"),login=$("login"),ack=$("ack");
+document.documentElement.dataset.theme=q.get("theme")==="dark"?"dark":"light";
+$("theme").onclick=()=>document.documentElement.dataset.theme=document.documentElement.dataset.theme==="dark"?"light":"dark";
+function describe(){
+  $("hint").textContent={interactive:"dev-agent-addon auth login · 在「我的凭证」完成设备授权。",apikey:"auth.json · apiKey。仅由凭证所有者在「我的凭证」填写。",json:"auth.json · 对象的每一项都应为非空字符串。"}[login.value];
+  ack.checked=false;$("confirm").hidden=true;
+}
+function digest(id,seed){
+  $(id).replaceChildren();
+  if(!seed){$(id).textContent="未声明";return}
+  const node=document.createElement("details"), summary=document.createElement("summary"),code=document.createElement("code");
+  code.textContent="sha256:"+seed.repeat(64);summary.textContent="sha256:"+seed.repeat(10)+"…";node.append(summary,code);$(id).append(node);
+}
+function render(){
+  const s=scene.value, offline=s==="offline",docker=s==="docker"||s==="missing",trial=!["missing","registry"].includes(s);
+  $("clear").hidden=s==="empty";$("content").hidden=s==="invalid"||s==="empty";$("error").hidden=s!=="invalid";
+  document.querySelectorAll(".candidate").forEach(n=>n.hidden=!trial);$("target").hidden=$("impact").hidden=!trial;
+  $("state").textContent=s==="withdrawn"?"声明已撤回":"当前未试点";
+  $("native").textContent=docker?"未声明评审镜像":"需启用原生评审";
+  digest("d1","1");digest("d2","3");digest("s1",docker?"":"2");digest("s2",docker?"":"4");
+  $("pd").textContent=offline?"未知":"稳定版 1";$("ps").textContent=offline?"未知":"无匹配记录";
+  $("notes").textContent=s==="missing"?"试点需要显式 serviceId。原生评审还需配置 substrateAnthropicImage。":docker?"启用原生评审需要配置 substrateAnthropicImage。":"原生评审还需匹配项目路由、模型和授权。凭证所有者在「我的凭证」登录并验证。";
+  $("notes").className="row "+(s==="missing"?"warn":"sub");
+  $("waiting").textContent=offline?"未知":"2";$("bindings").textContent=offline?"未知":"3";$("protected").textContent=offline?"未知":"1";
+  $("scope").textContent=offline?"离线导出未统计绑定和任务。在部署端连接数据库后重新核对。":"仅项目 ID 与路径匹配的指派首评和 /review 在首次领取时切换。直接绑定不含群组或系统授权，现有任务继续使用已锁定版本。";
+  $("withdrawal").open=s==="withdrawn";login.value="interactive";describe();
+}
+scene.onchange=render;login.onchange=describe;ack.onchange=()=>$("confirm").hidden=!ack.checked;
+$("open").onclick=()=>{scene.value="pilot";render()};$("clear").onclick=()=>{scene.value="empty";render()};
+scene.value=q.get("scene")||"pilot";if(!scene.value)scene.value="pilot";render();
+</script></html>

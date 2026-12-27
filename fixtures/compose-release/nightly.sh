@@ -65,6 +65,17 @@ case "$*" in
   compose*"ps --all -q postgres") if [[ -n ${stopped_postgres:-} ]]; then echo postgres; fi ;;
   "run --rm --network none --read-only --pull missing --entrypoint sh --mount type=volume,source=dev-agent_postgres-data,target=/var/lib/postgresql/data,readonly,volume-nocopy ghcr.io/linghaosu/dev-agent-postgres@sha256:"*" -ec "*)
     [[ ${existing_volume:-} == empty ]] ;;
+  "run --rm -i --pull never --platform linux/amd64 --read-only --network none "*)
+    # Simulate the signed Server parser. The actual approval checks run in addon-pilot.test.ts.
+    server=$(jq -er '.images.server' "$NIGHTLY_FIXTURE/manifest")
+    grep -Fxq "$server" "$NIGHTLY_FIXTURE/pulled"
+    [[ "$*" == *"--log-driver none "*"--entrypoint node $server --import tsx "*"parseCodingAgentAddons"* ]]
+    [[ "$*" != *'--mount'* && "$*" != *'CODING_AGENT_ADDONS'* && "$*" != *'private-fixture'* ]]
+    echo private-fixture >&2
+    jq -se --slurpfile approved "$NIGHTLY_FIXTURE/approved" '
+      def pins: map(.pilot.enabled = false);
+      length == 1 and (.[0] | pins) == ($approved[0].CODING_AGENT_ADDONS | fromjson | pins)
+    ' >/dev/null ;;
   compose*"exec -T postgres psql "*"SET default_transaction_read_only = on"*"to_regclass"*)
     if [[ -n ${db_error:-} ]]; then echo 'private-fixture' >&2; exit 1; fi
     echo "${db_schema:-1|1|1|1|1}" ;;
@@ -74,8 +85,12 @@ case "$*" in
     if [[ -n ${new_work:-} && -f "$NIGHTLY_FIXTURE/guide-events" ]]; then echo '1|0|0|0|0'
     else echo "${db_counts:-0|0|0|0}|${unreleased:-0}"; fi ;;
   "pull "*)
-    echo "${!#}" >> "$NIGHTLY_FIXTURE/pulled"
-    [[ ${!#} != "${missing:-}" ]] ;;
+    if [[ ${!#} == "${missing:-}" ]]; then echo private-fixture >&2; exit 1; fi
+    if [[ ${!#} == "${interrupt_pull:-}" ]]; then
+      echo "${!#}" > "$NIGHTLY_FIXTURE/interrupted"
+      kill -TERM "$BASHPID"
+    fi
+    echo "${!#}" >> "$NIGHTLY_FIXTURE/pulled" ;;
   "image inspect "*)
     [[ ${!#} != "${missing:-}" ]] && grep -Fxq "${!#}" "$NIGHTLY_FIXTURE/pulled" || exit 1
     echo linux/amd64 ;;
@@ -149,6 +164,12 @@ for image in "$(jq -r .images.runner manifest)" "$docker_addon"; do
   test ! -e deploy/.nightly/pending
 done
 : > pulled
+interrupt_pull=$docker_addon reject 'No rollout or migration'
+grep -Fxq "$docker_addon" interrupted
+cmp initial deploy/.env
+test ! -e events
+test ! -e deploy/.nightly/pending
+: > pulled
 rm deploy/.substrate-prewarm.json
 reject 'Require deploy/.substrate-prewarm.json'
 diff -u <({ jq -r '.images[]' manifest; echo "$docker_addon"; } | sort) <(sort pulled)
@@ -184,12 +205,67 @@ jq '.workers["worker-a"][2].labels["io.dev-agent.agy-cli.version"]="0.0.0"' good
 if prepare_roles; then exit 1; fi
 cp good-terminal deploy/.substrate-prewarm.json
 prepare_roles
+cp plan terminal-plan
 jq '.CODING_AGENT_ADDONS |= (fromjson | .[1].operations=["session"] | tojson)' plan > next
 mv next plan
 if prepare_roles; then exit 1; fi
 test "$(wc -l < pulled)" == 5
 test ! -e events
 cmp initial deploy/.env
+
+# A withdrawn pilot can still own a pinned run. Both native roles are required
+# on each worker, while the two pilots share one additional Docker reference.
+candidate=registry.example.invalid/pilot@sha256:$(printf '%064d' 5)
+candidate_ink=registry.example.invalid/ink-next@sha256:$(printf '%064d' 6)
+candidate_agy=registry.example.invalid/agy-next@sha256:$(printf '%064d' 7)
+jq --arg docker "$candidate" --arg ink "$candidate_ink" --arg agy "$candidate_agy" '
+  .CODING_AGENT_ADDONS |= (fromjson |
+    {projectId:17, projectPath:"demo/sample", image:$docker, commit:("a"*40), enabled:true} as $pilot |
+    .[0] += {displayName:"Ink", serviceId:"ink", login:["apikey"],
+      pilot:($pilot + {substrateAnthropicImage:$ink, approval:("b"*64)})} |
+    .[1] += {displayName:"private-fixture", serviceId:"gemini", login:["apikey"],
+      pilot:($pilot + {substrateGeminiImage:$agy, approval:("c"*64)})} | tojson)
+' terminal-plan > approved
+jq --arg ink "$candidate_ink" --arg agy "$candidate_agy" '
+  .workers["worker-a"] += [
+    {addon:"addon-ink",role:"pilot.substrateAnthropicImage",image:$ink},
+    {addon:"addon-agy",role:"pilot.substrateGeminiImage",image:$agy}] |
+  .workers["worker-b"] = .workers["worker-a"]' good-terminal > good-pilot
+cp good-pilot deploy/.substrate-prewarm.json
+jq '.CODING_AGENT_ADDONS |= (fromjson | .[1].pilot.approval=("d"*64) | tojson)' approved > plan
+if prepare_roles > log 2>&1; then exit 1; fi
+grep -Fq 'Server could not verify' log
+if grep -Fq private-fixture log; then exit 1; fi
+jq '.CODING_AGENT_ADDONS |= (fromjson | .[1].pilot.image = .[1].substrateGeminiSession.image | tojson)' approved > plan
+if prepare_roles > log 2>&1; then exit 1; fi
+grep -Fq 'Invalid release or add-on' log
+test "$(wc -l < pulled)" == 5
+sed '/^CODING_AGENT_ADDONS=/d' initial > deploy/.env
+printf "CODING_AGENT_ADDONS='%s'\n" "$(jq -r '.CODING_AGENT_ADDONS' approved)" >> deploy/.env
+cp deploy/.env pilot-before
+missing=$candidate reject 'No rollout or migration'
+if grep -Fq private-fixture log; then exit 1; fi
+jq '.workers["worker-b"] |= .[:-1]' good-pilot > deploy/.substrate-prewarm.json
+reject 'Require deploy/.substrate-prewarm.json'
+cmp pilot-before deploy/.env
+test ! -e events
+test ! -e deploy/.nightly/pending
+cp initial deploy/.env
+jq '.CODING_AGENT_ADDONS |= (fromjson | map(.pilot.enabled = false) | tojson)' approved > plan
+jq '.workers["worker-a"][4].role = "substrateGeminiImage"' good-pilot > deploy/.substrate-prewarm.json
+if prepare_roles; then exit 1; fi
+cp good-pilot deploy/.substrate-prewarm.json
+prepare_roles
+cp approved plan
+prepare_roles
+# A Docker-only change to each pilot needs no duplicate native receipt.
+jq '.CODING_AGENT_ADDONS |= (fromjson |
+  .[0].pilot.substrateAnthropicImage = .[0].substrateAnthropicImage |
+  .[1].pilot.substrateGeminiImage = .[1].substrateGeminiImage | tojson)' approved > plan
+cp plan approved
+cp good-terminal deploy/.substrate-prewarm.json
+prepare_roles
+diff -u <({ jq -r '.images[]' manifest; echo "$docker_addon"; echo "$candidate"; } | sort) <(sort pulled)
 publish
 db_running=1 db_counts='2|1|0|1' reject '2 pending/running tasks, 1 open sessions, 0 pending hover backfills, 1 unfinished migrations'
 test ! -e events

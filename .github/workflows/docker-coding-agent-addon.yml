@@ -16,6 +16,8 @@ on:
       - 'docker/substrate-codex-runner/**'
       - 'tests/coding-agent-addons.test.ts'
       - 'tests/substrate-egress-preflight.test.ts'
+      - 'tests/addon-pilot.test.ts'
+      - 'apps/server/src/addon-pilot.ts'
       - 'tests/agy-addon-upgrade.integration.test.ts'
       - 'apps/server/src/coding-agent-addons.ts'
       - 'apps/server/src/check-coding-agent-addons.ts'
@@ -106,6 +108,9 @@ jobs:
               export "AGY_${target^^}_${version^^}=$pin"
             done
           done
+          export AGY_ADAPTER_RECEIPT=$(jq -cn --arg commit "$(git rev-parse HEAD)" \
+            --arg image "$AGY_DOCKER_CANDIDATE" --arg substrateGeminiImage "$AGY_SUBSTRATE_CANDIDATE" \
+            '{id:"addon-agy",serviceId:"gemini",login:["apikey"],$commit,$image,$substrateGeminiImage}')
           AGY_REVISION=$(git -C "$fixture" rev-parse HEAD) pnpm exec vitest run tests/agy-addon-upgrade.integration.test.ts --reporter=verbose
           pnpm exec tsx fixtures/docker-native-pty/verify-session.mts --agy
           docker build --target substrate-session -t agy-terminal:fixture -f docker/agy-addon.Dockerfile --build-arg RUNNER_IMAGE="$base" .

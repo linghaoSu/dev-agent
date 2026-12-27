@@ -409,7 +409,7 @@ it.skipIf(!chrome).each([
       const credentialFrame = frame.startsWith("credentials");
       const wideProjectFrame = frame.includes("-project-settings-") || frame.includes("-projects-");
       const narrow = frame.includes("narrow");
-      const runtime = /^(system|worker|routes|variables|version|registry|override)-/.test(frame);
+      const runtime = /^(system|worker|routes|variables|version|registry|addons|override)-/.test(frame);
       const viewport = runtime ? {
         width: frame === "system-dark" ? 1920 : 1440, height: frame === "system-dark" ? 1080 : 900,
         check: `(() => {
@@ -432,7 +432,7 @@ it.skipIf(!chrome).each([
           if (Math.abs(runner.width - worker.width)>1 || Math.abs(runner.left - worker.left)>1) return "Misaligned runtime tables";
           const pane = rect(document.querySelector(".view-scroll"));
           const part = ${JSON.stringify(frame.split("-")[0])};
-          if (["routes","variables","registry","version","override"].includes(part)) {
+          if (["routes","variables","registry","version","addons","override"].includes(part)) {
             const section = document.querySelector("#system-" + part);
             const box = rect(section), heading = rect(section.querySelector("h3"));
             const reference = rect(document.querySelector("#system-runners"));
@@ -465,6 +465,12 @@ it.skipIf(!chrome).each([
               const copy=rect(section.querySelector('[data-testid="version-info-copy"]'));
               if (Math.abs(copy.right-box.right)>1 || Math.abs(copy.top+copy.height/2-heading.top-heading.height/2)>1)
                 return "Copy button outside heading";
+            }
+            if (part==="addons") {
+              const list=section.querySelector(".runtime-table");
+              if (!list || list.scrollWidth>list.clientWidth+1) return "Add-on release table overflow";
+              if (rect(section.querySelector('[data-testid="addon-withdrawal"] summary')).bottom>pane.bottom)
+                return "Pilot withdrawal is offscreen";
             }
             if (part==="registry") {
               const list=section.querySelector(".runtime-table");

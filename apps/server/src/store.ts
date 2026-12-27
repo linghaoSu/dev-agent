@@ -11,6 +11,7 @@ import { publicMrQuestionDedupeSuffix, publicMrQuestionFromTask } from "./review
 import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, PROJECT_CAPACITY_WAIT_KEY, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
 import { isReportFailureStatus } from "./worker-support/report-status.ts";
 import { taskPromptLanguage } from "./prompt-language.ts";
+import { taskAddonVersion, type AddonVersionPin } from "./addon-pilot.ts";
 
 import type {
   AgentLog,
@@ -284,6 +285,7 @@ export interface ClaimProcessTaskInput {
   projectCapacity?: { limit: number; excludedTriggers: TriggerType[]; retryAt: string; attempts: number };
   promptLanguage?: PromptLanguage;
   reviewBrowserOff?: boolean;
+  addonVersion?: AddonVersionPin;
   now: string;
 }
 
@@ -307,14 +309,20 @@ export function newTaskIdentity(input: CreateTaskInput) {
 
 // Read the current payload under the same lock as the lease. A stale claimant
 // must not change an expired RUNNING task from Docker to Substrate or vice versa.
-export function processClaimRoute(input: ClaimProcessTaskInput, status: string, payload: unknown): { payload?: unknown; processAfter?: undefined } | undefined {
+export function processClaimRoute(
+  input: ClaimProcessTaskInput,
+  { status, startedAt }: { status: string; startedAt?: string | Date | null },
+  payload: unknown,
+): { payload?: unknown; processAfter?: undefined } | undefined {
   if (input.substrateReview === undefined) return {};
   const pinned = isPinnedSubstrateReview({ payload });
   if (pinned !== input.substrateReview && (pinned || status !== "PENDING" || savedRunnerRoute({ payload }))) return undefined;
   const newRoute = input.substrateReview && status === "PENDING";
   const newLanguage = taskPromptLanguage({ id: input.taskId, payload }) ? undefined : input.promptLanguage;
+  // A busy workspace can return an already claimed, pre-pilot review to PENDING.
+  const newVersion = status === "PENDING" && !startedAt && input.addonVersion && !taskAddonVersion({ id: input.taskId, payload });
   const wasWaiting = payload && typeof payload === "object" && Object.hasOwn(payload, PROJECT_CAPACITY_WAIT_KEY);
-  if (!newRoute && !newLanguage && !wasWaiting && !input.reviewBrowserOff) return {};
+  if (!newRoute && !newLanguage && !wasWaiting && !input.reviewBrowserOff && !newVersion) return {};
   const resumed = wasWaiting ? { processAfter: undefined } : {};
   if (wasWaiting) {
     const cleaned = { ...payload as Record<string, unknown> };
@@ -322,6 +330,10 @@ export function processClaimRoute(input: ClaimProcessTaskInput, status: string, 
     payload = cleaned;
   }
   payload = withPromptPreferences(payload, input.taskId, newLanguage, input.reviewBrowserOff);
+  if (newVersion) {
+    const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { webhook: payload };
+    payload = { ...record, addonVersion: input.addonVersion };
+  }
   if (!newRoute) return { payload, ...resumed };
   const nativePayload = payloadWithSubstrateReview(payload);
   delete nativePayload[SUBSTRATE_WORKER_WAIT_KEY];
@@ -3686,7 +3698,7 @@ export class InMemoryStore implements TaskStore {
     if (!task || !isClaimableForProcess(task, input.now)) {
       return undefined;
     }
-    const route = processClaimRoute(input, task.status, task.payload);
+    const route = processClaimRoute(input, task, task.payload);
     if (!route) return undefined;
     const capacity = input.projectCapacity;
     if (capacity && task.status === "PENDING") {

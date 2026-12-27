@@ -15,6 +15,7 @@ import { WEB_AGENT_EFFORT_OPTIONS } from "../../agent-effort.ts";
 import type { AgentName } from "../../api.ts";
 import { RunnerSection, deploymentVariables, focusSystemSection } from "../SettingsView.tsx";
 import { useSettingsContext } from "./SettingsLayout.tsx";
+import { AddonPilotSection, AddonPilotTitle } from "./AddonPilotSection.tsx";
 
 export function SystemSettingsPage() {
   const en = useTaskMessages().locale === "en";
@@ -86,6 +87,7 @@ export function SystemSettingsPage() {
   const sections = {
     runners: en ? "Runners" : "Runner 状态",
     ...(canManageAgentAuth ? { workers: en ? "Worker usage" : "Worker 占用", routes: en ? "Default routes" : "部署级路由", variables: en ? "Variables" : "部署变量", version: en ? "Version" : "版本信息", registry: en ? "All credentials" : "全部凭证" } : {}),
+    ...(canManageAgentAuth ? { addons: <AddonPilotTitle /> } : {}),
     defaults: en ? "Run preferences" : "运行偏好", review: en ? "Review settings" : "评审设置", ...(canReviewScopes ? { override: en ? "Review overrides" : "按范围修改审查视图" } : {}),
     ignore: en ? "Ignore rules" : "忽略规则", ...(skillRegistryEnabled ? { skills: en ? "Skill bindings" : "技能绑定" } : {}),
   };
@@ -135,6 +137,7 @@ export function SystemSettingsPage() {
         {canManageAgentAuth && <div id="system-version" tabIndex={-1}><VersionInfoSection canManage={canManageAgentAuth} /></div>}
 
         {canManageAgentAuth && <div id="system-registry" tabIndex={-1}><AdminCredentialsSection canManage={canManageAgentAuth} /></div>}
+        {canManageAgentAuth && <AddonPilotSection key={"addons-" + gitlabUserId} />}
         {/*
           `readOnly` is the SERVER's answer (`isAgentAuthManager`), not the
           context's — the latter folds in `canManageAgentAuth`, which is false on

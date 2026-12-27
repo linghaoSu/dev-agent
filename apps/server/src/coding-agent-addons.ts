@@ -1,12 +1,12 @@
 import { ADDON_OPERATIONS, isCodingAgentAddon, type AddonCapabilities, type AddonOperation, type AgentName,
   type CodingAgentAddonId, type ProjectRef, type TriggerType } from "@ci-agent/shared";
 import { z } from "zod";
+import { pilotSchema, pinnedImage, validAddonPilot } from "./addon-pilot.ts";
 
 import type { AppConfig } from "./config.ts";
 import { AGENT_NAMES } from "./default-agent.ts";
 import { triggerTraits } from "./trigger-traits.ts";
 
-const pinnedImage = z.string().regex(/^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$/);
 const scopedProject = z.object({
   projectId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   projectPath: z.string().regex(/^[a-zA-Z0-9_-][\w.-]*(?:\/[a-zA-Z0-9_-][\w.-]*)+$/),
@@ -20,10 +20,12 @@ const addon = z.object({
   substrateGeminiImage: pinnedImage.optional(),
   approvedMrPatch: scopedProject.optional(),
   substrateGeminiSession: scopedProject.extend({ image: pinnedImage }).strict().optional(),
+  pilot: pilotSchema.optional(),
   operations: z.array(z.enum(ADDON_OPERATIONS)).min(1).max(ADDON_OPERATIONS.length)
     .refine(values => new Set(values).size === values.length).optional(),
   login: z.array(z.enum(["apikey", "json", "interactive"])).min(1).max(3).refine(values => new Set(values).size === values.length),
 }).strict()
+  .refine(validAddonPilot, { path: ["pilot"] })
   // Never combine the proposal-only route with general container write or session permissions.
   .refine(entry => !entry.approvedMrPatch || (entry.id === "addon-agy"
     && entry.operations?.length === 1 && entry.operations[0] === "review"), { path: ["approvedMrPatch"] })
@@ -63,6 +65,7 @@ export function parseCodingAgentAddons(raw: string | undefined, defaultAgent?: s
       // Raw values and Zod messages can contain credentials or private registry names.
       if (field === "login") errors.add(at + ".login: missing, duplicate or unsupported adapter login method");
       else if (field === "serviceId") errors.add(at + ".serviceId: invalid service identity");
+      else if (field === "pilot") errors.add(at + ".pilot: invalid project or release approval, check the approved receipt before switching");
       else if (field === "operations") errors.add(at + ".operations: empty, duplicate or unsupported operation");
       else if (field === "image" || field === "substrateAnthropicImage" || field === "substrateGeminiImage") {
         errors.add(at + "." + field + ": missing image or invalid SHA-256 pin");
@@ -82,7 +85,9 @@ export function configuredAgents(config: Pick<AppConfig, "codingAgentAddons">): 
 }
 
 export function codingAgentAddon(config: Pick<AppConfig, "codingAgentAddons">, id: AgentName) {
-  return config.codingAgentAddons?.find(entry => entry.id === id);
+  const entry = config.codingAgentAddons?.find(entry => entry.id === id);
+  if (entry?.pilot && !validAddonPilot(entry)) throw new AddonConfigError("Addon pilot approval does not match the selected release");
+  return entry;
 }
 
 /** A task-detail terminal is a separate scoped role. It grants no general session or publication capability. */

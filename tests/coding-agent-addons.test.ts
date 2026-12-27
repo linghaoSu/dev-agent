@@ -51,6 +51,11 @@ describe("coding agent addons", () => {
     const changed = cli(["--previous-stdin"], { CODING_AGENT_ADDONS: agy.stdout }, agy.stdout.replace("gemini", "sensitive-service"));
     expect(changed.status).toBe(1);
     expect(changed.stderr).toContain("addon_service_changed");
+    const expanded = JSON.stringify([{ ...entry, login: ["json", "interactive"] }]);
+    expect(cli(["--previous-stdin"], { CODING_AGENT_ADDONS: expanded }, ink.stdout).status).toBe(0);
+    const removed = cli(["--previous-stdin"], { CODING_AGENT_ADDONS: ink.stdout }, expanded);
+    expect(removed.status).toBe(1);
+    expect(removed.stderr).toContain("addon_login_changed");
     const invalid = cli(["--example", "interactive"], { ADDON_SERVICE_ID: "https://sensitive.invalid", ADDON_DOCKER_IMAGE: "sensitive:latest" });
     expect(invalid.status).toBe(1);
     expect(invalid.stderr).toContain(".serviceId: invalid service identity");

@@ -48,6 +48,7 @@ import { buildPromptWithComposition, promptOptionsFromResolved, type PromptBlock
 import { classifyGitLabReportError, nextReportDelayMs, taskConsoleUrl, type GitLabReporter, type ReviewReportOutcome } from "./reporter.ts";
 import { reviewResultOfLogs } from "./review-result.ts";
 import { resolvePromptLanguage, taskPromptLanguage } from "./prompt-language.ts";
+import { addonVersionForClaim } from "./addon-pilot.ts";
 import { buildReviewQuestionPrompt, withQuestionInstructions } from "./review-question-prompt.ts";
 import { decideIncrementalReview, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
 import {
@@ -925,6 +926,9 @@ export class Worker {
       preserveDockerRetainedPhase: retainedDocker,
       ...(projectCapacity && { projectCapacity }),
       substrateReview: pinnedSubstrate || Boolean(substrateReview),
+      ...(task.status === "PENDING" && isCodingAgentAddon(task.agent) && {
+        addonVersion: addonVersionForClaim(codingAgentAddon(this.config, task.agent), task, substrateReview ? "substrate" : "docker"),
+      }),
       promptLanguage,
       reviewBrowserOff,
       now: now.toISOString(),
@@ -2342,7 +2346,7 @@ export class Worker {
             prompt,
             projectPath: taskForRun.project.pathWithNamespace,
             sourceBranch: taskForRun.mergeRequest?.sourceBranch,
-            runnerImage: runnerImageForAgent(this.config, taskForRun.agent),
+            runnerImage: runnerImageForAgent(this.config, taskForRun.agent, taskForRun),
             env,
             executables: runnerExecutables(this.config),
             volumeMounts,
@@ -3357,7 +3361,7 @@ export class Worker {
    */
   private runnerImageSupportsTokenFile(task: Task): Promise<boolean> {
     return this.dockerTaskRuntime.supportsProxyTokenFile(
-      runnerImageForAgent(this.config, task.agent),
+      runnerImageForAgent(this.config, task.agent, task),
       () => this.store.addLog(task.id, "system", "Runner image lacks proxy token file support; falling back to env injection"),
     );
   }
@@ -5450,7 +5454,7 @@ export class Worker {
         mergeRequestIid: mergeRequest.iid,
         generation: task.generation,
         workspacePath: preparedWorkspace.workspacePath,
-        runnerImage: runnerImageForAgent(this.config, task.agent),
+        runnerImage: runnerImageForAgent(this.config, task.agent, task),
         // 此处早于盖印块，只能读预解析（创建时）或 RUNNING 恢复路径上已有的盖印值。
         credentialId: createCredentialId,
       });
@@ -5462,7 +5466,7 @@ export class Worker {
       const options = {
         containerName,
         agent: task.agent,
-        runnerImage: runnerImageForAgent(this.config, task.agent),
+        runnerImage: runnerImageForAgent(this.config, task.agent, task),
         workspaceHostPath: preparedWorkspace.workspacePath,
         workspaceContainerPath: workspaceContainerPathForTask(task),
         labels,

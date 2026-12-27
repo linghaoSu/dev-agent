@@ -79,6 +79,38 @@ docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AG
 
 升级时，Docker 还会运行 AGY 修改临时副本中的 `sum.js`。作业检查加法结果，并确认 Git 差异中只替换了一行。最后一次预检会模拟缺少适配器，随后恢复两端原镜像，验证原账号和绑定。切换授权域时，正在使用的模型授权也应失效，并提示用户重新授权。恢复原 `serviceId` 后，先确认两端都能使用原凭证，再由所有者删除测试凭证。作业检查绑定和凭证目录均已清除，并确认两端都拒绝再次使用该凭证。撤销 Google 侧密钥需要另行操作。
 
+### 只在一个项目试用评审扩展
+
+保留稳定版本的扩展 ID、显式 `serviceId`、登录方式和授权。只有项目 ID 和路径同时匹配，指派首评和 `/review` 才能使用 `pilot` 中已有角色的候选镜像。其他项目、模型设置、登录和实施仍沿用稳定版。
+
+通过原发布流程核验发布者、源提交、签名和镜像可用性。另取已审核的构建回执，格式如下。示例值只用于演示。Anthropic 适配器使用 `substrateAnthropicImage`，仅用 Docker 时省略原生镜像。
+
+```json
+{"id":"addon-agy","serviceId":"gemini","login":["apikey"],"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","image":"registry.example.test/agy@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","substrateGeminiImage":"registry.example.test/agy-review@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+```
+
+从待部署配置导出 `ADDON_ID`、`ADDON_PROJECT_ID`、`ADDON_PROJECT_PATH`、`ADDON_COMMIT`、`ADDON_DOCKER_IMAGE`，启用原生评审时加上 `ADDON_SUBSTRATE_IMAGE`。在现有 Compose 项目中与回执对照。两份输入均不含凭据。
+
+```bash
+preview_addon_pilot() {
+  docker compose exec -T -w /app/apps/server \
+    -e ADDON_ID -e ADDON_PROJECT_ID -e ADDON_PROJECT_PATH -e ADDON_COMMIT \
+    -e ADDON_DOCKER_IMAGE -e ADDON_SUBSTRATE_IMAGE server \
+    node --import tsx src/check-coding-agent-addons.ts --pilot-stdin "$@" < approved-build.json
+}
+preview_addon_pilot
+# 核对项目、登录方式、镜像摘要和影响数量后，填入预览显示的确认值。
+preview_addon_pilot --confirm "$REVIEW_HASH"
+```
+
+如需在「系统设置 → 助手扩展」对照版本，确认前运行 `preview_addon_pilot --preview-json > addon-preview.json`。只看扩展声明时，给离线预检容器加上 `-e ADDON_ID`，在检查命令末尾追加 `--preview-json` 或 `--previous-stdin --preview-json`。控制台只打开检查成功后导出的预览文件。请将注册配置、构建回执、凭据和确认值留在部署环境。
+
+预览只读，列出目标项目待首次领取、已领取或锁定的评审数量，以及项目直接绑定记录数。首次配置试点前已领取的评审即使返回队列，也会沿用稳定版。直接绑定记录数不含群组和系统绑定，授权仍需单独校验。镜像统计只包含可核对到两版摘要的已锁定任务。离线缺少 `DATABASE_URL` 时数量未知。确认前务必在命令行重新核对最新影响。
+
+确认后只输出 `pilot` 对象。将其加入同一条注册配置，预检后向 Server 和 Worker 部署相同配置。启动时用确认指纹检查配置是否变化，发布者签名仍由原发布流程核验。
+
+**撤回**时在两端设置 `pilot.enabled=false`。评审首次领取时选择版本，排队中尚未领取的任务也适用。先前领取的任务或保留的会话仍依赖原版本时，请保留两组摘要。缺少原版本时恢复会停止。撤回会保留兼容绑定，取消项目授权后无法再依赖该绑定领取新任务。
+
 ### 适配器约定
 
 镜像中需提供 `sh`、`script` 和可执行文件 `/usr/local/bin/dev-agent-addon`。平台直接传递参数，由镜像内的适配器调用厂商 CLI。在 Docker 中，`DEV_AGENT_AUTH_DIR` 指向当前 Agent 选中的单份用户凭证目录。

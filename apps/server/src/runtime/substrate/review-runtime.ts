@@ -1,4 +1,5 @@
 import { codingAgentAddon, substrateAddonGateway, type CodingAgentAddon } from "../../coding-agent-addons.ts";
+import { addonForRun } from "../../addon-pilot.ts";
 import { readProjectTestEgress } from "../../project-test-egress.ts";
 import { reviewTestEgress, testEgressRule, type ReviewTestEgress } from "./review-test-egress.ts";
 import { waitForReviewStore, type ReviewStoreClaim, type ReviewStoreConsumer } from "./review-store-consumer.ts";
@@ -126,7 +127,7 @@ export function packCheckoutProject(atespace: string, review: ReviewRuntimeOptio
     async matchesTemplate(task: Task, version: string, signal: AbortSignal) {
       if (review.scopedMrImplementation && !matchesScopedMr(review.scopedMrImplementation, task)) return false;
       const saved = providerResolvedFromTask(task);
-      const addon = substrateAddonGateway(codingAgentAddon(review, task.agent));
+      const addon = substrateAddonGateway(addonForRun(codingAgentAddon(review, task.agent), task, "substrate"));
       if (task.agent !== "codex" && !addon) return false;
       if (saved?.gateway !== (addon?.gateway ?? "codex-native-oauth") || !saved.model || !saved.credentialId) return false;
       const playwright = (task.payload as Record<string, unknown>).substrateVisualVerification === "enabled"
@@ -180,7 +181,10 @@ export function reviewActorPlan(control: Control, atespace: string, review: Revi
   if (directBrowser) buildReviewActorTemplate(directBrowser);
   const apiKeyImages = [
     ...(review.claude ? [review.claude.image] : []),
-    ...(review.codingAgentAddons ?? []).flatMap(addon => substrateAddonGateway(addon)?.image ?? []),
+    ...(review.codingAgentAddons ?? []).flatMap(addon => [
+      substrateAddonGateway(addon)?.image,
+      addon.pilot?.substrateGeminiImage ?? addon.pilot?.substrateAnthropicImage,
+    ].filter((image): image is string => !!image)),
   ];
   for (const image of apiKeyImages) {
     if (review.model.provider !== "codex-native-oauth") throw new Error("Substrate API key reviews require a production model gateway configuration");
@@ -213,7 +217,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Revi
       if (review.scopedMrImplementation && (!task || !matchesScopedMr(review.scopedMrImplementation, task))) {
         throw new Error("Substrate task is outside the scoped MR grant");
       }
-      const addon = task && substrateAddonGateway(codingAgentAddon(review, task.agent));
+      const addon = task && substrateAddonGateway(addonForRun(codingAgentAddon(review, task.agent), task, "substrate"));
       if (isCodingAgentAddon(task?.agent) && !addon) throw new Error("Substrate addon review is disabled");
       const claudeImage = task?.agent === "claude" ? review.claude?.image : addon?.image;
       if (task?.agent === "claude" && !claudeImage) throw new Error("Substrate Claude review is disabled");
