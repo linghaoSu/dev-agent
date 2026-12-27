@@ -120,7 +120,8 @@ describe("response", () => {
     const store = await seededStore();
     const denied = await app({ store, addonReviewBackend, access: REPORTER });
     expect((await get(denied.fastify)).statusCode).toBe(403);
-    const { fastify } = await app({ store, addonReviewBackend });
+    const { fastify, projectAccessWithPath } = await app({ store, addonReviewBackend });
+    projectAccessWithPath.mockResolvedValueOnce({ level: DEVELOPER, path: "" });
     expect((await get(fastify, "8")).json()).not.toHaveProperty("addonReviewBackend");
     expect(addonReviewBackend).not.toHaveBeenCalled();
     const result = await get(fastify);
@@ -437,4 +438,3 @@ describe("project ancestry", () => {
     expect(projectPath).not.toHaveBeenCalled();
   });
 });
-

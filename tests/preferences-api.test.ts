@@ -924,6 +924,7 @@ describe("scoped preference credential routes", () => {
     const store = new InMemoryStore();
     const cache = createCredentialResolverCache();
     const gitlab = {
+      getProject: vi.fn(async () => ({ id: 7, path_with_namespace: projectPath ? await projectPath() : "fe/team/project-7" })),
       getUser: vi.fn(async (id: number) => ({ id, username: "alice", state: "active" })),
       getProjectMemberAll: vi.fn(async () => ({ access_level: 40 })),
       getGroupMemberAll: vi.fn(async () => ({ access_level: 40 })),
