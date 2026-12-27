@@ -421,6 +421,7 @@ export async function loadSubstrateRuntime(input: {
         projectEnvironmentRevision: input.projectEnvironmentRevision,
         project: review.project, scopedMrImplementation: review.scopedMrImplementation,
         gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
+        initialReviewBackend: review.initialReviewBackend,
         modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
         allowRebase: review.rebaseManagerImage !== undefined,
         allowApprovedMrImplementation: review.approvedMrImplementation !== undefined,

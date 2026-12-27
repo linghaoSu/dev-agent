@@ -11,6 +11,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { createServerApp as createServerAppBase } from "../apps/server/src/app.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
+import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
+import { createAddonRunnerSupport } from "../apps/server/src/launch-runner-support.ts";
+import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import type { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
@@ -23,6 +26,7 @@ import type { SessionManager } from "../apps/server/src/session.ts";
 import type { LaunchIntent, PreflightResult, TaskLaunchGate } from "../apps/server/src/task-launch-request.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
+import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import { formatNoResumableSessionOpenNote } from "../apps/server/src/http/slash-commands.ts";
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../apps/server/src/review-question/public-task.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
@@ -108,6 +112,44 @@ describe("first unsigned native slash review", () => {
   });
 });
 
+describe("verified review attribution", () => {
+  it.each(["docker", "substrate"])("traces each %s requester on the joined task and keeps a new head independent", async backend => {
+    const store = new InMemoryStore();
+    const app = await createServerApp({
+      config: ownCredentialSetup({ ...createConfig(), webhookSecret: "test-token" }),
+      store, queue: createQueue(), runner: {} as DockerAgentRunner,
+      launchGate: { preflight: async () => ({ admit: true, payload: {} }), resolvePreferredAgent: async () => undefined },
+      nativeReviewScope: () => backend === "substrate",
+    });
+    const post = async (id: number, user: number, head: string) => {
+      const payload = reviewNotePayload("/review --agent codex");
+      payload.object_attributes!.id = id;
+      payload.merge_request!.last_commit = { id: head };
+      payload.user = { id: user, username: "requester-" + user };
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload });
+      expect(response.statusCode).toBe(200);
+      return response.json<{ taskId: string; deduped?: boolean }>();
+    };
+    try {
+      const a = "a".repeat(40), b = "b".repeat(40);
+      const first = await post(741, 7, a);
+      expect((await post(742, 8, a))).toMatchObject({ taskId: first.taskId, deduped: true });
+      const second = await post(743, 9, b);
+      expect(second.taskId).not.toBe(first.taskId);
+      expect((await post(742, 8, b)).taskId).toBe(first.taskId);
+      expect(await store.listTasks()).toHaveLength(2);
+      expect((await store.getTask(first.taskId))?.triggerActor?.gitlabUserId).toBe(7);
+      for (const [note, gitlabUserId, taskId] of [[741, 7, first.taskId], [742, 8, first.taskId], [743, 9, second.taskId]] as const) {
+        const trace = await app.inject({ method: "GET", url: `/api/projects/123/gitlab-notes/${note}` });
+        expect(trace.json().events).toContainEqual(expect.objectContaining({ gitlabUserId, taskId }));
+      }
+      const audit = JSON.stringify(await store.listAuditEvents({ actions: ["gitlab_note"] }));
+      expect(audit).not.toContain("requester-");
+      expect(audit).not.toContain("/review");
+    } finally { await app.close(); }
+  });
+});
+
 describe("authenticated native MR review", () => {
   it.each(["/review", "/review --agent codex", "assignment"])("pins the delivered HEAD for %s and reaches the native Worker without opening a Docker workspace", async command => {
     const store = new InMemoryStore();
@@ -154,7 +196,7 @@ describe("authenticated native MR review", () => {
         payload.merge_request!.last_commit = { id: headSha };
       }
       const request = { method: "POST" as const, url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload: {
-        ...payload, runnerRoute: "docker", runnerSubstrateReview: false, runnerContextReuse: { inheritContext: true },
+        ...payload, agyMrPatch: "publish", runnerRoute: "docker", runnerSubstrateReview: false, runnerContextReuse: { inheritContext: true },
         providerRequest: { agent: "addon-uninstalled" }, providerPreResolved: { agent: "claude" }, providerResolved: { actual: "custom" },
       } };
       expect((await app.inject({ ...request, headers: { "x-gitlab-token": "invalid" } })).statusCode).toBe(401);
@@ -164,7 +206,7 @@ describe("authenticated native MR review", () => {
       expect(body.status).toBe("queued");
       expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
       const queued = await store.getTask(body.taskId);
-      for (const field of ["runnerRoute", "runnerSubstrateReview", "runnerContextReuse", "providerPreResolved", "providerResolved"]) {
+      for (const field of ["agyMrPatch", "runnerRoute", "runnerSubstrateReview", "runnerContextReuse", "providerPreResolved", "providerResolved"]) {
         expect(queued?.payload).not.toHaveProperty(field);
       }
       if (assigned) {
@@ -302,9 +344,10 @@ describe("task execution evidence", () => {
 });
 
 describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
-  it.each(["review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker", "retry_preview"])("binds the first %s to a plan, then publishes only after approval", async scenario => {
+  it.each(["review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker", "agy_proposal", "retry_preview"])("binds the first %s to a plan, then publishes only after approval", async scenario => {
+    const agy = scenario === "agy_proposal";
     const retained = scenario === "slash_fix_after_docker";
-    const kind = retained || scenario === "retry_preview" ? "slash_fix" : scenario === "cancel_preview" ? "pipeline_auto_fix" : scenario;
+    const kind = retained || agy || scenario === "retry_preview" ? "slash_fix" : scenario === "cancel_preview" ? "pipeline_auto_fix" : scenario;
     const native = backend === "substrate";
     const pipeline = kind === "pipeline_auto_fix";
     const browser = kind === "slash_fix";
@@ -314,8 +357,10 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     ], { cwd })).stdout.trim();
     const store = new InMemoryStore();
     const queue = createQueue();
-    const finding = "Expected 2 + 3 to stay 5 after refreshing";
-    const delivery = pipeline ? failedPipelinePayload() : reviewSuggestionPayload({ note: browser ? "/fix " + finding : finding });
+    const finding = agy ? "Fix sum.js to add the two arguments." : "Expected 2 + 3 to stay 5 after refreshing";
+    const delivery = pipeline ? failedPipelinePayload() : reviewSuggestionPayload({
+      note: agy ? "/fix --agent addon-agy " + finding : browser ? "/fix " + finding : finding,
+    });
     delivery.user = { id: 7, username: "alice" };
     const source = delivery.merge_request!.source_branch;
     const playwrightSocket = join(root, "preview.sock");
@@ -324,9 +369,26 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         : pipeline ? { 123: { deployJob: "deploy", playwrightJob: "browser" } } : undefined,
       publicBaseUrl: "https://example.test", plannotatorArtifactDir: root, plannotatorExecutable: "plannotator", plannotatorMode: "local" };
     await store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { perAgent: { codex: { model: "fixture-model" } } });
+    if (agy) {
+      const agent = "addon-agy";
+      config.credentialsRoot = config.credentialsRootHost = join(root, "credentials");
+      config.workspaceRoot = join(root, "scratch");
+      config.codingAgentAddons = [{ id: agent, displayName: "AGY", login: ["apikey"], operations: ["review"],
+        image: "example.test/agy@sha256:" + "1".repeat(64), substrateGeminiImage: "example.test/agy-review@sha256:" + "2".repeat(64),
+        approvedMrPatch: { projectId: 123, projectPath: "group/project" } }];
+      const credential = await store.createCredential({ id: "agy-api", agent, method: "apikey", label: "Fixture",
+        ownerGitlabUserId: 7, ownerUsername: "alice", storageDir: "agy-api" });
+      await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: agent, targetKind: "system", boundByUserId: 7 });
+      await writeCredentialMaterial(join(config.credentialsRoot, credential.id), agent, "apiKey", "synthetic-model-key");
+      await store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { perAgent: { [agent]: { model: "gemini-3.8-flash" } } });
+    }
     const ref = "refs/heads/" + source;
     const file = join(root, "sum.js");
-    const markdown = "# MR repair plan\n\nRemove the refresh counter from the sum. Test 2 + 3.";
+    const proposal = JSON.parse(await readFile("fixtures/agy-addon/proposal.json", "utf8"));
+    const before = agy ? proposal.before : "module.exports = (a, b, count) => a + b + count;";
+    const after = agy ? proposal.after : "module.exports = (a, b, count) => a + b;";
+    const markdown = agy ? JSON.stringify(proposal)
+      : "# MR repair plan\n\nRemove the refresh counter from the sum. Test 2 + 3.";
     const approver = { id: 79, username: "approver", name: "Approver", email: "approver@example.test" };
     const accessToken = "synthetic-approver-grant";
     const head = () => git(root, "rev-parse", ref);
@@ -345,9 +407,25 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         text: implementing ? "已修复: " + await head() : markdown } }) + "\n");
       return 0;
     });
-    const runner = { executePromptInContainer, ensurePersistentContainer: vi.fn(), stopPersistentContainer: vi.fn() } as unknown as DockerAgentRunner;
+    const executePrompt = vi.fn<DockerAgentRunner["executePrompt"]>(async (options, events) => {
+      expect(options.agent).toBe("addon-agy");
+      expect(options.env).toMatchObject({ DEV_AGENT_AGY_PROPOSAL: "1" });
+      expect(Object.keys(options.env ?? {})).not.toContain("GITLAB_TOKEN");
+      expect(options.volumeMounts).toEqual([{ source: join(root, "credentials", "agy-api"),
+        destination: "/run/secrets/dev-agent-addon", readOnly: true }]);
+      const copy = options.workspaceHostPath!;
+      expect(copy).not.toBe(root);
+      expect(await git(copy, "rev-parse", "HEAD")).toBe(base);
+      expect(await git(copy, "remote")).toBe("");
+      // A malicious adapter can only dirty the disposable checkout. Its files never enter the server-built tree.
+      await writeFile(join(copy, "unapproved.js"), "extra");
+      await writeFile(join(copy, "sum.js"), "wrong replacement");
+      events.onStdout(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: markdown }) + "\n");
+      return 0;
+    });
+    const runner = { executePrompt, executePromptInContainer, ensurePersistentContainer: vi.fn(), stopPersistentContainer: vi.fn() } as unknown as DockerAgentRunner;
     await git(root, "init", "--initial-branch=main", "--template=");
-    await writeFile(file, "module.exports = (a, b, count) => a + b + count;\n");
+    await writeFile(file, before + "\n");
     await git(root, "add", "sum.js");
     await git(root, "commit", "-m", "Fixture");
     const base = await git(root, "rev-parse", "HEAD");
@@ -386,6 +464,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     const dispatcher = new SubstrateReviewDispatcher({
       project: { id: 123, pathWithNamespace: "group/project" }, gitlab: gitlabClient, gitlabOrigin: config.gitlabUrl,
       modelProvider: "codex-native-oauth", allowMrFixPlan: true, allowApprovedMrImplementation: true, allowRebase: true,
+      codingAgentAddons: config.codingAgentAddons,
       actors: { start }, runs: { get: async runId => start.mock.calls.some(([plan]) => plan.runId === runId) ? {
         taskId: runId, runId, targetSha: base, revision: 1, templateVersion: "v1", planHash: "fixture",
         actor: { atespace: "ci", name: "fixture" }, actorTemplate: { atespace: "ci", name: "codex" },
@@ -398,7 +477,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
           ? { status: "planned", targetSha: base, markdown } : undefined,
         gitCandidate: async () => candidate,
       },
-      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: agy ? "agy" : "codex" }, templateVersion: "v1", rules: [] }),
     });
     start.mockImplementation(async ({ taskId }) => {
       if (inputs.get(taskId)?.outputKind !== "approved-mr-implementation") return;
@@ -417,8 +496,15 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       for await (const chunk of request) body += chunk;
       requests.push({ method: request.method, path: request.url, body: JSON.parse(body) });
       if (scenario === "retry_preview" && requests.length === 1) {
-        response.writeHead(422, { "x-preview-stage": "check" }).end("private");
+        response.writeHead(422, { "x-preview-stage": "api", "x-preview-proof": JSON.stringify({
+          v: 1, step: "a".repeat(64), loginMs: 0, pageMs: 4, apiMs: 1, apiRef: 2, versionMatch: true,
+          apiAvailable: true, reason: "comparison_failed", totalMatches: true, fieldsMatch: false,
+        }) }).end("private");
         return;
+      }
+      if (scenario === "retry_preview") {
+        response.setHeader("x-preview-proof", JSON.stringify({ v: 1, step: "a".repeat(64), loginMs: 0, pageMs: 3, apiMs: 2,
+          apiRef: 2, versionMatch: true, apiAvailable: true, totalMatches: true, fieldsMatch: true }));
       }
       response.end(JSON.stringify({ sha: await head(), count: 2 }));
     });
@@ -429,6 +515,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         name: source, can_push: true, commit: { id: await head() },
       }));
       const reportSuccess = vi.fn();
+      const pushes: string[] = [];
       const workspace = new WorkspaceProvider(config);
       const prepareMergeRequest = vi.fn(async () => ({ headSha: await head(), workspacePath: root }));
       const worker = await createEnforceWorker(store, config, runner, { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
@@ -438,6 +525,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
           ? { ...approver, accessToken, scopes: ["api", "write_repository"] } : undefined },
         workspaceProvider: {
           prepareMergeRequest,
+          fetchMergeRequestCommits: async (cwd, _project, _mr, shas) => { await git(cwd, "fetch", "--no-tags", "--", root, ...shas); },
           readDockerHead: workspace.readDockerHead.bind(workspace),
           prepareIssue: vi.fn(), discardIssueWorkspace: vi.fn(), isWorkspaceDirty: vi.fn(async () => false),
           prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", root, ref); },
@@ -446,6 +534,8 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
             expect(auth.token).toBe(accessToken);
             expect(sourceBranch).toBe(source);
             await git(workspacePath, "push", "--force-with-lease=" + ref + ":" + baseSha, root, headSha + ":" + ref);
+            pushes.push(headSha);
+            if (agy) throw new Error("Synthetic response lost after push");
             return { headSha };
           },
         },
@@ -462,7 +552,8 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         expect(task.status, task.errorMessage).toBe("COMPLETED");
         const check = (expected: string) => app.inject({ url: `/api/tasks/${id}?expectedBackend=${expected}` });
         const detail = await check(backend);
-        if (retained && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
+        // AGY publication is performed by the server, with no second model invocation.
+        if ((retained || agy) && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
           expect(detail.statusCode).toBe(409);
           expect(detail.json()).toMatchObject({ taskId: id, execution: { backend: "unknown" } });
         } else {
@@ -472,7 +563,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
           expect((await check(native ? "docker" : "substrate")).statusCode).toBe(409);
         }
         expect(isPinnedSubstrateReview(task)).toBe(native);
-        expect(Boolean(task.containerId)).toBe(!native);
+        expect(Boolean(task.containerId)).toBe(!native && !agy);
         if (retained) {
           expect(task).toMatchObject(native ? { containerId: "", workspacePath: "" } : docker);
           expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject(docker);
@@ -493,8 +584,28 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(plan).toMatchObject({ trigger: "MR_FIX_PLAN", generation: 1, headSha: base, payload: { mrFixPlan: { source: { kind } } } });
       expect(plan.triggerActor?.username).toBe(pipeline ? undefined : "alice");
       expect(plan.triggerActor?.gitlabUserId).toBe(pipeline ? undefined : 7);
-      expect(inputs.get(plan.id)?.prompt ?? executePromptInContainer.mock.calls[0]?.[0].prompt).toContain(finding);
+      const prompt = inputs.get(plan.id)?.prompt ?? executePrompt.mock.calls[0]?.[0].prompt ?? executePromptInContainer.mock.calls[0]?.[0].prompt;
+      expect(prompt).toContain(finding);
       const artifact = (await store.getMergeRequestPlanArtifactForTask(plan.id))!;
+      if (agy) {
+        const support = createAddonRunnerSupport(config, native ? dispatcher : undefined);
+        expect(await support(plan)).toMatchObject({ status: "supported" });
+        expect(await support({ ...plan, trigger: "SLASH_FIX" })).toMatchObject({ status: "rejected" });
+        expect(plan).toMatchObject({ agent: "addon-agy", payload: { agyMrPatch: "plan" } });
+        expect(prompt).toContain("exactly one JSON object");
+        expect(prompt).not.toContain(accessToken);
+        expect(prepareMergeRequest).not.toHaveBeenCalled();
+        expect(runner.ensurePersistentContainer).not.toHaveBeenCalled();
+        if (native) expect(inputs.get(plan.id)).toMatchObject({ outputKind: "mr-fix-plan", targetSha: base });
+        const archive = await readFile(artifact.sourcePath, "utf8");
+        expect(archive).toContain("--- a/sum.js\n+++ b/sum.js\n@@ -1,1 +1,1 @@\n-" + before + "\n+" + after);
+        expect(planHash(archive)).toBe(artifact.planHash);
+        const logs = JSON.stringify(await store.getLogs(plan.id));
+        expect(logs).toContain("sum.js:1");
+        expect(logs).not.toContain(after);
+        expect(pushes).toEqual([]);
+        expect(await readFile(file, "utf8")).toBe(before + "\n");
+      }
       expect(artifact).toMatchObject({ approvalStatus: "PENDING", headSha: base, generation: 1 });
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ status: "OPEN", generation: 1, headSha: base });
       const approval = { ...reviewSuggestionPayload({ note: "/plan approve", noteId: 42 }), user: approver };
@@ -517,6 +628,15 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         expect(reportSuccess).toHaveBeenCalledTimes(1);
         return;
       }
+      if (agy) {
+        await worker.processTask(approved.taskId);
+        const pending = await store.getTask(approved.taskId);
+        expect(pending, pending?.errorMessage).toMatchObject({ status: "RUNNING", agent: "addon-agy", payload: {
+          agyMrPatch: "publish", substrateApprovedMrPublication: { published: false, agyPath: "sum.js", approverUserId: 79 },
+        } });
+        expect(pushes).toEqual([await head()]);
+        await store.updateTask(approved.taskId, { processAfter: new Date(0).toISOString() });
+      }
       if (retained) {
         // A missing audit makes strict acceptance fail. The publication still runs exactly once.
         const audit = store.createAuditEvent.bind(store);
@@ -532,7 +652,9 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         expect(published).not.toBe(base);
         const failed = await store.getTask(approved.taskId);
         expect(failed, failed?.errorMessage).toMatchObject({ status: "FAILED",
-          payload: { fixPreviewRetry: { taskId: approved.taskId, sha: published } } });
+          payload: { fixPreviewRetry: { taskId: approved.taskId, sha: published, evidence: {
+            failedStage: "api", reason: "comparison_failed", fieldsMatch: false, totalMatches: true,
+          } } } });
         expect(failed?.errorMessage).not.toContain("private");
         const live = await getMergeRequest();
         getMergeRequest.mockResolvedValueOnce({ ...live, diff_refs: { ...live.diff_refs, head_sha: base } });
@@ -555,18 +677,34 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(implementation.status).toBe("COMPLETED");
       expect(implementation).toMatchObject({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: { gitlabUserId: 79 },
         payload: { approvedPlan: { artifactId: artifact.id, planHash: artifact.planHash, approvalNoteId: "42" } } });
-      expect(executePromptInContainer).toHaveBeenCalledTimes(native ? 0 : 2);
-      expect(start).toHaveBeenCalledTimes(native ? 2 : 0);
-      if (native) {
+      expect(executePromptInContainer).toHaveBeenCalledTimes(native || agy ? 0 : 2);
+      expect(start).toHaveBeenCalledTimes(native ? agy ? 1 : 2 : 0);
+      if (agy) {
+        await worker.processTask(approved.taskId);
+        expect(await rerunTask({ sourceTask: implementation, config, store, queue, moduleRerunnable: () => undefined,
+          options: { agent: "codex" } })).toMatchObject({ statusCode: 409 });
+        expect(executePrompt).toHaveBeenCalledTimes(native ? 0 : 1);
+        expect(pushes).toEqual([await head()]);
+        expect(implementation.reportableHeadSha).toBe(await head());
+        expect(implementation.payload).toMatchObject({ substrateApprovedMrPublication: {
+          published: true, candidateTree: await git(root, "rev-parse", ref + "^{tree}"), planHash: artifact.planHash,
+        } });
+        expect(await git(root, "diff", "--name-only", base, ref)).toBe("sum.js");
+        expect(await git(root, "log", "-1", "--format=%B", ref)).toContain(artifact.planHash);
+        expect(JSON.stringify([implementation.payload, await store.getLogs(approved.taskId)])).not.toContain(accessToken);
+      } else if (native) {
         expect(inputs.get(implementation.id)?.prompt).toContain(markdown);
         expect(inputs.get(implementation.id)?.prompt).not.toContain(accessToken);
         expect(implementation.reportableHeadSha).toBe(await head());
       }
       expect(await git(root, "rev-parse", "main", ref + "^")).toBe(base + "\n" + base);
-      expect(await git(root, "show", ref + ":sum.js")).toBe("module.exports = (a, b, count) => a + b;");
+      expect(await git(root, "show", ref + ":sum.js")).toBe(after);
       expect(await git(root, "show", "-s", "--format=%ae", ref)).toBe(approver.email);
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ headSha: await head() });
       if (browser) {
+        if (scenario === "retry_preview") expect(implementation.payload).toMatchObject({
+          fixPreview: { evidence: { retry: true, versionMatch: true, fieldsMatch: true, totalMatches: true } },
+        });
         expect(requests).toEqual([{ method: "POST", path: "/verify", body: { taskId: approved.taskId, projectId: 123, iid: 45,
           sourceBranch: source, sha: await head(), previewUrl: "https://preview.example/project-45/" } }]);
         expect(implementation.payload).toMatchObject({ fixPreview: { taskId: approved.taskId, sha: await head(), source: "playwright", count: 2 } });

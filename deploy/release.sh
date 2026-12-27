@@ -8,6 +8,7 @@ action=${1:-}
 tag=${2:-}
 prepull=false
 case "$action:$#" in
+  inspect-restore:11) exec bash "$(dirname "$0")/inspect-restore.sh" "${@:2}" ;;
   guide:2|init:2|check:2|up:2) ;;
   up:3) [[ $3 == --prepull ]] || fail "Expected --prepull."; prepull=true ;;
   upgrade:3|upgrade:4)
@@ -19,10 +20,10 @@ case "$action:$#" in
     fi
     prepull=true ;;
   connect:4|connect:5) ;;
-  targets:2) [[ $2 == --callback ]] || fail "Expected --callback." ;;
+  targets:2) [[ $2 == --callback || $2 == --routes ]] || fail "Expected --callback or --routes." ;;
   targets:3) [[ $2 == --review-origin ]] || fail "Expected --review-origin HTTPS_ORIGIN." ;;
   check:1|targets:1|up:1) ;;
-  *) fail "Usage: bash deploy/release.sh guide TAG | init TAG | upgrade TAG PREVIOUS_ENV [--prepull] | connect HOST:PORT ATESPACE CREDENTIAL_DIR [AUTHORITY] | targets [--callback | --review-origin HTTPS_ORIGIN] | check [TAG] | up [TAG [--prepull]] | nightly [--expect-manifest sha256:DIGEST]" ;;
+  *) fail "Usage: bash deploy/release.sh guide TAG | init TAG | upgrade TAG PREVIOUS_ENV [--prepull] | connect HOST:PORT ATESPACE CREDENTIAL_DIR [AUTHORITY] | targets [--routes | --callback | --review-origin HTTPS_ORIGIN] | check [TAG] | up [TAG [--prepull]] | nightly [--expect-manifest sha256:DIGEST] | inspect-restore MANIFEST --expect-manifest sha256:DIGEST DUMP PROJECT_ID PROJECT_PATH MR_IID SOURCE_BRANCH TARGET_BRANCH MIRROR" ;;
 esac
 cd "$(dirname "$0")"
 if [[ $action == init || $action == upgrade ]]; then
@@ -297,7 +298,7 @@ check_existing_mounts() {
     done
 }
 targets() {
-  [[ $1 == --targets || -n $substrate ]] || fail "Configure external Substrate first."
+  [[ $1 == --targets || $1 == --routes || -n $substrate ]] || fail "Configure external Substrate first."
   compose run --rm --no-deps --pull never -w /app/apps/server server node --import tsx src/runtime/substrate/check-egress.ts "$@"
 }
 upgrade_check() {

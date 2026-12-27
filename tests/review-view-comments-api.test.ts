@@ -215,7 +215,7 @@ afterEach(async () => {
   app = undefined;
 });
 
-async function setup(options: { status?: ReviewViewRecord["status"]; withDiff?: boolean; blobMaxBytes?: number; hoverCacheRoot?: string; codeIndex?: CodeIndex; native?: boolean; lookup?: LookupService } = {}) {
+async function setup(options: { status?: ReviewViewRecord["status"]; withDiff?: boolean; blobMaxBytes?: number; hoverCacheRoot?: string; codeIndex?: CodeIndex; loadIndex?: CodeIndexStore["load"]; native?: boolean; lookup?: LookupService } = {}) {
   const store = new InMemoryStore();
   const gitlab = new FakeGitLab();
   const tokens: string[] = [];
@@ -241,8 +241,8 @@ async function setup(options: { status?: ReviewViewRecord["status"]; withDiff?: 
     botUsername: "Bot",
     ...(options.blobMaxBytes ? { blobMaxBytes: options.blobMaxBytes } : {}),
     ...(options.hoverCacheRoot ? { hoverCacheRoot: options.hoverCacheRoot } : {}),
-    ...(options.codeIndex
-      ? { codeIndexStore: { load: async (_projectId: number, headSha: string) => (headSha === options.codeIndex!.headSha ? options.codeIndex : undefined) } as unknown as CodeIndexStore }
+    ...(options.codeIndex || options.loadIndex
+      ? { codeIndexStore: { load: options.loadIndex ?? (async (_projectId: number, headSha: string) => (headSha === options.codeIndex!.headSha ? options.codeIndex : undefined)) } as unknown as CodeIndexStore }
       : {}),
     ...(options.native ? { nativeSymbolProjects: new Set([7]) } : {}),
     ...(options.lookup ? { lookup: options.lookup } : {}),
@@ -353,6 +353,17 @@ describe("GET /api/review-views/:id/discussions", () => {
     const response = await inject("GET", `/api/review-views/${view.id}/discussions`, undefined, READER);
     expect(response.json()).toEqual({ currentUser: { username: "dev", name: "dev" }, discussions: [] });
     expect(gitlab.names()).toEqual(["listAllMergeRequestDiscussions"]);
+  });
+
+  it("keeps a deleted note's original base commit instead of attaching it to a same-numbered replacement", async () => {
+    const { view, gitlab } = await setup();
+    const baseSha = "d".repeat(40);
+    gitlab.discussions = [{ id: "old", notes: [{ id: 32, type: "DiffNote", body: "Original line",
+      position: { old_path: "src/a.ts", new_path: "src/a.ts", old_line: 11, base_sha: baseSha,
+        start_sha: START, head_sha: "e".repeat(40) } }] }];
+    const response = await inject("GET", `/api/review-views/${view.id}/discussions`, undefined, READER);
+    expect(response.json().discussions[0]).toMatchObject({ outdated: true, originalPosition: { oldLine: 11, baseSha } });
+    expect(response.json().discussions[0]).not.toHaveProperty("anchor");
   });
 
   it("is readable on a CLOSED view", async () => {
@@ -1585,8 +1596,9 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
       "src/b.ts": { hash: "b", symbols: [{ id: "src/b.ts#<module>", kind: "module", line: 1, end: 20 }], edges: [{ from: "src/b.ts#<module>", to: "src/util.ts#Store", kind: "type", line: 2 }] },
     },
   }, HEAD);
-  const setupRefs = async (options: { status?: "ready" | "pending"; table?: boolean; lookup?: LookupService } = {}) => {
-    const context = await setup({ codeIndex: index, ...(options.lookup ? { lookup: options.lookup } : {}) });
+  const setupRefs = async (options: { status?: "ready" | "pending"; table?: boolean; lookup?: LookupService; loadIndex?: CodeIndexStore["load"]; native?: boolean } = {}) => {
+    const context = await setup({ codeIndex: index, ...(options.lookup ? { lookup: options.lookup } : {}),
+      ...(options.loadIndex && { loadIndex: options.loadIndex }), ...(options.native && { native: true }) });
     await context.store.saveReviewViewHover(context.view.id, {
       status: options.status ?? "ready",
       summary: summary(options.status ?? "ready"),
@@ -1605,7 +1617,7 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers["cache-control"]).toBe("private, no-store");
     expect(response.json()).toEqual({
-      status: "ready", source: "precise", tool: "TypeScript 5.9.3", scope: "已搜索 TypeScript 工程 apps/server",
+      side: "new", sha: HEAD, status: "ready", source: "precise", tool: "TypeScript 5.9.3", scope: "已搜索 TypeScript 工程 apps/server",
       total: 5, listed: 4, changed: 1,
       files: [
         {
@@ -1627,7 +1639,7 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
     for (const query of ["fileId=f1&token=1", "fileId=f1&token=0&symbol=s1"]) {
       const response = await inject("GET", url(view.id, query), undefined, READER);
       expect(response.json(), query).toEqual({
-        status: "ready", source: "index", reason: "budget", total: 2, listed: 2, changed: 1,
+        side: "new", sha: HEAD, status: "ready", source: "index", reason: "budget", total: 2, listed: 2, changed: 1,
         files: [
           { path: "src/a.ts", fileId: "f1", refs: [{ id: 0, line: 11, in: "run", where: "changed", hunkId: "f1.h1" }] },
           { path: "src/b.ts", refs: [{ id: 1, line: 2, where: "outside" }] },
@@ -1642,7 +1654,7 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
     expect(response.json()).toMatchObject({ status: "pending", source: "index", total: 2 });
     expect(response.json().reason).toBeUndefined();
     const nothing = await inject("GET", url(view.id, "fileId=f1&token=0"), undefined, READER);
-    expect(nothing.json()).toEqual({ status: "pending", total: 0, listed: 0, changed: 0, files: [] });
+    expect(nothing.json()).toEqual({ side: "new", sha: HEAD, status: "pending", total: 0, listed: 0, changed: 0, files: [] });
   });
 
   it("none: a TS lib global, a Go def, a dependency, or no table and nothing in the index", async () => {
@@ -1653,11 +1665,11 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
       ["fileId=f1&token=5", "not_indexed"],
     ] as const) {
       const response = await inject("GET", url(view.id, query), undefined, READER);
-      expect(response.json(), query).toEqual({ status: "none", reason, total: 0, listed: 0, changed: 0, files: [] });
+      expect(response.json(), query).toEqual({ side: "new", sha: HEAD, status: "none", reason, total: 0, listed: 0, changed: 0, files: [] });
     }
     const { view: older } = await setupRefs({ table: false });
     const response = await inject("GET", url(older.id, "fileId=f1&token=0"), undefined, READER);
-    expect(response.json()).toEqual({ status: "none", reason: "unavailable", total: 0, listed: 0, changed: 0, files: [] });
+    expect(response.json()).toEqual({ side: "new", sha: HEAD, status: "none", reason: "unavailable", total: 0, listed: 0, changed: 0, files: [] });
   });
 
   it("404 references_unavailable: old_side, no_def, not_current; 400 on a bad query", async () => {
@@ -1678,6 +1690,94 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
     await store.updateReviewView(view.id, { status: "SUPERSEDED" });
     const stale = await inject("GET", url(view.id, "fileId=f1&token=0"), undefined, READER);
     expect(stale.json()).toEqual({ error: "references_unavailable", reason: "not_current" });
+  });
+
+  it.each([false, true])("pins same-path reference lists and source windows to project and side (native=%s)", async native => {
+    const base = new CodeIndex({ version: CODE_INDEX_VERSION, files: {
+      "src/a.ts": { hash: "prior", symbols: [
+        { id: "src/a.ts#helper", kind: "function", line: 7, end: 8, nameLine: 7 },
+        { id: "src/a.ts#caller", kind: "function", line: 10, end: 15, nameLine: 10 },
+      ], edges: [{ from: "src/a.ts#caller", to: "src/a.ts#helper", kind: "call", line: 11 }] },
+    } }, BASE);
+    const reads: [number, string][] = [];
+    const { view, store, gitlab } = await setupRefs({ native, async loadIndex(projectId, sha) {
+      reads.push([projectId, sha]);
+      return projectId === 7 && sha === BASE ? base : undefined;
+    } });
+    const query = "fileId=f1&side=old&token=0";
+    const list = url(view.id, query);
+    const source = (side: string) => `/api/review-views/${view.id}/references/source?fileId=f1&side=${side}&token=0&path=src/a.ts&line=11`;
+    for (const path of [list, source("old")]) {
+      expect((await inject("GET", path, undefined, { ...READER, "x-level": "10" })).statusCode).toBe(404);
+    }
+    expect(reads).toEqual([]);
+    expect((await inject("GET", list, undefined, READER)).json()).toMatchObject({
+      status: "ready", side: "old", sha: BASE, total: 1, source: "index",
+      files: [{ path: "src/a.ts", refs: [{ line: 11, where: "changed", hunkId: "f1.h1" }] }],
+    });
+    for (const [side, sha] of [["new", HEAD], ["old", BASE]] as const) {
+      gitlab.blobs.set(`${sha}:src/a.ts`, { contentType: "text/plain", body: (side + " source\n").repeat(12) });
+      const result = await inject("GET", source(side), undefined, READER);
+      expect(result.json()).toMatchObject({ path: "src/a.ts", side, sha, nameLine: 11 });
+      expect(result.json().lines[10]).toBe(side + " source");
+    }
+    expect(reads).toEqual([[7, BASE], [7, BASE]]);
+    const other = { projectId: 8, mergeRequestIid: view.mergeRequestIid, generation: view.generation, headSha: HEAD };
+    await store.upsertMergeRequestLifecycle({ ...other, status: "OPEN", containerId: "", workspacePath: "" });
+    const { view: peer } = await store.createReviewView({ ...other, baseSha: BASE, startSha: START, status: "GENERATING", reviewTaskId: "peer" });
+    await store.updateReviewView(peer.id, { status: "READY", diff });
+    await store.saveReviewViewHover(peer.id, { status: "ready", summary: summary("ready"), files: { f1: slice } });
+    expect((await inject("GET", url(peer.id, query), undefined, READER)).json()).toEqual({
+      error: "references_unavailable", reason: "old_side",
+    });
+    expect(reads.at(-1)).toEqual([8, BASE]);
+  });
+
+  it.each([false, true])("uses the saved comparison's local ids and exact commit for same-name callers (native=%s)", async native => {
+    const first = "1".repeat(40);
+    const second = "2".repeat(40);
+    const unindexed = "3".repeat(40);
+    const { view, store, gitlab } = await setupRefs({ native, async loadIndex(projectId, sha) {
+      if (projectId !== 7 || (sha !== first && sha !== second)) return undefined;
+      return new CodeIndex({ version: CODE_INDEX_VERSION, files: {
+        "src/a.ts": { hash: "unchanged", symbols: [{ id: "src/a.ts#helper", kind: "function", line: 5, end: 6 }], edges: [] },
+        "src/z.ts": { hash: sha, symbols: [{ id: "src/z.ts#caller", kind: "function", line: 1, end: 9 }],
+          edges: [{ from: "src/z.ts#caller", to: "src/a.ts#helper", kind: "call", line: sha === first ? 2 : 3 }] },
+      } }, sha);
+    } });
+    const request = (route: string, sha: string, suffix = "", headers: Record<string, string> = READER) => inject("GET",
+      `/api/review-views/${view.id}/${route}?from=${BASE}&to=${sha}&fileId=f2&side=new&token=0${suffix}`, undefined, headers);
+    for (const sha of [first, second, unindexed, HEAD]) {
+      const compared: DiffSnapshot = { ...diff, headSha: sha, startSha: BASE,
+        files: [{ ...diff.files[0]!, fileId: "f2", newSameAsHead: true, oldSameAsBase: true }] };
+      await store.saveReviewViewDiff({ viewId: view.id, key: `range:${BASE}..${sha}`, fromSha: BASE, toSha: sha, status: "READY", diff: compared, map: {} });
+    }
+    expect((await request("diffs/files/f2", first)).json().hover.tokens[0].def).toMatchObject({ fileId: "f2", path: "src/a.ts" });
+    expect((await request("references", HEAD)).json()).toMatchObject({ sha: HEAD, source: "precise", files: [
+      { path: "src/a.ts", fileId: "f2" }, { path: "src/z.ts" },
+    ] });
+    for (const [sha, line] of [[first, 2], [second, 3]] as const) {
+      gitlab.blobs.set(`${sha}:src/a.ts`, { contentType: "text/plain", body: "declaration\n".repeat(8) });
+      gitlab.blobs.set(`${sha}:src/z.ts`, { contentType: "text/plain", body: ("caller " + line + "\n").repeat(9) });
+      expect((await request("definition", sha)).json()).toMatchObject({ sha, fileId: "f2", path: "src/a.ts", nameLine: 5 });
+      expect((await request("references", sha)).json()).toMatchObject({
+        sha, source: "index", total: 1, files: [{ path: "src/z.ts", refs: [{ line }] }],
+      });
+      const preview = await request("references/source", sha, "&path=src/z.ts&line=" + line);
+      expect(preview.json()).toMatchObject({ sha, nameLine: line });
+      expect(preview.json().lines[0]).toBe("caller " + line);
+      expect((await request("references/source", sha, "&path=src/z.ts&line=4")).statusCode).toBe(404);
+    }
+    for (const sha of [unindexed, "4".repeat(40)]) {
+      expect((await request("references", sha)).json()).toEqual({ error: "references_unavailable", reason: "missing_index" });
+      expect((await request("references/source", sha, "&path=src/z.ts&line=4")).statusCode).toBe(404);
+    }
+    for (const route of ["references", "definition", "references/source"]) {
+      const denied = await request(route, first, "&path=src/z.ts&line=2", { ...READER, "x-level": "10" });
+      expect(denied.statusCode).toBe(404);
+    }
+    await store.updateReviewView(view.id, { status: "SUPERSEDED" });
+    expect((await request("references", first)).json()).toEqual({ error: "references_unavailable", reason: "not_current" });
   });
 
   it("references/source: the named place's file at the head, around its line; only a place of the definition's list", async () => {
@@ -1722,7 +1822,7 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
       const { view, gitlab } = await setupRefs({ lookup: service });
       const response = await inject("GET", url(view.id, "fileId=f1&token=1"), undefined, READER);
       expect(response.json()).toEqual({
-        status: "ready", source: "ondemand", tool: "按需计算", total: 1, listed: 1, changed: 0,
+        side: "new", sha: HEAD, status: "ready", source: "ondemand", tool: "按需计算", total: 1, listed: 1, changed: 0,
         files: [{ path: "src/b.ts", refs: [{ id: 0, line: 7, col: 3, len: 5, text: "Store", textCol: 2, where: "outside" }] }],
       });
       expect(asked).toEqual([{ target: expect.objectContaining({ sha: HEAD, language: "ts", file: { kind: "repo", path: "src/util.ts" } }), kind: "references", line: 3, col: 17 }]);
@@ -1812,7 +1912,7 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
     expect(source.at).toEqual(expect.any(String));
     const card = await inject("POST", `/api/review-views/${view.id}/lookup`, { at: { lookup: source.at }, kind: "quickinfo", line: 4, col: 1 }, READER);
     expect(card.json()).toMatchObject({ status: "ready", token: { hover: "const z: number" } });
-    expect(asked[0]).toEqual({ target: { projectId: 7, mergeRequestIid: 3, sha: HEAD, language: "ts", file: { kind: "repo", path: "src/z.ts" } }, kind: "quickinfo" });
+    expect(asked[0]).toEqual({ target: { sourceTaskId: "review-1", projectId: 7, mergeRequestIid: 3, sha: HEAD, language: "ts", file: { kind: "repo", path: "src/z.ts" } }, kind: "quickinfo" });
   });
 });
 
@@ -1913,7 +2013,7 @@ describe("POST /api/review-views/:id/lookup (§18.8.19)", () => {
     expect(response.statusCode).toBe(200);
     const body = response.json();
     expect(body).toMatchObject({ status: "ready", token: { hover: "interface Box" }, defAt: expect.any(String), symbolAt: { "q1.0": expect.any(String) } });
-    expect(asked[0]).toEqual({ target: { projectId: 7, mergeRequestIid: 3, sha: HEAD, language: "ts", file: { kind: "repo", path: "src/util.ts" }, from: "src/a.ts" }, kind: "quickinfo", line: 3, col: 17 });
+    expect(asked[0]).toEqual({ target: { sourceTaskId: "review-1", projectId: 7, mergeRequestIid: 3, sha: HEAD, language: "ts", file: { kind: "repo", path: "src/util.ts" }, from: "src/a.ts" }, kind: "quickinfo", line: 3, col: 17 });
     // The next step goes through the issued anchors only.
     await post(view.id, { at: { lookup: body.defAt }, kind: "quickinfo", line: 9, col: 18 });
     expect(asked[1]!.target.file).toEqual({ kind: "repo", path: "src/box.ts" });

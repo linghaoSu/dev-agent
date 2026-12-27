@@ -40,6 +40,7 @@ const reviewOptions = z.object({
   playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, previewOrigin: z.string(), preparedVueStore: z.boolean().optional() }).strict().optional(),
   gitlabCredentialUri: credentialUri,
   skillCheckoutImage: pinnedImage.optional(),
+  initialReviewBackend: z.enum(["docker", "substrate"]).optional(),
   allowMrFixPlan: z.boolean().optional(),
   allowIssuePlan: z.boolean().optional(),
   approvedMrImplementation: approvedImplementationOptions.optional(),

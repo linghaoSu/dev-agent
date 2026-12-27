@@ -1,0 +1,86 @@
+import { createRequire } from "node:module";
+import { describe, expect, it } from "vitest";
+import type { Task } from "../packages/shared/src/index.ts";
+import { taskForOperatorApi } from "../apps/server/src/http/operator-api.ts";
+import { previewSummary } from "../apps/server/src/worker-support/fix-preview.ts";
+import { FixPreviewSummary, previewOf } from "../apps/web/src/components/FixPreviewSummary.tsx";
+
+const require = createRequire(new URL("../apps/web/package.json", import.meta.url));
+const { createElement } = require("react") as { createElement(type: unknown, props: Record<string, unknown>): unknown };
+const { renderToStaticMarkup } = require("react-dom/server") as { renderToStaticMarkup(node: unknown): string };
+
+const sha = "b".repeat(40);
+const task: Task = {
+  id: "published", trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", status: "COMPLETED", agent: "codex",
+  project: { id: 1, pathWithNamespace: "group/project" }, headSha: "a".repeat(40), dedupeKey: "one",
+  payload: {}, createdAt: "2026-01-15T00:00:00Z", startedAt: "2026-01-15T00:00:01Z",
+};
+const proof = { taskId: task.id, sha, count: 2, source: "playwright" };
+const facts = { v: 1, source: "playwright", retry: false, prepareMs: 100, loginMs: null, pageMs: 0, apiMs: 20,
+  apiRef: 2, versionMatch: true, apiAvailable: true, fieldsMatch: true, totalMatches: true };
+const render = (payload: unknown, status: Task["status"] = "COMPLETED", locale = "zh-CN") => {
+  const run = taskForOperatorApi({ ...task, payload, status });
+  const preview = previewOf(run);
+  return preview && renderToStaticMarkup(createElement(FixPreviewSummary, { task: run, preview, locale }));
+};
+
+describe("published fix evidence in the task overview", () => {
+  it("shows a measured zero separately from a skipped login and compares only the selected run", () => {
+    const payload = { fixPreview: { ...proof, evidence: facts } };
+    const result = render(payload);
+    for (const value of ["页面与接口相符", "aaaaaaaaaaaa", "bbbbbbbbbbbb", "API #2", "1.00 s", "100 ms", "未执行", ">0 ms<", "20 ms"]) {
+      expect(result).toContain(value);
+    }
+    expect(render(payload, "COMPLETED", "en")).toContain("Page and API match");
+    expect(render({ fixPreview: { ...proof, taskId: "another" } })).toBeUndefined();
+    expect(previewOf({ ...task, trigger: "MR_ASSIGNED_REVIEW", payload })).toBeUndefined();
+  });
+
+  it("does not present unavailable totals, an old verifier or a pipeline report as complete page/API proof", () => {
+    const legacy = render({ fixPreview: proof });
+    expect(legacy).toContain("已记录部分证据");
+    expect(legacy).toContain("不可用");
+    const pipeline = render({ fixPreview: { taskId: task.id, count: 5, sha, pipelineId: 42 } });
+    expect(pipeline).toContain("流水线 #42");
+    expect(pipeline).not.toContain("页面与接口相符");
+    const partial = render({ fixPreview: { ...proof, evidence: { ...facts, totalMatches: undefined } } });
+    expect(partial).toContain("已记录部分证据");
+    expect(partial).toContain("不可用");
+    expect(previewSummary(task.id, { fixPreview: proof })).toContain("接口对照不可用");
+  });
+
+  it("withholds API conclusions on a version mismatch and strips internal, secret and arbitrary fields", () => {
+    const data = { ...proof, step: "private-step", policy: "private-binding", deployment: "https://private.example",
+      evidence: { ...facts, reason: "version_mismatch", failedStage: "page", versionMatch: false,
+        apiUrl: "/private", rows: ["sensitive"], notes: "private" } };
+    const payload = { fixPreviewRetry: data };
+    const result = render(payload, "FAILED");
+    expect(result).toContain("待复验");
+    expect(result).toContain("页面 · 失败");
+    expect(result).toContain("部署匹配的版本后可复验");
+    expect(result).not.toMatch(/相符|private|sensitive|通过/);
+    const exported = JSON.stringify(taskForOperatorApi({ ...task, payload }).payload);
+    expect(exported).not.toMatch(/private|sensitive|fieldsMatch|totalMatches|apiAvailable|https:/);
+    expect(previewSummary(task.id, { fixPreview: data })).toContain("待复验");
+    expect(previewSummary(task.id, { fixPreview: { ...proof, evidence: { ...facts, apiAvailable: false } } })).toContain("待复验");
+  });
+
+  it.each([
+    ["route_missing", "404"], ["access_denied", "访问被拒绝"], ["empty_data", "接口数据为空"],
+    ["api_unavailable", "未取得可核对的接口响应"], ["comparison_failed", "总数或字段不一致"],
+  ])("puts %s on the original API step without an automatic retry hint", (reason, message) => {
+    const result = render({ fixPreviewRetry: { taskId: task.id, sha, evidence: { ...facts, retry: true, failedStage: "api", reason, fieldsMatch: false } } }, "FAILED");
+    expect(result).toContain(message);
+    expect(result).toContain("接口 · 失败");
+    expect(result).toContain("定位失败步骤");
+    expect(result).not.toMatch(/后可复验|1\.00 s|页面与接口相符/);
+  });
+
+  it("keeps a failed attempt only alongside the same published commit", () => {
+    const fixPreview = { ...proof, evidence: { ...facts, retry: true } };
+    const fixPreviewRetry = { taskId: task.id, sha, evidence: { ...facts, failedStage: "prepare", reason: "build_pending" } };
+    expect(render({ fixPreviewRetry }, "FAILED")).toContain("部署完成后可复验");
+    expect(render({ fixPreview, fixPreviewRetry })).toContain("上次复验");
+    expect(render({ fixPreview, fixPreviewRetry: { ...fixPreviewRetry, sha: "c".repeat(40) } })).not.toContain("上次复验");
+  });
+});

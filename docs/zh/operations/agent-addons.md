@@ -127,6 +127,25 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 
 Docker 通过当前凭证调用 Gemini API，支持批量任务和交互终端。批量任务使用 `accept-edits`，需要额外批准的操作可能无法执行。原生 Substrate 仅支持指派评审与 `/review`，需启用原生模型网关。Actor 只拿到占位值，服务端核对项目、Actor、任务、模型和租约后向 Google 发送请求。Docker 运行环境和原生网关需要允许到 `generativelanguage.googleapis.com:443` 的 HTTPS 出站连接。无需为 Actor 放开 Google 直连。
 
+#### 让 AGY 提出一行修改并交给审批人确认
+
+此流程默认关闭。启用后，两个后端的扩展权限都限于评审，服务端负责发布审批人确认的差异。在 `CODING_AGENT_ADDONS` 的现有 `addon-agy` 条目中加入以下字段，用已获授权项目的数字 ID 和完整路径替换示例值。
+
+```json
+{
+  "operations": ["review"],
+  "approvedMrPatch": { "projectId": 17, "projectPath": "fixture/agy" }
+}
+```
+
+保留已核验的镜像摘要和 API Key 绑定，配置计划归档，并保持集成环境变量为空。使用 Substrate 时，主项目需已配置 `allowMrFixPlan`、`approvedMrImplementation` 和 `substrateGeminiImage`。附加只读评审项目或 Codex 单个 MR 的授权不能启用此流程。先预检扩展配置，再同步重启服务端和 Worker。
+
+1. 在源和目标属于同一项目的开放 MR 中评论 `/fix --agent addon-agy 请将 sum.js 改为两数相加`。Docker 单独检出指定提交，仅以只读方式挂载所选模型凭证。Substrate 沿用只读评审监督器。两端都不会获得发布凭证或沿用历史会话。
+2. 打开计划归档，核对 MR、分支、原提交、代次、文件、行号和完整差异，并核对任务中的计划哈希。仅支持替换现有 UTF-8 普通文件中的一行非空文本。隐藏路径、制表符、行尾空白、额外字段或多处修改会被拒绝。服务端从原提交独立构造 Git 文件树，扩展副本中的其他改动无法进入提交。
+3. 有审批权和源分支推送权限的成员可使用 `/plan approve`。服务端核对归档哈希、GitLab 批准人、当前分支和完整文件树，以批准人身份创建提交。请在回执中核对确认的提交与计划哈希。如果推送回复丢失，重试前会先回读分支，命中同一提交后直接完成，不再调用模型或重复推送。
+
+来源、路由或授权发生变化时，请停止并核对任务。需要新版本时重新明确发起 `/fix`。本授权不支持 `--no-plan`、批量、修订或会话。停用时删除 `approvedMrPatch` 并保留 `"operations":["review"]`。删除操作列表会恢复该扩展默认的 Docker 能力。
+
 ### 升级后检查网关出口
 
 使用当前部署的 Server 镜像和 Compose 配置。离线预检通过后，可对已启用的原生扩展评审执行以下检查。

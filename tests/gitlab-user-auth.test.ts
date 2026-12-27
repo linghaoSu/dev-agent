@@ -864,7 +864,12 @@ describe("GitLab OAuth user boundary", () => {
 
       const denied = await app.inject({ method: "GET", url: "/api/token-usage?projectId=456", headers: { cookie: sessionCookie } });
       expect(denied.json().periods.day.total.totalTokens).toBe(0);
-      const project789 = await store.createTask(taskInput(789, "four"));
+      const actor = { ...credentialFixture(), gitlabUserId: 77, username: "usage-actor" };
+      await store.upsertGitLabUserCredential(actor);
+      const project789 = await store.createTask({
+        ...taskInput(789, "four"),
+        triggerActor: { gitlabUserId: actor.gitlabUserId, username: actor.username },
+      });
       accessLevels.set(789, 20);
       await store.addLog(project789.id, "stdout", `${JSON.stringify({
         type: "turn.completed",
@@ -892,6 +897,24 @@ describe("GitLab OAuth user boundary", () => {
       const rangedDenied = await app.inject({ method: "GET", url: `/api/token-usage?projectId=456&${range}`, headers: { cookie: sessionCookie } });
       expect(rangedDenied.json().period.total.totalTokens).toBe(0);
       expect(rangedDenied.json().period.breakdowns.project).toEqual([]);
+      const download = () => app.inject({
+        method: "GET", url: `/api/token-usage?download=json&${range}`, headers: { cookie: sessionCookie },
+      });
+      const exported = await download();
+      expect(exported.headers["content-disposition"]).toBe('attachment; filename="token-usage.json"');
+      expect(exported.headers["cache-control"]).toContain("no-store");
+      expect(exported.json().period).toEqual(ranged.json().period);
+      expect(exported.body).toContain(actor.username);
+      expect(exported.body).not.toContain("group/project-456");
+      await store.deleteGitLabUserCredential(actor.gitlabUserId, actor.selectorHash);
+      await store.upsertGitLabUserCredential({ ...actor, gitlabUserId: 78 });
+      for (const report of [await download(), await app.inject({
+        method: "GET", url: "/api/token-usage", headers: { cookie: sessionCookie },
+      })]) {
+        expect(report.statusCode).toBe(200);
+        expect(report.body).not.toContain(actor.username);
+        expect(report.json().period?.total.totalTokens ?? report.json().periods.day.total.totalTokens).toBe(40);
+      }
       const invalidRange = await app.inject({ method: "GET", url: "/api/token-usage?from=2026-07-23", headers: { cookie: sessionCookie } });
       expect(invalidRange.statusCode).toBe(400);
 

@@ -33,11 +33,24 @@ export const MAX_REMEMBERED_LINES = 2000;
 export interface JumpReturn {
   scrollTop: number;
   card: ReturnCard | null;
+  anchor?: ReturnAnchor;
+}
+
+/** Only locators and geometry. Review content is reloaded under the current viewer. */
+interface ReturnAnchor {
+  scope: string;
+  kind: "token" | "discussion";
+  id: string;
+  offset: number;
+  fileId?: string;
+  hunkId?: string;
+  line?: string;
 }
 
 /** What the entry jumped to shows: 「← 返回 {label}」. */
 export interface JumpBack {
   label: string;
+  reveal?: { fileId: string; first: number; last: number; line: number };
 }
 
 type RouterState = { usr?: unknown; key?: string; idx?: number } & Record<string, unknown>;
@@ -51,12 +64,38 @@ export function rememberJump(entry: JumpReturn): void {
   window.history.replaceState({ ...state, usr: { ...usr, rvReturn: entry } }, "");
 }
 
-export function returnOf(state: unknown): JumpReturn | null {
+export function rememberReviewAnchor(main: HTMLElement, source: HTMLElement, scope: string) {
+  const id = source.dataset.tok ?? source.dataset.discussion;
+  if (!id) return;
+  const fileId = source.closest(".rv-diff-file")?.id.slice("rv-file-".length);
+  const hunkId = source.closest(".rv-hunk[id]")?.id.slice("rv-hunk-".length);
+  const line = source.closest<HTMLElement>("code[data-number]")?.dataset.number;
+  const offset = source.getBoundingClientRect().top - main.getBoundingClientRect().top;
+  rememberJump({ scrollTop: main.scrollTop, card: null, anchor: {
+    scope, kind: source.dataset.tok ? "token" : "discussion", id, offset,
+    ...(fileId && { fileId }), ...(hunkId && { hunkId }), ...(line && { line }),
+  } });
+}
+
+export function returnOf(state: unknown, scope?: string): JumpReturn | null {
   const value = record(record(state)?.rvReturn);
   if (!value || typeof value.scrollTop !== "number") return null;
   const card = record(value.card);
+  const anchor = record(value.anchor);
+  let restore: ReturnAnchor | undefined;
+  if (anchor) {
+    if (!scope || anchor.scope !== scope || (anchor.kind !== "token" && anchor.kind !== "discussion") ||
+      typeof anchor.id !== "string" || typeof anchor.offset !== "number") return null;
+    restore = {
+      scope, kind: anchor.kind, id: anchor.id, offset: anchor.offset,
+      ...(typeof anchor.fileId === "string" && { fileId: anchor.fileId }),
+      ...(typeof anchor.hunkId === "string" && { hunkId: anchor.hunkId }),
+      ...(typeof anchor.line === "string" && { line: anchor.line }),
+    };
+  }
   return {
     scrollTop: value.scrollTop,
+    ...(restore && { anchor: restore }),
     card:
       card && typeof card.id === "string"
         ? {
@@ -68,14 +107,24 @@ export function returnOf(state: unknown): JumpReturn | null {
   };
 }
 
-export function backOf(state: unknown): JumpBack | null {
+export function backOf(state: unknown, scope?: string): JumpBack | null {
   const value = record(record(state)?.rvBack);
-  return value && typeof value.label === "string" ? { label: value.label } : null;
+  if (!value || typeof value.label !== "string" || (value.scope !== undefined && value.scope !== scope)) return null;
+  const reveal = record(value.reveal);
+  if (reveal && scope && value.scope === scope && typeof reveal.fileId === "string" &&
+      typeof reveal.first === "number" && typeof reveal.last === "number" && typeof reveal.line === "number") {
+    return { label: value.label, reveal: { fileId: reveal.fileId, first: reveal.first, last: reveal.last, line: reveal.line } };
+  }
+  return { label: value.label };
 }
 
 /** Alt+← outside text fields, without other modifiers. */
 export function isBackShortcut(event: Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey">): boolean {
   return event.key === "ArrowLeft" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
+export function isForwardShortcut(event: Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey">): boolean {
+  return event.key === "ArrowRight" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 }
 
 // ---------------------------------------------------------------------------

@@ -165,6 +165,31 @@ export function defineTaskStoreContract({
       });
     });
 
+    it.each(["docker", "substrate"])("joins active %s review requests only on compatible revisions", async backend => {
+      await withStore(createStore, async store => {
+        const note = (id: number, head: string) => createReviewInput({
+          trigger: "SLASH_REVIEW", command: { kind: "review", scope: "diff" }, generation: 1,
+          payload: { object_kind: "note", user: { id, username: "fixture" }, object_attributes: { id, note: "/review" },
+            merge_request: { last_commit: { id: head } } },
+          triggerActor: { gitlabUserId: id, username: "fixture" },
+          rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON, headSha: backend === "docker" ? undefined : head,
+        });
+        const a = "a".repeat(40), b = "b".repeat(40);
+        const [first, second] = await Promise.all([store.tryCreateTask(note(1, a)), store.tryCreateTask(note(2, b))]);
+        expect(first.created && second.created).toBe(true);
+        expect(first.task.id).not.toBe(second.task.id);
+        await store.updateTask(first.task.id, { headSha: a, status: "RUNNING" });
+        expect(await store.tryCreateTask(note(3, a))).toMatchObject({ created: false,
+          task: { id: first.task.id, status: "RUNNING", triggerActor: { gitlabUserId: 1 } } });
+        expect(await store.tryCreateTask(note(4, b))).toMatchObject({ created: false,
+          task: { id: second.task.id, status: "PENDING", triggerActor: { gitlabUserId: 2 } } });
+        expect((await store.tryCreateTask(note(3, b))).task.id).toBe(first.task.id);
+        expect(await store.tryCreateTask({ ...note(3, a), project: { id: 234, pathWithNamespace: "other/project" } }))
+          .toMatchObject({ created: true });
+        expect(await store.listTasks()).toHaveLength(3);
+      });
+    });
+
     it("deduplicates direct and joined GitLab review notes through log compaction", async () => {
       await withStore(createStore, async store => {
         const note = (id: number, patch: Partial<CreateTaskInput> = {}) => createReviewInput({
@@ -588,10 +613,13 @@ export function defineTaskStoreContract({
         await expect(store.replaceGitLabUserTokens(42, "selector-stale", patch)).resolves.toBeUndefined();
         await store.deleteGitLabUserCredential(42, "selector-stale");
         await expect(store.getGitLabUserCredential(42)).resolves.toEqual(credential);
+        await expect(store.listUsageActorNames([42, 99])).resolves.toEqual(new Map([[42, "alice"]]));
+        await expect(store.listUsageActorNames([99])).resolves.toEqual(new Map());
 
         await expect(store.replaceGitLabUserTokens(42, credential.selectorHash, patch)).resolves.toMatchObject(patch);
         await store.deleteGitLabUserCredential(42, credential.selectorHash);
         await expect(store.getGitLabUserCredential(42)).resolves.toBeUndefined();
+        await expect(store.listUsageActorNames([42])).resolves.toEqual(new Map());
       });
     });
 

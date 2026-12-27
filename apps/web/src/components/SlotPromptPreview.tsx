@@ -12,6 +12,7 @@ import {
   type SkillBindingScope,
   type SkillRoleView,
 } from "../api.ts";
+import { useTaskMessages } from "./task-i18n.ts";
 import { LoadingPanel } from "./LoadingPanel.tsx";
 import { PromptSegmentsView, promptTextOf } from "./PromptSegmentsView.tsx";
 import { PromptLayerLegend } from "./SlotPromptRules.tsx";
@@ -58,6 +59,8 @@ export function SlotPromptPreview({
   scrollTo?: string;
   onClose: () => void;
 }) {
+  const { locale } = useTaskMessages();
+  const en = locale === "en";
   const [trigger, setTrigger] = useState(initialTrigger ?? slot.previewTrigger ?? slot.triggers[0] ?? "");
   const [integration, setIntegration] = useState<NonNullable<BindingPreviewRequest["sample"]>["integration"]>("default");
   const [view, setView] = useState<BindingPreviewView | null>(null);
@@ -104,7 +107,7 @@ export function SlotPromptPreview({
 
   return (
     <dialog
-      aria-label={`${slot.label}槽位提示词预览`}
+      aria-label={en ? `${slot.label} prompt preview` : `${slot.label}槽位提示词预览`}
       className="skill-dialog prompt-preview-dialog"
       data-testid="slot-prompt-preview"
       onCancel={(event) => {
@@ -120,31 +123,31 @@ export function SlotPromptPreview({
         <header className="skill-dialog-head">
           <span className="skill-dialog-title">
             <Eye aria-hidden="true" size={14} />
-            <strong>{`${slot.label}槽位 · 提示词预览`}</strong>
-            {draft ? <span className="skill-source">含未保存的草稿</span> : null}
+            <strong>{en ? `${slot.label} · Prompt preview` : `${slot.label}槽位 · 提示词预览`}</strong>
+            {draft ? <span className="skill-source">{en ? "Includes unsaved draft" : "含未保存的草稿"}</span> : null}
           </span>
-          <button aria-label="关闭" className="skill-dialog-close" onClick={onClose} type="button">
+          <button aria-label={en ? "Close" : "关闭"} className="skill-dialog-close" onClick={onClose} type="button">
             <X aria-hidden="true" size={15} />
           </button>
         </header>
         <div className="prompt-preview-toolbar">
           <label>
-            以
-            <select aria-label="示例触发" className="agent-select" onChange={(event) => setTrigger(event.currentTarget.value)} value={trigger}>
+            {en ? "Sample trigger" : "以"}
+            <select aria-label={en ? "Sample trigger" : "示例触发"} className="agent-select" onChange={(event) => setTrigger(event.currentTarget.value)} value={trigger}>
               {(slot.layouts ?? []).map((layout) => <option key={layout.trigger} value={layout.trigger}>{layout.triggerLabel}</option>)}
             </select>
-            为例
+            {!en && "为例"}
           </label>
           <label>
-            联调
+            {en ? "Integration" : "联调"}
             <select
-              aria-label="联调验证分支"
+              aria-label={en ? "Integration mode" : "联调验证分支"}
               className="agent-select"
               onChange={(event) => setIntegration(event.currentTarget.value as typeof integration)}
               value={integration}
             >
-              <option value="default">默认（未检测到联调参数）</option>
-              <option value="mandatory">检测到联调参数（必须联调）</option>
+              <option value="default">{en ? "Default (no integration arguments)" : "默认（未检测到联调参数）"}</option>
+              <option value="mandatory">{en ? "Integration required" : "检测到联调参数（必须联调）"}</option>
               <option value="disabled">--no-integration</option>
             </select>
           </label>
@@ -161,16 +164,17 @@ export function SlotPromptPreview({
             }}
             type="button"
           >
-            {copied === "copied" ? "已复制" : copied === "failed" ? "复制失败" : "复制全文"}
+            {copied === "copied" ? (en ? "Copied" : "已复制") : copied === "failed" ? (en ? "Copy failed" : "复制失败") : (en ? "Copy all" : "复制全文")}
           </button>
         </div>
         <div className="skill-dialog-body prompt-preview-body" ref={bodyRef}>
           <PromptLayerLegend />
           {view?.promptLanguage && <p className="run-pref-note">
-            输出语言 · {promptLanguageLabels[view.promptLanguage.value]} · {promptLanguageDetail(view.promptLanguage)}
+            {en ? "Output language" : "输出语言"} · {promptLanguageLabels[locale][view.promptLanguage.value]} · {promptLanguageDetail(view.promptLanguage, locale)}
           </p>}
           <p className="run-pref-note">
-            {"上下文里的 <…> 是占位符：真实任务运行时由 GitLab 与运行环境注入，不能在这里修改。只有绿色描边的槽位文本来自绑定。"}
+            {en ? "GitLab and the runtime fill in <…> placeholders. The green outline marks text from the slot binding."
+              : "上下文里的 <…> 是占位符：真实任务运行时由 GitLab 与运行环境注入，不能在这里修改。只有绿色描边的槽位文本来自绑定。"}
           </p>
           {notices.length > 0 ? (
             <ul className="prompt-warning-list" data-testid="slot-prompt-preview-warnings">
@@ -194,7 +198,7 @@ export function SlotPromptPreview({
               ) : null}
               <PromptSegmentsView segments={preview.segments} testId="slot-prompt-preview-text" />
             </>
-          ) : error ? null : <LoadingPanel label="正在生成预览…" />}
+          ) : error ? null : <LoadingPanel label={en ? "Generating preview…" : "正在生成预览…"} />}
         </div>
       </div>
     </dialog>

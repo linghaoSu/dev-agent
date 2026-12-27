@@ -349,6 +349,19 @@ describe("§19.6.2 incremental re-review", () => {
     // Either side's index missing: the users of what changed cannot be found reliably (!254 review).
     expect(await reason({ codeImpact: codeImpactSnapshotOf(index, undefined) })).toBe("上次审查的提交没有代码索引，无法可靠找出受影响的调用方");
     expect(await reason({ codeImpact: codeImpactSnapshotOf(undefined, previousIndex) })).toBe("当前 head 没有代码索引，无法可靠找出受影响的调用方");
+    const incomplete = new CodeIndex({ ...index.data, files: { ...index.data.files,
+      "unread.ts": { hash: "x", symbols: [], edges: [], note: "no tsconfig" },
+    } }, head);
+    expect(await reason({ codeImpact: codeImpactSnapshotOf(incomplete, previousIndex) })).toContain("当前提交的代码索引覆盖不完整");
+    expect(await reason({ codeImpact: codeImpactSnapshotOf(index, incomplete) })).toContain("上轮提交的代码索引覆盖不完整");
+    const many = new CodeIndex({ ...index.data, files: { ...index.data.files,
+      "other.ts": { hash: "x", symbols: [{ id: "other.ts#second", kind: "function", line: 1, end: 3 }],
+        edges: [{ from: "other.ts#second", to: "a.ts#v5", kind: "call", line: 2 }] },
+    } }, head);
+    expect(await reason({ config: { ...enabled, affectedMaxFiles: 1 }, codeImpact: codeImpactSnapshotOf(many, previousIndex) }))
+      .toContain("受影响的调用方超过 1 个文件");
+    expect(await reason({ config: { ...enabled, affectedMaxFiles: 2 }, codeImpact: codeImpactSnapshotOf(many, previousIndex) }))
+      .toBe("incremental");
     git("checkout", "-q", "--orphan", "other");
     writeFileSync(path.join(cwd, "a.ts"), "x\n");
     git("add", "-A");

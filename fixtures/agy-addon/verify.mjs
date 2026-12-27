@@ -6,10 +6,11 @@ import { readFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:https";
 
-const native = process.argv[3] === "substrate";
+const native = process.argv[3] === "substrate" || process.argv[3] === "substrate-proposal";
+const proposal = process.argv[3].endsWith("-proposal");
 const probe = process.argv[3] === "auth";
 const edit = process.argv[3] === "edit";
-const prompt = edit ? "Fix sum.js to add the two arguments." : "Review sum.js";
+const prompt = edit || proposal ? "Fix sum.js to add the two arguments." : "Review sum.js";
 const model = "gemini-3.8-flash";
 const answer = JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] });
 const key = native ? "substrate-egress-placeholder" : "synthetic-agy";
@@ -35,7 +36,7 @@ const server = createServer({
   assert.ok(!body.includes(key));
   const { model: requestedModel, contents } = JSON.parse(body);
   assert.ok(requestedModel === undefined || requestedModel === model || requestedModel === "models/" + model);
-  if (edit && calls.length > 1) {
+  if ((edit || proposal) && calls.length > 1) {
     const response = contents.flatMap(turn => turn.parts).findLast(part => part.functionResponse)?.functionResponse;
     assert.equal(response?.name, calls.length === 2 ? "read_file" : "edit_file");
     assert.ifError(response.response.error);
@@ -55,7 +56,7 @@ const server = createServer({
 
 async function addon(args) {
   const child = spawn("/usr/local/bin/dev-agent-addon", args, {
-    env: { ...process.env, DEV_AGENT_AUTH_DIR: "/run/credentials" },
+    env: { ...process.env, DEV_AGENT_AUTH_DIR: "/run/credentials", ...(proposal ? { DEV_AGENT_AGY_PROPOSAL: "1" } : {}) },
     stdio: ["pipe", "pipe", "inherit"], timeout: 45000,
   });
   let data = "";
@@ -83,9 +84,16 @@ try {
       const diff = execFileSync("git", ["-c", "safe.directory=/workspace", "diff", "--numstat", "HEAD"], { encoding: "utf8" });
       assert.equal(diff, "1\t1\tsum.js\n");
       console.log("Docker AGY changed sum.js from subtraction to addition (+1 -1)");
+    } else if (proposal) {
+      assert.deepEqual(JSON.parse(result), JSON.parse(readFileSync("/fixtures/agy-addon/proposal.json", "utf8")));
+      console.log("AGY proposal", result.trim());
     } else assert.deepEqual(JSON.parse(result), JSON.parse(answer));
   }
-  assert.deepEqual(calls, edit ? ["POST", "POST", "POST"] : [probe ? "GET" : "POST"]);
+  if (proposal) {
+    assert.equal(execFileSync("git", ["-c", "safe.directory=/workspace", "status", "--porcelain"], { encoding: "utf8" }), "");
+    assert.equal(readFileSync("sum.js", "utf8"), readFileSync("/fixture/sum.js", "utf8"));
+  }
+  assert.deepEqual(calls, edit ? ["POST", "POST", "POST"] : proposal ? ["POST", "POST"] : [probe ? "GET" : "POST"]);
   console.log("AGY", process.argv[3], process.argv[2], model, "verified");
 } finally {
   server.close();

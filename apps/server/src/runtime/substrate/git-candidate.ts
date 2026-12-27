@@ -58,43 +58,9 @@ export async function withVerifiedSubstrateGitCandidate<T>(
   if (createHash("sha256").update(bytes).digest("hex") !== bundleSha256) {
     throw new Error("Native Git candidate has invalid bundle digest");
   }
-  signal.throwIfAborted();
-  const root = await mkdtemp(join(tmpdir(), "ci-agent-candidate-"));
-  try {
-    const workspacePath = join(root, "candidate.git");
+  return withBareCandidate(required, prepare, signal, async ({ workspacePath, git, root }) => {
     const path = join(root, "candidate.bundle");
-    await mkdir(workspacePath, { mode: 0o700 });
     if (bytes.length) await writeFile(path, bytes, { mode: 0o600, flag: "wx" });
-    const git = async (command: string[], stdin?: string) => {
-      signal.throwIfAborted();
-      try {
-        const stdout = await new Promise<string>((resolve, reject) => {
-          const child = execFileCallback("/bin/bash", ["-c", limits, "git-limited",
-            "-c", `safe.directory=${workspacePath}`, "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
-            "-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", ...command,
-          ], {
-            cwd: workspacePath, signal, timeout: 30_000, maxBuffer: 2 * 1024 * 1024,
-            env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: root, XDG_CONFIG_HOME: root,
-              LANG: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
-              GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" },
-          }, (error, output) => error ? reject(error) : resolve(output));
-          child.stdin?.on("error", reject);
-          child.stdin?.end(stdin);
-        });
-        return stdout.trim();
-      } catch {
-        signal.throwIfAborted();
-        throw new Error("Native Git candidate failed object verification");
-      }
-    };
-
-    await git(["init", "--bare", "--template=", "--object-format=sha1"]);
-    await prepare(workspacePath);
-    for (const commit of required) {
-      if (await git(["rev-parse", "--verify", `${commit}^{commit}`]) !== commit) {
-        throw new Error("Native Git candidate does not have its frozen commit");
-      }
-    }
     if (bytes.length) {
       if (await git(["bundle", "list-heads", path]) !== `${candidateSha} ${candidateRef}`) {
         throw new Error("Native Git candidate advertises an unexpected ref");
@@ -141,6 +107,53 @@ export async function withVerifiedSubstrateGitCandidate<T>(
     }
     signal.throwIfAborted();
     return await consume({ workspacePath, candidateSha, candidateTree });
+  });
+}
+
+export async function withBareCandidate<T>(
+  required: string[],
+  prepare: (workspacePath: string) => Promise<void>,
+  signal: AbortSignal,
+  consume: (repo: { workspacePath: string; root: string;
+    git: (command: string[], stdin?: string, raw?: boolean) => Promise<string> }) => Promise<T>,
+): Promise<T> {
+  if (!required.every(value => sha.test(value))) throw new Error("Invalid candidate reference");
+  signal.throwIfAborted();
+  const root = await mkdtemp(join(tmpdir(), "ci-agent-candidate-"));
+  try {
+    const workspacePath = join(root, "candidate.git");
+    await mkdir(workspacePath, { mode: 0o700 });
+    const git = async (command: string[], stdin?: string, raw = false) => {
+      signal.throwIfAborted();
+      try {
+        const stdout = await new Promise<string>((resolve, reject) => {
+          const child = execFileCallback("/bin/bash", ["-c", limits, "git-limited",
+            "-c", `safe.directory=${workspacePath}`, "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
+            "-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", ...command,
+          ], {
+            cwd: workspacePath, signal, timeout: 30_000, maxBuffer: 2 * 1024 * 1024,
+            env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: root, XDG_CONFIG_HOME: root,
+              LANG: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+              GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" },
+          }, (error, output) => error ? reject(error) : resolve(output));
+          child.stdin?.on("error", reject);
+          child.stdin?.end(stdin);
+        });
+        return raw ? stdout : stdout.trim();
+      } catch {
+        signal.throwIfAborted();
+        throw new Error("Native Git candidate failed object verification");
+      }
+    };
+
+    await git(["init", "--bare", "--template=", "--object-format=sha1"]);
+    await prepare(workspacePath);
+    for (const commit of required) {
+      if (await git(["rev-parse", "--verify", `${commit}^{commit}`]) !== commit) {
+        throw new Error("Native Git candidate does not have its frozen commit");
+      }
+    }
+    return await consume({ workspacePath, root, git });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -58,6 +58,8 @@ git clone --depth 1 --branch "${tag:?Set tag to the new release}" https://github
 
 核对数据库和挂载路径。备份 PostgreSQL、凭据和持久化目录，暂停接单，等任务与会话结束后在新目录执行 `bash deploy/release.sh up "$tag"`。保留旧目录供回退。切回旧版前确认数据库结构兼容，必要时恢复备份。外部 Substrate 由集群管理员[单独升级](./substrate-external)。
 
+历史副本应保持离线。正常启动可能恢复排队写入、报告和 Webhook。先[核对已批准的 MR 实施记录和项目权限](./disk-and-images#离线核对历史-mr)，再决定哪些事项需要人工处理。
+
 ### 整组预拉主镜像和扩展镜像
 
 在两条带标签的命令末尾加上 `--prepull`，一次最多并行拉取四个镜像。

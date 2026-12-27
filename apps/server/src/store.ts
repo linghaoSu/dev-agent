@@ -2622,6 +2622,8 @@ export interface TaskLogStore {
   getLogPage(taskId: string, input?: GetLogPageInput): Promise<TaskLogPage>;
   /** `filter.projectId` drops events without a project id (ingested before the column existed). */
   listTokenUsageEvents(startAt: string, endAt: string, filter?: TokenUsageEventFilter): Promise<TokenUsageEvent[]>;
+  /** Current local OAuth identities only, without loading token material. */
+  listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>>;
   backfillTokenUsage(): Promise<number>;
 }
 
@@ -3026,7 +3028,8 @@ export class InMemoryStore implements TaskStore {
     const existing = Array.from(this.tasks.values()).find(
       (task) =>
         task.dedupeKey === dedupeKey &&
-        (task.status === "PENDING" || task.status === "RUNNING"),
+        (task.status === "PENDING" || task.status === "RUNNING") &&
+        (reviewNoteId === undefined || canJoinReviewNote(input, task)),
     );
     if (existing) {
       if (reviewNoteId !== undefined) this.appendLog(existing, "gitlab", gitLabJoinedReviewNoteMessage(reviewNoteId));
@@ -3978,6 +3981,15 @@ export class InMemoryStore implements TaskStore {
       // Stable sort + Map insertion order keeps same-millisecond events in
       // ingestion order; the previous id tie-break was random (UUID-derived).
       .sort((left, right) => left.timestamp.localeCompare(right.timestamp));
+  }
+
+  async listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>> {
+    const names = new Map<number, string>();
+    for (const id of gitlabUserIds) {
+      const user = this.gitlabUserCredentials.get(id);
+      if (user) names.set(id, user.username);
+    }
+    return names;
   }
 
   async backfillTokenUsage(): Promise<number> {
@@ -7023,6 +7035,22 @@ export const GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX = "Joined GitLab review note #
 
 export function gitLabJoinedReviewNoteMessage(noteId: number): string {
   return `${GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX}${noteId}`;
+}
+
+// A verified note can arrive before Docker resolves its checkout. Keep the legacy no-head
+// key, but do not join different known revisions. Replays of the same note were handled first.
+type ReviewRevision = { headSha?: string | null; rerunReason?: string | null; payload: unknown };
+function reviewRevision(task: ReviewRevision) {
+  if (task.headSha) return task.headSha;
+  if (task.rerunReason !== GITLAB_REVIEW_NOTE_RERUN_REASON) return;
+  const commit = (task.payload as GitLabWebhookPayload | undefined)?.merge_request?.last_commit;
+  const head = commit?.id ?? commit?.sha;
+  return typeof head === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head) ? head : undefined;
+}
+
+export function canJoinReviewNote(input: CreateTaskInput, existing: ReviewRevision): boolean {
+  const requested = reviewRevision(input), active = reviewRevision(existing);
+  return !requested || !active || requested === active;
 }
 
 function dedupeHeadKey(input: CreateTaskInput): string {

@@ -26,6 +26,7 @@ import { fetchConnectedProjects, type ApprovalItem, type AuthSession, type Task 
 import type { ThemeMode } from "../hooks.ts";
 import { scopeSettingsLink } from "../views/settings/scope-links.ts";
 import { getQuickAccessMessages, type QuickAccessMessages } from "./quick-access-i18n.ts";
+import { useTaskMessages } from "./task-i18n.ts";
 import {
   Command,
   CommandDialog,
@@ -356,7 +357,7 @@ export function QuickAccessPalette({
   onUnauthorized,
 }: QuickAccessPaletteProps) {
   const navigate = useNavigate();
-  const messages = getQuickAccessMessages();
+  const messages = getQuickAccessMessages(useTaskMessages().locale);
   const [query, setQuery] = useState("");
   const [connectedProjects, setConnectedProjects] = useState<ConnectedProject[]>();
   const [loadingProjects, setLoadingProjects] = useState(false);

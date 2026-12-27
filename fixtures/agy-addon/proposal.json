@@ -1,0 +1,6 @@
+{
+  "path": "sum.js",
+  "line": 1,
+  "before": "export const sum = (a, b) => a - b;",
+  "after": "export const sum = (a, b) => a + b;"
+}

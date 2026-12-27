@@ -11,8 +11,6 @@ import {
   type ReviewViewVersion,
   type ReviewViewFileResponse,
   type ReviewViewDiffResponse,
-  type ReviewViewHoverFile,
-  type DiffFile,
   type DiffSnapshot,
   type ReviewViewDiffLineMap,
   type ReviewViewMeta,
@@ -46,6 +44,7 @@ import {
 } from "../compare-task.ts";
 import { diffForResponse } from "../diff.ts";
 import { changedLinesOf, isComparableSha, isSha, reviewViewDiffKey } from "../commits.ts";
+import { comparisonHoverFile } from "../comparison-hover.ts";
 import { ensureReviewViewDiffTask, type EnsureReviewViewDiffTaskInput } from "../diff-task.ts";
 import { carryViewerState, REVIEW_VIEW_LINEAGE_MAX_HOPS, type LineageLink } from "../lineage.ts";
 import { currentViewCheck, hoverBackfillCapMs, type CurrentViewStore } from "../hover.ts";
@@ -462,11 +461,10 @@ export function registerReviewViewRoutes(fastify: FastifyInstance, deps: ReviewV
     const fileId = (request.params as { fileId: string }).fileId;
     const file = stored?.diff?.files.find((candidate) => candidate.fileId === fileId);
     if (!stored || stored.status !== "READY" || !file) return reply.code(404).send({ error: "review_view_file_not_found" });
-    const viewFile = found.diff?.files.find((candidate) =>
-      (file.newPath !== null && candidate.newPath === file.newPath) || (file.newPath === null && file.oldPath !== null && candidate.oldPath === file.oldPath));
     const current = !(await currentViewCheck(store, found));
-    const slice = current && viewFile && (file.newSameAsHead || file.oldSameAsBase) ? await store.getReviewViewHoverFile(found.id, viewFile.fileId) : undefined;
-    const hover = slice ? comparisonHoverSlice(slice, file) : undefined;
+    const hover = current && found.diff && stored.diff
+      ? await comparisonHoverFile(found.diff, stored.diff, file, id => store.getReviewViewHoverFile(found.id, id))
+      : undefined;
     const body: ReviewViewFileResponse = { fileId: file.fileId, hunks: file.hunks, ...(hover ? { hover } : {}) };
     return reply.send(body);
   });
@@ -832,23 +830,7 @@ export function mappedChangedLines(full: DiffSnapshot, map: ReviewViewDiffLineMa
 /** §19.3.3 a PENDING comparison older than this lost its task (a restart); the next read starts it over. */
 const REVIEW_VIEW_DIFF_PENDING_TTL_MS = 5 * 60_000;
 
-/**
- * §19.3.5 the view's hover slice of a file, cut to the sides that are the
- * view's own in a comparison: new-side tokens and diagnostics when the new
- * side is head's, deleted-line tokens when the old side is base's.
- */
-export function comparisonHoverSlice(slice: ReviewViewHoverFile, file: Pick<DiffFile, "newSameAsHead" | "oldSameAsBase">): ReviewViewHoverFile | undefined {
-  const newSide = file.newSameAsHead === true;
-  const oldSide = file.oldSameAsBase === true;
-  if (!newSide && !oldSide) return undefined;
-  return {
-    tokens: newSide ? slice.tokens : [],
-    diagnostics: newSide ? slice.diagnostics : [],
-    ...(newSide && slice.truncated ? { truncated: true } : {}),
-    ...(slice.symbols ? { symbols: slice.symbols } : {}),
-    ...(oldSide && slice.oldTokens ? { oldTokens: slice.oldTokens } : {}),
-  };
-}
+export { comparisonHoverSlice } from "../comparison-hover.ts";
 
 /** Bounds a body far above any real view (hunks + files), so one request cannot store an unbounded row. */
 const MAX_VIEWER_ENTRIES = 20_000;

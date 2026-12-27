@@ -133,6 +133,7 @@ import {
   newTaskIdentity,
   GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX,
   gitLabJoinedReviewNoteMessage,
+  canJoinReviewNote,
   gitLabReviewNoteSource,
   verifiedGitLabReviewNoteId,
   gitLabCommandNote,
@@ -542,6 +543,10 @@ interface PrismaGitLabContextSnapshotDelegate {
 }
 
 interface PrismaGitLabUserCredentialDelegate {
+  findMany(args: {
+    where: { gitlabUserId: { in: number[] } };
+    select: { gitlabUserId: true; username: true };
+  }): Promise<Pick<PrismaGitLabUserCredentialRow, "gitlabUserId" | "username">[]>;
   findUnique(args: Prisma.GitLabUserCredentialFindUniqueArgs): Promise<PrismaGitLabUserCredentialRow | null>;
   upsert(args: Prisma.GitLabUserCredentialUpsertArgs): Promise<PrismaGitLabUserCredentialRow>;
   update(args: Prisma.GitLabUserCredentialUpdateArgs): Promise<PrismaGitLabUserCredentialRow>;
@@ -2230,6 +2235,14 @@ export class PrismaTaskStore implements TaskStore {
       orderBy: [{ timestamp: "asc" }, { id: "asc" }],
     });
     return rows.map(tokenUsageEventFromRow);
+  }
+
+  async listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>> {
+    const users = await this.prisma.gitLabUserCredential.findMany({
+      where: { gitlabUserId: { in: gitlabUserIds } },
+      select: { gitlabUserId: true, username: true },
+    });
+    return new Map(users.map(({ gitlabUserId, username }) => [gitlabUserId, username]));
   }
 
   async backfillTokenUsage(): Promise<number> {
@@ -5932,12 +5945,12 @@ export class PrismaTaskStore implements TaskStore {
         return { task: taskFromRow(replay), created: false };
       }
     }
-    const existing = await tx.task.findFirst({
-      where: {
-        dedupeKey,
-        status: { in: ["PENDING", "RUNNING"] },
-      },
-    });
+    const active: Prisma.TaskWhereInput = { dedupeKey, status: { in: ["PENDING", "RUNNING"] } };
+    const existing = reviewNoteId === undefined
+      ? await tx.task.findFirst({ where: active })
+      : (await tx.task.findMany({ where: active })).find(row => canJoinReviewNote(input, {
+        headSha: row.headSha, rerunReason: row.rerunReason, payload: row.payloadJson,
+      }));
     if (existing) {
       if (reviewNoteId !== undefined) await tx.agentLog.create({ data: {
         taskId: existing.id, stream: "gitlab", message: gitLabJoinedReviewNoteMessage(reviewNoteId),

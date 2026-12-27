@@ -6,6 +6,10 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
+import { defaultReviewViewHoverConfig } from "../apps/server/src/config.ts";
+import { evictHoverCache, findInstallRoot, listCacheUnits, NodeModulesCache } from "../apps/server/src/modules/review-view/hover-cache.ts";
+import { lookupPreparer } from "../apps/server/src/modules/review-view/lookup-prepare.ts";
+import type { MergeRequestLifecycle } from "../apps/server/src/store.ts";
 import {
   DEFAULT_LOOKUP_CONFIG,
   LookupService,
@@ -90,6 +94,43 @@ describe("§18.8.19 LookupService", () => {
   });
   afterAll(async () => {
     await rm(scratchRoot, { recursive: true, force: true });
+  });
+
+  it("protects a lookup's installed dependencies until its process exits, including concurrent readers", async () => {
+    const root = await mkdtemp(path.join(scratchRoot, "leases-"));
+    const cacheRoot = path.join(root, "cache");
+    const checkout = path.join(root, "source");
+    const exportTree = async (_repo: string, _sha: string, dir: string) => {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, "pnpm-lock.yaml"), "synthetic");
+    };
+    await exportTree("", "", checkout);
+    const image = "runner:fixture";
+    const cache = new NodeModulesCache({ cacheRoot, maxBytes: 1e9, minFreePercent: 15, installTimeoutMs: 1000, image,
+      freePercent: async () => 80, run: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false }) });
+    await cache.ensure(7, checkout, (await findInstallRoot(checkout, ""))!);
+    const producer = target({ sourceTaskId: "view-claude" });
+    const prepare = lookupPreparer({ image: async taskId => taskId === producer.sourceTaskId ? image : "runner:default",
+      exportTree, config: { ...defaultReviewViewHoverConfig(root), root },
+      store: { getMergeRequestLifecycle: async () => ({ workspacePath: checkout } as MergeRequestLifecycle) } });
+    const images: Array<string | undefined> = [];
+    const service = make({ prepare, start: spec => {
+      images.push(spec.image);
+      return fakeProcess(() => ({ status: "ready", token: { line: 1, col: 1, len: 1, hover: "x" } }));
+    } });
+    const peer = make({ prepare });
+    for (const reader of [service, peer]) await reader.lookup(producer, "quickinfo", 4, 9);
+    await settle();
+    expect((await service.lookup(producer, "quickinfo", 4, 9)).status).toBe("ready");
+    expect(images).toEqual([image]);
+    expect((await service.lookup(target({ sourceTaskId: "other" }), "quickinfo", 4, 9)).status).not.toBe("ready");
+    await settle();
+    service.close();
+    await evictHoverCache({ cacheRoot, maxBytes: 0, all: true });
+    expect(await listCacheUnits(cacheRoot)).toMatchObject([{ busy: true }]);
+    peer.close();
+    await evictHoverCache({ cacheRoot, maxBytes: 0, all: true });
+    expect(await listCacheUnits(cacheRoot)).toEqual([]);
   });
 
   it("answers pending while the session starts, then ready; asks the file under the session's checkout; caches the answer", async () => {

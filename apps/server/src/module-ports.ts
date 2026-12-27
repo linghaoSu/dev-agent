@@ -155,7 +155,7 @@ export function createModulePorts(deps: ModulePortsDeps): ModulePorts {
     tasks: taskEnqueuePort({ store: deps.store, enqueue: deps.enqueue, ...(deps.runnerSupport ? { runnerSupport: deps.runnerSupport } : {}),
       projectSnapshot: { ...(deps.gitlabBot ? { gitlab: deps.gitlabBot } : {}),
         substrateChangeNoticeProject: deps.substrateChangeNoticeProject } }),
-    containers: dockerContainerExecution({ runnerImage: () => runnerImageForAgent(config, config.defaultAgent), log: deps.log }),
+    containers: dockerContainerExecution({ runnerImage: (agent = config.defaultAgent) => runnerImageForAgent(config, agent), log: deps.log }),
     gitlab: {
       asBot(options) {
         const rps = options?.requestsPerSecond;

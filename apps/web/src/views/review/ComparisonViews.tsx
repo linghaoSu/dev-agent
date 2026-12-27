@@ -157,7 +157,14 @@ export function clearPopoverReopen(): void {
  * 从 / 到 and the single commits. A range of the reader's own choosing adds a
  * line under the row (its ends, commits and files, × back to everything).
  */
-export function VersionSwitch({ full, comparison, fileCount, since = null, loading = false }: { full: DiffSnapshot; comparison: Comparison | null; fileCount: number; since?: Comparison | null; loading?: boolean }) {
+export function VersionSwitch({ full, comparison, fileCount, since = null, loading = false, beforeChange }: {
+  full: DiffSnapshot;
+  comparison: Comparison | null;
+  fileCount: number;
+  since?: Comparison | null;
+  loading?: boolean;
+  beforeChange?: () => void;
+}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const commits = full.commits ?? [];
   const [open, setOpen] = useState(() => popoverReopenPending());
@@ -195,6 +202,7 @@ export function VersionSwitch({ full, comparison, fileCount, since = null, loadi
   const ends = endsOf(comparison, full);
   const go = (next: Ends & { commit?: string | null }) => {
     const target = next.fromSha === full.baseSha && next.toSha === full.headSha ? null : { fromSha: next.fromSha, toSha: next.toSha, commit: next.commit ?? null };
+    beforeChange?.();
     setSearchParams(comparisonSearch(searchParams, target));
   };
   const head = commits.at(-1);

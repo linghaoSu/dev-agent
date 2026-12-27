@@ -1,5 +1,6 @@
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { codingAgentAddon } from "./coding-agent-addons.ts";
+import { isAgyPatchTask } from "./agy-mr-patch.ts";
 import { isPinnedSubstrateReview } from "./runner-route.ts";
 import { hasIsolatedReviewArtifacts } from "./docker-playwright-preview.ts";
 import type { AgentName, Task } from "@ci-agent/shared";
@@ -26,6 +27,9 @@ export function runnerEnvForTask(
   // token, git identity or integration params: an MR description it reads cannot steer it into
   // acting as the bot.
   if (task.trigger === "PROFILE_CHANGE_NOTICE") return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
+  if (isAgyPatchTask(task, "plan")) {
+    return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection), DEV_AGENT_AGY_PROPOSAL: "1" };
+  }
   const dir = playwrightBrowser ? browserTaskArtifactDir(task, config) : undefined;
   return {
     ...(task.issue && !task.mergeRequest

@@ -1,5 +1,5 @@
 import { isCodingAgentAddon } from "@ci-agent/shared";
-import { addonCredentialIssue, codingAgentAddon, substrateAddonGateway } from "../../coding-agent-addons.ts";
+import { addonCredentialIssue, agyPatchRole, codingAgentAddon, substrateAddonGateway } from "../../coding-agent-addons.ts";
 import type { AppConfig } from "../../config.ts";
 import { credentialServerDir } from "../../credential-dirs.ts";
 import { readAddonApiKey, readNativeClaudeApiKey } from "../../credential-storage.ts";
@@ -20,7 +20,8 @@ export function authorizeSubstrateClaudeReview(input: {
   return async (token: string, gateway: ReviewApiKeyGateway = "claude-apikey") => {
     const actor = await input.verify(token);
     if (!actor) return;
-    const bound = () => input.receipts.modelBinding(actor, input.project, gateway, input.additional);
+    const bound = () => input.receipts.modelBinding(actor, input.project, gateway, input.additional,
+      gateway === "gemini-apikey" && agyPatchRole(input.config, "addon-agy", "MR_FIX_PLAN", input.project) === "plan");
     const binding = await bound();
     if (!binding) return;
     const credential = await input.store.getCredential(binding.credentialId);

@@ -8,6 +8,7 @@ import ts from "typescript";
 // @ts-expect-error -- plain ESM script shipped into the runner image (docker/), no type declarations
 import { buildBundledCodeIndex, buildCodeIndex, vueSyntacticRefs } from "../docker/ci-agent-code-index.mjs";
 import { CodeIndex, type CodeIndexData } from "../apps/server/src/services/code-index/code-index.ts";
+import { affectedCallers } from "../apps/server/src/services/code-index/code-impact.ts";
 
 /**
  * §18.5 code index extractor, run in-process on small checkouts. The repo's
@@ -51,7 +52,7 @@ it("rejects an archived index when a local package cannot be resolved", async ()
       "package.json": JSON.stringify({ dependencies: { api: "workspace:@fixture/api@*" } }),
       "packages/api/package.json": JSON.stringify({ name: "@fixture/api", exports: "./index.ts" }),
       "packages/api/index.ts": "export function callApi() {}",
-      "src/use.ts": 'import { callApi } from "api"; callApi();',
+      "src/use.ts": 'import { callApi as invoke } from "api";\nexport function run() { invoke(); }',
     }, []);
     const options = { dir, out: path.join(dir, "index.json.gz"), fallbackTypescript: repoRoot,
       expectedSources: ["packages/api/index.ts", "src/use.ts"] };
@@ -60,6 +61,18 @@ it("rejects an archived index when a local package cannot be resolved", async ()
       ...JSON.parse(tsconfig), compilerOptions: { ...JSON.parse(tsconfig).compilerOptions, paths: { api: ["./packages/api/index.ts"] } },
     }));
     expect(buildBundledCodeIndex(options)).toMatchObject({ ok: true });
+    // The single-line workspace export and its module have identical bounds.
+    // Both the archive builder and the ordinary checkout must resolve the alias.
+    const archived = new CodeIndex(JSON.parse(gunzipSync(await readFile(options.out)).toString("utf8")), "head");
+    const checkout = await build(dir, path.join(dir, "checkout.json.gz"));
+    for (const index of [archived, checkout.index]) {
+      const path = "packages/api/index.ts";
+      const trace = index.findCallPath({ path: "src/use.ts", line: 2 }, { path, line: 1 });
+      expect(trace?.symbols).toEqual(["src/use.ts#run", "packages/api/index.ts#callApi"]);
+      expect(trace?.edges).toMatchObject([{ kind: "call", line: 2 }]);
+      expect(affectedCallers([{ index, ranges: new Map([[path, [[1, 1]] as const]]) }], new Set([path]), 1))
+        .toEqual([{ path: "src/use.ts", symbol: "src/use.ts#run", calls: "packages/api/index.ts#callApi" }]);
+    }
   } finally {
     await rm(dir, { force: true, recursive: true });
   }

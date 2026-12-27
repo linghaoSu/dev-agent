@@ -5,7 +5,7 @@ import { planReviewUrl } from "../plan-artifacts.ts";
 import { isWaitingForSubstrateWorker, projectCapacityWaitAttempts, PROJECT_CAPACITY_WAIT_KEY, SUBSTRATE_WORKER_WAIT_KEY } from "../runner-route.ts";
 import type { AppConfig } from "../config.ts";
 import type { AuditEvent, TaskStore } from "../store.ts";
-import { splitStdout } from "@ci-agent/shared";
+import { publicFixPreview, splitStdout } from "@ci-agent/shared";
 import type { AgentLog, SecretRedactor, Task } from "@ci-agent/shared";
 
 export const API_LOG_OUTPUT_FIELD_LIMIT = 8_000;
@@ -37,8 +37,8 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
     const pin = data.axPublicMrQuestion as Record<string, unknown> | undefined;
     if (Object.hasOwn(data, PUBLIC_MR_QUESTION_EVIDENCE_KEY) || Object.hasOwn(data, LEGACY_LIVE_QUESTION_DISPATCH_KEY) ||
         Object.hasOwn(data, DOCKER_LIVE_TURN_APPROVAL_KEY) || Object.hasOwn(data, DOCKER_LIVE_QUESTION_KEY) ||
-        Object.hasOwn(data, DOCKER_LIVE_QUESTION_EXECUTION_KEY) || Object.hasOwn(data, SUBSTRATE_WORKER_WAIT_KEY) ||
-        Object.hasOwn(data, PROJECT_CAPACITY_WAIT_KEY) || pin?.liveSelection) {
+        Object.hasOwn(data, DOCKER_LIVE_QUESTION_EXECUTION_KEY) || Object.hasOwn(data, SUBSTRATE_WORKER_WAIT_KEY) || Object.hasOwn(data, PROJECT_CAPACITY_WAIT_KEY) || pin?.liveSelection ||
+        Object.hasOwn(data, "fixPreview") || Object.hasOwn(data, "fixPreviewRetry")) {
       const visible = { ...data };
       delete visible[PUBLIC_MR_QUESTION_EVIDENCE_KEY];
       delete visible[LEGACY_LIVE_QUESTION_DISPATCH_KEY];
@@ -47,6 +47,11 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
       delete visible[DOCKER_LIVE_QUESTION_EXECUTION_KEY];
       delete visible[SUBSTRATE_WORKER_WAIT_KEY];
       delete visible[PROJECT_CAPACITY_WAIT_KEY];
+      for (const key of ["fixPreview", "fixPreviewRetry"]) {
+        if (!Object.hasOwn(data, key)) continue;
+        if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") visible[key] = publicFixPreview(task.id, data[key]) ?? {};
+        else delete visible[key];
+      }
       if (pin?.liveSelection) {
         const publicPin = { ...pin };
         delete publicPin.liveSelection;

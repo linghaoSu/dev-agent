@@ -100,6 +100,8 @@ export const CALL_EDGE_KINDS: readonly CodeIndexEdgeKind[] = ["call", "render", 
 
 export class CodeIndex {
   readonly headSha: string;
+  /** An unanalyzed file can contain callers of an otherwise indexed change. */
+  readonly incomplete: boolean = false;
   private readonly symbols = new Map<string, CodeIndexSymbol & { path: string }>();
   private readonly out = new Map<string, CodeIndexEdge[]>();
   private readonly into = new Map<string, CodeIndexEdge[]>();
@@ -110,7 +112,10 @@ export class CodeIndex {
     for (const [file, entry] of Object.entries(data.files)) {
       // A file the extractor could not analyze (no tsconfig, no Volar mapping, not in the program)
       // is listed with a `note` and nothing else: it is not covered, and must not read as "no links".
-      if (!entry || entry.note) continue;
+      if (!entry || entry.note) {
+        this.incomplete = true;
+        continue;
+      }
       const list: Array<CodeIndexSymbol & { path: string }> = [];
       for (const symbol of entry.symbols) {
         const withPath = { ...symbol, path: file };
@@ -162,7 +167,11 @@ export class CodeIndex {
   symbolAt(file: string, line: number): (CodeIndexSymbol & { path: string }) | undefined {
     let best: (CodeIndexSymbol & { path: string }) | undefined;
     for (const symbol of this.byPath.get(file) ?? []) {
-      if (symbol.line <= line && line <= symbol.end && (!best || symbol.end - symbol.line < best.end - best.line)) best = symbol;
+      if (line < symbol.line || line > symbol.end) continue;
+      // A one-line exported declaration and its enclosing module can span
+      // exactly the same lines. References point at the declaration.
+      if (!best || symbol.end - symbol.line < best.end - best.line ||
+          (symbol.line === best.line && symbol.end === best.end && best.kind === "module" && symbol.kind !== "module")) best = symbol;
     }
     return best;
   }

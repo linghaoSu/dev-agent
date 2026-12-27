@@ -11,11 +11,14 @@ const sha = "b".repeat(40);
 let served = "a".repeat(40), login = 0, outside = 0, redirect = "/site-9/";
 let child = sha, mounted = true;
 let assetStatus = 304;
+let shellLoads = 0, requestAfterLogin = true;
+let apiStatus = 200, rows = ["synthetic"], latestProof;
 let overlap;
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
   "-keyout", "/tmp/key", "-out", "/tmp/cert"], { stdio: "ignore" });
 const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/tmp/cert") }, (req, res) => {
   if (req.url === "/shell-9") {
+    shellLoads++;
     return res.writeHead(200, { "content-type": "text/html" }).end(mounted
       ? '<script>window.mount = () => fetch("/ui/app-9/?live").then(r => r.text())</script>'
       : '<script>window.mount = () => "shell only"</script>');
@@ -34,13 +37,18 @@ const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/
       '<body><button onclick="fetch(\'/api/items\').then(r=>r.json()).then(rows=>document.querySelector(\'output\').textContent=rows.join())">Filter</button>' +
       '<output></output><img src="/site-90/other"></body>');
   }
+  if (req.url === "/auth/landing") return res.writeHead(200, { "content-type": "text/html" }).end("Signed in");
   if (req.url === "/auth/start") {
     login++;
     return res.writeHead(302, { location: "/auth/finish" }).end();
   }
   if (req.url === "/auth/finish") return res.writeHead(302, { location: redirect, "set-cookie": "temporary=fixture; Secure; HttpOnly; Path=/" }).end();
-  if (req.url === "/api/items" && req.headers.cookie === "temporary=fixture") {
+  if (req.url === "/api/items" && !req.headers.cookie && req.headers["x-synthetic-prelogin"] === "1") {
+    // A plausible cached response from before login must not satisfy the authenticated check.
     return res.writeHead(200, { "content-type": "application/json" }).end('["synthetic"]');
+  }
+  if (req.url === "/api/items" && req.headers.cookie === "temporary=fixture") {
+    return res.writeHead(apiStatus, { "content-type": "application/json" }).end(JSON.stringify(rows));
   }
   outside++;
   res.writeHead(403).end();
@@ -118,6 +126,39 @@ const verifier = previewServer({
     });
     assert.ok(await (await pending).failure());
   },
+}, 20: {
+  previewUrl: origin + "/site-{iid}", paths: ["/auth/", "/api/"], apiPath: "/api/items",
+  async login(page) {
+    assert.deepEqual(await page.context().cookies(), []);
+    await page.goto(origin + "/auth/start");
+    return { page };
+  },
+  async check(page) {
+    await page.evaluate(() => fetch("/api/items").then(response => response.text()));
+    return 1;
+  },
+  async compare(page, state, response) {
+    assert.equal(page, state.page);
+    const actual = await response.json();
+    return { empty: !actual.length, fieldsMatch: actual[0] === "synthetic" };
+  },
+}, 21: {
+  previewUrl: origin + "/shell-{iid}", revisionPath: "/ui/app-{iid}/", paths: ["/auth/", "/api/"],
+  reuseLoginLanding: true, apiPath: "/api/items",
+  async login(page) {
+    const cached = await page.evaluate(() => fetch("/api/items", { headers: { "x-synthetic-prelogin": "1" } }).then(r => r.json()));
+    assert.deepEqual(cached, ["synthetic"]);
+    await page.goto(origin + "/auth/start", { waitUntil: "commit" });
+  },
+  async check(page) {
+    await page.waitForLoadState("domcontentloaded");
+    await page.evaluate(() => window.mount());
+    if (requestAfterLogin) await page.evaluate(() => fetch("/api/items").then(r => r.text()));
+    return 1;
+  },
+  async compare(_page, _state, response) {
+    return { fieldsMatch: (await response.json())[0] === "synthetic", empty: false };
+  },
 } });
 const socketPath = "/tmp/fix-preview.sock";
 await once(verifier.listen(socketPath), "listening");
@@ -126,10 +167,11 @@ function verify(projectId = 17, stage, binding = {}) {
     const req = request({ socketPath, method: "POST", path: "/verify" }, async res => {
       let body = "";
       for await (const chunk of res) body += chunk;
+      latestProof = JSON.parse(res.headers["x-preview-proof"] ?? "{}");
       resolve([res.statusCode, body, ...(stage ? [res.headers["x-preview-stage"]] : [])]);
     });
     req.on("error", reject);
-    req.end(JSON.stringify({ projectId, iid: 9, previewUrl: origin + (projectId === 18 ? "/shell-9" : "/site-9"), sha,
+    req.end(JSON.stringify({ projectId, iid: 9, previewUrl: origin + ([18, 21].includes(projectId) ? "/shell-9" : "/site-9"), sha,
       taskId: "task-" + account, sourceBranch: "preview", ...binding }));
   });
 }
@@ -138,6 +180,8 @@ try {
   assert.deepEqual(await verify(19, true, { taskId: "task-two" }), [422, "", "binding"]);
   assert.equal(launches, 0);
   assert.deepEqual(await verify(), [202, ""]);
+  assert.equal(latestProof.reason, "version_mismatch");
+  assert.equal(latestProof.loginMs, null);
   assert.deepEqual(await verify(18), [202, ""]);
   assert.equal(login, 0);
   served = sha;
@@ -156,10 +200,42 @@ try {
   assetStatus = 302;
   assert.deepEqual(await verify(18, true), [422, "", "revision"]);
   assetStatus = 304;
+  shellLoads = 0;
+  assert.deepEqual(await verify(21), ok);
+  assert.equal(shellLoads, 2, "the sign-in return already loaded the shell");
+  requestAfterLogin = false;
+  assert.deepEqual(await verify(21, true), [422, "", "api"]);
+  requestAfterLogin = true;
+  redirect = "/auth/landing";
+  assert.deepEqual(await verify(21), ok);
+  redirect = "/shell-9";
   child = "a".repeat(40);
+  assert.deepEqual(await verify(21), [422, ""]);
   assert.deepEqual(await verify(18), [422, ""]);
   mounted = false;
+  assert.deepEqual(await verify(21, true), [422, "", "revision"]);
   assert.deepEqual(await verify(18), [422, ""]);
+  redirect = "/site-9/";
+  assert.deepEqual(await verify(20), ok);
+  assert.equal(latestProof.apiRef, 2);
+  assert.equal(latestProof.apiAvailable, true);
+  assert.equal(latestProof.fieldsMatch, true);
+  assert.equal(latestProof.totalMatches, undefined);
+  assert.equal(latestProof.versionMatch, true);
+  assert.ok(Number.isInteger(latestProof.pageMs) && Number.isInteger(latestProof.loginMs));
+  rows = ["private-row"];
+  assert.deepEqual(await verify(20, true), [422, "", "api"]);
+  assert.equal(latestProof.reason, "comparison_failed");
+  assert.equal(latestProof.fieldsMatch, false);
+  assert.doesNotMatch(JSON.stringify(latestProof), /private-row|api\/items|temporary|https:/);
+  rows = [];
+  assert.deepEqual(await verify(20, true), [422, "", "api"]);
+  assert.equal(latestProof.reason, "empty_data");
+  for (const [status, reason] of [[404, "route_missing"], [403, "access_denied"]]) {
+    apiStatus = status;
+    assert.deepEqual(await verify(20, true), [422, "", "api"]);
+    assert.equal(latestProof.reason, reason);
+  }
   assert.equal(outside, 0);
   assert.equal(browser.contexts().length, 0);
   assert.deepEqual(await verify(19), ok);

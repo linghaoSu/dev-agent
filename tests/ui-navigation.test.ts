@@ -23,12 +23,13 @@ const cssSource = readFileSync(new URL("../apps/web/src/styles.css", import.meta
 describe("global documentation navigation", () => {
   it("opens the runtime documentation URL as an accessible external link", () => {
     const docsLink = appComponentSource.slice(
-      appComponentSource.indexOf('aria-label="文档（在新标签页打开）"'),
+      appComponentSource.indexOf("aria-label={docsLabel}"),
       appComponentSource.indexOf('<button className="icon-button" onClick={() => void refreshAll()}'),
     );
-    expect(docsLink).toContain('title="文档（在新标签页打开）"');
+    expect(appComponentSource).toContain('en ? "Documentation (opens in a new tab)" : "文档（在新标签页打开）"');
+    expect(docsLink).toContain("title={docsLabel}");
     expect(docsLink).toContain('className="text-button topbar-docs"');
-    expect(docsLink).toMatch(/>\s*文档\s*<ExternalLink aria-hidden="true" size=\{12\}/);
+    expect(docsLink).toMatch(/>\s*\{pages\.docs\}\s*<ExternalLink aria-hidden="true" size=\{12\}/);
     expect(appComponentSource).toContain('href={auth.docsUrl}');
     expect(appComponentSource).toContain('target="_blank"');
     expect(docsLink).toContain('rel="noopener noreferrer"');
