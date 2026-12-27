@@ -152,6 +152,10 @@ window.fetch = async (input, options) => {
   }
 };
 
+// Driver.js intercepts a guide click on window before it reaches document.
+let steps = 0;
+const count = () => { steps++; };
+if (direct) window.addEventListener("click", count, true);
 createRoot(document.getElementById("fixture")).render(<BrowserRouter><App /></BrowserRouter>);
 const get = selector => document.querySelector(selector);
 const find = (selector, label) => [...document.querySelectorAll(selector)].find(item => item.textContent.includes(label));
@@ -180,9 +184,6 @@ async function reviewExistingProject() {
   let copied;
   Object.defineProperty(navigator, "clipboard", { value: { writeText: async value => { copied = value; } } });
   await step("先找到你的项目");
-  let steps = 0;
-  const count = () => { steps++; };
-  document.addEventListener("click", count, true);
   next();
   await step("选择一个 GitLab 项目");
   get(".project-tree a[href='/profile/71']").click();
@@ -196,7 +197,7 @@ async function reviewExistingProject() {
     find(".guide-links button", "核对已有审查").click();
   }
   await step("首评回执已核对");
-  document.removeEventListener("click", count, true);
+  window.removeEventListener("click", count, true);
   const summary = get(".console-guide .driver-popover-description").textContent;
   const knownFacts = ["审查代次 2", "GitLab 回执 #91", backend === "docker" ? "Docker" : "Substrate",
     "镜像版本未知", "凭证来源 项目"].every(label => summary.includes(label)) && !summary.includes("fixture-private");
