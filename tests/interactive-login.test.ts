@@ -329,7 +329,7 @@ describe("InteractiveLoginManager", () => {
       credentialId: h.credential.id,
       agent: "codex",
       status: "running",
-      websocketPath: interactiveLoginWebsocketPath(h.credential.id),
+      websocketPath: interactiveLoginWebsocketPath(h.credential.id, view.sessionId),
     });
     const options = (h.startInteractiveLogin.mock.calls as unknown as unknown[][])[0]![0] as Record<string, unknown>;
     expect(options.command).toEqual(["/usr/local/bin/codex", "login", "--device-auth"]);
@@ -615,6 +615,25 @@ describe("InteractiveLoginManager", () => {
     }
   });
 
+  it("keeps an exited login visible only to its owner while verification is pending", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = await harness();
+      h.verify.mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        return { outcome: { verified: { ok: true, at: new Date().toISOString(), code: "ok", message: "ok" }, persisted: true } };
+      });
+      const view = await h.manager.start(h.credential, USER);
+      h.processes[0]!.emit("close", 0);
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(await h.manager.stop(h.credential.id, USER)).toBe(false);
+      expect(h.manager.get(h.credential.id, USER.id)).toMatchObject({ status: "verifying", sessionId: view.sessionId });
+      expect(h.manager.get(h.credential.id, USER.id + 1)).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(h.manager.get(h.credential.id, USER.id)).toMatchObject({ status: "closed", verified: { ok: true } });
+    } finally { vi.useRealTimers(); }
+  });
+
   it("finishes once when the timeout and the container exit race", async () => {
     vi.useFakeTimers();
     try {
@@ -866,7 +885,70 @@ describe("InteractiveLoginManager.attach", () => {
     await h.manager.closeAll();
   });
 
-  it("buffers output while the terminal is gone and replays it on reattach", async () => {    const h = await harness();
+  it("keeps pending prompts across repeated disconnects without replaying input or restarting login", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = await harness({ config: { interactiveLoginTimeoutMs: 100_000 } });
+      const login = await h.manager.start(h.credential, USER);
+      const attach = async () => {
+        const socket = new FakeSocket();
+        await h.manager.attach(h.credential.id, USER, socket, login.sessionId);
+        return socket;
+      };
+      const first = await attach();
+      first.emit("message", "continue\r");
+      first.emit("close");
+      h.processes[0]!.emit("data", "Enter code SYNTHETIC-CODE\n");
+      await vi.advanceTimersByTimeAsync(20_000);
+      const second = await attach();
+      first.emit("message", "late\r");
+      second.emit("close");
+      await vi.advanceTimersByTimeAsync(20_000);
+      const third = await attach();
+      expect(third.sent.join("")).toContain("SYNTHETIC-CODE");
+      expect(h.processes[0]!.written).toEqual(["continue\r"]);
+      expect(h.startInteractiveLogin).toHaveBeenCalledTimes(1);
+      // Move the wall clock before the timeout callback has a chance to run.
+      vi.setSystemTime(new Date(login.expiresAt));
+      third.emit("message", "expired\r");
+      expect(h.processes[0]!.written).toEqual(["continue\r"]);
+      expect((await attach()).closes[0]?.code).toBe(4404);
+      expect(h.processes[0]!.terminated).toBe(1);
+      await h.manager.closeAll();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses a pending handshake and stale browser actions after cancellation and restart", async () => {
+    const h = await harness({ snapshots: ["same", "same"] });
+    const old = await h.manager.start(h.credential, USER);
+    h.processes[0]!.emit("data", "Old device prompt\n");
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(h.store, "getCredential").mockImplementationOnce(async () => {
+      await pending;
+      return h.credential;
+    });
+    const stale = new FakeSocket();
+    const attaching = h.manager.attach(h.credential.id, USER, stale, old.sessionId);
+    await h.manager.stop(h.credential.id, USER, { abandon: true, sessionId: old.sessionId });
+    const next = await h.manager.start(h.credential, USER);
+    release();
+    await attaching;
+    expect(stale.sent).toEqual([]);
+    expect(stale.closes[0]?.code).toBe(4404);
+    expect(await h.manager.stop(h.credential.id, USER, { sessionId: old.sessionId })).toBe(false);
+    const retry = new FakeSocket();
+    await h.manager.attach(h.credential.id, USER, retry, old.sessionId);
+    expect(retry.closes[0]?.code).toBe(4404);
+    expect(h.manager.get(h.credential.id, USER.id)?.sessionId).toBe(next.sessionId);
+    expect(h.verify).not.toHaveBeenCalled();
+    await h.manager.closeAll();
+  });
+
+  it("buffers output while the terminal is gone and replays it on reattach", async () => {
+    const h = await harness();
     await h.manager.start(h.credential, USER);
     const first = new FakeSocket();
     await h.manager.attach(h.credential.id, USER, first as never);

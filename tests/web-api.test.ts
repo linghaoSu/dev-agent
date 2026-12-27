@@ -58,6 +58,22 @@ describe("interactive login recovery", () => {
     expect(fetch.mock.calls[0]?.[1]).not.toHaveProperty("method", "POST");
   });
 
+  it.each([{ expiresAt: "2001-01-01T00:00:00Z" }, { expiresAt: "invalid" }, { status: "starting" }])(
+    "does not reopen or replay an interrupted sign-in with %j", async patch => {
+      const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ session: { ...session, ...patch } }));
+      await expect(startInteractiveLogin("cred")).rejects.toThrow();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls[0]?.[1]).not.toHaveProperty("method", "POST");
+    });
+
+  it("rejects an expired recovery response and does not repeat the write", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(json({}))
+      .mockResolvedValueOnce(json({ error: "lost start" }, 504))
+      .mockResolvedValueOnce(json({ session: { ...session, expiresAt: "2001-01-01T00:00:00Z" } }));
+    await expect(startInteractiveLogin("cred")).rejects.toMatchObject({ status: 504 });
+    expect(fetch.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
+  });
+
   it.each([504, 409, "network"])("recovers the same session after %s without replaying POST", async (failure) => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(json({}));
     if (failure === "network") fetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
