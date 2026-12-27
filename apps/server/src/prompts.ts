@@ -239,7 +239,10 @@ export function buildPromptWithComposition(
   options: PromptOptions = {},
 ): { prompt: string; composition: PromptComposition; blockTexts: PromptBlockText[] } {
   const tracker = new PromptCompositionTracker();
-  const projectInstructions = formatProjectInstructions(options.projectPrompt);
+  // A public /ask posts to the MR. Keep the language contract, but never
+  // include private project instructions in the prompt or its saved blocks.
+  const projectInstructions = task.trigger === "SESSION_ASK" && !task.privateReviewQuestion
+    ? undefined : formatProjectInstructions(options.projectPrompt);
   if (projectInstructions) tracker.track("project-prompt", projectInstructions);
   const { prompt: taskPrompt, routedSkill } = buildPromptInternal(
     task,
@@ -455,8 +458,9 @@ function buildPromptInternal(
   const track = (id: string, text: string): string => tracker ? tracker.track(id, text) : text;
   const language = finalOutputInstructions(options.promptLanguage);
   if (task.trigger === "SESSION_ASK" && task.command?.kind === "ask" && options.axAskEvidencePrompt !== undefined) {
+    // The pinned evidence already carries its question contract. Keep the
+    // native handoff byte-identical and out of the ordinary MR preamble.
     return { prompt: [
-      track("header", "Answer a question about the pinned merge request using only the supplied evidence."),
       ...(language ? [track("final-output-instructions", language)] : []),
       options.axAskEvidencePrompt,
     ].join("\n\n") };

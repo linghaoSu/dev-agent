@@ -49,7 +49,7 @@ import { classifyGitLabReportError, nextReportDelayMs, taskConsoleUrl, type GitL
 import { reviewResultOfLogs } from "./review-result.ts";
 import { resolvePromptLanguage, taskPromptLanguage } from "./prompt-language.ts";
 import { addonVersionForClaim } from "./addon-pilot.ts";
-import { buildReviewQuestionPrompt, withQuestionInstructions } from "./review-question-prompt.ts";
+import { buildReviewQuestionPrompt } from "./review-question-prompt.ts";
 import { decideIncrementalReview, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
 import {
   applyReviewAutoResolve,
@@ -1364,10 +1364,10 @@ export class Worker {
       const recorded = publicMrQuestionEvidenceHash(task);
       if (!published || (recorded && recorded !== published.fingerprint)) throw new Error("公开评审或此前答复已变更");
       const context = await this.loadPublicAskContext(task, runOwner, signal);
-      publicAnswerPrompt = withQuestionInstructions(
-        buildReviewQuestionPrompt(task.command.message, context, published.text, published.previousAnswer),
-        undefined, taskPromptLanguage(task),
-      );
+      publicAnswerPrompt = buildPromptWithComposition(task, [], undefined, undefined, undefined, [], {
+        axAskEvidencePrompt: buildReviewQuestionPrompt(task.command.message, context, published.text, published.previousAnswer),
+        promptLanguage: taskPromptLanguage(task),
+      }).prompt;
       if (state.persistRedactor.redact(publicAnswerPrompt) !== publicAnswerPrompt) throw new Error("公开问答中包含敏感信息");
       if (!recorded) {
         const pinned = await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,

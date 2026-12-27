@@ -114,6 +114,45 @@ assertIssuePolicyWorkspaceProvider(new WorkspaceProvider({
 }));
 
 describe("worker-owned task preparation", () => {
+  it("keeps private project guidance out of a Docker MR /ask and its manual rerun", async () => {
+    const store = new InMemoryStore();
+    const marker = "QA-27A";
+    await store.updateProjectSettings(123, { projectPrompt: "Use reference " + marker, promptLanguage: "en" });
+    const task = await store.createTask(createReviewInput({ trigger: "SESSION_ASK", generation: 1,
+      command: { kind: "ask", message: "Why did the guard change?" } }));
+    const { runner, worker } = await createWorkerHarness(store);
+    const inputs: boolean[] = [];
+    runner.executePromptInContainer.mockImplementation(async ({ prompt }: ExecutePromptOptions, events: RunnerEvents) => {
+      inputs.push(prompt.includes("Why did the guard change?") && prompt.includes("human-facing JSON text in English"));
+      // A synthetic model echoes the marker only if it received it.
+      const text = prompt.includes(marker) ? marker : "Public answer";
+      events.onStdout(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }) + "\n");
+      return 0;
+    });
+    await worker.processTask(task.id);
+    const saved = (await store.getTask(task.id))!;
+    expect(saved.status).toBe("COMPLETED");
+    await store.updateProjectSettings(123, { projectPrompt: "Changed " + marker, promptLanguage: "none" });
+    const retry = await rerunTask({ sourceTask: saved, store, config: createConfig(), moduleRerunnable: () => undefined,
+      queue: { enqueue: vi.fn(), enqueueReportRetry: vi.fn(), start: vi.fn(), close: vi.fn() } });
+    expect(retry.statusCode).toBe(200);
+    const retryId = String(retry.body.taskId);
+    expect(retryId).not.toBe(task.id);
+    await worker.processTask(retryId);
+    expect(inputs).toEqual([true, true]);
+    for (const id of [task.id, retryId]) {
+      const current = (await store.getTask(id))!;
+      expect(current.status).toBe("COMPLETED");
+      expect(taskPromptLanguage(current)).toBe("en");
+      const blocks = await store.getPromptBlocks(id);
+      expect(blocks.some(block => block.blockId === "user-instruction")).toBe(true);
+      expect(blocks.some(block => block.blockId === "project-prompt" || block.content.includes(marker))).toBe(false);
+      const logs = await store.getLogs(id);
+      expect(logs.some(log => log.message.includes("Public answer"))).toBe(true);
+      expect(logs.some(log => log.message.includes(marker))).toBe(false);
+    }
+  });
+
   it.each([
     ["docker", "default", "none"], ["substrate", "default", "none"],
     ["docker", "system", "zh-CN"], ["substrate", "system", "zh-CN"],

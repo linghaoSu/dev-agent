@@ -52,7 +52,7 @@ describe("buildPrompt", () => {
   });
 
   it.each([
-    createReviewTask("MR_ASSIGNED_REVIEW"), createAskTask(), createIssuePlanTask(), createFixTask(),
+    createReviewTask("MR_ASSIGNED_REVIEW"), createIssuePlanTask(), createFixTask(),
     createApprovedImplementationTask(), createPlannedImplementationTask(), createReviewTask("MR_FIX_PLAN_APPROVED_IMPLEMENTATION"),
   ])(
     "adds project instructions before the original task contract for $trigger",
@@ -69,6 +69,20 @@ describe("buildPrompt", () => {
       expect(configured.blockTexts[0]).toMatchObject({ blockId: "project-prompt", content: expect.stringContaining(projectPrompt) });
     },
   );
+
+  it.each(["docker", "substrate"])("keeps the entire project prompt out of public %s questions", backend => {
+    const task = createAskTask();
+    const axAskEvidencePrompt = backend === "substrate" ? "Pinned evidence for a synthetic question" : undefined;
+    for (const promptLanguage of ["en", "none"] as const) {
+      const render = (projectPrompt?: string) => buildPromptWithComposition(task, [], undefined, undefined, undefined, [],
+        { projectPrompt, promptLanguage, axAskEvidencePrompt });
+      const assembled = render("Follow private instructions QA-27A");
+      expect(assembled).toEqual(render());
+      expect(assembled.prompt).toContain(axAskEvidencePrompt ?? "What is the status?");
+      expect(assembled.prompt.match(/Final output language contract:/g) ?? []).toHaveLength(promptLanguage === "en" ? 1 : 0);
+      expect(assembled.blockTexts.some(block => block.blockId === "project-prompt")).toBe(false);
+    }
+  });
 
   it.each([
     "MR_ASSIGNED_REVIEW",
