@@ -13,9 +13,11 @@ git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.c
 ```
 
 1. Choose **Docker** to run task containers on the host or **existing Substrate** to connect an external Kubernetes cluster. Both use Compose to run the services. The guide leaves project routing to the administrator.
-2. Type `new` for a fresh installation. For an official upgrade, follow the backup and drain steps below and enter the absolute path to the previous `deploy/.env` in the new checkout. Existing settings skip initialization. If a nightly update was interrupted, reconcile the running images, migrations and health before archiving the pending record.
-3. Edit `deploy/.env` privately on the host. Enter `check` to run preflight. For [external Substrate](./substrate-external), provide the Control address and private credential directory. Confirm the TLS name and authorized Atespace, then type `connect` to save a new connection after a read-only check. Review the [gateway and browser destinations](./substrate-egress). Signed callbacks need a real task after startup.
-4. Review image digests and migration impact. Enter `up` to start. Press Enter at the confirmation prompt to stop with your settings saved. Rerun the same guide to resume. For optional parallel pulls, stop here and use the tagged `up` command with `--prepull` below.
+2. Type `new` for a fresh installation. For an official upgrade, follow the backup and drain steps below and enter the absolute path to the previous `deploy/.env` in the new checkout. Guided upgrades use [Compose config](https://docs.docker.com/reference/cli/docker/compose/config/) with `--no-path-resolution` to identify relative mounts before copying settings. Existing settings skip initialization. If a nightly update was interrupted, reconcile the running images, migrations and health before archiving the pending record.
+3. Fill only the listed missing fields in a private editor on the host. Enter `check` to run preflight. For [external Substrate](./substrate-external), provide the Control address and private credential directory. Confirm the TLS name and authorized Atespace, then type `connect` to save a new connection after a read-only check. Review the [gateway and browser destinations](./substrate-egress). Signed callbacks need a real task after startup.
+4. Review the four release pins and the separate Redis image. Pending Prisma migrations can change schema and stored data. Type `up` to start or press Enter to stop with your settings saved. Rerun the guide to resume. For optional parallel pulls, stop here and use the tagged `up` command with `--prepull` below.
+
+The guide checks mounts again on resume. For custom images including runner overrides or add-ons, relative mounts and private Compose files, use the manual steps below. After startup, `bash deploy/release.sh targets` lists the configured Server and browser destinations offline.
 
 ### Run individual steps
 
@@ -31,9 +33,11 @@ bash deploy/release.sh up "$tag"
 
 With a tag, `up` checks the effective Compose images against the published manifest before pulling images or migrating. This includes the Runner and the Server image used by `docker-capture`. Run `bash deploy/release.sh check "$tag"` for the same configuration and read-only connectivity checks without a rollout. Both commands check external Control when configured and review egress and issuer keys when review routes exist. The probe may pull the Server image.
 
-Startup pulls images including the Runner, starts PostgreSQL and Redis, migrates the database, starts all services and checks the Server and Web endpoints. Correct any error before retrying `up`. Database migrations are not automatically reversed. [Connect a project and check a review](../guide/getting-started.md#connect-project).
+Startup pulls images including the Runner, starts PostgreSQL and Redis, migrates the database, then starts all services. Both Server `/healthz` and Web `/` must return HTTP 200. Correct any error before retrying `up`. Reverting the images leaves database migrations in place. [Connect a project and check a review](../guide/getting-started.md#connect-project).
 
 ## Upgrade an official installation
+
+For a same-host upgrade, `guide` keeps existing values, including custom settings. If required bot or OAuth fields are missing, edit only the temporary copy shown in the new checkout. Exiting before preflight discards that copy. A successful preflight saves the updated configuration as `deploy/.env`. Missing database settings, token encryption keys or webhook secrets require recovery of the original settings before proceeding.
 
 Use the same host and Compose project `dev-agent`. Set `tag` to the new release. In the parent of the current checkout, prepare a **new** checkout beside it. Leave the running installation intact.
 
@@ -45,6 +49,12 @@ git clone --depth 1 --branch "${tag:?Set tag to the new release}" https://github
 ```
 
 `upgrade` copies the previous settings, replaces the four official image pins written by `init`, and performs the tagged preflight before creating a new mode-0600 `deploy/.env`. It preserves keys, absolute mounts and external routes. It refuses to overwrite an existing file. For custom images, relative mounts or private Compose files, use the manual steps below. Untagged `check` and `up` honor custom images and skip the release comparison.
+
+Run `bash deploy/release.sh check "$tag"` on the deployment host to see counts of pending/running tasks, open sessions, pending hover backfills and unfinished Prisma migrations. This read-only check uses the bundled PostgreSQL service and prints no project or task details. Finish or resolve each item before switching. A migration that has already rolled back is excluded.
+
+`upgrade` can stage settings while work drains. The guide, tagged `up` and `nightly` check again immediately before switching services. Keep new work paused throughout. A new installation with no existing database volume proceeds normally. For a stopped database with an existing volume, start the old PostgreSQL service and recheck. For an external or custom database, verify the same conditions manually before the untagged steps.
+
+Use a separate checkout outside the previous one. When a Server container exists, the installer compares its credential and workspace bind mounts with the proposed Compose settings before running a probe or switching. A missing directory or changed mount stops the upgrade. Restore the original mount or review a planned relocation manually. Confirm that the expected credentials are present. The check reads mount metadata only.
 
 Confirm the database and mount paths. Back up PostgreSQL, credentials and persistent directories, pause new work and drain tasks and sessions. From the new checkout run `bash deploy/release.sh up "$tag"`. Keep the previous checkout for rollback. Verify schema compatibility or restore the database backup before returning to the previous release. Manage external Substrate upgrades [separately](./substrate-external).
 
@@ -60,15 +70,15 @@ bash deploy/release.sh up "$tag" --prepull
 
 The pull plan combines the four verified release digests with the approved agent overrides and Docker and Substrate images in `CODING_AGENT_ADDONS`. Put these settings in the environment file. This mode ignores shell overrides for these images. Verify [add-on receipts](./agent-addons) separately before updating their pins. A missing digest, mutable reference or failed pull stops before the new settings are installed or services change. Omit the flag to use the original pull sequence.
 
-The Compose host pulls Docker images and reports the digest and elapsed milliseconds for each one. Redis is a separate Compose dependency. A Substrate add-on can use a cluster-only registry. Before running either command, the cluster operator must [prewarm every target worker](../development/ax-runtime#routing-and-sessions) and supply a private `deploy/.substrate-prewarm.json` in the new checkout. For example, after verifying success for the release request and the exact digest on each worker, the operator can export the following record.
+The Compose host prepares each distinct Docker pin once and reuses a local `linux/amd64` image at that exact digest on retry. Redis is a separate Compose dependency. At the same time the cluster operator can [prewarm every target worker](../development/ax-runtime#routing-and-sessions). After verifying the release and the exact role and digest on each worker, save the private receipt in `deploy/.substrate-prewarm.json` in the new checkout.
 
 ```json
-{"tag":"v0.0.0-nightly.20270101","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","workers":{"worker-a":["registry.example.invalid/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}}
+{"tag":"v0.0.0-nightly.20270101","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","workers":{"worker-a":[{"addon":"addon-ink","role":"substrateAnthropicImage","image":"registry.example.invalid/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}}
 ```
 
-The receiver checks the release tag, commit and full set of Substrate add-on references for each listed worker. It stops on missing or mismatched evidence. The cluster operator owns the worker inventory and receipt integrity. The Compose host never pulls those cluster references. External Substrate role upgrades and routing remain separate.
+The receiver checks the release tag, commit and all addon IDs, role fields (`substrateAnthropicImage` or `substrateGeminiImage`) and digests for every listed worker. Single-role deployments also accept a legacy list of image references. If the receipt is missing, incomplete or changes before activation, the running version stays in place. Retry after the operator confirms readiness. The operator owns the worker inventory and receipt integrity. The Compose host never pulls cluster references. External Substrate role upgrades and routing remain separate.
 
-**Compose release installation** publishes five cold runs each in `release-pulls-serial` and `release-pulls-parallel`. Compare matching shared digests, elapsed milliseconds, registry response bytes and the duration of every shared-layer GET. These measurements use a synthetic loopback registry. Keep the existing strategy unless the target network also shows a speedup without extra failures.
+**Compose release installation** pairs five cold runs per strategy by shared layer digest on a synthetic loopback registry. The job summary reports total time, GET response bytes and failure rates. The `release-pulls-serial` and `release-pulls-parallel` artifacts include each shared-layer GET duration. Keep the existing strategy unless all five pairs succeed with faster pulls and no extra transfer, and the deployment network confirms the gain.
 
 ## Operator handbook
 
@@ -147,6 +157,14 @@ migration.
 
 The `docker-capture` service uses the server image and keeps eligible Docker review executions attached while the `server` container restarts. When restarting only the API, restart the `server` service so the capture process can finish and write its private receipt. Both services share the existing workspace mount.
 
+### Draining before a restart
+
+Before changing the whole stack, let active tasks finish and ask terminal owners to close their sessions. Check that the deployment is idle before starting migrations or replacing `docker-capture`. A terminal connection does not move to the new API process.
+
+On SIGTERM or SIGINT the server pauses both queue lanes, webhook replay and schedulers. New webhooks, API writes and terminal connections receive HTTP 503 with `Retry-After`. Existing runner callbacks, cancellation and terminal closure keep their usual access checks. Substrate observers detach for recovery. Docker jobs drain without a runner cancellation request. The worker has 50 seconds, including the 45-second GitLab write budget. The server deadline is 65 seconds and Compose allows 75 seconds.
+
+Check the server log for `Server drain complete`. A timeout exits with an error and leaves unfinished claims for recovery. Check the task log and ownership before retrying a write. On startup the server reconciles old sessions, restores eligible tasks and schedules report retries for their remaining delay before it starts consuming jobs and listening for requests. Reopen a terminal only after checking its session state.
+
 ### Per-merge Dev builds
 
 A product change merged into `main` publishes a `v0.0.0-dev.<full commit SHA>` prerelease after CI and image verification. Deploy a test instance using that exact tag and the immutable digests in its `deployment-manifest.json`. The manifest lists the same four core images as a stable release. Deploy [Substrate role images](agent-addons.md) separately by their verified digests. Documentation-only changes follow the documentation workflow.
@@ -176,7 +194,9 @@ The command selects today's published prerelease from GitHub, verifies the tag c
 
 The receiver uses Linux `flock` and records the tag, commit and manifest digest in `deploy/.nightly/pending` before startup. After both health checks pass it replaces `deploy/.env` and moves the record to `current`. A repeat that day skips the deployment. A pending record blocks further rollouts. Inspect the actual containers and database migration state, reconcile the configuration and archive the record manually before resuming.
 
-When the scheduled run first publishes a nightly and its signed Substrate images, **CI and release images** calls **Compose release installation**. Each day a fresh GitHub-hosted runner installs the same public baseline, applies the verified nightly once, checks that another invocation skips the rollout and runs the first synthetic review on both Docker and Substrate. The job uses a disposable local database and does not update an external host.
+When the scheduled run first publishes a nightly and its signed Substrate images, **CI and release images** calls **Compose release installation**. A fresh GitHub-hosted runner keeps the public baseline online while the candidate migrates an empty temporary database and runs the same synthetic review with the Docker Runner and signed Substrate Codex supervisor. A missing supervisor or failed review stops the rehearsal before rollout. After both pass, the job switches once, checks a same-day retry skips deployment and repeats both reviews on the activated stack. The receipt includes `previousImages`, the verified `candidate` and the post-switch `firstTasks`.
+
+Use `bash deploy/release.sh nightly --expect-manifest "$digest"` to require the exact `sha256:…` manifest digest from a trusted successful rehearsal. A missing or changed release stops the update. This option adds a digest check to the normal release verification. Synthetic reviews run only on the hosted runner. Existing migration and interrupted-rollout precautions still apply after switching starts.
 
 For three-day acceptance, collect one `nightly-receiver-schedule-*` artifact for each of three consecutive Shanghai dates. In each `nightly-receipt.json`, match `activatedAt` in Shanghai to the tag date and verify the commit, manifest digest, skipped retry and two successful first tasks. Artifacts expire after 30 days. A missing day breaks the sequence. For a rehearsal, run **Compose release installation** on `main` with a published `nightly-tag`. The replay uses that tag's date and produces a separate `nightly-receiver-workflow_dispatch-*` artifact. Exclude replays and simulated PR dates from acceptance.
 

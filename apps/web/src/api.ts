@@ -1,5 +1,6 @@
 import type {
   ActorIdentity as SharedActorIdentity,
+  AddonCapabilities,
   AddonLoginMethod,
   CodingAgentAddonId,
   AgentLog,
@@ -8,6 +9,7 @@ import type {
   AgentTokenUsageSummary,
   MergeRequestReviewViewRef,
   PromptLanguage,
+  PromptLanguagePreview,
   PromptLanguageSettings,
   PromptLayer,
   PromptSegment,
@@ -109,8 +111,15 @@ export type Task = Omit<SharedTask, "triggerActor" | "approvalActor"> & {
   approvalActor?: ActorIdentity;
 };
 
+export interface ConsoleAddon {
+  id: CodingAgentAddonId;
+  displayName: string;
+  login: AddonLoginMethod[];
+  capabilities?: AddonCapabilities;
+}
+
 export interface AuthSession {
-  codingAgentAddons?: Array<{ id: CodingAgentAddonId; displayName: string; login: AddonLoginMethod[] }>;
+  codingAgentAddons?: ConsoleAddon[];
   user: {
     id: number;
     username: string;
@@ -429,6 +438,7 @@ export type RunnerState = "active" | "idle";
 
 export interface RunnerStatus {
   login?: AddonLoginMethod[];
+  capabilities?: AddonCapabilities;
   id: Task["agent"];
   displayName: string;
   state: RunnerState;
@@ -535,7 +545,7 @@ export interface ApprovalItem {
 export type ReviewScope = "diff" | "full";
 
 export interface TaskRerunResult {
-  status: "queued" | "running";
+  status: "queued" | "running" | "verified";
   taskId: string;
   deduped?: boolean;
 }
@@ -967,7 +977,7 @@ export interface InteractiveLoginView {
   sessionId: string;
   credentialId: string;
   agent: AgentName;
-  status: "starting" | "running" | "closed";
+  status: "starting" | "running" | "verifying" | "closed";
   expiresAt: string;
   /** Server-issued ws path; never assembled client-side. */
   websocketPath: string;
@@ -977,19 +987,25 @@ export interface InteractiveLoginView {
 export async function startInteractiveLogin(id: string): Promise<InteractiveLoginView> {
   // A lost POST response does not mean the remote process failed to start.
   // Reconnect only to the owner's active session returned by the server.
+  const live = (session?: InteractiveLoginView) => session?.credentialId === id &&
+    session.status === "running" && Date.parse(session.expiresAt) > Date.now();
   const existing = await readInteractiveLogin(id);
-  if (existing?.status === "running") return existing;
+  if (existing && live(existing)) return existing;
+  if (existing?.status === "verifying") throw new Error("登录已结束，正在验证凭证，请稍后查看结果");
+  if (existing && existing.status !== "closed") throw new Error("登录会话正在启动或已过期，请稍后重新进入");
   try {
     const response = await fetch(`/api/credentials/${id}/interactive-login`, {
       method: "POST",
       credentials: "same-origin",
     });
     if (!response.ok) throw await codedError(response, "启动交互登录失败");
-    return await response.json() as InteractiveLoginView;
+    const started = await response.json() as InteractiveLoginView;
+    if (live(started)) return started;
+    throw new Error("登录会话已过期，请重新进入");
   } catch (error) {
     if (error instanceof ApiError && error.status !== 409 && error.status < 500) throw error;
     const resumed = await readInteractiveLogin(id).catch(() => undefined);
-    if (resumed?.status === "running") return resumed;
+    if (resumed && live(resumed)) return resumed;
     throw error;
   }
 }
@@ -1004,8 +1020,9 @@ export async function readInteractiveLogin(id: string): Promise<InteractiveLogin
  * `abandon` skips the server-side re-verification: the owner is giving up on
  * this attempt, so the credential keeps whatever state it had before.
  */
-export async function stopInteractiveLogin(id: string, options: { abandon?: boolean } = {}): Promise<void> {
-  const response = await fetch(`/api/credentials/${id}/interactive-login${options.abandon ? "?abandon=1" : ""}`, {
+export async function stopInteractiveLogin(id: string, options: { sessionId: string; abandon?: boolean }): Promise<void> {
+  const query = `sessionId=${encodeURIComponent(options.sessionId)}${options.abandon ? "&abandon=1" : ""}`;
+  const response = await fetch(`/api/credentials/${id}/interactive-login?${query}`, {
     method: "DELETE",
     credentials: "same-origin",
   });
@@ -1388,6 +1405,16 @@ export async function fetchTaskPage(
     throw new ApiError(response.status, await errorMessage(response, "Failed to load tasks"));
   }
   return response.json() as Promise<TaskPage>;
+}
+
+export async function confirmReviewReceipt(task: Task, signal: AbortSignal): Promise<boolean> {
+  const response = await fetch(`/api/tasks/${encodeURIComponent(task.id)}/review-receipt`, {
+    credentials: "same-origin", cache: "no-store", signal,
+  });
+  if (!response.ok) return false;
+  const receipt = await response.json();
+  return receipt?.taskId === task.id && receipt.projectId === task.project.id &&
+    receipt.mergeRequestIid === task.mergeRequest?.iid && receipt.headSha === task.headSha;
 }
 
 export async function fetchTaskDetail(taskId: string): Promise<TaskDetail> {
@@ -2324,6 +2351,14 @@ export async function promptLanguageSettings(scope: PreferenceScope, promptLangu
   return response.json() as Promise<PromptLanguageSettings>;
 }
 
+export async function previewPromptLanguage(scope: PreferenceScope, choice: PromptLanguage | null, signal: AbortSignal) {
+  const response = await fetch(preferencePath(scope) + "/prompt-language?preview=" + (choice ?? "inherit"), {
+    credentials: "same-origin", cache: "no-store", signal,
+  });
+  if (!response.ok) throw new CodedApiError(response.status, "暂时无法预览输出语言。");
+  return response.json() as Promise<PromptLanguagePreview>;
+}
+
 export async function fetchPreference(scope: PreferenceScope): Promise<PreferenceView> {
   const response = await fetch(preferencePath(scope), { credentials: "same-origin" });
   if (!response.ok) throw await codedError(response, "无法读取运行偏好");
@@ -2888,6 +2923,7 @@ export interface BindingPreviewRequest {
 
 export interface BindingPreviewView {
   draftApplied: boolean;
+  promptLanguage?: PromptLanguageSettings["effective"];
   lint: SlotTextLintView[];
   previews: SlotPreviewView[];
 }
@@ -3224,6 +3260,8 @@ export type ProjectSettingSource =
 export interface ProjectEffectiveSettings {
   projectPath: string | null;
   projectPathSource?: "task" | "gitlab" | null;
+  /** Project route for assigned first reviews and /review, when known. */
+  addonReviewBackend?: keyof AddonCapabilities;
   settings: Array<{ key: string; value: unknown; source: ProjectSettingSource }>;
 }
 

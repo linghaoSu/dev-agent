@@ -7,6 +7,7 @@ import { isAutomaticMergeRequestReviewTrigger, isMatchingManualReviewRerunTask }
 import { isAgentName } from "../default-agent.ts";
 import { reviewScopes } from "./slash-commands.ts";
 import { payloadWithoutProviderPreResolved, payloadWithoutProviderResolved } from "../provider-config.ts";
+import { taskPromptLanguage } from "../prompt-language.ts";
 import {
   buildRerunProviderRequest,
   providerPreResolvedFromTask,
@@ -28,6 +29,8 @@ import type { ActorIdentity, AgentName, ReviewScope, SlashCommand, Task, Trigger
 import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-plan.ts";
 
 import { isPinnedSubstrateReview, payloadWithRunnerRoute } from "../runner-route.ts";
+import { canReadFixPreview, fixPreviewCheck, previewSummary, verifyFixPreview } from "../worker-support/fix-preview.ts";
+import { isRecoverableReportStatus } from "../worker-support/misc.ts";
 
 export interface ReviewRerunOptions {
   agent?: AgentName;
@@ -101,6 +104,12 @@ export function sourceReviewScope(task: Task): ReviewScope {
   return task.command?.kind === "review" ? task.command.scope : "diff";
 }
 
+function retryLanguage(task: Task, generation?: number, headSha?: string) {
+  if ((generation !== undefined && task.generation !== undefined && generation !== task.generation) ||
+      (headSha && headSha !== task.headSha)) return undefined;
+  return taskPromptLanguage(task);
+}
+
 interface NativeReviewRerunDeps {
   nativeReviewScope?: ServerAppDependencies["nativeReviewScope"];
   gitlabClient?: ServerAppDependencies["gitlabClient"];
@@ -159,8 +168,13 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
   // A rerun repeats the same review: the reviewer's focus carries over, and an
   // active rerun only stands in for this one when its focus is the same.
   const instruction = reviewInstructionOf(sourceTask);
+  const integration = options.integration ?? (sourceTask.command?.kind === "review" ? sourceTask.command.integration : undefined);
+  const language = retryLanguage(sourceTask, generation, headSha ?? lifecycle?.headSha);
+  const sameReview = (task: Task) => reviewInstructionOf(task) === instruction && sourceReviewScope(task) === scope &&
+    (task.command?.kind === "review" ? task.command.integration : undefined) === integration &&
+    (language === undefined || taskPromptLanguage(task) === language);
   const matchingRerun = activeTasks.find((task) =>
-    isMatchingManualReviewRerunTask(task, agent, generation, headSha) && reviewInstructionOf(task) === instruction
+    isMatchingManualReviewRerunTask(task, agent, generation, headSha) && sameReview(task)
   );
   if (matchingRerun) {
     return {
@@ -187,7 +201,7 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
     kind: "review",
     scope,
     ...(options.agent ? { agent } : {}),
-    ...(options.integration !== undefined ? { integration: options.integration } : {}),
+    ...(integration !== undefined ? { integration } : {}),
     ...(instruction ? { instruction } : {}),
   };
   const explicit = explicitLaunchFromSourceTask(sourceTask, options.agent ? { agent: options.agent } : {});
@@ -223,10 +237,11 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
     approvalActor: sourceTask.approvalActor,
     generation,
     ...(headSha ? { headSha } : {}),
+    retryPromptLanguage: language,
     rerunReason: MANUAL_REVIEW_RERUN_REASON,
   });
   if (!reservation.created) {
-    if (reviewInstructionOf(reservation.task) !== instruction) {
+    if (!sameReview(reservation.task)) {
       // The active review this deduped onto looks at something else; landing
       // on it would report a rerun that never happens.
       return {
@@ -266,16 +281,17 @@ function nativePlanOrWrite(task: Task): boolean {
 }
 
 // Check before rerunGeneration: a stale plan must not reopen a closed lifecycle.
-async function checkNativeMrPlan(input: NativeReviewRerunDeps & { store: TaskStore }, legacyPlan: boolean):
+async function checkNativeMrPlan(input: NativeReviewRerunDeps & { store: TaskStore }, legacyPlan: boolean, previewHead?: string):
   Promise<TaskRerunResult | { approved?: MergeRequestPlanArtifact; revision?: MergeRequestPlanArtifact }> {
   const { sourceTask: task, store } = input;
-  if (!legacyPlan && (!nativePlanOrWrite(task) || !task.trigger.startsWith("MR_FIX_PLAN"))) return {};
+  if (!previewHead && !legacyPlan && (!nativePlanOrWrite(task) || !task.trigger.startsWith("MR_FIX_PLAN"))) return {};
   const mr = task.mergeRequest;
   const head = task.headSha;
+  const expected = previewHead ?? head;
   const lifecycle = mr && await store.getMergeRequestLifecycle(task.project.id, mr.iid);
   if (!mr || !head || !lifecycle || (lifecycle.status !== "OPEN" && !(legacyPlan && lifecycle.status === "CLOSED")) ||
       lifecycle.generation !== task.generation ||
-      lifecycle.headSha !== head || await liveMrHead(input, head) !== head) return unverifiedHead;
+      lifecycle.headSha !== expected || await liveMrHead(input, expected) !== expected) return unverifiedHead;
   const latest = await store.getLatestMergeRequestPlanArtifact(task.project.id, mr.iid, head, task.generation);
   const changed = { statusCode: 409, body: { error: "修复计划已变更或已批准，请查看当前计划后再操作" } };
   if (legacyPlan || task.trigger === "MR_FIX_PLAN") return latest ? changed : {};
@@ -294,13 +310,49 @@ async function checkNativeMrPlan(input: NativeReviewRerunDeps & { store: TaskSto
       error: `请从当前批准计划绑定的实施任务 ${latest.implementationTaskId ?? ""} 重跑`, taskId: latest.implementationTaskId,
     } };
   }
-  if (isRecord(task.payload) && task.payload["substrateApprovedMrPublication"] !== undefined) {
+  if (!previewHead && isRecord(task.payload) && task.payload["substrateApprovedMrPublication"] !== undefined) {
     return { statusCode: 409, body: { error: "原实施任务已经进入发布阶段，请先核对提交状态" } };
   }
   if (task.status !== "FAILED" && task.status !== "CANCELLED") {
     return { statusCode: 409, body: { error: "只能重跑失败或已取消的实施任务" } };
   }
   return { approved: latest };
+}
+
+// A confirmed publication cannot enter the implementation queue again. The
+// approval stays pinned to its original head while the preview uses the new one.
+async function retryPublishedPreview(input: NativeReviewRerunDeps & { config: AppConfig; store: TaskStore; queue: TaskQueueAdapter },
+  marker: unknown): Promise<TaskRerunResult> {
+  const { sourceTask: task, config, gitlabClient: gitlab, store, queue } = input;
+  const mr = task.mergeRequest;
+  const sha = isRecord(marker) && marker["taskId"] === task.id && marker["sha"];
+  if (!mr || !task.headSha || typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha)) return unverifiedHead;
+  if (task.status !== "FAILED" || isRecoverableReportStatus(task.reportStatus)) {
+    return { statusCode: 409, body: { error: "仅可在失败报告处理结束后复验已推送的提交" } };
+  }
+  const plan = await checkNativeMrPlan(input, false, sha);
+  if ("statusCode" in plan) return plan;
+  const check = fixPreviewCheck(config.mrFixPreviewChecks, task.project.id, mr.iid);
+  if (!plan.approved || !check || !canReadFixPreview(gitlab)) {
+    return { statusCode: 409, body: { error: "无法读取当前预览配置或审批记录，未重新执行修复" } };
+  }
+  const proof = await verifyFixPreview(gitlab, {
+    projectId: task.project.id, iid: mr.iid, sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch,
+    taskId: task.id, before: task.headSha, sha, check, singleAttempt: true,
+  }, AbortSignal.timeout(90_000)).catch(() => undefined);
+  if (!proof) return { statusCode: 409, body: { error: "预览尚未通过，请核对最新部署与页面后重试。未重新推送" } };
+  const current = await checkNativeMrPlan(input, false, sha);
+  if ("statusCode" in current) return current;
+  const saved = await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "FAILED", key: "fixPreview", value: proof });
+  const now = new Date().toISOString();
+  if (!saved || !await store.updateTaskIfStatus(task.id, "FAILED", {
+    status: "COMPLETED", completedAt: now, errorMessage: "", reportableHeadSha: sha, reportableGeneration: task.generation,
+    reportStatus: "PENDING", reportAttempts: 0, nextReportAt: undefined, lastReportError: undefined, reportDecisionAt: now,
+  })) return { statusCode: 409, body: { error: "任务已更新，请刷新查看复验结果" } };
+  await store.addLog(task.id, "system", previewSummary(task.id, saved.payload)!);
+  // PENDING is also picked up by the normal report recovery sweep.
+  await queue.enqueueReportRetry(task.id, 0).catch(() => undefined);
+  return { statusCode: 200, body: { status: "verified", taskId: task.id } };
 }
 
 export async function rerunTask(input: NativeReviewRerunDeps & {
@@ -326,6 +378,10 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   }
   if (!(input.moduleRerunnable(sourceTask.trigger) ?? isRerunnableTaskTrigger(sourceTask.trigger))) {
     return { statusCode: 400, body: { error: "Task trigger cannot be rerun" } };
+  }
+  if (sourceTask.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && isRecord(sourceTask.payload)) {
+    const marker = sourceTask.payload["fixPreviewRetry"] ?? sourceTask.payload["fixPreview"];
+    if (marker !== undefined) return retryPublishedPreview(input, marker);
   }
   if (isAutomaticMergeRequestReviewTrigger(sourceTask.trigger)) {
     return rerunReviewTask({
@@ -406,10 +462,12 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
       runnerContextReuse: runnerContextReuseDisabled("mr_fix_plan"),
     };
   }
+  let reviewHead: string | undefined;
   if (sourceTask.trigger === "SLASH_REVIEW" && sourceTask.mergeRequest) {
     const lifecycle = await store.getMergeRequestLifecycle(sourceTask.project.id, sourceTask.mergeRequest.iid);
     const headSha = await nativeReviewHead(input, createInput.agent, lifecycle?.headSha);
     if (headSha === null) return unverifiedHead;
+    reviewHead = headSha ?? lifecycle?.headSha;
     if (headSha) {
       createInput.headSha = headSha;
       createInput.generation ??= 1;
@@ -485,6 +543,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   }
   const requested: CreateTaskInput = {
     ...createInput,
+    retryPromptLanguage: retryLanguage(sourceTask, createInput.generation, reviewHead ?? createInput.headSha),
     ...(approvedPlan ? { dedupeSuffix: issueImplementationRetryDedupeSuffix(approvedPlan.artifactId, sourceTask.id) } : {}),
     payload,
     triggerActor: input.actor,

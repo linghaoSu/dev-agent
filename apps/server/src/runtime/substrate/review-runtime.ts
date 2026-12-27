@@ -583,7 +583,6 @@ export async function loadSubstrateRuntime(input: {
       nativeSymbolProjects: new Set([review?.project.id, viewDiff?.project.id, viewHover?.project.id].filter((id): id is number => id !== undefined)),
       viewHoverReceipts, viewPrewarmReceipts,
       viewDiffReceipts,
-      requiresWorkerShutdown: Boolean(dispatcher || dependencyGoScan || nativeViewDiff || nativeViewHover),
       scanReceipts,
       reviewIndexReceipts,
       claudeGatewayProject: review && (review.claude || codingAgentAddons.length) ? review.project : undefined,

@@ -13,9 +13,11 @@ git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.c
 ```
 
 1. 选择在部署主机的 **Docker** 运行任务容器，或使用**已有 Substrate 集群**。两种方式都用 Compose 部署服务。项目执行路由由管理员另行配置。
-2. 全新安装时输入 `new`。升级官方版时，先按下文备份并排空任务，再在新检出目录输入旧 `deploy/.env` 的绝对路径。当前目录已有配置时跳过初始化。遇到中断的日版更新，先核实实际镜像、迁移和健康状态，再归档中断记录。
-3. 在部署机上私下编辑 `deploy/.env`，完成后输入 `check` 预检。接入[外部集群](./substrate-external)时提供 Control 地址和私有凭据目录，核对证书域名及授权的 Atespace。输入 `connect` 后只读查询通过才保存新连接。核对[网关与浏览器目标](./substrate-egress)，签名回调需在启动后用任务验证。
-4. 核对镜像摘要和迁移影响，输入 `up` 启动。确认时直接回车会保留已保存的配置并退出，再次运行同一命令即可继续。需要并行预拉时，可在这里退出，再按下文使用带标签及 `--prepull` 的 `up` 命令。
+2. 全新安装时输入 `new`。升级官方版时，先按下文备份并排空任务，再在新检出目录输入旧 `deploy/.env` 的绝对路径。复制旧配置前，引导通过 [Compose config](https://docs.docker.com/reference/cli/docker/compose/config/) 的 `--no-path-resolution` 检查相对挂载。当前目录已有配置时跳过初始化。遇到中断的日版更新，先核实实际镜像、迁移和健康状态，再归档中断记录。
+3. 在部署机上用私有编辑器补齐列出的缺失字段，输入 `check` 预检。接入[外部集群](./substrate-external)时提供 Control 地址和私有凭据目录，核对证书域名及授权的 Atespace。输入 `connect` 后只读查询通过才保存新连接。核对[网关与浏览器目标](./substrate-egress)，签名回调需在启动后用任务验证。
+4. 核对四个发布镜像的摘要和单独拉取的 Redis 镜像。待执行的 Prisma 迁移可能改变表结构和已存数据。输入 `up` 启动，直接回车会保留已保存的配置并退出，再次运行同一命令即可继续。需要并行预拉时，可在这里退出，再按下文使用带标签及 `--prepull` 的 `up` 命令。
+
+继续安装时，引导会再次检查挂载。使用自定义镜像（含单独指定的 Runner 或扩展镜像）、相对路径挂载或私有 Compose 文件时，请按下方手工步骤核对。启动后可用 `bash deploy/release.sh targets` 离线列出服务端与浏览器的访问目标。
 
 ### 分步执行
 
@@ -31,9 +33,11 @@ bash deploy/release.sh up "$tag"
 
 带标签运行 `up` 时，脚本在拉取镜像和数据库迁移前，将 Compose 实际生效的镜像与发布清单逐一核对，包括 Runner 和 `docker-capture` 复用的 Server 镜像。只做配置和连接预检可运行 `bash deploy/release.sh check "$tag"`。两条命令都会对已接入的外部控制面执行只读查询，配置评审路由后还会检查出口规则和签发方密钥。预检可能拉取 Server 镜像。
 
-启动命令会拉取镜像（含 Runner）、启动 PostgreSQL 和 Redis、执行数据库迁移、启动完整服务栈并检查 Server 和 Web。失败时排查后重新执行 `up`。迁移不会自动撤销。首次安装后请[接入项目并验证审查](../guide/getting-started.md#connect-project)。
+启动命令会拉取镜像（含 Runner）、启动 PostgreSQL 和 Redis、执行数据库迁移，再启动完整服务栈。Server 的 `/healthz` 和 Web 的 `/` 均须返回 HTTP 200。失败时排查后重新执行 `up`。切回旧镜像不会撤销迁移。首次安装后请[接入项目并验证审查](../guide/getting-started.md#connect-project)。
 
 ## 升级官方发布版
+
+同机升级时，`guide` 保留现有配置和用户自定义项。缺少机器人或 OAuth 必填字段时，仅编辑引导在新目录中提示的临时副本。预检前退出会删除临时副本。通过预检后，更新的配置保存在 `deploy/.env`。如果缺少数据库配置、令牌加密密钥或 Webhook 密钥，需先恢复原设置。
 
 沿用同一主机和 Compose 项目名 `dev-agent`。将 `tag` 设为目标发布标签。从旧目录的上一级执行以下命令，在旁边**新建目录**，保留运行中的安装。
 
@@ -45,6 +49,12 @@ git clone --depth 1 --branch "${tag:?Set tag to the new release}" https://github
 ```
 
 `upgrade` 复制原配置，只替换 `init` 写入的四个官方镜像摘要。发布清单与连接预检通过后才创建权限为 0600 的 `deploy/.env`，保留密钥、绝对路径挂载和外部路由，拒绝覆盖已有文件。使用自定义镜像、相对路径挂载或私有 Compose 文件时，按下方手工步骤升级。省略标签的 `check` 和 `up` 会保留自定义镜像并跳过发布清单比对。
+
+在部署机执行 `bash deploy/release.sh check "$tag"`，可查看排队及运行中的任务、未关闭的会话、待完成的悬停索引回填和未完成的 Prisma 迁移数量。该命令只读查询随服务部署的 PostgreSQL，不输出项目或任务明细。切换前逐项等待或处理，已回滚的迁移不计入阻塞项。
+
+排空期间可以用 `upgrade` 准备配置。引导、带标签的 `up` 及 `nightly` 会在切换服务前复查，期间仍需暂停接单。首次安装时没有数据库卷可以继续。旧卷存在但数据库已停时，先启动原 PostgreSQL 服务再复查。外部或自定义数据库需手工确认以上各项，再按不带标签的步骤操作。
+
+新目录放在旧检出目录之外。已有 Server 容器时，安装脚本会在运行探测或切换前，对比现有容器与候选 Compose 配置里的凭据和工作目录挂载。目录缺失或挂载变化时停止升级。请恢复原挂载，计划迁移时另行人工核对。检查只读取挂载信息，仍需确认凭据内容完整。
 
 核对数据库和挂载路径。备份 PostgreSQL、凭据和持久化目录，暂停接单，等任务与会话结束后在新目录执行 `bash deploy/release.sh up "$tag"`。保留旧目录供回退。切回旧版前确认数据库结构兼容，必要时恢复备份。外部 Substrate 由集群管理员[单独升级](./substrate-external)。
 
@@ -60,15 +70,15 @@ bash deploy/release.sh up "$tag" --prepull
 
 脚本将发布清单中的四个摘要、各 Agent 的 Runner 覆盖镜像、`CODING_AGENT_ADDONS` 中的 Docker 和 Substrate 镜像合为一份拉取清单。使用配置文件里的镜像设置，忽略终端同名变量。更新扩展摘要前请单独[验证回执](./agent-addons)。缺少摘要、使用可变引用或拉取失败时，脚本不会写入新配置或切换服务。省略该参数可沿用原拉取顺序。
 
-Compose 主机只拉取 Docker 镜像，分别记录摘要和耗时（毫秒）。Redis 作为 Compose 依赖单独拉取。Substrate 扩展可使用仅集群内可访问的仓库。若有此类扩展，运行上述命令前由集群管理员[预热全部目标节点](../../development/ax-runtime#routing-and-sessions)，逐节点核对本次发布请求和摘要均成功后，在新目录生成私有回执 `deploy/.substrate-prewarm.json`。下例为合成数据。
+Compose 主机按完整引用去重准备 Docker 镜像，重试时复用本机摘要完全一致的 `linux/amd64` 镜像。Redis 作为 Compose 依赖单独拉取。集群管理员可同时[预热全部目标节点](../../development/ax-runtime#routing-and-sessions)。逐节点核对本次发布、角色和摘要均正确后，在新目录生成私有回执 `deploy/.substrate-prewarm.json`。下例为合成数据。
 
 ```json
-{"tag":"v0.0.0-nightly.20270101","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","workers":{"worker-a":["registry.example.invalid/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}}
+{"tag":"v0.0.0-nightly.20270101","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","workers":{"worker-a":[{"addon":"addon-ink","role":"substrateAnthropicImage","image":"registry.example.invalid/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}}
 ```
 
-接收端核对标签、提交和所列每个节点的完整 Substrate 扩展引用。缺少回执或不匹配时停止。节点清单与回执真实性由集群管理员负责。Compose 主机不会拉取集群内引用。外部 Substrate 角色镜像和路由仍单独升级。
+接收端核对标签、提交和所列每个节点的全部扩展 ID、角色字段（`substrateAnthropicImage` 或 `substrateGeminiImage`）及镜像摘要。只有一个角色时兼容旧版镜像引用列表。回执缺失、不匹配或切换前发生变化时保留运行版本，待管理员确认后重试。节点清单与回执真实性由集群管理员负责。Compose 主机不会拉取集群内引用。外部 Substrate 角色镜像和路由仍单独升级。
 
-**Compose release installation** 的 `release-pulls-serial` 和 `release-pulls-parallel` 制品各记录五轮冷缓存拉取。按共享层摘要配对，比较总耗时、仓库响应字节数和共享层每次 GET 的耗时。CI 使用合成回环仓库。目标网络确认提速且没有新增失败后再采用并行方式。
+**Compose release installation** 使用合成回环仓库，串行、并行各测五轮冷缓存拉取，按共享层摘要配对。任务摘要列出总耗时、GET 响应字节数与失败率，`release-pulls-serial` 和 `release-pulls-parallel` 制品保留共享层每次 GET 的耗时。五组都成功、并行均更快且传输量未增加，并在目标网络复现后再采用并行方式，否则保持原策略。
 
 ## 运维手册
 
@@ -105,6 +115,14 @@ done
 
 `docker-capture` 服务复用 Server 镜像，在 `server` 容器重启时继续捕获符合条件的 Docker 审查执行。单独重启 API 时，只重启 `server` 服务，让捕获端继续运行并写完私有回执。两个服务共用已有的工作区挂载。
 
+### 重启前排空
+
+整栈升级前，等待在途任务结束，请终端使用者先关闭会话。确认实例空闲后再执行迁移和替换 `docker-capture`。原终端连接不会迁移到新的 API 进程。
+
+Server 收到 SIGTERM 或 SIGINT 后，停止从两个队列接单、回放 Webhook 和调度新任务。新 Webhook、API 写入和新终端连接会收到 HTTP 503 和 `Retry-After`。在途执行器的回调、取消任务及关闭终端仍按原有权限校验。Substrate 断开本地观察，保留远端执行供恢复。Docker 等待在途任务完成，不向执行器发送取消请求。Worker 有 50 秒收尾，其中 GitLab 写回预算为 45 秒。Server 总退出时限为 65 秒，Compose 等待 75 秒。
+
+在 Server 日志中确认 `Server drain complete`。超时会报错退出并保留未完成的任务认领记录，重试写入前先核对任务日志和归属。新进程启动时先核对旧会话、恢复符合条件的任务并按剩余等待时间安排回写重试，再消费队列和接收请求。重新连接终端前请检查会话状态。
+
 ### 每次合入的 Dev 版本
 
 产品变更合入 `main` 后，通过 CI 和镜像核验即发布 `v0.0.0-dev.<完整提交 SHA>` 预发布版。部署测试实例时，使用该标签及其 `deployment-manifest.json` 中的不可变镜像摘要。纯文档变更走文档流水线。
@@ -127,7 +145,9 @@ Nightly 用于测试部署，不会成为最新稳定发行版。选择和部署
 
 脚本通过 Linux `flock` 防止并发更新。启动服务前将标签、提交和清单摘要写入 `deploy/.nightly/pending`，Server 和 Web 健康检查均通过后才替换 `deploy/.env`，并将记录移到 `current`。同日重试会跳过已部署的版本。存在 `pending` 时暂停后续更新，先核实实际容器与数据库迁移状态，人工恢复配置并归档该记录后再继续。
 
-定时流水线首次公开当天日版并发布已签名的 Substrate 镜像后，**CI and release images** 会调用 **Compose release installation**。每天在全新的 GitHub 托管运行器上安装同一公开基线，应用一次核验通过的日版，确认同日重试跳过部署，再用同一合成评审检查 Docker 和 Substrate 的首任务。作业只使用临时本地数据库，不连接外部部署机。
+定时流水线首次公开当天日版并发布已签名的 Substrate 镜像后，**CI and release images** 会调用 **Compose release installation**。每天在全新的 GitHub 托管运行器上保留运行中的公开基线。候选版使用独立的临时空库执行迁移，随后由 Docker Runner 与已验签的 Substrate Codex 监督进程运行同一合成评审。缺少扩展或首评失败时在切换前停止。双端通过后只切换一次，确认同日重试跳过部署，再次验证上线后的双端首评。回执保留旧版镜像 `previousImages`、候选验收结果 `candidate` 和切换后的任务结果 `firstTasks`。
+
+从可信且通过验收的回执取出 `sha256:…` 格式的清单摘要，运行 `bash deploy/release.sh nightly --expect-manifest "$digest"` 可在原有发布核验之外锁定这份清单。缺失或更换清单时停止更新。合成评审仅在托管运行器中执行。开始切换后，仍需按前述步骤处理迁移和中断恢复。
 
 验收时按上海日期连续三天各取一份 `nightly-receiver-schedule-*` 产物，核对 `nightly-receipt.json` 中的 `activatedAt` 换算成上海日期后与标签一致，并检查提交、清单摘要、跳过重试及双端首任务结果。产物保留 30 天，缺一天就重新计数。手动演练请在 `main` 运行 **Compose release installation**，填写已公开的 `nightly-tag`。演练按标签日期回放，产物前缀为 `nightly-receiver-workflow_dispatch-*`。手动回放和 PR 模拟日期均不计入连续天数。
 

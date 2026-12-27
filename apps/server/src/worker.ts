@@ -130,7 +130,7 @@ import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from ".
 import { commitsWithRebase, frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { autoFixFromTaskPayload } from "./auto-fix-payload.ts";
-import { previewSummary, readFixPreviewMr, verifyFixPreview, type FixPreviewClient } from "./worker-support/fix-preview.ts";
+import { canReadFixPreview, fixPreviewCheck, previewSummary, readFixPreviewMr, verifyFixPreview, type FixPreviewClient } from "./worker-support/fix-preview.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
@@ -142,6 +142,7 @@ import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-su
 import { IssuePolicyError, STALE_ISSUE_CONTEXT_MESSAGE, UNKNOWN_ISSUE_CONTEXT_FRESHNESS_MESSAGE, approvedIssueBranchName, approvedIssueCommitSubject, approvedPlanPayload, formatPlanArtifactSubagentDetails, hasIssueContextFreshnessWarning, hasStaleIssueContextWarning, isApprovedIssueImplementationTask, isApprovedMergeRequestPlanImplementationTask, isIssueContextTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask, issueImplementationCommitBody, issueImplementationDraftDescription, taskWritesToRepo } from "./worker-support/issue-plan.ts";
 import { ReportWritebackTimeoutError, StatusNoteCreationInProgressError, allowsReviewedHeadRerun, buildPlanArchiveUrl, codexSessionBindingForCurrentTask, generationForLegacyMergeRequestTask, invalidReportRetryPatch, isAutomaticMergeRequestReviewTask, isRecoverableReportStatus, isRunnerInfrastructureExitCode, isStandaloneMergeRequestFixTask, mergeRequestContainerName, mergeRequestContextPriorityNoteIds, mergeRequestContextSelector, messageFromError, nativeResumeBindingForTask, nativeResumeBindingInvalidReason, processDelayMs, processTaskRunOwner, redactPlanArtifactSecret, releaseProcessClaimPatch, runnerContextTargetForTask, summarizePlanAnnotationError, summarizeWorkerTask } from "./worker-support/misc.ts";
 import { createTaskRunState, type TaskRunState } from "./worker-support/task-run-state.ts";
+import { dockerExitFailure, executionFailure, ExecutionPreparationError, observedRun } from "./task-execution-evidence.ts";
 import type { ResolvedTaskSkills, SkillResolver } from "./skills/resolver.ts";
 import { secretIntegrationValues } from "./integration-params.ts";
 import { isDueReportSend, isReportFailureStatus, isReportSuccessStatus, isReportableStatus } from "./worker-support/report-status.ts";
@@ -194,8 +195,8 @@ export const REPORT_WRITEBACK_TIMEOUT_MS = 45_000;
 export const FUNNEL_PERSIST_TIMEOUT_MS = 5_000;
 const SUBSTRATE_DETACHED_RETRY_MS = 1_000;
 const SUBSTRATE_RECOVERY_RETRY_MS = 30_000;
-/** Worker drain budget; equals index.ts's per-step shutdown budget. */
-const WORKER_DRAIN_TIMEOUT_MS = 15_000;
+// Leave time to persist the next retry or the completed write after a slow GitLab call.
+export const WORKER_DRAIN_TIMEOUT_MS = REPORT_WRITEBACK_TIMEOUT_MS + 5_000;
 const PROCESS_TASK_CLAIM_TIMEOUT_MS = 30 * 60_000;
 /** How long a write task waits for its actor to complete OAuth before auto-cancelling. */
 const ACTOR_OAUTH_WAIT_MS = 15 * 60_000;
@@ -537,10 +538,10 @@ class PublicationRefusedError extends Error {}
 class PublicQuestionAuthorizationUnavailable extends GitLabUserAuthUnavailableError {}
 
 export class Worker {
-  // Remote task admission and in-flight work tracking.
+  // Task admission and in-flight work tracking on both backends.
   private shuttingDown = false;
   private readonly activeWork = new Set<Promise<void>>();
-  private readonly activeControllers = new Set<AbortController>();
+  private readonly nativeObservers = new Set<AbortController>();
 
   constructor(
     private readonly store: TaskStore,
@@ -742,14 +743,13 @@ export class Worker {
   }
 
   /**
-   * Stop admitting work, abort local observers, then wait for their
-   * checkpoints and finally blocks — never longer than `timeoutMs`. Remote
-   * executions keep running; their saved routes are recovered on the next boot.
+   * Detach Substrate observers and let Docker jobs and GitLab writes settle.
+   * Docker runner abort means cancellation, which can stop a live write.
+   * Remote executions keep their saved routes for the next boot.
    */
   async shutdown(timeoutMs = WORKER_DRAIN_TIMEOUT_MS): Promise<void> {
-    if (!this.preparation.substrateReview) return;
     this.shuttingDown = true;
-    for (const controller of this.activeControllers) controller.abort(new Error("Worker shutdown"));
+    for (const controller of this.nativeObservers) controller.abort(new Error("Worker shutdown"));
     const deadline = Date.now() + timeoutMs;
     let failed = false;
     while (this.activeWork.size) {
@@ -767,14 +767,12 @@ export class Worker {
   }
 
   processTask(taskId: string): Promise<void> {
-    if (!this.preparation.substrateReview) return this.processTaskOwned(taskId);
     if (this.shuttingDown) return Promise.resolve();
     // Register before the first store read: a claim RPC may return after shutdown.
     const controller = new AbortController();
-    this.activeControllers.add(controller);
     const work = this.processTaskOwned(taskId, controller);
     this.activeWork.add(work);
-    const finished = () => { this.activeWork.delete(work); this.activeControllers.delete(controller); };
+    const finished = () => { this.activeWork.delete(work); this.nativeObservers.delete(controller); };
     void work.then(finished, finished);
     return work;
   }
@@ -786,6 +784,7 @@ export class Worker {
    */
   private async admitTask(taskId: string, runnerAbortController: AbortController): Promise<AdmittedTask | undefined> {
     const task = await this.store.getTask(taskId);
+    if (this.shuttingDown) return undefined;
     if (!task) {
       this.workspaceWaits.forget(taskId);
       return undefined;
@@ -795,13 +794,13 @@ export class Worker {
       return undefined;
     }
     if (isRetiredTerminalTurnQuestion(task)) {
-      if (runnerAbortController.signal.aborted) return undefined;
       await retireTerminalTurnQuestion(task, this.store);
       return undefined;
     }
     if (task.privateReviewQuestion) {
       // A private question must never fall through to public execution or reporting.
       const native = isPinnedSubstratePrivateQuestion(task);
+      if (native) this.nativeObservers.add(runnerAbortController);
       const route = savedRunnerRoute(task);
       if (isPinnedSubstrateReview(task) || (native ? route !== undefined : route !== "docker")) return undefined;
       const dispatch = native ? this.preparation.privateQuestions?.dispatchSubstrate : this.preparation.privateQuestions?.dispatchDocker;
@@ -844,6 +843,7 @@ export class Worker {
       await this.store.addLog(task.id, "system", "Substrate review requires its configured trial runtime");
       return undefined;
     }
+    if (substrateReview) this.nativeObservers.add(runnerAbortController);
     let credentialScopeOutcome: WorkerCredentialGateOutcome | undefined;
     if (task.status === "PENDING") {
       const processDelay = processDelayMs(task.processAfter, new Date());
@@ -877,7 +877,7 @@ export class Worker {
     }
 
     const promptLanguage = taskPromptLanguage(task) ?? (await resolvePromptLanguage(this.store, task.project)).value;
-    if (runnerAbortController.signal.aborted) return undefined;
+    if (this.shuttingDown || runnerAbortController.signal.aborted) return undefined;
     // PostgreSQL preserves the original retained Docker phase inside the claim
     // transaction. A stale pre-claim read must not permit checkout or redispatch.
     const retainedDocker = !substrateReview && Boolean(task.mergeRequest) && agentHandler?.workspace !== "snapshot";
@@ -898,6 +898,14 @@ export class Worker {
     const runOwner = runningTask.runOwner;
     if (!runOwner) {
       await this.store.addLog(task.id, "system", "Process claim missing run owner");
+      return undefined;
+    }
+    if (this.shuttingDown && task.status === "PENDING" && runningTask.workerPhase === "PREPARING") {
+      // The claim returned after admission closed. No runner started under
+      // this owner. Keep the pinned route and never reset a retained Exec.
+      await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
+        status: "PENDING", ...releaseProcessClaimPatch(),
+      });
       return undefined;
     }
     const retainedExecutionUnconfirmed = retainedDocker && runningTask.workerPhase === "EXECUTING";
@@ -1072,7 +1080,7 @@ export class Worker {
       // M8c-2 / M8d-3: a snapshot handler names the commits it reads besides its head.
       const prepared = await this.prepareSnapshotTask(runningTask, runOwner, {
         requiredShas: async () => (await agentHandler?.snapshotShas?.(runningTask, this.preparation.taskHandlers!.ports)) ?? [],
-      });
+      }).catch(error => { throw new ExecutionPreparationError("checkout", error); });
       preparedTask = prepared.task;
       state.reviewViewSnapshot = prepared.snapshot;
     } else {
@@ -1150,7 +1158,7 @@ export class Worker {
       this.reviewHooksStarted(runnableTask);
     }
     if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
-      const check = this.config.mrFixPreviewChecks?.[runnableTask.project.id];
+      const check = fixPreviewCheck(this.config.mrFixPreviewChecks, runnableTask.project.id, runnableTask.mergeRequest?.iid);
       if (check && "playwrightSocket" in check) {
         const gitlab = this.preparation.gitlabClient;
         if (!gitlab?.getMergeRequest || !runnableTask.mergeRequest) throw new Error("无法核对修复预览的 MR。");
@@ -1374,7 +1382,11 @@ export class Worker {
       const { readReviewSkillPackages } = await import("./runtime/substrate/review-skills.ts");
       return readReviewSkillPackages(skillPackages);
     }, identity && { name: identity.name, email: identity.email }, prepared.viewExplanation, onWorkerWait,
-    async (message) => { await this.store.addLog(task.id, "system", message); });
+    async (message) => { await this.store.addLog(task.id, "system", message); },
+    (runId, actorUid) => { state.observedRun = observedRun("substrate", task.id, runId, actorUid); });
+    if (result.status === "failed" && result.stage) {
+      state.executionFailure = executionFailure(result.stage, result.exitCode, result.finalAnswerFailure);
+    }
     if (result.status === "failed" && rebase) {
       if (task.trigger === "CI_COMMITS") {
         throw new Error("无法安全整理提交: 整理后的代码树与原分支不一致或提交方案无效，已停止发布。");
@@ -1575,11 +1587,12 @@ export class Worker {
     };
     const rounds = nativeViewRoundRunner({
       task: () => task, signal,
-      dispatch: (taskView, attempt, roundSignal) => {
+      dispatch: async (taskView, attempt, roundSignal) => {
         const files = input.files(taskView);
         const serialized = JSON.stringify(files);
         if (state.persistRedactor.redact(serialized) !== serialized) throw new Error("Native view inputs contain credentials");
-        return substrateReview.dispatchViewRound!(taskView, runOwner, view.baseSha, { viewId: view.id, attempt, files }, async () => {
+        // Optional rounds must not erase a receipt from the main round.
+        const receipt = await substrateReview.dispatchViewRound!(taskView, runOwner, view.baseSha, { viewId: view.id, attempt, files }, async () => {
           const { prompt, composition, blockTexts } = buildPromptWithComposition(taskView, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, undefined, undefined, [], {
             projectPrompt, promptLanguage, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile,
             upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
@@ -1593,7 +1606,10 @@ export class Worker {
           if (!resolved?.packages.length) return undefined;
           const { readReviewSkillPackages } = await import("./runtime/substrate/review-skills.ts");
           return readReviewSkillPackages(resolved.packages);
-        });
+        }, (runId, actorUid) => { state.observedRun = observedRun("substrate", task.id, runId, actorUid); });
+        state.executionFailure = receipt.status === "failed" && receipt.stage
+          ? executionFailure(receipt.stage, receipt.exitCode, receipt.finalAnswerFailure) : undefined;
+        return receipt;
       },
       publish: async (logs, tokenPhase) => {
         await assertClaim();
@@ -1867,10 +1883,12 @@ export class Worker {
           // 成因（凭证 id、部署配置项名）只进 addLog；errorMessage 会经终态状态
           // 备注贴到 MR，只能带通用文案——与 assertInjectionUnderEnforce 同口径。
           if (error instanceof UnroutableCredentialError || error instanceof CopilotRouteUnavailableError) {
+            state.executionFailure = executionFailure("model", undefined, "model-unavailable");
             await this.store.addLog(executionTask.id, "system", `Provider preflight failed: ${error.message}`);
             throw new Error(error.userMessage);
           }
           if (error instanceof ProviderAuthError) {
+            state.executionFailure = executionFailure("model", undefined, "auth");
             await this.store.addLog(executionTask.id, "system", `Provider preflight failed: ${error.message}`);
             throw new Error(error.message);
           }
@@ -2313,6 +2331,18 @@ export class Worker {
           };
           const launchTask = executionTask;
           const { id, containerId: containerName, workspacePath, headSha } = launchTask;
+          // The claim uses a fresh UUID for each Worker attempt. Only actual
+          // prompt exits count, never the separate auth probe or launch intent.
+          const onExit = (code: number) => {
+            if (Number.isInteger(code) && code >= 0 && code <= 255 && !isRunnerInfrastructureExitCode(code)) {
+              state.observedRun = observedRun("docker", id, runOwner, options.executionId ?? "");
+            }
+            return code;
+          };
+          const onLaunchError = (error: unknown): never => {
+            if (error instanceof TaskExecutionUnconfirmedError) throw error;
+            throw new ExecutionPreparationError("runner-start", error);
+          };
           if (!containerName || reviewSnapshot) {
             const ownCredential = this.preparation.ownDockerDisposableCredential;
             const reserveCredential: ExecutePromptOptions["reserveDisposableCredential"] =
@@ -2324,7 +2354,7 @@ export class Worker {
             try {
               return await this.dockerTaskRuntime.startTask({
                 task: launchTask, runOwner, options, events: viewEvents ?? events, reserveCredential, copilotResponses,
-              });
+              }).then(onExit, onLaunchError);
             } finally {
               viewEvents?.flush();
             }
@@ -2360,7 +2390,7 @@ export class Worker {
                 await this.store.recordDockerRetainedExecution({ taskId: id, runOwner, containerName,
                   containerId, imageId, workspacePath, headSha, ...engine }));
             },
-          } });
+          } }).then(onExit, onLaunchError);
         };
 
         /**
@@ -2683,6 +2713,7 @@ export class Worker {
       const hint = extractRunnerFailureHint(runnerOutputTail, {
         redact, reviewView: task.trigger === "MR_REVIEW_VIEW" || task.trigger === "MR_REVIEW_VIEW_COMPARE",
       });
+      if (!admitted.substrateReview) state.executionFailure = dockerExitFailure(exitCode, runnerOutputTail, hint);
       throw new Error(`Runner exited with code ${exitCode}${hint ? `: ${hint}` : ""}`);
     }
     if (admitted.agentHandler) {
@@ -2715,15 +2746,14 @@ export class Worker {
     }
 
     await this.ensureTaskRunnableForCompletion(runnableTask, runOwner);
-    const check = this.config.mrFixPreviewChecks?.[runnableTask.project.id];
+    const check = fixPreviewCheck(this.config.mrFixPreviewChecks, runnableTask.project.id, runnableTask.mergeRequest?.iid);
     if (check && isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
       const gitlab = this.preparation.gitlabClient;
       const mr = runnableTask.mergeRequest;
       const latest = await this.store.getTask(task.id);
       const sha = latest && isPinnedSubstrateReview(latest) ? readPublishedSubstrateApprovedMr(latest)?.headSha
         : runnableTask.workspacePath && await this.preparation.workspaceProvider?.readDockerHead?.(runnableTask.workspacePath);
-      if (!mr || !sha || !runnableTask.headSha || !gitlab?.getMergeRequest || !gitlab.getBranchHeadSha ||
-          !gitlab.compareRefs || ("deployJob" in check && (!gitlab.getPipelineTestReport || !gitlab.listPipelineJobsWithArtifacts))) {
+      if (!mr || !sha || !runnableTask.headSha || !canReadFixPreview(gitlab)) {
         throw new Error("无法核对修复提交或读取预览证据。");
       }
       await this.store.addLog(task.id, "system", "正在核对修复提交、预览部署和 Playwright 复验结果。");
@@ -2733,12 +2763,19 @@ export class Worker {
       const stop = admitted.substrateReview ? undefined
         : this.startRunnerCancellationWatcher(task.id, runOwner, wait, () => undefined);
       const signal = AbortSignal.any([runnerAbortController.signal, wait.signal]);
-      const proof = await verifyFixPreview(gitlab as FixPreviewClient, {
+      let confirmed = false;
+      const proof = await verifyFixPreview(gitlab, {
         projectId: runnableTask.project.id, iid: mr.iid, sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch,
         taskId: task.id, before: runnableTask.headSha, sha, check,
+        onConfirmedPush: () => { confirmed = true; },
       }, signal).catch(async error => {
         // The branch may already have advanced even though preview tests failed.
         if (!signal.aborted) await this.advanceLifecycleHeadAfterPush(latest ?? runnableTask);
+        if (confirmed && !signal.aborted && await this.store.setTaskPayloadKeyIfStatus({
+          id: task.id, status: "RUNNING", liveRunOwner: runOwner, key: "fixPreviewRetry", value: { taskId: task.id, sha },
+        })) {
+          throw new Error(`修复已推送至 ${sha}。点击重跑仅复验该提交，不会再次推送。\n${error instanceof Error ? error.message : "预览复验失败。"}`);
+        }
         throw error;
       }).finally(stop);
       if (!await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
@@ -2929,7 +2966,10 @@ export class Worker {
         completedAt: new Date().toISOString(),
         errorMessage: message,
       }, runOwner);
-      if (failed.task) this.agentSettledRuns.add(agentRunKey(task.id, runOwner));
+      if (failed.task) {
+        this.agentSettledRuns.add(agentRunKey(task.id, runOwner));
+        if (failed.task.status === "FAILED") await this.auditExecutionFailure(currentTask, state);
+      }
       else await this.store.addLog(task.id, "system", `Task failure ignored because task is no longer running: ${message}`);
       return;
     }
@@ -3020,6 +3060,7 @@ export class Worker {
         return;
       }
     }
+    await this.auditExecutionFailure(failedTask, state);
     if (!failedResult.shouldReport) {
       await this.scheduleSuppressedStatusNoteUpdate(failedTask, failedTask.errorMessage ?? "Report skipped because task was superseded before reporting");
       return;
@@ -3099,7 +3140,7 @@ export class Worker {
     return false;
   }
 
-  private async processTaskOwned(taskId: string, runnerAbortController = new AbortController()): Promise<void> {
+  private async processTaskOwned(taskId: string, runnerAbortController: AbortController): Promise<void> {
     const admitted = await this.admitTask(taskId, runnerAbortController);
     if (!admitted) return;
     const { task, runningTask, runOwner } = admitted;
@@ -3118,10 +3159,22 @@ export class Worker {
       if (!run) return;
       activeRun = run;
       workspaceExecutionStarted = Boolean(state.releaseDockerMrWorkspace);
-      const exitCode = await this.executeRun(state, admitted, run, runnerAbortController);
+      const exitCode = await this.executeRun(state, admitted, run, runnerAbortController).finally(async () => {
+        if (!state.observedRun) return;
+        // Losing a claim or a diagnostics write must not retry a successful
+        // publication. Unknown evidence is rejected by strict acceptance.
+        const current = await this.store.getTask(taskId).catch(() => undefined);
+        if (current?.status !== "RUNNING" || current.runOwner !== runOwner) return;
+        await this.auditLifecycle(current, "execution_receipt", state.observedRun.backend, state.observedRun.runId)
+          .catch(() => undefined);
+      });
       await this.closeRetainedCredential(state);
       await this.completeRun(state, admitted, run, exitCode, runnerAbortController);
     } catch (error) {
+      if (error instanceof ExecutionPreparationError) {
+        state.executionFailure = error.failure;
+        error = error.cause;
+      }
       workspaceExecutionUnconfirmed = error instanceof TaskExecutionUnconfirmedError;
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
@@ -3399,7 +3452,7 @@ export class Worker {
    */
   private async auditLifecycle(
     task: Pick<Task, "id" | "project" | "mergeRequest" | "issue">,
-    action: "container_started" | "task_superseded" | "phase_entered" | "runner_auth_checked",
+    action: "container_started" | "task_superseded" | "phase_entered" | "runner_auth_checked" | "execution_receipt" | "execution_failure",
     result: string,
     detail?: string,
   ): Promise<void> {
@@ -3413,6 +3466,13 @@ export class Worker {
       mergeRequestIid: task.mergeRequest?.iid,
       issueIid: task.issue?.iid,
     }).catch(() => undefined);
+  }
+
+  private async auditExecutionFailure(task: Task, state: TaskRunState): Promise<void> {
+    if (!state.executionFailure) return;
+    const { stage, category, exitCode } = state.executionFailure;
+    await this.auditLifecycle(task, "execution_failure", stage, exitCode ? `${category} (exit ${exitCode})` : category)
+      .catch(() => undefined);
   }
 
   private async prepareGitLabContext(task: Task): Promise<GitLabContextSnapshot | undefined> {
@@ -3866,7 +3926,6 @@ export class Worker {
   }
 
   processReportRetry(taskId: string, now: Date): Promise<void> {
-    return this.processReportRetryOwned(taskId, now);
     if (this.shuttingDown) return Promise.resolve();
     const work = this.processReportRetryOwned(taskId, now);
     this.activeWork.add(work);
@@ -3877,7 +3936,7 @@ export class Worker {
 
   private async processReportRetryOwned(taskId: string, now: Date): Promise<void> {
     const task = await this.store.getTask(taskId);
-    if (!task || !this.reporter) {
+    if (this.shuttingDown || !task || !this.reporter) {
       return;
     }
     const terminalStatusNoteUpdate = isTerminalStatusNoteRetry(task, isReportableStatus);
@@ -4140,14 +4199,18 @@ export class Worker {
     try {
       if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
     } catch (enqueueError) {
-      await this.updateReportClaim(task, {
-        reportStatus: "FAILED_FINAL",
-        reportAttempts,
-        nextReportAt: undefined,
-        lastReportError: messageFromError(enqueueError),
-        ...releaseProcessClaimPatch(),
-      });
-      return;
+      // queue.close() can race an enqueue already in flight. Startup restores
+      // RETRY_SCHEDULED from the database, including its original backoff.
+      if (!this.shuttingDown) {
+        await this.updateReportClaim(task, {
+          reportStatus: "FAILED_FINAL",
+          reportAttempts,
+          nextReportAt: undefined,
+          lastReportError: messageFromError(enqueueError),
+          ...releaseProcessClaimPatch(),
+        });
+        return;
+      }
     }
     await this.updateReportClaim(task, {
       reportStatus: "RETRY_SCHEDULED",
@@ -4375,6 +4438,7 @@ export class Worker {
       if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
       return true;
     } catch (error) {
+      if (this.shuttingDown) return true;
       await this.updateReportClaim(task, {
         reportStatus: "FAILED_FINAL",
         reportAttempts: task.reportAttempts ?? 0,
@@ -5126,7 +5190,7 @@ export class Worker {
     const preparedWorkspace = await this.dockerTaskRuntime.prepareMergeRequestWorkspace({
       task: { ...task, mergeRequest: task.mergeRequest }, runOwner,
       identity: resolveTaskGitIdentity(task, { name: this.config.agentGitUserName, email: this.config.agentGitUserEmail }),
-    });
+    }).catch(error => { throw new ExecutionPreparationError("checkout", error); });
     await this.seedCodegraphIndex(task, preparedWorkspace.workspacePath);
     if (task.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON && task.headSha && task.headSha !== preparedWorkspace.headSha) {
       const reason = "Merge request head changed after the GitLab review note was verified";
@@ -5266,7 +5330,8 @@ export class Worker {
           credentialId: ensuredInjection.credentialId, taskId: task.id, runOwner, attemptId, engineId,
         })
         : undefined;
-      const closeCredential = await this.dockerTaskRuntime.prepareRetainedWorkspace(options, reserveCredential);
+      const closeCredential = await this.dockerTaskRuntime.prepareRetainedWorkspace(options, reserveCredential)
+        .catch(error => { throw new ExecutionPreparationError("runner-start", error); });
       if (closeCredential) onRetainedCredential?.(closeCredential);
       containerEnsured = true;
       if (gatewayHistory) await gatewayHistory.release({
@@ -5396,7 +5461,7 @@ export class Worker {
         name: this.config.agentGitUserName,
         email: this.config.agentGitUserEmail,
       }),
-    });
+    }).catch(error => { throw new ExecutionPreparationError("checkout", error); });
     await this.seedCodegraphIndex(task, preparedWorkspace.workspacePath);
     const latestTask = await this.store.getTask(task.id);
     if (!latestTask || latestTask.status !== "RUNNING" || latestTask.runOwner !== runOwner) {
@@ -5427,13 +5492,14 @@ export class Worker {
     }, async () => {
       await this.store.addLog(task.id, "system", `Checking ${task.agent} auth`);
       startedAt = Date.now();
-    });
+    }).catch(error => { throw new ExecutionPreparationError("runner-start", error); });
     if (exitCode === undefined) return;
     const elapsed = `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
     if (exitCode !== 0) {
       const failureKind = isRunnerInfrastructureExitCode(exitCode) ? "preflight" : "auth check";
       await this.auditLifecycle(task, "runner_auth_checked", "failed", `${task.agent} ${failureKind} 退出码 ${exitCode}（${elapsed}）`);
-      throw new Error(`${task.agent} ${failureKind} failed with exit code ${exitCode}`);
+      throw new ExecutionPreparationError("runner-start", new Error(`${task.agent} ${failureKind} failed with exit code ${exitCode}`),
+        exitCode, isRunnerInfrastructureExitCode(exitCode) ? undefined : "auth");
     }
     await this.auditLifecycle(task, "runner_auth_checked", "ok", `${task.agent} 认证检查通过（${elapsed}）`);
   }
@@ -6670,13 +6736,16 @@ export class Worker {
     const recovered = await this.dockerTaskRuntime.recoverRetainedReview(task.id, runOwner, signal);
     if (typeof recovered !== "object") return recovered;
     const { finalized } = recovered;
+    if (recovered.receiptDigest) {
+      await this.auditLifecycle(task, "execution_receipt", "docker", recovered.receiptDigest).catch(() => undefined);
+    }
     await this.preparation.credentialDelivery?.revoke({ taskId: task.id }).catch(() => undefined);
     if (finalized.task.status === "SUPERSEDED") {
       await this.enqueueFollowUpTask(task.id, finalized.followUpTaskId);
       await this.scheduleTerminalStatusNoteUpdate(task.id, "SUPERSEDED", "Superseded by newer merge request head");
     } else if (isReportableStatus(finalized.task.status) && finalized.shouldReport) {
       try {
-        await this.preparation.enqueueReportRetry?.(task.id, 0);
+        if (!this.shuttingDown) await this.preparation.enqueueReportRetry?.(task.id, 0);
       } catch {
         // The transaction already left a durable PENDING report for reconciliation.
         await this.store.addLog(task.id, "system", "Retained Docker review report enqueue failed").catch(() => undefined);

@@ -1,15 +1,32 @@
-import { describe, expect, it } from "vitest";
-import type { CredentialView } from "../apps/web/src/api.ts";
+import { describe, expect, it, vi } from "vitest";
+import { confirmReviewReceipt, type CredentialView } from "../apps/web/src/api.ts";
 import { suggestedCredential } from "../apps/web/src/components/onboarding/CredentialGuide.tsx";
 import { exampleUrl, guidePath, guidePosition, readPosition } from "../apps/web/src/components/onboarding/Guide.tsx";
 import { matchesReviewReceipt } from "../apps/web/src/components/onboarding/QueueGuide.tsx";
 import { makeWebTask } from "./helpers/web-task.ts";
 
 describe("console first-run guide", () => {
+  it("confirms the selected task against a fresh GitLab receipt and rejects a different commit", async () => {
+    const task = makeWebTask({ headSha: "a".repeat(40), mergeRequest: { iid: 8, sourceBranch: "feature", targetBranch: "main" } });
+    const receipt = { taskId: task.id, projectId: task.project.id, mergeRequestIid: 8, headSha: task.headSha };
+    const signal = new AbortController().signal;
+    const read = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ ...receipt, headSha: "b".repeat(40) }))
+      .mockResolvedValueOnce(new Response("", { status: 409 }))
+      .mockResolvedValueOnce(Response.json(receipt));
+    try {
+      expect(await confirmReviewReceipt(task, signal)).toBe(false);
+      expect(await confirmReviewReceipt(task, signal)).toBe(false);
+      expect(await confirmReviewReceipt(task, signal)).toBe(true);
+      expect(read).toHaveBeenCalledWith("/api/tasks/" + task.id + "/review-receipt", { credentials: "same-origin", cache: "no-store", signal });
+    } finally { read.mockRestore(); }
+  });
+
   it("keeps only a validated project route and installed Agent across reloads", () => {
     const saved = JSON.stringify({ page: "credentials", projectId: "71", credentialId: "c", agent: "addon-agy", label: "sample" });
     expect(readPosition(saved, ["codex", "addon-agy"])).toEqual({ page: "credentials", projectId: "71", agent: "addon-agy" });
     expect(readPosition(saved, ["codex"])?.agent).toBeUndefined();
+    expect(readPosition('{"page":"credentials","verify":true}', ["codex"])?.verify).toBe(true);
     expect(readPosition("bad json", [])).toBeUndefined();
     expect(readPosition('{"page":"binding","projectId":"71/../../settings"}', [])).toBeUndefined();
     expect(readPosition('{"page":"other"}', [])).toBeUndefined();
@@ -59,6 +76,7 @@ describe("console first-run guide", () => {
     expect(suggestedCredential(rows, "codex", "failed")?.verifiedOk).toBe(false);
     expect(suggestedCredential(rows, "codex", "pending")?.copilotPending).toBe(true);
     expect(suggestedCredential(rows, "codex", "removed")).toBeUndefined();
+    expect(suggestedCredential(rows, "codex", undefined, true)).toBeUndefined();
   });
 
   it("requires a read-back of the selected MR review and a report for this generation and head", () => {

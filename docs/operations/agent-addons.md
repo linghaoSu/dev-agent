@@ -37,6 +37,22 @@ The running server returns each addon's `login`, `capabilities.docker` and `capa
 
 An unsupported operation returns `runner_environment_unsupported` before task creation. Check the reason in the command reply and the deployed registry. An explicit agent or a selected native operation cannot silently switch to a different agent or to Docker.
 
+### Generate a review-only example
+
+With the approved Server image available locally, choose one login method. Both examples print a JSON array for `CODING_AGENT_ADDONS`. They enable only review. Add `--substrate` only when you have a compatible native review image. The examples use placeholder pins by default. Before deploying, export the verified digest references in `ADDON_DOCKER_IMAGE` and, for native reviews, `ADDON_SUBSTRATE_IMAGE`. Set `ADDON_SERVICE_ID` to the approved authorization domain.
+
+```bash
+addon_example() {
+  docker run --rm --pull never --network none -w /app/apps/server \
+    -e ADDON_DOCKER_IMAGE -e ADDON_SUBSTRATE_IMAGE -e ADDON_SERVICE_ID \
+    "$SERVER_IMAGE" node --import tsx src/check-coding-agent-addons.ts --example "$@"
+}
+addon_example interactive          # Ink, Docker
+addon_example apikey --substrate   # AGY, Docker and native Gemini review
+```
+
+Import only the chosen entry alongside existing addons. `serviceId` identifies the service. The owner signs in separately in **My credentials** and binds the credential by reference. Keep actual keys and login tokens out of the registry.
+
 ### Preflight and roll back an adapter
 
 Load the reviewed Server image in advance. Export `SERVER_IMAGE`, the proposed `CODING_AGENT_ADDONS` and, if used, `DEFAULT_AGENT`. Run the preflight with networking disabled and no credential mounts.
@@ -48,7 +64,7 @@ docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AG
 
 The offline check uses the startup parser. It lists declared operations, login methods and authorization scope by zero-based entry number. The Substrate column assumes an enabled native route. A missing image pin, duplicate ID or unsupported operation or login method returns exit code 1. It never starts an adapter, signs in or reads or writes credentials. Verify publisher, image availability and the executable in isolated CI separately.
 
-The optional `serviceId` names an authorization domain, such as a specific tenant or issuer. Use a lowercase letter followed by up to 62 lowercase letters, digits, periods or hyphens. Only the administrator can declare it. Existing credentials without this field still match deployments that omit it. A digest cannot identify a change of service within an image. Update the ID or scope whenever the service changes.
+To compare with an existing registry during an upgrade, add `-i` to `docker run` and append `--previous-stdin < previous.json` to the command. The check flags removed adapters and changed service identities before credential reuse. The optional `serviceId` names an authorization domain, such as a specific tenant or issuer. Use a lowercase letter followed by up to 62 lowercase letters, digits, periods or hyphens. Only the administrator can declare it. Existing credentials without this field still match deployments that omit it. A digest cannot identify a change of service within an image. Update the ID or scope whenever the service changes.
 
 1. For a compatible upgrade, save both reviewed pins, drain tasks and login sessions, and keep `addon-ink` and `ink-public` unchanged. Change only the image pins. Run the preflight and restart all replicas together. Check the same owner's binding and permissions on a synthetic Docker and Substrate review.
 2. To roll back the adapter, drain again, restore the saved pins and repeat the same checks. Leave the nullable credential column in place. Older Server binaries ignore the scope, so drain and disable affected addons before reverting to such a Server.
@@ -56,7 +72,22 @@ The optional `serviceId` names an authorization domain, such as a specific tenan
 
 To rehearse an adapter rollback, run the [addon workflow](https://github.com/linghaoSu/dev-agent/actions/workflows/docker-coding-agent-addon.yml) and open the **agy** job. It builds the adapter from `e657d562` and the selected revision with the same AGY CLI (1.6.4). The adapter files and image digests must differ. Check the baseline, upgrade and rollback logs for the same owner, credential, system binding and review commit. Each phase reconnects to one disposable PostgreSQL database and checks that another manager cannot bind the owner's credential. Changing only `serviceId` must block verification, rebinding, Docker credential injection and Substrate gateway access. The job runs the CLI and native supervisor in isolated containers with synthetic GitLab identities, actor authentication and Gemini responses.
 
-During the upgrade, Docker also runs AGY on a disposable copy of `sum.js`. The job checks the corrected addition and a one-line replacement in the Git diff. After restoring the original `serviceId`, it confirms access on both backends before the owner deletes the test credential. The job checks that the binding and credential directory disappear and both backends refuse reuse. Revoking a key at Google is a separate operation.
+The **Synthetic AGY adapter verification** job summary lists enabled and refused operations per backend and phase. Docker enables implementation only during the upgrade and runs AGY on a disposable copy of `sum.js`. The job checks the corrected addition and a one-line replacement in the Git diff. After restoring the original `serviceId`, it confirms access on both backends before the owner deletes the test credential. The job checks that the binding and credential directory disappear and both backends refuse reuse. Revoking a key at Google is a separate operation.
+
+### Check gateway connectivity after an upgrade
+
+Use the Server image and Compose settings for the deployment. After the offline check, run this optional probe for configured native addon reviews.
+
+```bash
+docker compose --project-name dev-agent --env-file deploy/.env \
+  -f deploy/docker-compose.yml -f deploy/examples/substrate-external.compose.yml \
+  run --rm --no-deps --pull never -w /app/apps/server server \
+  node --import tsx src/check-coding-agent-addons.ts --upstreams
+```
+
+The probe first checks the configured review rules. Remove any direct Actor route to `api.anthropic.com` or `generativelanguage.googleapis.com` before retrying. Only the Server contacts enabled gateway origins. It uses the configured model proxy when present, sends one anonymous HTTPS `HEAD /` per service and refuses redirects. The probe accepts no address, reads no account key and creates no Actor. Proxy authentication uses the existing Server settings.
+
+HTTP 2xx, 401, 404 or 405 confirms HTTPS reachability only. Check DNS, certificate trust and [egress restrictions](./substrate-egress) on failure. Verify sign-in and the routed review separately.
 
 ### Adapter contract
 

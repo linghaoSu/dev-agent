@@ -207,19 +207,26 @@ describe("POST /api/credentials/:id/interactive-login", () => {
         credentialId: credential.id,
         agent: "codex",
         status: "running",
-        websocketPath: `/api/credentials/${credential.id}/interactive-login/session`,
+        websocketPath: `/api/credentials/${credential.id}/interactive-login/session?sessionId=${response.json().sessionId}`,
       });
       expect(harness.startInteractiveLogin).toHaveBeenCalledTimes(1);
 
+      // A previous dialog may close after the new attempt started.
+      const stale = await harness.app.inject({
+        method: "DELETE",
+        url: `/api/credentials/${credential.id}/interactive-login?sessionId=previous&abandon=1`,
+        headers: HEADERS(cookie),
+      });
+      expect(stale.statusCode).toBe(204);
       // GET reads it back; DELETE ends it.
       const read = await harness.app.inject({
         url: `/api/credentials/${credential.id}/interactive-login`,
         headers: HEADERS(cookie),
       });
-      expect(read.json()).toMatchObject({ session: { credentialId: credential.id } });
+      expect(read.json()).toMatchObject({ session: { credentialId: credential.id, status: "running", sessionId: response.json().sessionId } });
       const stopped = await harness.app.inject({
         method: "DELETE",
-        url: `/api/credentials/${credential.id}/interactive-login`,
+        url: `/api/credentials/${credential.id}/interactive-login?sessionId=${response.json().sessionId}`,
         headers: HEADERS(cookie),
       });
       expect(stopped.statusCode).toBe(204);

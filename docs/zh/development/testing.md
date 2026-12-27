@@ -17,6 +17,10 @@ Vitest 用例位于 `tests/`。使用合成项目、任务和 Agent 响应，便
 
 改动任务功能时，在两个后端使用相同输入和预期结果。核对任务记录中的实际执行环境和提交。流水线成功不足以证明任务在哪个后端执行。保留各自的凭据、网络与工作区隔离。
 
+任务结束后，用项目 Reporter 权限请求 `GET /api/tasks/:taskId?expectedBackend=docker` 或 `?expectedBackend=substrate`，核对 `task.id`、`task.headSha`、`task.execution.backend` 和脱敏运行标识 `task.execution.runId`。遇到 HTTP 409、缺少运行标识或实际后端不符时停止验收。HTTP 200 只代表后端核验通过，还要检查任务状态和发布结果。
+
+Docker 根据本次 Worker 认领期间的进程退出结果或已恢复的回执摘要记录运行。Substrate 将校验后的回执与同一任务、运行和提交对应的 Actor 身份核对。省略查询参数时，缺少证据的任务显示 `unknown`，两端都有回执时显示 `mixed`。失败时查看 `task.execution.failure.stage`，其中 `checkout` 表示检出，`runner-start` 表示启动，`model` 表示调用模型。`category` 和可选的 `exitCode` 保留已知类别及退出码，不含模型返回原文。普通 Substrate 评审可能只提供 `model`，审查视图还可区分模型权限和可用性问题。
+
 | 步骤 | 两边需核对的证据 |
 | --- | --- |
 | 计划 | 输入相同的合成 Issue，生成计划期间仓库内容保持不变。 |

@@ -48,7 +48,8 @@ export function parseCodingAgentAddons(raw: string | undefined, defaultAgent?: s
     if (parsed.success) entries.push(parsed.data);
     else for (const { path: [field] } of parsed.error.issues) {
       // Raw values and Zod messages can contain credentials or private registry names.
-      if (field === "login") errors.add(at + ".login: missing, duplicate or unsupported login method");
+      if (field === "login") errors.add(at + ".login: missing, duplicate or unsupported adapter login method");
+      else if (field === "serviceId") errors.add(at + ".serviceId: invalid service identity");
       else if (field === "operations") errors.add(at + ".operations: empty, duplicate or unsupported operation");
       else if (field === "image" || field === "substrateAnthropicImage" || field === "substrateGeminiImage") {
         errors.add(at + "." + field + ": missing image or invalid SHA-256 pin");
@@ -83,6 +84,12 @@ export function addonCredentialIssue(config: Pick<AppConfig, "codingAgentAddons"
   if (!installed) return "addon_unavailable";
   if (installed.serviceId !== credential.addonServiceId) return "addon_service_changed";
 }
+
+// The review gateway and its operator probe must use the same fixed service origins.
+export const REVIEW_API_KEY_ORIGINS = {
+  "claude-apikey": "https://api.anthropic.com",
+  "gemini-apikey": "https://generativelanguage.googleapis.com",
+} as const;
 
 export function substrateAddonGateway(entry: CodingAgentAddon | undefined) {
   if (entry?.operations && !entry.operations.includes("review")) return;

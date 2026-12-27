@@ -1,10 +1,11 @@
 import { readdir, readFile } from "node:fs/promises";
 
+import Fastify from "fastify";
 import ts from "typescript";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { startServer, withSlowWarning } from "../apps/server/src/startup.ts";
+import { registerServerDrain, startServer, withSlowWarning } from "../apps/server/src/startup.ts";
 
 // The routines the reconcile steps call are replaced so each step's call can be
 // observed; the step list itself is the production one (startup-steps.ts).
@@ -25,6 +26,48 @@ const credentialGate = await import("../apps/server/src/credential-gate.ts");
 const { buildReconcileSteps, workerCredentialHooks } = await import("../apps/server/src/startup-steps.ts");
 
 describe("server startup orchestration", () => {
+  it("stops new work before waiting on existing jobs and keeps their authenticated routes live", async () => {
+    const app = Fastify();
+    const events: string[] = [];
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const accept = vi.fn(async () => ({ ok: true }));
+    app.post("/gitlab/webhook", accept);
+    app.post("/api/tasks/:taskId/rerun", accept);
+    app.post("/api/tasks/:taskId/session/open", accept);
+    app.get("/api/tasks/:taskId/session", accept);
+    app.post("/api/tasks/:taskId/session/close", async () => ({ ok: true }));
+    app.post("/api/tasks/:taskId/cancel", async () => ({ ok: true }));
+    app.post("/internal/substrate/model/v1/responses", async () => ({ ok: true }));
+    app.post("/api/v4/*", async (_request, reply) => reply.code(401).send());
+    app.addHook("onClose", async () => { events.push("closed"); });
+    const drain = registerServerDrain(app, {
+      queue: { close: async () => { events.push("queue"); await pending; } },
+      worker: { shutdown: async () => { events.push("worker"); await pending; } },
+      stopBackground: () => { events.push("schedulers"); return []; },
+    });
+    expect((await app.inject({ method: "POST", url: "/gitlab/webhook" })).statusCode).toBe(200);
+    const stopped = drain.close();
+    try {
+      expect(drain.isClosing()).toBe(true);
+      expect(events).toEqual(["queue", "worker", "schedulers"]);
+      for (const url of ["/gitlab/webhook", "/api/tasks/t/rerun?mode=review", "/api/tasks/t/session/open", "/api/tasks/t/session"]) {
+        const response = await app.inject({ method: url.endsWith("/session") ? "GET" : "POST", url });
+        expect(response.statusCode).toBe(503);
+        expect(response.headers["retry-after"]).toBe("5");
+      }
+      expect(accept).toHaveBeenCalledOnce();
+      for (const url of ["/api/tasks/t/session/close", "/api/tasks/t/cancel", "/internal/substrate/model/v1/responses"]) {
+        expect((await app.inject({ method: "POST", url })).statusCode).toBe(200);
+      }
+      expect((await app.inject({ method: "POST", url: "/api/v4/projects" })).statusCode).toBe(401);
+    } finally {
+      finish();
+      await stopped;
+    }
+    expect(events.at(-1)).toBe("closed");
+  });
+
   it("reconciles open lifecycles before starting the queue and listener", async () => {
     const events: string[] = [];
 

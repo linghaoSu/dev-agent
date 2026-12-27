@@ -32,7 +32,9 @@ async function wait(check, description) {
     if (performance.now() >= deadline) {
       const main = document.querySelector("#rv-main");
       const position = [location.search, main?.scrollTop, main?.clientHeight, main?.scrollHeight,
-        document.querySelector(".rv-jump-back-button")?.textContent].join(" ");
+        document.querySelector(".rv-jump-back-button")?.textContent,
+        history.state?.usr?.rvReturn?.anchor?.id, history.state?.usr?.rvReturn?.anchor?.offset,
+        document.querySelector('[data-discussion="origin-note"]')?.getBoundingClientRect().top].join(" ");
       throw new Error(description + " " + position + " " + document.body.innerText.slice(0, 300));
     }
     await new Promise(resolve => requestAnimationFrame(resolve));
@@ -131,12 +133,19 @@ if (location.pathname === "/reviews/signed-out") {
   pressKey(startToken(), "ArrowRight", { altKey: true });
   await wait(() => backBar() && scroller().scrollTop > 500, "Alt+Right was treated as a token arrow");
   backBar().click();
-  await wait(() => !backBar() && document.activeElement === startToken(), "back bar did not restore keyboard focus");
+  // A click dispatched by the fixture leaves focus on the token through navigation.
+  // Wait for the scroll restoration too, then leave a visible discussion.
+  await wait(() => !backBar() && document.activeElement === startToken() &&
+    Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2, "back bar did not restore the focused line");
+  thread().scrollIntoView({ block: "center", behavior: "instant" });
   const beforeThread = thread().getBoundingClientRect().top;
+  const beforeScroll = scroller().scrollTop;
+  if (beforeThread < scroller().getBoundingClientRect().top || beforeThread >= scroller().getBoundingClientRect().bottom)
+    throw new Error("discussion is outside the reader");
   const fileLink = document.querySelector('.rv-file-nav-item[href*="file=destination"]');
   if (!fileLink) throw new Error("file navigation missing");
   fileLink.click();
-  await wait(() => location.search.includes("file=destination") && scroller().scrollTop > 50, "file link did not navigate");
+  await wait(() => location.search.includes("file=destination") && scroller().scrollTop > beforeScroll + 50, "file link did not navigate");
   history.back();
   await wait(() => history.state?.usr?.rvReturn?.anchor?.id === "origin-note" &&
     Math.abs(thread().getBoundingClientRect().top - beforeThread) <= 2, "discussion was not restored on return");
@@ -419,6 +428,62 @@ if (location.pathname === "/reviews/signed-out") {
   if (!nativeInput().form.textContent.includes("继续对话")) throw new Error("did not keep the same reply target");
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(nativeInput(), "Private draft");
   nativeInput().dispatchEvent(new Event("input", { bubbles: true }));
+  // Simulate a gap larger than one server page. Disconnect before the second
+  // page, then replay its boundary and a late update for a confirmed stop.
+  const prior = (await (await sendFetch(listPath)).json()).questions;
+  const archive = Array.from({ length: 62 }, (_, i) => ({
+    id: "turn-" + (62 - i), question: "Turn #" + (62 - i), status: "COMPLETED",
+    answer: i === 59 ? "Search marker" : "Answer", viewTaskId: "regenerated-view-task", position: prior[0].position,
+    ...(i === 0 && { replyToQuestionId: "turn-3" }),
+    ...(i === 59 ? { fileId: "question-file", anchor: { hunkId: "question-hunk", side: "old", line: 12 } } : { scope: "review" }),
+  }));
+  let dropped = false, readPages = 0;
+  window.fetch = (url, options) => {
+    if (typeof url !== "string" || !url.startsWith(listPath)) return sendFetch(url, options);
+    if (options?.method === "POST" || !options.headers?.["x-review-viewer"]) throw new Error("resume replayed a write or omitted the viewer");
+    if (url === listPath) return Promise.resolve(Response.json({ canAskReview: true,
+      nextBefore: "turn-13", questions: archive.slice(0, 50) }));
+    if (url !== listPath + "?before=turn-13") throw new Error("unexpected private page URL");
+    if (!dropped) { dropped = true; return Promise.reject(new TypeError("offline")); }
+    readPages++;
+    return Promise.resolve(Response.json({ canAskReview: true, questions: [...archive.slice(49),
+      { ...prior[0], status: "RUNNING", answer: "Late result" }, prior[1]] }));
+  };
+  const chat = () => document.querySelector(questionDialog);
+  const historyButton = name => [...chat().querySelectorAll("button")].find(node => node.textContent.includes(name));
+  const turnsShown = () => [...chat().querySelectorAll(".rv-chat-mine p")].map(node => node.textContent);
+  const searchHistory = value => {
+    const input = chat().querySelector('input[type="search"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  window.dispatchEvent(new Event("online"));
+  await wait(() => dropped && chat().textContent.includes("正在重试"), "a gap did not pause the conversation");
+  if (turnsShown().length) throw new Error("incomplete resume exposed a partial history");
+  window.dispatchEvent(new Event("online"));
+  await wait(() => readPages && turnsShown().at(-1) === "Turn #62", "history did not reconnect");
+  if (turnsShown().length !== 12 || turnsShown()[0] !== "Turn #51" || nativeInput().value !== "Private draft")
+    throw new Error("conversation order or draft lost on resume");
+  historyButton("更早").click();
+  await wait(() => turnsShown().at(-1) === "Turn #50", "older page unavailable");
+  historyButton("较新").click();
+  await wait(() => turnsShown().at(-1) === "Turn #62", "could not page forward");
+  historyButton("查看原问题").click();
+  await wait(() => turnsShown().at(-1) === "Turn #3", "could not locate original turn");
+  if (chat().textContent.includes("Late result") || !chat().querySelector('[data-status="CANCELLED"]'))
+    throw new Error("cancelled answer resumed");
+  searchHistory("search MARKER");
+  await wait(() => turnsShown().length === 1 && turnsShown()[0] === "Turn #3", "answer search failed");
+  chat().querySelector('button[title="定位代码"]').click();
+  await wait(() => [...(CSS.highlights?.get("rv-chat-reference") ?? [])].some(range => range.toString() === "old first"),
+    "history citation changed sides or lines");
+  if (openQuestions()) openQuestions().click();
+  await wait(() => nativeInput() && historyButton("回到最新"), "conversation unavailable after citation");
+  historyButton("回到最新").click();
+  await wait(() => turnsShown().at(-1) === "Turn #62", "search did not reset");
+  window.fetch = sendFetch;
+  window.dispatchEvent(new Event("online"));
+  await wait(() => chat().textContent.includes("Guided answer") && nativeInput()?.value === "Private draft", "draft changed after paging");
   document.querySelector('button[aria-label^="选择旧代码第 12 行"]').click();
   await wait(ask, "no code attachment after regeneration");
   ask().click();
@@ -433,7 +498,7 @@ if (location.pathname === "/reviews/signed-out") {
   };
   const expectHidden = () => {
     const contents = document.querySelector(questionDialog).textContent;
-    if (nativeInput() || document.querySelector(".rv-chat-ref, .rv-private-images") ||
+    if (nativeInput() || document.querySelector(".rv-chat-ref, .rv-private-images, .rv-chat-history") ||
         contents.includes("Guided answer") || contents.includes("Focus on the condition"))
       throw new Error("history or composer restored without fresh access");
   };
@@ -452,6 +517,8 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => nativeInput()?.value === "Private draft" &&
     document.querySelector(".rv-chat-ref details") && document.querySelector(".rv-private-images img") &&
     document.querySelector(questionDialog).textContent.includes("Guided answer"), "authorized reopen lost draft or history");
+  searchHistory("Private search");
+  await wait(() => !turnsShown().length, "search did not filter before switching accounts");
   await reopen(3);
   pendingReads[2].resolve(new Response("{}", { status: 403 }));
   await wait(() => document.querySelector(questionDialog).textContent.includes("无法读取私有提问"), "no access denial");
@@ -472,7 +539,7 @@ if (location.pathname === "/reviews/signed-out") {
     if (openQuestions().querySelector("span")) throw new Error("revoked attachment count retained");
     openQuestions().click();
     await wait(nativeInput, "chat did not verify access again");
-    if (nativeInput().value || document.querySelector(".rv-chat-ref, .rv-private-images"))
+    if (nativeInput().value || chat().querySelector('input[type="search"]')?.value || document.querySelector(".rv-chat-ref, .rv-private-images"))
       throw new Error("revoked text, reply, image or code restored after authorization");
   };
   await reopenAfterDenial();

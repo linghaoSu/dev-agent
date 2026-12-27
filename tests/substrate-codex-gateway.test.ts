@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import { registerSubstrateCodexGateway, SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from "../apps/server/src/http/gateway-proxy.ts";
 
-import type { ReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
+import { observeReviewModelUsage, type ReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
 
 const model = "fixture-model";
 const actorToken = "synthetic.actor.jwt";
@@ -45,6 +45,55 @@ async function gateway(options: { lane?: "session"; isActive?: () => Promise<boo
 }
 
 describe("Substrate native OAuth Responses route", () => {
+  it.each(["cancel", "abort", "close"] as const)("retains only the last complete provider snapshot on stream %s", async end => {
+    const usage = vi.fn(async (_usage: ReviewModelUsage) => undefined);
+    const miss = vi.fn();
+    const stream = observeReviewModelUsage(true, usage, miss);
+    const writer = stream.writable.getWriter();
+    const reader = stream.readable.getReader();
+    const frame = (tokens: number) => `data: ${JSON.stringify({
+      type: "response.in_progress",
+      response: { id: "resp_partial", usage: { input_tokens: 8, output_tokens: tokens } },
+    })}\n\n`;
+    const bytes = new TextEncoder().encode(frame(1) + frame(3) + frame(-1) + frame(99).trimEnd());
+    const [, first] = await Promise.all([writer.write(bytes), reader.read()]);
+    expect(first.value).toEqual(bytes);
+    expect(usage).not.toHaveBeenCalled();
+    if (end === "cancel") await reader.cancel();
+    else if (end === "abort") await writer.abort();
+    else await writer.close();
+    expect(usage).toHaveBeenCalledTimes(1);
+    expect(usage).toHaveBeenCalledWith(expect.objectContaining({
+      responseId: "resp_partial", inputTokens: 8, outputTokens: 3, totalTokens: 11,
+    }));
+    expect(miss).not.toHaveBeenCalled();
+  });
+
+  it("prefers the final cancelled usage, and records no estimate when usage was missing", async () => {
+    const body = (usage?: number) => [
+      ["response.in_progress", 1], ["response.cancelled", 5],
+    ].map(([type, output]) => `data: ${JSON.stringify({
+      type, response: { id: "resp_cancelled", usage: usage ? { input_tokens: usage, output_tokens: output } : null },
+    })}\n\n`).join("");
+    for (const input of [9, undefined]) {
+      const recordUsage = vi.fn(async (_usage: ReviewModelUsage) => undefined);
+      const { app, post, lines } = await gateway({
+        recordUsage,
+        fetch: async () => new Response(body(input), { headers: { "content-type": "text/event-stream" } }),
+      });
+      try {
+        expect((await post({ model, stream: true })).body).toBe(body(input));
+        if (input) {
+          expect(recordUsage).toHaveBeenCalledTimes(1);
+          expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ totalTokens: 14 }));
+        } else {
+          expect(recordUsage).not.toHaveBeenCalled();
+          expect(usageDiagnostics(lines)).toEqual([{ msg: missed, reason: "usage_missing" }]);
+        }
+      } finally { await app.close(); }
+    }
+  });
+
   it("keeps a local refusal in the server log only", async () => {
     const lines: string[] = [];
     const app = Fastify({ logger: { level: "warn", stream: { write(line: string) { lines.push(line); } } } });

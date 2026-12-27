@@ -6,7 +6,8 @@
  * - 会被重新赋值、且准备 / 执行 / 完成 / catch / finally 跨段读写的，作为可变字段，processTaskOwned 改读写 `state.<同名字段>`。
  * catch 与 finally 只能看到函数级状态，所以它们读到的就是这些字段的当前值，与原来读局部变量相同。
  */
-import type { AgentLog, SecretRedactor, Task } from "@ci-agent/shared";
+import type { AgentLog, SecretRedactor, Task, TaskExecutionFailure } from "@ci-agent/shared";
+import type { ObservedRun } from "../task-execution-evidence.ts";
 
 import type { CredentialRedactionSource } from "../credential-redaction.ts";
 import type { IssuedProxyTaskToken } from "../proxy-task-token.ts";
@@ -22,6 +23,8 @@ export interface TaskRunStateDeps {
 
 /** 会被重新赋值、跨段读写的状态（原来是 processTaskOwned 的 `let`）。 */
 export interface TaskRunMutableState {
+  observedRun?: ObservedRun;
+  executionFailure?: TaskExecutionFailure;
   acceptRunnerLogs: boolean;
   runnerCancellationObserved: boolean;
   stopRunnerCancellationWatch: (() => Promise<void>) | undefined;

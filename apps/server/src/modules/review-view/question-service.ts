@@ -8,7 +8,7 @@ import type { PrivateQuestionRoute, ReviewViewAskSelection } from "../../ports/r
 import type { ReviewViewRecord } from "../../store.ts";
 import { parseReviewQuestionImages, type ReviewQuestionImage } from "../../review-question-images.ts";
 import { reviewOverview, reviewViewAskFiles, reviewViewAskSelection, reviewViewAskSelections } from "./ask-selection.ts";
-import { ReviewViewQuestionConflictError, type ReviewViewQuestionStore } from "./ask-store.ts";
+import { questionPageSize, ReviewViewQuestionConflictError, type ReviewViewQuestionStore } from "./ask-store.ts";
 import { notCurrentReason, type CurrentViewStore } from "./hover.ts";
 
 interface ReviewViewQuestionServiceDeps {
@@ -177,7 +177,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       if (!images || (images.length && !deps.enqueue)) return rejected;
       let parent: ReviewViewAskSelection | undefined;
       if (parentId !== undefined) {
-        const prior = (await deps.questions.listForOwner(owner.scope)).find(row => row.id === parentId);
+        const prior = (await deps.questions.listForOwner(owner.scope, { id: parentId })).find(row => row.id === parentId);
         if (!prior?.canFollowUp || (prior.status !== "COMPLETED" && prior.status !== "CANCELLED")) return rejected;
         parent = prior.selection;
         const view = owner.view;
@@ -211,14 +211,16 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         throw error;
       }
     },
-    async list(request: FastifyRequest, viewId: string) {
+    async list(request: FastifyRequest, viewId: string, before?: string) {
       const owner = await authorize(request, viewId);
       if (!owner.ok) return owner;
       const { view } = owner;
-      const rows = (await deps.questions.listForOwner(owner.scope)).filter(({ selection }) => belongsToView(selection, view));
+      const page = await deps.questions.listForOwner(owner.scope, { before, peek: true });
+      const rows = page.slice(0, questionPageSize).filter(({ selection }) => belongsToView(selection, view));
       const canAskReview = await deps.canAskReview?.(view);
-      return { ok: true, ...(canAskReview && { canAskReview }), questions: rows.map(({ id, question, answer, selection, status, createdAt, canFollowUp, canSteer, admissionFailed, failureReason }) => ({
-        id, question, answer, status, createdAt,
+      const nextBefore = page.length > questionPageSize && rows.at(-1)?.id;
+      return { ok: true, ...(nextBefore && { nextBefore }), ...(canAskReview && { canAskReview }), questions: rows.map(({ id, question, answer, selection, status, createdAt, canFollowUp, canSteer, admissionFailed, failureReason }) => ({
+        id, question, answer: status === "COMPLETED" ? answer : null, status, createdAt, viewTaskId: selection.viewTaskId,
         ...(status === "FAILED" && admissionFailed && { admissionFailed: true }),
         ...(status === "FAILED" && failureReason && { failureReason }),
         ...(canSteer && canAskReview && deps.direct ? { canSteer: true } : {}),

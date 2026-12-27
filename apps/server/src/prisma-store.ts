@@ -130,6 +130,7 @@ import {
   isNoPlanTaskInput,
   makeMergeRequestLifecycleKey,
   makeTaskDedupeKey,
+  newTaskIdentity,
   GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX,
   gitLabJoinedReviewNoteMessage,
   gitLabReviewNoteSource,
@@ -540,6 +541,10 @@ interface PrismaGitLabContextSnapshotDelegate {
 }
 
 interface PrismaGitLabUserCredentialDelegate {
+  findMany(args: {
+    where: { gitlabUserId: { in: number[] } };
+    select: { gitlabUserId: true; username: true };
+  }): Promise<Pick<PrismaGitLabUserCredentialRow, "gitlabUserId" | "username">[]>;
   findUnique(args: Prisma.GitLabUserCredentialFindUniqueArgs): Promise<PrismaGitLabUserCredentialRow | null>;
   upsert(args: Prisma.GitLabUserCredentialUpsertArgs): Promise<PrismaGitLabUserCredentialRow>;
   update(args: Prisma.GitLabUserCredentialUpdateArgs): Promise<PrismaGitLabUserCredentialRow>;
@@ -705,6 +710,7 @@ interface PrismaRunPreferenceDelegate {
 }
 
 interface PrismaProjectSettingDelegate {
+  findMany(args: Prisma.ProjectSettingFindManyArgs): Promise<Pick<PrismaProjectSettingRow, "projectId">[]>;
   findUnique(args: Prisma.ProjectSettingFindUniqueArgs): Promise<PrismaProjectSettingRow | null>;
   upsert(args: Prisma.ProjectSettingUpsertArgs): Promise<PrismaProjectSettingRow>;
 }
@@ -2223,6 +2229,14 @@ export class PrismaTaskStore implements TaskStore {
     return rows.map(tokenUsageEventFromRow);
   }
 
+  async listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>> {
+    const users = await this.prisma.gitLabUserCredential.findMany({
+      where: { gitlabUserId: { in: gitlabUserIds } },
+      select: { gitlabUserId: true, username: true },
+    });
+    return new Map(users.map(({ gitlabUserId, username }) => [gitlabUserId, username]));
+  }
+
   async backfillTokenUsage(): Promise<number> {
     let inserted = 0;
     // Token ingestion happens inline on every addLog, so any task that received
@@ -2885,6 +2899,15 @@ export class PrismaTaskStore implements TaskStore {
   async deleteRunPreference(scope: RunPreferenceScope): Promise<boolean> {
     const { count } = await this.prisma.runPreference.deleteMany({ where: runPreferenceWhere(scope) });
     return count > 0;
+  }
+
+  async listPromptLanguageOverrides() {
+    const where = { promptLanguage: { in: [...PROMPT_LANGUAGES] } };
+    const [projects, groups] = await Promise.all([
+      this.prisma.projectSetting.findMany({ where, select: { projectId: true } }),
+      this.prisma.groupSetting.findMany({ where, select: { groupPath: true } }),
+    ]);
+    return { projectIds: projects.map(row => row.projectId), groupPaths: groups.map(row => row.groupPath) };
   }
 
   async getProjectSettings(projectId: number): Promise<ProjectSettingsRecord> {
@@ -7083,7 +7106,9 @@ function activePlanAsideFrom(artifact: PrismaIssuePlanArtifactModel | PrismaMerg
 
 function taskCreateData(input: CreateTaskInput, dedupeKey: string): Prisma.TaskUncheckedCreateInput {
   const groupKey = taskGroupKeyWithoutId(input);
+  const { id, payload } = newTaskIdentity(input);
   return {
+    id,
     trigger: input.trigger,
     status: "PENDING",
     projectId: input.project.id,
@@ -7108,7 +7133,7 @@ function taskCreateData(input: CreateTaskInput, dedupeKey: string): Prisma.TaskU
     targetBranch: input.mergeRequest?.targetBranch,
     ...agentFields(input.agent),
     commandJson: input.command ? toJson(input.command) : undefined,
-    payloadJson: toJson(input.payload),
+    payloadJson: toJson(payload),
     triggerActorJson: input.triggerActor ? toJson(input.triggerActor) : undefined,
     approvalActorJson: input.approvalActor ? toJson(input.approvalActor) : undefined,
     dedupeKey,

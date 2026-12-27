@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleHelp } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import {
@@ -15,6 +15,10 @@ import {
 } from "../../api.ts";
 import { AGENT_LABEL } from "../../components/credentials/MyCredentialsSection.tsx";
 import { ReadinessGuide } from "../../components/onboarding/ProjectGuide.tsx";
+import { ConnectionChecks } from "../../components/onboarding/ConnectionChecks.tsx";
+import { addonReview } from "../../components/onboarding/checks.ts";
+import { TaskLocaleContext } from "../../components/task-i18n.ts";
+import { CodingAgentAddons } from "../../coding-agent-addons.ts";
 
 type Readiness = {
   effective?: ProjectEffectiveSettings;
@@ -50,12 +54,15 @@ function ReadinessRow({ label, status, children }: {
   return <div className={status}><dt><Icon aria-hidden="true" size={16} />{label}</dt>{children}</div>;
 }
 
-export function ProjectReviewReadiness({ projectId, connection, overview = false, guideRecheck }: {
+export function ProjectReviewReadiness({ projectId, connection, overview = false, guideRecheck, code }: {
   projectId: number;
   connection: ProjectConnectPreviewItem | null | undefined;
   overview?: boolean;
   guideRecheck?: () => void;
+  code?: string;
 }) {
+  const addons = useContext(CodingAgentAddons);
+  const locale = useContext(TaskLocaleContext);
   const [open, setOpen] = useState(true);
   const [readiness, setReadiness] = useState<Readiness>();
   const [binding, setBinding] = useState<CredentialBinding | null>();
@@ -102,6 +109,8 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
   const viewEnabled = knownSource(reviewView) ? reviewView?.value : undefined;
   const viewTiming = knownSource(timing) ? timing?.value : undefined;
   const agent = selected?.agent ?? agentSetting?.value;
+  const review = addonReview(agent, addons, effective?.addonReviewBackend, locale);
+  const blocked = review && !review.ready ? review.note : undefined;
   const name = typeof agent === "string" && pathMatches
     ? AGENT_LABEL[agent as keyof typeof AGENT_LABEL] ?? agent
     : "Agent";
@@ -126,7 +135,7 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
   const connectionReady = connection?.status === "configured";
   const connectionUnknown = !connection || connection.status === "unknown";
   const viewKnown = typeof viewEnabled === "boolean";
-  const triggerKnown = Boolean(botUsername && reviewTrigger);
+  const triggerKnown = Boolean(botUsername && reviewTrigger && !blocked);
   const checks = [connectionReady, credentialReady, viewKnown, triggerKnown];
   const confirmed = checks.filter(Boolean).length;
   const allConfirmed = confirmed === checks.length;
@@ -136,6 +145,7 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
     <section className="pp-card project-review-readiness" aria-label="首评审就绪" id={overview ? "first-review" : undefined}>
       {guideRecheck && readiness && connection !== undefined && !checkingBinding &&
         <ReadinessGuide connection={connection} ready={allConfirmed && Boolean(reviewUrl)}
+          code={code} blocked={blocked}
           checkCredential={checkCredential} agent={name} open={open} recheck={guideRecheck} />}
       <div className="pp-card-head">
         <h2>{overview ? "首评审就绪" : <button aria-controls="project-readiness-detail" aria-expanded={open}
@@ -156,7 +166,7 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
             {selected?.status === "resolved" && credential && (
               <dd className="pp-note">{activeBinding?.label ? `${activeBinding.label} · ` : ""}来源 {settingSource(credential.source)}</dd>
             )}
-            {checkCredential && <dd>
+            {checkCredential && !blocked && <dd>
               <Link state={{ settingsReturn: overview ? { pathname: `/profile/${projectId}`, hash: "#first-review" }
                 : { pathname: `/profile/${projectId}/connection` } }}
                 to={`/profile/${projectId}/settings#credentials`}>检查项目凭证</Link>
@@ -169,13 +179,17 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
               && <dd className="pp-note">来源 {settingSource(reviewView.source)}</dd>}
           </ReadinessRow>
           <ReadinessRow label="怎么触发评审" status={triggerKnown ? "confirmed" : "unknown"}>
+            {review && <dd>{review.note}</dd>}
+            {blocked ? <dd><Link to={`/profile/${projectId}/settings#defaults`}>检查默认 Agent</Link></dd> : <>
             <dd>{triggerKnown
               ? <>在 GitLab 将 <code>{botUsername}</code> 设为{reviewTrigger === "assignee" ? "经办人" : "评审人"}。</>
               : unknown}</dd>
             <dd className="pp-note">也可在合并请求中评论 <code>/review</code>。</dd>
+            </>}
           </ReadinessRow>
         </dl>
-        {readiness && reviewUrl && !credentialMissing && !credentialInvalid && (
+        {!overview && readiness && <ConnectionChecks connection={connection} config={readiness.config} code={code} />}
+        {readiness && reviewUrl && !credentialMissing && !credentialInvalid && !blocked && (
           <div className={credentialReady ? "pp-card-foot project-first-review" : "pp-card-foot project-readiness-gitlab"}>
             <a className={credentialReady ? "text-button primary-button" : "text-button"} href={reviewUrl} rel="noreferrer" target="_blank">
               {credentialReady ? "前往 GitLab 合并请求" : "查看 GitLab 合并请求"}

@@ -15,6 +15,7 @@ function reject(category: ProjectionFailure): never { throw new Rejected(categor
 const wireLimit = 1024 * 1024;
 const model = z.string().regex(/^[A-Za-z0-9_.:/-]{1,128}$/);
 const index = z.number().int().nonnegative();
+const sequence = index.max(Number.MAX_SAFE_INTEGER);
 const itemId = z.string().regex(/^msg_[A-Za-z0-9_-]{1,160}$/);
 const text = z.string().max(24_000);
 const output = z.object({ type: z.literal("output_text"), text, annotations: z.tuple([]).optional() });
@@ -31,7 +32,8 @@ const created = envelope.extend({ status: z.enum(["in_progress", "completed"]).o
 const completed = envelope.extend({ status: z.literal("completed").optional(), end_turn: z.literal(true).optional(),
   output: z.array(z.union([reasoning, message])).optional() });
 const event = z.object({ type: z.string(), response: z.unknown(), item: z.unknown(), output_index: index.optional(),
-  item_id: z.string().optional(), content_index: index.optional(), part: z.unknown(), delta: z.unknown(), text: z.unknown() });
+  item_id: z.string().optional(), content_index: index.optional(), part: z.unknown(), delta: z.unknown(), text: z.unknown(),
+  sequence_number: z.unknown() });
 
 function parse<T extends z.ZodTypeAny>(schema: T, value: unknown, fallback: ProjectionFailure): z.output<T> {
   const result = schema.safeParse(value);
@@ -100,6 +102,7 @@ function project(wire: string, secrets: string[]) {
   let answer: z.infer<typeof message> | undefined;
   let position: number | undefined;
   let chunks: string | undefined;
+  const fragments = new Map<number, string>();
   let finalText: string | undefined;
   let metadataId: string | undefined;
   let complete = false;
@@ -165,6 +168,7 @@ function project(wire: string, secrets: string[]) {
         if ((chunks !== undefined && chunks !== body) || (finalText !== undefined && finalText !== body)) reject("text_mismatch");
         if (item.phase === "commentary") {
           pending = position = chunks = finalText = undefined;
+          fragments.clear();
           continue;
         }
         answer = item;
@@ -179,7 +183,19 @@ function project(wire: string, secrets: string[]) {
     if (!pending || frame.item_id !== pending.id || frame.output_index !== position || frame.content_index !== 0) reject("fragment_reference");
     if (type === "response.output_text.delta") {
       if (finalText !== undefined) reject("order");
-      chunks = (chunks ?? "") + parse(text, frame.delta, "fragment");
+      const delta = parse(text, frame.delta, "fragment");
+      // Only an exact replay with a provider sequence number is identifiable.
+      // Equal words at different positions are still part of the final answer.
+      if (frame.sequence_number !== undefined) {
+        const number = parse(sequence, frame.sequence_number, "fragment");
+        const seen = fragments.get(number);
+        if (seen !== undefined) {
+          if (seen !== data) reject("text_mismatch");
+          continue;
+        }
+        fragments.set(number, data);
+      }
+      chunks = (chunks ?? "") + delta;
       if (chunks.length > 24_000) reject("limit");
     } else if (type === "response.output_text.done" || type === "response.content_part.done") {
       const body = type === "response.output_text.done" ? parse(text, frame.text, "fragment") : parse(output, frame.part, "fragment").text;

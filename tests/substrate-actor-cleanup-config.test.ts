@@ -68,13 +68,18 @@ describe("Substrate Actor cleanup opt-in", () => {
       };
       const discover = () => probe(cleanup.authority, undefined, true);
       await expect(discover()).resolves.toEqual({ stdout: cleanup.atespace + "\n", stderr: "" });
+      await expect(probe("unapproved.example.invalid", undefined, true)).rejects.toMatchObject({
+        code: 1, stdout: "", stderr: expect.stringContaining("ListAtespaces failed"),
+      });
       listing.nextPageToken = "more";
       await expect(discover()).resolves.toEqual({ stdout: "", stderr: "" });
       listing = { atespaces: [...listing.atespaces, { metadata: { name: "other" } }], nextPageToken: "" };
       await expect(discover()).resolves.toEqual({ stdout: "", stderr: "" });
       allowList = false;
       await expect(discover()).resolves.toEqual({ stdout: "", stderr: "" });
-      await expect(probe(cleanup.authority)).resolves.toMatchObject({ stdout: "Substrate Control GetActor completed.\n" });
+      await expect(probe(cleanup.authority)).resolves.toMatchObject({
+        stdout: "Substrate Control GetActor completed. Server reached Control over verified TLS gRPC.\n",
+      });
       await expect(probe("other.example.invalid")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("GetActor failed") });
       await expect(probe(cleanup.authority, {
         project: { id: 1, pathWithNamespace: "group/demo" }, reviewOrigin: "https://callback.example.test",

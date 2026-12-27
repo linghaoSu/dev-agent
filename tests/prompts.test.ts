@@ -1453,6 +1453,9 @@ describe("MR_REVIEW_VIEW prompt (review-view-design §2.3)", () => {
     expect(prompt).toContain("Task: Build the review view of this merge request");
     expect(prompt).toContain(REVIEW_VIEW_RESULT_CONTRACT);
     expect(prompt).toContain(".ci-agent/review-view/diff-manifest.json");
+    expect(prompt).toContain("Cite only screenshot IDs listed in `runs`");
+    expect(prompt).toContain("browser?: {taskId, operationId}");
+    expect(prompt).not.toMatch(/screenshot you take|test browser|ci-agent-playwright|BROWSER_TASK_ARTIFACT_DIR/);
     // §18.12.2: the agent self-assesses; the tier is no longer its to give.
     expect(prompt).toContain("`selfAssessment` {level, reason, evidenceIds}");
     expect(prompt).toContain("do not write `tier` or `tierReason`");

@@ -189,8 +189,14 @@ export function CredentialBindingsSection({
   onBindingsChanged?: (target: BindingTarget, delta: 1 | -1) => void;
   onChanged?: () => void;
 }) {
-  const agents = useAgentNames();
+  const installed = useAgentNames();
   const [bindings, setBindings] = useState<CredentialBinding[]>(initialBindings ?? []);
+  // Uninstalling an addon must not hide the bindings its users already created.
+  const agents = [...installed];
+  for (const binding of bindings) {
+    const runner = binding.runnerAgent ?? binding.agent;
+    if (runner && !agents.includes(runner)) agents.push(runner);
+  }
   const [projectFallbackAgents, setProjectFallbackAgents] = useState<RunnerAgent[]>([]);
   const [exhaustedAgents, setExhaustedAgents] = useState<RunnerAgent[]>([]);
   const [distributionModes, setDistributionModes] = useState<CredentialDistributionMap>(initialDistributionModes ?? {});
@@ -502,6 +508,7 @@ export function CredentialBindingsSection({
   const scope = project ? "本项目" : system ? "部署级" : "本群组";
   const scopeName = project ? "项目" : "群组";
   const route = (runner: RunnerAgent) => {
+    const available = installed.includes(runner);
     const runnerBindings = visibleRows(bindings, runner, currentUserId);
     const effective = selectedRunnerBinding(bindings, runner);
     const current = runnerBindings.find(b => b.primary && b.runnerAgent === runner) ?? (effective?.projectFallback ? undefined : effective);
@@ -571,12 +578,14 @@ export function CredentialBindingsSection({
       <div className="runner-route" data-runner={runner} data-testid={`runner-route-${runner}`}>
         {showGuide && !failed && !mapping && <BindingGuide runner={runner} defaultAgent={defaultAgent}
           bindings={runnerBindings} candidates={candidates} effective={effective} inherited={Boolean(activeInherited)}
+          available={available} distributed={distributionMode !== "priority"}
           currentUserId={currentUserId} />}
+        {!available && <small className="pp-note">此 Agent 未安装，请联系管理员检查扩展配置。已有绑定仍可查看。</small>}
         <div className="runner-route-controls">
           <small>{shared ? `第一份凭证自动成为主凭证，后续添加的凭证依次兜底。Developer 及以上可将自己的兜底设为主凭证，${scopeName} Maintainer 及以上或系统管理员可将任一兜底设为主凭证或调整负载分布。` :
             primary ? "主凭证不可用时，按编号依次尝试。切换主要凭证后，原主凭证排到第 1 位。" :
             current ? "只能切换到自己的凭证。切换后原所有者的列表暂停使用。" : "选择自己的主凭证，选择后立即保存。"}</small>
-          {inRouter && <PersonalCredentialsLink agent={runner} />}
+          {inRouter && available && <PersonalCredentialsLink agent={runner} />}
         </div>
         {shared && (runnerBindings.length >= 2 || distributionMode !== "priority") && (
           <div className="credential-distribution-bar" data-testid={`runner-distribution-bar-${runner}`}>
@@ -680,7 +689,7 @@ export function CredentialBindingsSection({
             <select
               aria-label={`${labelForAgent(runner)} ${shared ? "添加凭证" : primary ? "添加兜底凭证" : "使用的凭证"}`}
               data-testid={`runner-credential-${runner}`}
-              disabled={busy}
+              disabled={busy || !available}
               onChange={(event) => void selectCredential(runner, event.currentTarget, shared ? undefined : primary)}
               value={shared ? "" : current ? `binding:${current.id}` : inactive ? "inactive" : ""}
             >
@@ -1053,8 +1062,9 @@ function UnbindConfirmDialog({
             <p>后续任务不再使用该 Runner 的部署级兜底。不会删除凭证，也不更改其他 Runner、项目或群组的绑定。解绑会停止使用这些凭证的保留容器并取消相关运行中任务，包括其他范围共用这些凭证的任务。</p>
           </> : <>
             {binding && sharedRoute(binding) && <p>这是 Codex 和 Claude Code 共用的绑定，解绑会同时影响两个 Runner。</p>}
-            <p>会立即停止使用该凭证的保留容器并取消相关运行中任务；换下的凭证不会自动恢复。</p>
+            <p>会停止使用该凭证的保留容器并取消相关运行中任务。换下的凭证不会自动恢复。</p>
           </>}
+          <p>账号凭证会保留。系统会撤销相关凭证签发的临时令牌，其他范围共用该凭证的任务也可能中断。</p>
         </div>
         <footer className="skill-dialog-foot auth-confirm-foot">
           <button className="btn" disabled={busy} onClick={onCancel} ref={cancelRef} type="button">取消</button>

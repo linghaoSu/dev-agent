@@ -63,7 +63,8 @@ function compareRows(a: AdminCredentialRow, b: AdminCredentialRow): number {
 function impactsFor(row: AdminCredentialRow): string[] {
   return [
     `删除 @${row.ownerUsername} 的凭证「${row.label}」，同时移除它的全部绑定。`,
-    "可能中断正在使用该凭证的任务或持久容器。",
+    "撤销该凭证签发的临时令牌，可能中断正在使用它的任务或持久容器。",
+    "如需撤销提供方的密钥或账号授权，请在提供方另行操作。",
     // Unconditional: with scoped credentials this is the single most damaging
     // click on the page.
     ...(row.systemBound

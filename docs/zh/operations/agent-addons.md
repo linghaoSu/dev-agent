@@ -36,6 +36,22 @@ CODING_AGENT_ADDONS='[{"id":"addon-ink","serviceId":"ink-public","displayName":"
 
 操作不受支持时，服务会在建任务前返回 `runner_environment_unsupported`。可根据命令回执中的原因核对部署配置。显式选择的扩展不会被替换，已选定的原生操作也不会自动切到 Docker。
 
+### 生成只启用评审的最小样例
+
+本机准备好已审核的 Server 镜像后，选择一种登录方式。两个示例都输出可导入 `CODING_AGENT_ADDONS` 的 JSON 数组，仅启用评审。具备兼容的原生评审镜像时再加 `--substrate`。默认输出含占位镜像，不可直接部署。实际部署前，将已验签的完整镜像摘要引用导出为 `ADDON_DOCKER_IMAGE`，使用原生评审时还要导出 `ADDON_SUBSTRATE_IMAGE`。将 `ADDON_SERVICE_ID` 设为已确认的授权域。
+
+```bash
+addon_example() {
+  docker run --rm --pull never --network none -w /app/apps/server \
+    -e ADDON_DOCKER_IMAGE -e ADDON_SUBSTRATE_IMAGE -e ADDON_SERVICE_ID \
+    "$SERVER_IMAGE" node --import tsx src/check-coding-agent-addons.ts --example "$@"
+}
+addon_example interactive          # Ink，Docker 评审
+addon_example apikey --substrate   # AGY，Docker 和原生 Gemini 评审
+```
+
+保留原有扩展，只合入所选条目。`serviceId` 用于识别服务。凭据所有者另行在「我的凭据」登录并按引用绑定凭据，实际密钥和登录令牌不得写入扩展配置。
+
 ### 预检、升级与回退
 
 提前准备好已审核的服务端镜像，导出环境变量 `SERVER_IMAGE`、候选 `CODING_AGENT_ADDONS` 和可选的 `DEFAULT_AGENT`。关闭容器网络，在不挂载凭证目录的情况下运行预检。
@@ -47,7 +63,9 @@ docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AG
 
 离线预检复用启动时的解析规则，按从 0 开始的数组下标报告声明的操作、登录方式和授权范围。Substrate 一列假设已启用原生路由。镜像缺失或摘要无效、ID 重复、操作或登录方式不支持等问题会一起列出，退出码为 1。预检不会运行适配器、发起登录或读写凭证。请在隔离的 CI 中另行核实镜像发布者、镜像可用性和适配器可执行文件。
 
-管理员可用 `serviceId` 标记授权域，例如某个租户或签发方。它以小写字母开头，后面可接最多 62 个小写字母、数字、点或短横线。旧配置未声明时，已有凭证仍按扩展 ID 匹配。镜像摘要无法判断服务身份是否改变，切换服务时务必更新扩展 ID 或授权域。
+升级时可为 `docker run` 增加 `-i`，在命令末尾追加 `--previous-stdin < previous.json` 读入旧配置。预检会指出已移除的扩展和变更的服务身份。管理员可用 `serviceId` 标记授权域，例如某个租户或签发方。它以小写字母开头，后面可接最多 62 个小写字母、数字、点或短横线。旧配置未声明时，已有凭证仍按扩展 ID 匹配。镜像摘要无法判断服务身份是否改变，切换服务时务必更新扩展 ID 或授权域。
+
+**Synthetic AGY adapter verification** 作业摘要按阶段列出 Docker 和原生监督器已启用与明确拒绝的操作。仅升级阶段为 Docker 增加实施能力。验收使用合成身份和模拟响应，真实上游和集群需另行验证。
 
 1. 兼容升级前保存两端已审核的镜像摘要，等待任务和登录会话结束。保留 `addon-ink` 和 `ink-public`，仅换镜像摘要。预检后同步重启各副本，用同一份合成评审在 Docker 和 Substrate 上核对原凭证所有者、绑定和权限。
 2. 回退适配器时再次排空任务和会话，恢复原摘要并重复核对。保留可空的凭证字段。旧版服务端无法识别授权域，若要回退到该版本，先排空并停用受影响的扩展。
@@ -108,6 +126,21 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 3. 在测试 MR 上评论 `/review --agent addon-agy`。检查任务详情的执行后端、模型和实际评审结果。
 
 Docker 通过当前凭证调用 Gemini API，支持批量任务和交互终端。批量任务使用 `accept-edits`，需要额外批准的操作可能无法执行。原生 Substrate 仅支持指派评审与 `/review`，需启用原生模型网关。Actor 只拿到占位值，服务端核对项目、Actor、任务、模型和租约后向 Google 发送请求。Docker 运行环境和原生网关需要允许到 `generativelanguage.googleapis.com:443` 的 HTTPS 出站连接。无需为 Actor 放开 Google 直连。
+
+### 升级后检查网关出口
+
+使用当前部署的 Server 镜像和 Compose 配置。离线预检通过后，可对已启用的原生扩展评审执行以下检查。
+
+```bash
+docker compose --project-name dev-agent --env-file deploy/.env \
+  -f deploy/docker-compose.yml -f deploy/examples/substrate-external.compose.yml \
+  run --rm --no-deps --pull never -w /app/apps/server server \
+  node --import tsx src/check-coding-agent-addons.ts --upstreams
+```
+
+命令先核对评审出口规则。若允许 Actor 直连 `api.anthropic.com` 或 `generativelanguage.googleapis.com`，请先移除直连规则再重试。只有 Server 访问已启用网关的固定地址。配置了模型代理时沿用原代理及其认证设置。每项服务仅发一次匿名 HTTPS `HEAD /` 请求，不跟随重定向。命令不接受目标地址，不读取账号密钥，也不创建 Actor。
+
+HTTP 2xx、401、404 或 405 仅说明 HTTPS 可达。失败时核对 DNS、证书信任链和[出口限制](./substrate-egress)。登录和原生评审需另行验证。
 
 ### 对照两种登录方式评估扩展接入成本
 
