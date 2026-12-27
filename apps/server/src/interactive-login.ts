@@ -64,7 +64,7 @@ const CLOSED_SESSION_RETENTION_MS = 60_000;
 /** Token literals only land on disk part-way through the flow, so they are re-sampled. */
 const LITERAL_RESAMPLE_MS = 5_000;
 
-export type InteractiveLoginStatus = "starting" | "running" | "closed";
+export type InteractiveLoginStatus = "starting" | "running" | "verifying" | "closed";
 
 export interface InteractiveLoginView {
   sessionId: string;
@@ -209,7 +209,10 @@ export class InteractiveLoginManager {
   get(credentialId: string, ownerGitlabUserId: number): InteractiveLoginView | undefined {
     const session = this.sessions.get(credentialId);
     if (session) {
-      return session.ownerGitlabUserId === ownerGitlabUserId && this.isLive(session) ? viewOf(session) : undefined;
+      if (session.ownerGitlabUserId !== ownerGitlabUserId) return undefined;
+      // An exited process still owns its pending verdict, but cannot accept a new socket.
+      if (!this.isLive(session) && !session.verified) return { ...viewOf(session), status: "verifying" };
+      return viewOf(session);
     }
     const recent = this.recentVerdicts.get(credentialId);
     return recent && this.owners.get(credentialId) === ownerGitlabUserId ? recent : undefined;

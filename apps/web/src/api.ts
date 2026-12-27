@@ -967,7 +967,7 @@ export interface InteractiveLoginView {
   sessionId: string;
   credentialId: string;
   agent: AgentName;
-  status: "starting" | "running" | "closed";
+  status: "starting" | "running" | "verifying" | "closed";
   expiresAt: string;
   /** Server-issued ws path; never assembled client-side. */
   websocketPath: string;
@@ -981,6 +981,7 @@ export async function startInteractiveLogin(id: string): Promise<InteractiveLogi
     session.status === "running" && Date.parse(session.expiresAt) > Date.now();
   const existing = await readInteractiveLogin(id);
   if (existing && live(existing)) return existing;
+  if (existing?.status === "verifying") throw new Error("登录已结束，正在验证凭证，请稍后查看结果");
   if (existing && existing.status !== "closed") throw new Error("登录会话正在启动或已过期，请稍后重新进入");
   try {
     const response = await fetch(`/api/credentials/${id}/interactive-login`, {

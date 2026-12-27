@@ -615,6 +615,25 @@ describe("InteractiveLoginManager", () => {
     }
   });
 
+  it("keeps an exited login visible only to its owner while verification is pending", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = await harness();
+      h.verify.mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        return { outcome: { verified: { ok: true, at: new Date().toISOString(), code: "ok", message: "ok" }, persisted: true } };
+      });
+      const view = await h.manager.start(h.credential, USER);
+      h.processes[0]!.emit("close", 0);
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(await h.manager.stop(h.credential.id, USER)).toBe(false);
+      expect(h.manager.get(h.credential.id, USER.id)).toMatchObject({ status: "verifying", sessionId: view.sessionId });
+      expect(h.manager.get(h.credential.id, USER.id + 1)).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(h.manager.get(h.credential.id, USER.id)).toMatchObject({ status: "closed", verified: { ok: true } });
+    } finally { vi.useRealTimers(); }
+  });
+
   it("finishes once when the timeout and the container exit race", async () => {
     vi.useFakeTimers();
     try {
