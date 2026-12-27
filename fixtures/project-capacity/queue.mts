@@ -52,7 +52,7 @@ async function run(backend: Backend, capped: boolean, round: number) {
     WORKSPACE_BUSY_RETRY_INITIAL_SECONDS: "1", WORKSPACE_BUSY_RETRY_MAX_SECONDS: "1",
   });
   const queue = createTaskQueue(undefined, { concurrency: config.taskQueueConcurrency });
-  const tasks: Task[] = [];
+  const tasks: Pick<Task, "id" | "project">[] = [];
   const seen = new Set<string>();
   let active = 0, peak = 0;
   const execute = async (id: string, route: Backend) => {
@@ -108,7 +108,9 @@ async function run(backend: Backend, capped: boolean, round: number) {
         triggerActor: { gitlabUserId: project, username: "fixture-" + project }, payload: { object_kind: "note" },
       });
       assert(task);
-      tasks.push(task);
+      const stored = await store.getTask(task.id);
+      assert(stored && stored.project.id === project);
+      tasks.push(stored);
       await queue.enqueue(task.id);
     }
     const start = Date.now();
@@ -129,8 +131,7 @@ async function run(backend: Backend, capped: boolean, round: number) {
       if (row.status !== "COMPLETED" || !seen.has(row.id) || isPinnedSubstrateReview(row) !== (backend === "substrate")) {
         if (!failures && round === 1) console.error("Fixture task failure", {
           backend, capped, status: row.status, phase: row.workerPhase, ran: seen.has(row.id),
-          error: row.errorMessage?.slice(0, 240),
-          system: (await store.getLogs(row.id)).filter(log => log.stream === "system").slice(-3).map(log => log.message.slice(0, 160)),
+          route: isPinnedSubstrateReview(row) ? "substrate" : "docker",
         });
         failures++;
       }

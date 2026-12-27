@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { appendFile, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import Fastify from "fastify";
 import { expect, it, onTestFinished, vi } from "vitest";
 
-import { parseCodingAgentAddons, substrateAddonGateway } from "../apps/server/src/coding-agent-addons.ts";
+import { ADDON_OPERATIONS } from "../packages/shared/src/types.ts";
+import { addonCapabilities, addonOperationRefusal, parseCodingAgentAddons, substrateAddonGateway } from "../apps/server/src/coding-agent-addons.ts";
 import { resolveCredentialInjection } from "../apps/server/src/credential-injection.ts";
 import { registerSubstrateClaudeGateway } from "../apps/server/src/http/gateway-proxy.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
@@ -68,6 +69,14 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
   expect(candidate.image).not.toBe(baseline.image);
   expect(candidate.substrateGeminiImage).not.toBe(baseline.substrateGeminiImage);
   let credentialId = "", bindingId = "";
+  const report = [
+    "### Synthetic AGY adapter verification",
+    "",
+    "Isolated Docker and native supervisor with simulated identity and model responses. Live upstream and cluster checks remain separate.",
+    "",
+    "| Phase | Backend | Enabled | Unsupported | Review |",
+    "| --- | --- | --- | --- | --- |",
+  ];
   for (const [phase, images] of [["baseline", baseline], ["upgrade", candidate], ["rollback", baseline]] as const) {
     const db = new PrismaClient();
     const store = new PrismaTaskStore(db);
@@ -82,10 +91,22 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
     try {
       const { app, config, headers } = harness;
       config.credentialsRoot = config.credentialsRootHost = root;
+      const operations = phase === "upgrade" ? ["review", "implementation"] : ["review"];
       const install = (serviceId: string) => parseCodingAgentAddons(JSON.stringify([{
-        id: agent, displayName: "AGY", login: ["apikey"], serviceId, ...images,
+        id: agent, displayName: "AGY", login: ["apikey"], operations, serviceId, ...images,
       }]));
       config.codingAgentAddons = install("gemini");
+      const capabilities = addonCapabilities(config.codingAgentAddons[0]!, true);
+      expect(capabilities).toEqual({ docker: operations, substrate: ["review"] });
+      const triggers = { review: "SLASH_REVIEW", implementation: "ISSUE_ASSIGNED_PLAN", session: "SESSION_OPEN" } as const;
+      for (const backend of ["docker", "substrate"] as const) {
+        const unsupported = ADDON_OPERATIONS.filter(op => !capabilities[backend].includes(op));
+        for (const op of ADDON_OPERATIONS) {
+          const refusal = addonOperationRefusal(config, agent, triggers[op], backend);
+          expect(Boolean(refusal)).toBe(unsupported.includes(op));
+        }
+        report.push(`| ${phase} | ${backend} | ${capabilities[backend].join(", ")} | ${unsupported.join(", ")} | Passed |`);
+      }
       const verify = () => app.inject({ method: "POST", url: "/api/credentials/" + credentialId + "/verify", headers });
       const bind = (cookie = headers.cookie) => app.inject({ method: "POST", url: "/api/system/credential-bindings",
         headers: { ...headers, cookie }, payload: { runnerAgent: agent, credentialId } });
@@ -203,5 +224,9 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
       await db.$disconnect();
       vi.unstubAllGlobals();
     }
+  }
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    report.push("", "A different owner could not rebind the account. Both backends rejected a changed service identity and reuse after owner deletion.", "");
+    await appendFile(process.env.GITHUB_STEP_SUMMARY, report.join("\n"));
   }
 }, 240_000);

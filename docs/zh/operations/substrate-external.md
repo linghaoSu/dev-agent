@@ -14,9 +14,13 @@ Dev Agent 的 Control 客户端按 [v1.1.0 发布协议](https://github.com/agen
 
 使用[现有 Compose 部署](./deploy)，代码与 Server 镜像版本保持一致。先做只读预检。示例默认不开通项目，但**启动 Server 后会回收已记录的 Actor**，包括删除已结束的 Actor。数据库中仍有待处理的运行记录时，请保持原控制面和 Atespace。
 
+在接收端运行 `bash deploy/release.sh check "$tag"`，脚本会汇总随服务部署的数据库中尚未释放的 Substrate 运行记录，包括任务结束后仍待处理的记录。回收完成前保留原 Control 地址和 Atespace。请用已保存的配置核对原地址，单靠运行记录无法确定控制面。
+
 使用仓库和任务工作区以外的独立目录，将权限设为 0700。放入 `token` 或成对的 `client.crt` 与 `client.key`，使用私有 CA 时再放入 `ca.crt`。目录使用绝对路径，仅含英文字母、数字、斜杠、点、下划线或连字符。
 
-在 `bash deploy/release.sh guide "$tag"` 中选择**已有 Substrate 集群**。默认按 Control 主机名校验证书。证书名称不同时，请填入集群管理员确认过的 DNS 名。新连接会调用 [ListAtespaces](https://github.com/agent-substrate/substrate/blob/16a64bfcacc70d0c151d3a4be810fe87632f34a5/api/ateapi/v1/ateapi.proto#L2095-L2107) 请求两条记录，只有一条有效结果且没有续页时才带出名称。未授权、接口未实现或无法唯一确定时，直接填写已授权的 Atespace，无需扩大列举权限。输入 `connect` 后先核对 GetActor 权限再保存。已有连接会跳过发现步骤。
+在 `bash deploy/release.sh guide "$tag"` 中选择**已有 Substrate 集群**。输入 `control.example.invalid:443` 这类 DNS 地址时，引导会自动用该主机名校验证书。经网关访问且证书使用其他已批准的域名时，在同一行输入两个名称，例如 `gateway.example.invalid:443 control.example.invalid`。仅提供 IP 时，引导会提示填写已授权的 DNS 名，或明确按 IP 校验。保存前请核对通过验证的名称。TLS 校验失败会停止发现。
+
+新连接会调用 [ListAtespaces](https://github.com/agent-substrate/substrate/blob/16a64bfcacc70d0c151d3a4be810fe87632f34a5/api/ateapi/v1/ateapi.proto#L2095-L2107) 请求两条记录，只有一条有效结果且没有续页时才带出名称。未授权、接口未实现或无法唯一确定时，直接填写已授权的 Atespace，无需扩大列举权限。输入 `connect` 后先核对 GetActor 权限再保存。已有连接会跳过发现步骤。
 
 分步执行时，`init` 后先填好 GitLab 配置，再从仓库根目录传入 TLS 地址、获授权的 Atespace 和凭据目录。
 

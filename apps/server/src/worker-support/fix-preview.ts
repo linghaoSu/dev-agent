@@ -7,6 +7,7 @@ const jobName = z.string().trim().min(1).max(255);
 const pipeline = z.object({ deployJob: jobName, playwrightJob: jobName }).strict()
   .refine(check => check.deployJob !== check.playwrightJob);
 const browser = z.object({
+  mergeRequestIid: z.number().int().positive().safe().optional(),
   sourceBranches: z.array(z.string().min(1).max(255)).min(1),
   playwrightSocket: z.string().regex(/^\/[^\0]+\.sock$/).refine(path => Buffer.byteLength(path) <= 107),
   previewUrl: z.string().refine(template => {
@@ -28,8 +29,18 @@ export function parseFixPreviewChecks(raw: string | undefined) {
   }
 }
 
-export type FixPreviewClient = Pick<GitLabClient, "getBranchHeadSha" | "getMergeRequest" | "compareRefs" |
-  "listPipelineJobsWithArtifacts" | "getPipelineTestReport">;
+export type FixPreviewClient = Pick<GitLabClient, "getBranchHeadSha" | "getMergeRequest" | "compareRefs"> &
+  Partial<Pick<GitLabClient, "listPipelineJobsWithArtifacts" | "getPipelineTestReport">>;
+
+export function canReadFixPreview(client: Partial<FixPreviewClient> | undefined): client is FixPreviewClient {
+  return Boolean(client?.getMergeRequest && client.getBranchHeadSha && client.compareRefs);
+}
+
+export function fixPreviewCheck(checks: ReturnType<typeof parseFixPreviewChecks>, projectId: number, iid?: number) {
+  const check = checks?.[projectId];
+  if (check && "playwrightSocket" in check && check.mergeRequestIid !== undefined && check.mergeRequestIid !== iid) return;
+  return check;
+}
 
 const commit = z.string().regex(/^[0-9a-f]{40}$/);
 const evidence = z.object({ sha: commit, count: z.number().int().positive().safe() });
@@ -49,13 +60,16 @@ export function previewSummary(taskId: string, payload: unknown) {
 type PreviewInput = {
   projectId: number; iid: number; sourceBranch: string; targetBranch: string;
   taskId: string; before: string; sha: string; check: z.infer<typeof projectChecks>;
+  onConfirmedPush?: () => void;
+  singleAttempt?: boolean;
 };
 
 export async function readFixPreviewMr(client: Pick<FixPreviewClient, "getMergeRequest">,
   { projectId, iid, check, sourceBranch, targetBranch }: Pick<PreviewInput, "projectId" | "iid" | "check" | "sourceBranch" | "targetBranch">,
   signal: AbortSignal) {
   signal.throwIfAborted();
-  if ("sourceBranches" in check && (sourceBranch === targetBranch || !check.sourceBranches.includes(sourceBranch))) {
+  if ("sourceBranches" in check && ((check.mergeRequestIid !== undefined && check.mergeRequestIid !== iid) ||
+      sourceBranch === targetBranch || !check.sourceBranches.includes(sourceBranch))) {
     throw new Error("修复预览仅允许受信任的独立源分支。");
   }
   const mr = await client.getMergeRequest(projectId, iid, signal);
@@ -122,6 +136,7 @@ export async function verifyFixPreview(client: FixPreviewClient, input: PreviewI
         const { diffs } = await client.compareRefs(projectId, input.before, sha, signal);
         if (!diffs.length) throw new Error("修复提交没有文件变化，未验证预览。");
         changed = true;
+        input.onConfirmedPush?.();
       }
       const pipelineId = mr?.head_pipeline?.sha === sha && mr.head_pipeline.id;
       if (mr && "playwrightSocket" in check) {
@@ -131,6 +146,7 @@ export async function verifyFixPreview(client: FixPreviewClient, input: PreviewI
           return result;
         }
       } else if ("deployJob" in check && pipelineId && Number.isSafeInteger(pipelineId) && pipelineId > 0) {
+        if (!client.listPipelineJobsWithArtifacts || !client.getPipelineTestReport) throw new Error("无法读取预览流水线证据。");
         const jobs = await client.listPipelineJobsWithArtifacts(projectId, pipelineId, signal, "all");
         const deploy = jobs.find(job => job.name === check.deployJob);
         const browser = jobs.find(job => job.name === check.playwrightJob);
@@ -156,6 +172,7 @@ export async function verifyFixPreview(client: FixPreviewClient, input: PreviewI
           return { taskId: input.taskId, sha, pipelineId, count: cases.length };
         }
       }
+      if (input.singleAttempt) throw new Error("修复预览尚未就绪，请在部署结束后重试复验。");
       await delay(10_000, undefined, { signal });
     }
   } catch (error) {

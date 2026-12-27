@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCodexApiKeyCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
-import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-proxy.ts";
+import { registerCodexApiKeyGateway, registerSubstrateCodexGateway, SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from "../apps/server/src/http/gateway-proxy.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
@@ -129,7 +129,7 @@ describe("native Codex API-key gateway draft (N9a)", () => {
       expect(response.payload).toContain(expectedDetail);
     });
 
-  it("forces one OAuth token refresh and retries when upstream returns 401 before local JWT expiry", async () => {
+  it("shares one renewal across simultaneous Docker and Substrate 401s before local JWT expiry", async () => {
     root = await mkdtemp(path.join(tmpdir(), "native-codex-oauth-401-refresh-"));
     const config = { credentialsRoot: root };
     const store = new InMemoryStore();
@@ -158,12 +158,17 @@ describe("native Codex API-key gateway draft (N9a)", () => {
       }),
     };
 
+    let release!: () => void;
+    const bothStale = new Promise<void>(resolve => { release = resolve; });
+    let staleCalls = 0;
     const fetcher = vi.fn<typeof fetch>(async (url, init) => {
       if (url === "https://auth.openai.com/oauth/token") {
         return Response.json({ access_token: freshBearer, refresh_token: "synthetic-refresh-2" });
       }
       const authHeader = new Headers(init?.headers).get("authorization");
       if (authHeader === `Bearer ${staleBearer}`) {
+        if (++staleCalls === 2) release();
+        await bothStale;
         return Response.json({ error: { message: "Your authentication token has expired. Please try refreshing it." } }, { status: 401 });
       }
       expect(authHeader).toBe(`Bearer ${freshBearer}`);
@@ -172,26 +177,88 @@ describe("native Codex API-key gateway draft (N9a)", () => {
 
     const app = Fastify();
     close = () => app.close();
-    await registerCodexApiKeyGateway(app, {
-      store, config, taskTokens: tokens, modelUpstream: { fetch: fetcher },
-      getNativeCodexOAuth: createNativeCodexModelAuthorization({
-        store, config, db: fakeDb as unknown as Parameters<typeof createNativeCodexModelAuthorization>[0]["db"], fetcher,
-      }),
+    const getAuthorization = createNativeCodexModelAuthorization({
+      store, config, db: fakeDb as unknown as Parameters<typeof createNativeCodexModelAuthorization>[0]["db"], fetcher,
     });
-
-    const response = await app.inject({
-      method: "POST", url: `/proxy/openai/${credential.id}/v1/responses`,
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    await registerCodexApiKeyGateway(app, {
+      store, config, taskTokens: tokens, modelUpstream: { fetch: fetcher }, getNativeCodexOAuth: getAuthorization,
+    });
+    await registerSubstrateCodexGateway(app, {
+      modelUpstream: { fetch: fetcher },
+      async authorize(actor) {
+        if (actor !== "fixture.actor") return;
+        const authorization = await getAuthorization(credential);
+        if (authorization) return { model: "fixture-model", authorization, isActive: async () => true };
+      },
+    });
+    const post = (url: string, presented: string) => app.inject({
+      method: "POST", url, headers: { authorization: `Bearer ${presented}` },
       payload: { model: "fixture-model", stream: true, input: [] },
     });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.payload).toBe("data: refreshed-ok\n\n");
+    const responses = await Promise.all([
+      post(`/proxy/openai/${credential.id}/v1/responses`, token),
+      post(`${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`, "fixture.actor"),
+    ]);
+    for (const response of responses) {
+      expect(response.statusCode).toBe(200);
+      expect(response.payload).toBe("data: refreshed-ok\n\n");
+    }
+    expect(reservations.size).toBe(0);
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      "https://chatgpt.com/backend-api/codex/responses",
       "https://chatgpt.com/backend-api/codex/responses",
       "https://auth.openai.com/oauth/token",
       "https://chatgpt.com/backend-api/codex/responses",
+      "https://chatgpt.com/backend-api/codex/responses",
     ]);
+  });
+
+  it.each(["docker", "substrate"] as const)("rechecks expiry and cancellation at the %s retry boundary", async backend => {
+    const store = new InMemoryStore();
+    const credential = await store.createCredential({ method: "oauth", agent: "codex", label: "retry fixture",
+      ownerGitlabUserId: 1, ownerUsername: "alice" });
+    const tokens = createProxyTaskTokenService(store);
+    const taskId = "synthetic-cancel";
+    const { token } = await tokens.issue({ taskId, credentialId: credential.id });
+    const app = Fastify();
+    close = () => app.close();
+    let active = true;
+    let expiresAt = Date.now() + 60_000;
+    const refresh = vi.fn(async () => ({ bearer: "fresh", expiresAt: Date.now() + 60_000 }));
+    const current = () => ({ bearer: "stale", get expiresAt() { return expiresAt; }, refreshAfterUnauthorized: refresh });
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ id: "fixture-response" }));
+    const modelUpstream = { fetch: upstream };
+    if (backend === "docker") {
+      await registerCodexApiKeyGateway(app, { store, config: { credentialsRoot: "/unused" }, taskTokens: tokens,
+        modelUpstream, getNativeCodexOAuth: async () => current() });
+    } else {
+      await registerSubstrateCodexGateway(app, { modelUpstream, authorize: async () => ({
+        model: "fixture-model", authorization: current(), isActive: async () => active,
+      }) });
+    }
+    const post = () => app.inject({
+      method: "POST", url: backend === "docker" ? `/proxy/openai/${credential.id}/v1/responses` : `${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`,
+      headers: { authorization: `Bearer ${token}` }, payload: { model: "fixture-model", input: [] },
+    });
+    upstream.mockImplementationOnce(async () => {
+      expiresAt = Date.now() - 1;
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "UND_ERR_CONNECT_TIMEOUT" }) });
+    });
+    expect((await post()).statusCode).toBe(200);
+    expect(upstream.mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization"))).toEqual(["Bearer stale", "Bearer fresh"]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    expiresAt = Date.now() + 60_000;
+    upstream.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    refresh.mockImplementationOnce(async () => {
+      active = false;
+      await tokens.revoke({ taskId });
+      return { bearer: "must-not-send", expiresAt };
+    });
+    expect((await post()).statusCode).toBe(403);
+    expect((await post()).statusCode).toBe(backend === "docker" ? 401 : 403);
+    expect(upstream).toHaveBeenCalledTimes(3);
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it("relays the original upstream 401 when forced OAuth refresh is rejected", async () => {

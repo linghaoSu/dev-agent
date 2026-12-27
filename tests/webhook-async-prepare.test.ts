@@ -302,9 +302,9 @@ describe("task execution evidence", () => {
 });
 
 describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
-  it.each(["review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker"])("binds the first %s to a plan, then publishes only after approval", async scenario => {
+  it.each(["review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker", "retry_preview"])("binds the first %s to a plan, then publishes only after approval", async scenario => {
     const retained = scenario === "slash_fix_after_docker";
-    const kind = retained ? "slash_fix" : scenario === "cancel_preview" ? "pipeline_auto_fix" : scenario;
+    const kind = retained || scenario === "retry_preview" ? "slash_fix" : scenario === "cancel_preview" ? "pipeline_auto_fix" : scenario;
     const native = backend === "substrate";
     const pipeline = kind === "pipeline_auto_fix";
     const browser = kind === "slash_fix";
@@ -416,6 +416,10 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       let body = "";
       for await (const chunk of request) body += chunk;
       requests.push({ method: request.method, path: request.url, body: JSON.parse(body) });
+      if (scenario === "retry_preview" && requests.length === 1) {
+        response.writeHead(422, { "x-preview-stage": "check" }).end("private");
+        return;
+      }
       response.end(JSON.stringify({ sha: await head(), count: 2 }));
     });
     try {
@@ -429,6 +433,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       const prepareMergeRequest = vi.fn(async () => ({ headSha: await head(), workspacePath: root }));
       const worker = await createEnforceWorker(store, config, runner, { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
         substrateReview: native ? dispatcher : undefined, gitlabClient,
+        enqueueReportRetry: queue.enqueueReportRetry,
         userAuth: { hasWriteScope: () => true, authenticateUserId: async id => id === approver.id
           ? { ...approver, accessToken, scopes: ["api", "write_repository"] } : undefined },
         workspaceProvider: {
@@ -520,7 +525,34 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
           return audit(event);
         });
       }
-      const implementation = await run(approved.taskId);
+      const retry = () => app.inject({ method: "POST", url: `/api/tasks/${approved.taskId}/rerun`, payload: {} });
+      if (scenario === "retry_preview") {
+        await worker.processTask(approved.taskId);
+        const published = await head();
+        expect(published).not.toBe(base);
+        const failed = await store.getTask(approved.taskId);
+        expect(failed, failed?.errorMessage).toMatchObject({ status: "FAILED",
+          payload: { fixPreviewRetry: { taskId: approved.taskId, sha: published } } });
+        expect(failed?.errorMessage).not.toContain("private");
+        const live = await getMergeRequest();
+        getMergeRequest.mockResolvedValueOnce({ ...live, diff_refs: { ...live.diff_refs, head_sha: base } });
+        expect((await retry()).statusCode).toBe(409);
+        expect(requests).toHaveLength(1);
+        const result = await retry();
+        expect(result.statusCode, result.body).toBe(200);
+        expect(result.json()).toEqual({ status: "verified", taskId: approved.taskId });
+        expect(queue.enqueueReportRetry).toHaveBeenCalledWith(approved.taskId, 0);
+        await worker.processReportRetry(approved.taskId, new Date());
+        const reported = await store.getTask(approved.taskId);
+        expect(reported?.reportStatus, reported?.lastReportError).toBe("REPORTED");
+        expect((await retry()).statusCode).toBe(409);
+        expect(await head()).toBe(published);
+        expect(queue.enqueue).toHaveBeenCalledTimes(2);
+        expect(requests).toHaveLength(2);
+        expect(requests.shift()).toEqual(requests[0]);
+      }
+      const implementation = scenario === "retry_preview" ? (await store.getTask(approved.taskId))! : await run(approved.taskId);
+      expect(implementation.status).toBe("COMPLETED");
       expect(implementation).toMatchObject({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: { gitlabUserId: 79 },
         payload: { approvedPlan: { artifactId: artifact.id, planHash: artifact.planHash, approvalNoteId: "42" } } });
       expect(executePromptInContainer).toHaveBeenCalledTimes(native ? 0 : 2);
