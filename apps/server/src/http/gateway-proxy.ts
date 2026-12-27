@@ -482,9 +482,17 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
         }
         let bearer: string | undefined;
         let nativeOAuth: NativeCodexModelAuthorization | undefined;
+        let isActive: CodexResponsesAuthorization["isActive"] | undefined;
         try {
           const row = await deps.store.getCredential(credentialId);
           if (row?.agent === "codex" && row.disabledReason === undefined) {
+            isActive = async () => {
+              const current = await resolveGatewayTaskToken(deps.taskTokens, presented, credentialId, request.log);
+              if (!current || current.taskId !== bound.taskId || current.sessionId !== bound.sessionId) return false;
+              const live = await deps.store.getCredential(credentialId);
+              return !!live && live.agent === row.agent && live.method === row.method && live.disabledReason === undefined &&
+                live.storageDir === row.storageDir && live.ownerGitlabUserId === row.ownerGitlabUserId;
+            };
             if (row.method === "apikey") {
               bearer = await readNativeCodexApiKey(credentialServerDir(deps.config, row.storageDir ?? row.id));
             } else if (row.method === "oauth") {
@@ -502,12 +510,12 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
         } catch {
           // Do not disclose or log file contents, paths or credential metadata.
         }
-        if (!bearer) return reply.code(401).send({ error: "Invalid gateway credential" });
-        authenticated.set(request, { bearer, presented, nativeOAuth });
+        if (!bearer || !isActive) return reply.code(401).send({ error: "Invalid gateway credential" });
+        authenticated.set(request, { bearer, presented, nativeOAuth, isActive });
       },
     }, async (request, reply) => {
       const entry = authenticated.get(request);
-      if (!entry) return reply.code(401).send({ error: "Invalid gateway credential" });
+      if (!entry || !await entry.isActive().catch(() => false)) return reply.code(401).send({ error: "Invalid gateway credential" });
       return forwardCodexResponses(request, reply,
         observeHeaders(fetcher, request, deps.observeQuota, entry.nativeOAuth ? "codex" : "api"), entry, new Uint8Array((request.body as Buffer | undefined) ?? Buffer.alloc(0)));
     });
@@ -518,6 +526,7 @@ type CodexResponsesAuthorization = {
   bearer: string;
   presented: string;
   nativeOAuth?: NativeCodexModelAuthorization;
+  isActive(): Promise<boolean>;
 };
 
 const nativeCodexResponses = "https://chatgpt.com/backend-api/codex/responses";
@@ -540,8 +549,16 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
   let redactor = upstreamErrorRedactor(entry.bearer, entry.presented);
   // A Responses POST may already have run after any other transport error.
   // Only retry an undici connection timeout, under the original deadline.
-  const connect: GatewayFetcher = async (url, init) => {
+  const denied = () => Response.json({ error: "Invalid gateway credential" }, { status: 403 });
+  const connect = async (url: string, init: RequestInit, authorization?: NativeCodexModelAuthorization): Promise<Response> => {
     for (let attempt = 0; ; attempt++) {
+      if (attempt > 0 && !await entry.isActive().catch(() => false)) return denied();
+      if (init.signal?.aborted) throw init.signal.reason ?? new Error("Aborted");
+      if (authorization?.expiresAt !== undefined && !(authorization.expiresAt > Date.now())) {
+        // Use the same bounded refresh path as a remote rejection, without
+        // sending the expired bearer or replaying a completed model request.
+        return Response.json({ error: "Expired gateway credential" }, { status: 401 });
+      }
       try {
         return await fetcher(url, init);
       } catch (error) {
@@ -553,9 +570,13 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
     }
   };
   const send: GatewayFetcher = async (url, init) => {
-    const response = await connect(url, init);
+    const response = await connect(url, init, entry.nativeOAuth);
     if (response.status !== 401 || init.signal?.aborted || !entry.nativeOAuth?.refreshAfterUnauthorized) {
       return response;
+    }
+    if (!await entry.isActive().catch(() => false) || init.signal?.aborted) {
+      await response.body?.cancel().catch(() => undefined);
+      return denied();
     }
     let refusal: OAuthDenial | undefined;
     const refreshed = await entry.nativeOAuth.refreshAfterUnauthorized(reason => { refusal = reason; });
@@ -563,18 +584,19 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
       await response.body?.cancel().catch(() => undefined);
       throw init.signal.reason ?? new Error("Aborted");
     }
-    if (!refreshed || refreshed.bearer === entry.bearer) {
+    if (!refreshed || refreshed.bearer === entry.bearer || refreshed.accountId !== entry.nativeOAuth.accountId) {
       request.log.warn({ reason: refusal ?? "oauth_no_valid_bearer" }, "Native Codex OAuth refresh after upstream 401 failed");
       return response;
     }
     await response.body?.cancel().catch(() => undefined);
+    if (!await entry.isActive().catch(() => false)) return denied();
     redactor = composeRedactors(redactor, upstreamErrorRedactor(refreshed.bearer, entry.presented));
     const retryHeaders: Record<string, string> = {
       ...(init.headers as Record<string, string>),
       authorization: `Bearer ${refreshed.bearer}`,
     };
     if (refreshed.accountId) retryHeaders["chatgpt-account-id"] = refreshed.accountId;
-    return connect(url, { ...init, headers: retryHeaders });
+    return connect(url, { ...init, headers: retryHeaders }, refreshed);
   };
   const dynamicRedactor: SecretRedactor = {
     get active() { return redactor.active; },
@@ -677,7 +699,7 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
         return new Response(observed, { status: response.status, statusText: response.statusText, headers: response.headers });
       };
       return forwardCodexResponses(request, reply, observeUpstream, {
-        bearer: authorization.bearer, presented: entry.presented, nativeOAuth: authorization,
+        bearer: authorization.bearer, presented: entry.presented, nativeOAuth: authorization, isActive: () => entry.lease.isActive(),
       }, new Uint8Array(Buffer.from(JSON.stringify({ ...body, store: false }))), signal);
     });
   });
