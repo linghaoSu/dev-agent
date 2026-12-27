@@ -114,11 +114,13 @@ describe("first unsigned native slash review", () => {
 });
 
 describe("verified review attribution", () => {
-  it.each(["docker", "substrate"])("traces each %s requester on the joined task and keeps a new head independent", async backend => {
+  it.each(["docker", "substrate"])("traces each %s requester and stops a queued review when its signed head changes", async backend => {
     const store = new InMemoryStore();
+    const config = ownCredentialSetup({ ...createConfig(), webhookSecret: "test-token", codegraphInitEnabled: false });
+    const ensurePersistentContainer = vi.fn(), executePromptInContainer = vi.fn();
+    const runner = { ensurePersistentContainer, executePromptInContainer } as unknown as DockerAgentRunner;
     const app = await createServerApp({
-      config: ownCredentialSetup({ ...createConfig(), webhookSecret: "test-token" }),
-      store, queue: createQueue(), runner: {} as DockerAgentRunner,
+      config, store, queue: createQueue(), runner,
       launchGate: { preflight: async () => ({ admit: true, payload: {} }), resolvePreferredAgent: async () => undefined },
       nativeReviewScope: () => backend === "substrate",
     });
@@ -147,6 +149,35 @@ describe("verified review attribution", () => {
       const audit = JSON.stringify(await store.listAuditEvents({ actions: ["gitlab_note"] }));
       expect(audit).not.toContain("requester-");
       expect(audit).not.toContain("/review");
+
+      // HEAD moved to B while A was waiting. Never run A against the checkout for B.
+      expect(await store.getTask(first.taskId)).toMatchObject({ headSha: a, status: "PENDING" });
+      const project = { id: 123, pathWithNamespace: "group/project" };
+      const getMergeRequest = vi.fn(async () => ({
+        state: "opened", iid: 45, project_id: project.id, source_project_id: project.id,
+        sha: b, target_branch: "main", diff_refs: { head_sha: b, base_sha: "c".repeat(40) },
+      }));
+      const prepareMergeRequest = vi.fn(async () => ({ headSha: b, workspacePath: "/tmp/ci-agent/123-mr-45" }));
+      const start = vi.fn(), stageInput = vi.fn();
+      const native = backend === "substrate";
+      const worker = await createEnforceWorker(store, config, runner, undefined, {
+        workspaceProvider: { prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+        substrateReview: native ? new SubstrateReviewDispatcher({
+          project, gitlabOrigin: config.gitlabUrl, modelProvider: "openai-api-key-fixture",
+          gitlab: { getMergeRequest, getProject: async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace }) },
+          actors: { start }, runs: { get: async () => undefined },
+          receipts: { stageInput, stagedInput: vi.fn(), result: vi.fn() }, plan: vi.fn(),
+        }) : undefined,
+      });
+      await worker.processTask(first.taskId);
+      expect(await store.getTask(first.taskId)).toMatchObject({ headSha: a, status: native ? "FAILED" : "CANCELLED",
+        errorMessage: expect.stringContaining(native ? "no longer matches the pinned Substrate review" : "head changed after the GitLab review note") });
+      expect(await store.getTask(second.taskId)).toMatchObject({ headSha: b, status: "PENDING" });
+      expect(prepareMergeRequest).toHaveBeenCalledTimes(native ? 0 : 1);
+      expect(stageInput).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+      expect(ensurePersistentContainer).not.toHaveBeenCalled();
+      expect(executePromptInContainer).not.toHaveBeenCalled();
     } finally { await app.close(); }
   });
 });
@@ -450,6 +481,10 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     const retryPipeline = vi.fn(async () => undefined);
     const gitlabClient = { getMergeRequest, getBranchHeadSha: async (_id: number | string, branch: string) => branch === "main" ? base : head(),
       createDraftMergeRequest: vi.fn(),
+      getCommit: async (_id: number | string, sha: string) => {
+        const [id, parents, author_email, committer_email] = (await git(root, "show", "-s", "--format=%H%n%P%n%ae%n%ce", sha)).split("\n");
+        return { id, parent_ids: parents.split(" "), author_email, committer_email };
+      },
       compareRefs: async (_project: number | string, from: string, to: string) => ({
         diffs: (await git(root, "diff", "--name-only", from, to)).split("\n").filter(Boolean)
           .map(path => ({ old_path: path, new_path: path })),
@@ -587,7 +622,14 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(queued.status, queued.reason).toBe("queued");
       expect(getMergeRequest).toHaveBeenCalledWith(123, 45);
       expect(retryPipeline).toHaveBeenCalledTimes(pipeline ? 1 : 0);
+      const effect = async (taskId: string) => {
+        const response = await app.inject({ url: "/api/tasks/" + taskId });
+        expect(response.statusCode).toBe(200);
+        expect(response.json().task.payload).not.toHaveProperty("taskBranchReadback");
+        return response.json().task.execution.effect;
+      };
       const plan = await run(queued.taskId);
+      expect(await effect(plan.id)).toEqual({ stage: "generated", source: "plan", headSha: base });
       expect(plan).toMatchObject({ trigger: "MR_FIX_PLAN", generation: 1, headSha: base, payload: { mrFixPlan: { source: { kind } } } });
       expect(plan.triggerActor?.username).toBe(pipeline ? undefined : "alice");
       expect(plan.triggerActor?.gitlabUserId).toBe(pipeline ? undefined : 7);
@@ -621,6 +663,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(await head()).toBe(base);
       const approved = await post(approval);
       expect(approved.status).toBe("queued");
+      expect(await effect(approved.taskId)).toBeUndefined();
       if (scenario === "slash_fix") {
         // The question has a different MR and uses the fixture's read-only fetch.
         duringRepair = async () => {
@@ -648,6 +691,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
           agyMrPatch: "publish", substrateApprovedMrPublication: { published: false, agyPath: "sum.js", approverUserId: 79 },
         } });
         expect(pushes).toEqual([await head()]);
+        expect(await effect(approved.taskId)).toEqual({ stage: "committed", source: "git", headSha: await head() });
         await store.updateTask(approved.taskId, { processAfter: new Date(0).toISOString() });
       }
       if (retained) {
@@ -673,6 +717,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         getMergeRequest.mockResolvedValueOnce({ ...live, diff_refs: { ...live.diff_refs, head_sha: base } });
         expect((await retry()).statusCode).toBe(409);
         expect(requests).toHaveLength(1);
+        expect(await effect(approved.taskId)).toEqual({ stage: "pushed", source: "source-branch", headSha: published });
         const result = await retry();
         expect(result.statusCode, result.body).toBe(200);
         expect(result.json()).toEqual({ status: "verified", taskId: approved.taskId });
@@ -688,6 +733,9 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       }
       const implementation = scenario === "retry_preview" ? (await store.getTask(approved.taskId))! : await run(approved.taskId);
       expect(implementation.status).toBe("COMPLETED");
+      expect(await effect(implementation.id)).toEqual(browser || pipeline
+        ? { stage: "verified", source: browser ? "playwright" : "pipeline", headSha: await head() }
+        : { stage: "pushed", source: "source-branch", headSha: await head() });
       expect(implementation).toMatchObject({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: { gitlabUserId: 79 },
         payload: { approvedPlan: { artifactId: artifact.id, planHash: artifact.planHash, approvalNoteId: "42" } } });
       expect(executePromptInContainer).toHaveBeenCalledTimes(native || agy ? 0 : 2);

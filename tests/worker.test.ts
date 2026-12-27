@@ -52,7 +52,7 @@ import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { createTaskQueue, type TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import { tryAcquireWorkspaceLease } from "../apps/server/src/workspace-lease.ts";
 import type { DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
-import { taskExecutionEvidence } from "../apps/server/src/task-execution-evidence.ts";
+import { readTaskPlanEffect, taskExecutionEvidence } from "../apps/server/src/task-execution-evidence.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import type { AgentLog, AgentName, Task } from "../packages/shared/src/index.ts";
 import { defaultReviewViewHoverConfig, type AppConfig } from "../apps/server/src/config.ts";
@@ -2921,6 +2921,7 @@ describe("Worker", () => {
       expect(hasNewerRelevantIssueNote).toHaveBeenCalledWith(expect.objectContaining({ contextSnapshotId: "issue-fixture" }));
       expect(start).toHaveBeenCalledTimes(1);
       const artifact = await store.getIssuePlanArtifactForTask(task.id);
+      expect(await readTaskPlanEffect(task, store)).toEqual(stale ? undefined : { stage: "generated", source: "plan" });
       if (stale) expect(artifact).toBeUndefined();
       else {
         expect(artifact).toMatchObject({ taskId: task.id, issueIid: 9, approvalStatus: "PENDING" });
@@ -2929,6 +2930,10 @@ describe("Worker", () => {
         const markdown = await readFile(artifact!.sourcePath, "utf8");
         expect(markdown).toContain("Implement a CSV download and verify validation.");
         expect(planHash(markdown)).toBe(artifact!.planHash);
+        await writeFile(artifact!.sourcePath, markdown + " changed");
+        expect(await readTaskPlanEffect(task, store)).toBeUndefined();
+        await rm(artifact!.sourcePath);
+        expect(await readTaskPlanEffect(task, store)).toBeUndefined();
       }
       expect(await store.listProjectTasksByTrigger(task.project.id, "ISSUE_PLAN_APPROVED_IMPLEMENTATION", 10)).toEqual([]);
       expect(reportSuccess).toHaveBeenCalledTimes(1);
@@ -3104,6 +3109,8 @@ describe("Worker", () => {
       const plan = await store.createMergeRequestPlanArtifact({ taskId: planTask.id, projectId: project.id, mergeRequestIid: mergeRequest.iid,
         headSha: base, generation: 1, sourceBranch: "topic", targetBranch: "main", sourcePath, planHash: planHash(markdown),
         sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/annotation" });
+      expect(await readTaskPlanEffect({ ...planTask, generation: 2 }, store)).toBeUndefined();
+      expect(await readTaskPlanEffect({ ...planTask, project: { ...project, id: 999 } }, store)).toBeUndefined();
       const task = await store.createTask({ project, mergeRequest, headSha: base, generation: 1, agent: "codex",
         trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: approver,
         payload: { approvedPlan: { artifactId: plan.id, planHash: plan.planHash, approvalNoteId: "42" },
@@ -3210,6 +3217,12 @@ describe("Worker", () => {
       }
       expect(saved, saved?.errorMessage).toMatchObject({ status: "COMPLETED", reportableHeadSha: candidateSha, reportableGeneration: 1 });
       expect(taskExecutionEvidence(saved!, []).publishedHeadSha).toBe(candidateSha);
+      const publication = { stage: "pushed", source: "source-branch", headSha: candidateSha };
+      const withPreview = (taskId: string, sha: string) => taskExecutionEvidence({ ...saved!,
+        payload: { ...(saved!.payload as object), fixPreview: { taskId, sha, source: "playwright", count: 1 } },
+      }, []).effect;
+      expect(withPreview("another-task", candidateSha)).toEqual(publication);
+      expect(withPreview(saved!.id, base)).toEqual(publication);
       expect(await store.getMergeRequestLifecycle(project.id, mergeRequest.iid)).toMatchObject({ headSha: candidateSha });
       expect(stageInput).toHaveBeenCalledOnce();
       expect(staged).toMatchObject({ targetSha: base, baseSha: base, sourceBranch: "topic",
@@ -3310,6 +3323,14 @@ describe("Worker", () => {
         { reportSuccess: vi.fn(), reportFailure: vi.fn() } as unknown as GitLabReporter, {
           substrateReview: { supports: () => true, requiresApprovedIssueImplementation: () => true,
             modelProvider: "codex-native-oauth", resolveIssueHead, dispatch },
+          gitlabClient: {
+            createDraftMergeRequest: vi.fn(),
+            getMergeRequest: async () => ({ iid: draft.iid, state: "opened", source_project_id: project.id,
+              target_project_id: project.id, source_branch: pushedBranch, target_branch: "main", sha: candidateSha }),
+            getCommit: async () => ({ id: candidateSha, parent_ids: [base] }),
+            getBranchHeadSha: async (_project, branch) => branch === pushedBranch ? candidateSha : base,
+            compareRefs: async () => ({ diffs: [{ old_path: "sum.js", new_path: "sum.js" }] }),
+          },
           contextProvider: {
             getIssueContext: async () => ({ contextSnapshotId: "issue", taskId: task.id, trigger: task.trigger,
               selector: "issue-plan", contextFetchedAt: date, projectId: project.id,
@@ -3348,6 +3369,9 @@ describe("Worker", () => {
       expect(resolveIssueHead).toHaveBeenCalledOnce();
       expect(await store.getTask(task.id)).toMatchObject({ status: "COMPLETED", headSha: base });
       expect(await store.getIssuePlanArtifact(plan.id)).toMatchObject({ draftMergeRequestIid: draft.iid });
+      const finished = (await store.getTask(task.id))!;
+      expect(taskExecutionEvidence(finished, []).effect).toEqual({ stage: "pushed", source: "source-branch", headSha: candidateSha });
+      expect(taskExecutionEvidence({ ...finished, approvalActor: { ...approver, gitlabUserId: 80 } }, []).effect).toBeUndefined();
     } finally {
       vi.restoreAllMocks();
       await rm(tempDir, { recursive: true, force: true });
@@ -3379,6 +3403,11 @@ describe("Worker", () => {
         };
         await store.updateTask(task.id, { status: "RUNNING", runOwner: "interrupted", runClaimUntil: "2000-01-01T00:00:00Z",
           workerPhase: "EXECUTING", containerId: native ? "" : "retained", payload: native ? payloadWithSubstrateReview(payload) : payload });
+        const intent = (await store.getTask(task.id))!;
+        const pending = { ...payload, [key]: { ...payload[key], published: false } };
+        const effect = taskExecutionEvidence({ ...intent, payload: native ? payloadWithSubstrateReview(pending) : pending }, []).effect;
+        expect(effect).toEqual(["task", "actor", "tree", "mode"].includes(scenario)
+          ? undefined : { stage: "committed", source: "git", headSha: candidate });
         await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
           generation: scenario === "generation" ? 2 : 1, headSha: source, status: "OPEN", containerId: "", workspacePath: "" });
         const readRemote = vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockResolvedValue({
@@ -3426,6 +3455,7 @@ describe("Worker", () => {
           if (!confirmed) return;
           expect(finished).toMatchObject({ reportableHeadSha: candidate, reportStatus: "PENDING", payload: { [key]: { published: true } } });
           expect(taskExecutionEvidence(finished, []).publishedHeadSha).toBe(candidate);
+          expect(taskExecutionEvidence(finished, []).effect).toEqual({ stage: "pushed", source: "source-branch", headSha: candidate });
           expect(taskExecutionEvidence({ ...finished, reportableHeadSha: source }, []).publishedHeadSha).toBeUndefined();
           expect(taskExecutionEvidence({ ...finished, reportableGeneration: 2 }, []).publishedHeadSha).toBeUndefined();
           expect(finished.runOwner).toBeUndefined();

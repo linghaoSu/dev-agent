@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { loadConfig } from "../apps/server/src/config.ts";
-import { fixPreviewCheck, parseFixPreviewChecks, previewSummary, verifyFixPreview, type FixPreviewAttempt } from "../apps/server/src/worker-support/fix-preview.ts";
+import { fixPreviewCheck, parseFixPreviewChecks, previewSummary, readFixPreviewReceipt, verifyFixPreview, type FixPreviewAttempt } from "../apps/server/src/worker-support/fix-preview.ts";
 
 const before = "a".repeat(40), sha = "b".repeat(40);
 const check = { deployJob: "deploy", playwrightJob: "browser" };
@@ -170,6 +170,15 @@ it("waits through stale MR metadata and running jobs, then ties the result to th
   expect(fixPreview).toEqual({ taskId: "one", sha, pipelineId: 42, count: 1 });
   expect(previewSummary("two", { fixPreview })).toBeUndefined();
   expect(previewSummary("one", { fixPreview })).toContain(sha);
+});
+
+it("does not promote a positive test count over a failed preview comparison", () => {
+  const evidence = { v: 1, source: "playwright", retry: true, versionMatch: true, apiRef: 1, apiAvailable: true };
+  for (const failure of [{ versionMatch: false }, { failedStage: "api" }, { fieldsMatch: false, totalMatches: true }]) {
+    const fixPreview = { taskId: "one", sha, count: 2, source: "playwright", evidence: { ...evidence, ...failure } };
+    expect(readFixPreviewReceipt("one", { fixPreview })?.verified).toBe(false);
+    expect(previewSummary("one", { fixPreview })).toContain("待复验");
+  }
 });
 
 it("does not accept a fork, an unchanged branch, or a different head at writeback", async () => {

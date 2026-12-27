@@ -4858,6 +4858,16 @@ describePrisma("PrismaTaskStore", () => {
    * handed to the fake Prisma client; on PostgreSQL each clause is asserted
    * by the rows it keeps out (consolidation plan 1.4, F4b).
    */
+  it("only reads execution receipts for the selected project task IDs", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const receipt = { source: "system", projectId: 21, action: "execution_receipt", result: "docker" } as const;
+    await store.createAuditEvent({ ...receipt, taskId: "first" });
+    await store.createAuditEvent({ ...receipt, taskId: "other" });
+    const filter = { projectId: 21, actions: ["execution_receipt"] as const };
+    expect((await store.listAuditEvents({ ...filter, taskIds: ["first"] })).map(row => row.taskId)).toEqual(["first"]);
+    expect(await store.listAuditEvents({ ...filter, taskIds: [] })).toEqual([]);
+  });
+
   it("applies the credential audit filter, cursor, order and page size on PostgreSQL", async () => {
     const prisma = await freshPrismaClient();
     const store = new PrismaTaskStore(prisma);

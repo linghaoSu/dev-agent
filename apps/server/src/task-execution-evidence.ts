@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
 import {
   executionFailureCategories, executionFailureStages, reviewModelFailure, reviewModelFailureMessages,
-  type Task, type TaskExecutionEvidence, type TaskExecutionFailure,
+  type Task, type TaskEffectEvidence, type TaskExecutionEvidence, type TaskExecutionFailure,
 } from "@ci-agent/shared";
-import type { AuditEvent } from "./store.ts";
-import { isPinnedSubstrateReview } from "./runner-route.ts";
-import { readPublishedRebase } from "./runtime/substrate/rebase-publication.ts";
-import { readPublishedSubstrateApprovedMr } from "./runtime/substrate/approved-mr-publication.ts";
+import { isAgyPatchTask } from "./agy-mr-patch.ts";
+import { planHash } from "./plan-artifacts.ts";
+import type { AuditEvent, TaskStore } from "./store.ts";
+import { isPinnedSubstrateReview, savedRunnerRoute } from "./runner-route.ts";
+import { readPlanArchive } from "./runtime/substrate/approved-implementation.ts";
+import { readCommitsPublication, readPublishedRebase } from "./runtime/substrate/rebase-publication.ts";
+import { readSubstrateMrPublication } from "./runtime/substrate/approved-mr-publication.ts";
+import { isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
+import { readTaskBranchHead } from "./worker-support/branch-readback.ts";
+import { readFixPreviewReceipt } from "./worker-support/fix-preview.ts";
 import { isRunnerInfrastructureExitCode } from "./worker-support/misc.ts";
 
 type Stage = TaskExecutionFailure["stage"];
@@ -60,16 +66,75 @@ export function dockerExitFailure(exitCode: number, tail: readonly string[], hin
   return executionFailure(hint ? "model" : "process", exitCode, known ?? reviewModelFailure(hint));
 }
 
+const gitSha = /^[a-f0-9]{40}$/;
+
+/** Read only an authorized task's own archive, never a path from its payload. */
+export async function readTaskPlanEffect(task: Task, store: Pick<TaskStore,
+  "getIssuePlanArtifactForTask" | "getMergeRequestPlanArtifactForTask">): Promise<TaskEffectEvidence | undefined> {
+  const artifact = task.trigger === "MR_FIX_PLAN" || task.trigger === "MR_FIX_PLAN_REVISED"
+    ? await store.getMergeRequestPlanArtifactForTask(task.id)
+    : task.trigger === "ISSUE_ASSIGNED_PLAN" || task.trigger === "ISSUE_PLAN_REVISED"
+      ? await store.getIssuePlanArtifactForTask(task.id) : undefined;
+  if (!artifact || artifact.taskId !== task.id || artifact.projectId !== task.project.id) return;
+  if ("mergeRequestIid" in artifact) {
+    const mr = task.mergeRequest;
+    if (!mr || artifact.mergeRequestIid !== mr.iid || artifact.headSha !== task.headSha || !gitSha.test(artifact.headSha)
+      || artifact.generation !== (task.generation ?? 1) || artifact.sourceBranch !== mr.sourceBranch
+      || artifact.targetBranch !== mr.targetBranch) return;
+  } else if (task.mergeRequest || artifact.issueIid !== task.issue?.iid) return;
+  const markdown = await readPlanArchive(artifact.sourcePath).catch(() => undefined);
+  if (!markdown?.trim() || planHash(markdown) !== artifact.planHash) return;
+  return { stage: "generated", source: "plan", ...("headSha" in artifact && { headSha: artifact.headSha }) };
+}
+
+function gitEffect(headSha: string, published: boolean): TaskEffectEvidence {
+  return published ? { stage: "pushed", source: "source-branch", headSha } : { stage: "committed", source: "git", headSha };
+}
+
+/** Only the publisher, or the preview verifier after GitLab confirms an exact
+ * MR head, source branch and nonempty diff, writes the receipts below. */
+function readTaskWriteEffect(task: Task): TaskEffectEvidence | undefined {
+  const native = isPinnedSubstrateReview(task);
+  const route = savedRunnerRoute(task);
+  if (route === "ax" || (native && route) || !task.headSha ||
+    (task.reportableGeneration !== undefined && task.reportableGeneration !== task.generation)) return;
+  const readback = readTaskBranchHead(task);
+  if (readback) return gitEffect(readback, true);
+  if (!task.mergeRequest || !task.generation) return;
+  if (task.trigger === "CI_COMMITS" || (task.trigger === "CI_REBASE" && native)) {
+    const publication = task.trigger === "CI_COMMITS" ? readCommitsPublication(task) : readPublishedRebase(task);
+    if (publication && publication.candidateSha !== task.headSha) return gitEffect(publication.candidateSha, publication.published);
+    return;
+  }
+  const approved = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
+  if ((!approved && !(native && isNativeDirectMr(task))) || !gitSha.test(task.headSha)) return;
+  const publisher = native || isAgyPatchTask(task, "publish");
+  const publication = publisher ? readSubstrateMrPublication(task) : undefined;
+  if (publisher && (!publication || publication.headSha === task.headSha)) return;
+  if (publication && !publication.published) return gitEffect(publication.headSha, false);
+  const preview = approved ? readFixPreviewReceipt(task.id, task.payload) : undefined;
+  const retry = (task.payload as { fixPreviewRetry?: { taskId?: unknown; sha?: unknown } } | undefined)?.fixPreviewRetry;
+  const confirmed = retry?.taskId === task.id && typeof retry.sha === "string" && gitSha.test(retry.sha) ? retry.sha : undefined;
+  const headSha = publication?.headSha ?? confirmed ?? preview?.data.sha;
+  if (!headSha || headSha === task.headSha ||
+      (task.reportableHeadSha && task.reportableHeadSha !== task.headSha && task.reportableHeadSha !== headSha)) return;
+  if (preview?.verified && preview.data.sha === headSha && (!retry || confirmed === headSha)) {
+    return { stage: "verified", source: "pipelineId" in preview.data ? "pipeline" : "playwright", headSha };
+  }
+  return gitEffect(headSha, true);
+}
+
+export function verifiedExecutionBackend(task: Task, execution: TaskExecutionEvidence) {
+  const route = savedRunnerRoute(task);
+  const { backend } = execution;
+  if (!execution.runId || (backend !== "docker" && backend !== "substrate") ||
+      (isPinnedSubstrateReview(task) && backend !== "substrate") || (route && route !== backend)) return;
+  return backend;
+}
+
 /** The store returns events oldest first. A route, a staged input and a container name are not receipts. */
 export function taskExecutionEvidence(task: Task | Pick<Task, "id" | "project">, events: readonly AuditEvent[]): TaskExecutionEvidence {
   const execution: TaskExecutionEvidence = { backend: "unknown" };
-  if ("trigger" in task && task.reportableHeadSha && task.generation === task.reportableGeneration) {
-    const head = task.trigger === "CI_COMMITS" || (task.trigger === "CI_REBASE" && isPinnedSubstrateReview(task))
-      ? readPublishedRebase(task)?.candidateSha
-      : task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && isPinnedSubstrateReview(task)
-        ? readPublishedSubstrateApprovedMr(task)?.headSha : undefined;
-    if (head === task.reportableHeadSha) execution.publishedHeadSha = head;
-  }
   for (const event of events) {
     if (event.source !== "system" || event.taskId !== task.id || event.projectId !== task.project.id) continue;
     if (event.action === "execution_receipt" && (event.result === "docker" || event.result === "substrate")
@@ -87,6 +152,14 @@ export function taskExecutionEvidence(task: Task | Pick<Task, "id" | "project">,
       const parts = /^([a-zA-Z-]+)(?: \(exit (\d{1,3})\))?$/.exec(event.detail ?? "");
       const category = executionFailureCategories.find(value => value === parts?.[1]);
       if (stage && category) execution.failure = executionFailure(stage, Number(parts?.[2]), category);
+    }
+  }
+  if ("trigger" in task && execution.backend !== "mixed") {
+    const effect = readTaskWriteEffect(task);
+    if (effect) {
+      execution.effect = effect;
+      if ((effect.stage === "pushed" || effect.stage === "verified") && task.reportableHeadSha === effect.headSha
+        && task.generation === task.reportableGeneration) execution.publishedHeadSha = effect.headSha;
     }
   }
   return execution;

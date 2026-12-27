@@ -336,7 +336,9 @@ export class WorkspaceProvider {
   }
 
   async readDockerHead(workspacePath: string): Promise<string> {
-    return revParseHead(workspacePath, { ...this.preparationGitAuth(), isolateConfig: true });
+    // A ref alone may point to a missing object. Do not fetch to fill the gap.
+    return (await runGit(["-c", "protocol.allow=never", "rev-parse", "--verify", "HEAD^{commit}"],
+      workspacePath, { ...this.preparationGitAuth(), isolateConfig: true })).trim();
   }
 
   async verifyDockerCommitsHead(workspacePath: string, original: string, published: string, rebase: boolean): Promise<string> {

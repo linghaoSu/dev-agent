@@ -170,11 +170,20 @@ export interface TaskExecutionFailure {
   category: (typeof executionFailureCategories)[number];
   exitCode?: number;
 }
+/** Highest observed effect. A plan's optional head is the input MR revision. */
+export type TaskEffectEvidence =
+  | { stage: "generated"; source: "plan"; headSha?: string }
+  | { stage: "committed"; source: "git"; headSha: string }
+  | { stage: "pushed"; source: "source-branch"; headSha: string }
+  | { stage: "verified"; source: "pipeline" | "playwright"; headSha: string };
+
 export interface TaskExecutionEvidence {
   backend: "docker" | "substrate" | "unknown" | "mixed";
   runId?: string;
   /** Source head confirmed at publication, distinct from the original checkout. */
   publishedHeadSha?: string;
+  /** Absent when there is no object or matching server receipt to read back. */
+  effect?: TaskEffectEvidence;
   failure?: TaskExecutionFailure;
 }
 

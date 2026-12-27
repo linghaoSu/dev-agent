@@ -1,6 +1,6 @@
 import { nativePlaywrightPreviewUrl } from "./playwright-preview.ts";
-import { isPinnedSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
-import { taskExecutionEvidence } from "../task-execution-evidence.ts";
+import { isPinnedSubstrateReview } from "../runner-route.ts";
+import { readTaskPlanEffect, taskExecutionEvidence, verifiedExecutionBackend } from "../task-execution-evidence.ts";
 import { usageTaskRef } from "../model-request.ts";
 import { estimateQueueWait } from "../queue-wait.ts";
 // Console task detail: the task with its logs, usage, subagent threads and
@@ -61,11 +61,11 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const events = await store.listAuditEvents({ taskId });
     const execution = taskExecutionEvidence(task, events);
     const native = isPinnedSubstrateReview(task);
-    const route = savedRunnerRoute(task);
-    if (expectedBackend && (!execution.runId || execution.backend !== expectedBackend
-      || (native && expectedBackend !== "substrate") || (route && route !== expectedBackend))) {
+    if (expectedBackend && verifiedExecutionBackend(task, execution) !== expectedBackend) {
       return reply.code(409).send({ error: "Task execution could not be verified for the expected backend", taskId, expectedBackend, execution });
     }
+    const plan = await readTaskPlanEffect(task, store);
+    if (plan) execution.effect = plan;
     // Check before reading files: if the upload finishes between these two reads,
     // another detail poll is harmless. The reverse order could miss the final video.
     const browserRecordingPending = task.status === "CANCELLED" && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION"

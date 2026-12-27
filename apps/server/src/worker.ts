@@ -118,7 +118,7 @@ import { extractRunnerFailureHint, reviewViewRunnerEvents } from "./runner-failu
 import { mkdir, readFile } from "node:fs/promises";
 import { claimQueuedStatusNoteCreation, drainStatusNoteWork, ensurePublicQuestionStatusNote, ensureSingleStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote, waitForRunningStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, ClaimProcessTaskInput, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
-import { isMergeRequestWritingTask, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
+import { isMergeRequestWritingTask, isNoPlanTask, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
 import { headChangeCategory, interruptOldHeadTasks, revokeSupersededTaskProxyTokens } from "./head-change.ts";
@@ -139,6 +139,7 @@ import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcqu
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
 import { publishSubstrateApprovedIssueDraft } from "./runtime/substrate/approved-issue-publication.ts";
 import { isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
+import { recordTaskBranch } from "./worker-support/branch-readback.ts";
 import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr, type MrCandidate } from "./runtime/substrate/approved-mr-publication.ts";
 import { SubstratePublicationPending } from "./runtime/substrate/publication-pending.ts";
 import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
@@ -186,7 +187,7 @@ type DraftMergeRequestClient = {
   getCurrentUser?(signal?: AbortSignal): Promise<{ id?: number; username?: string }>;
   // 1.2 M8d-4: only the reads the worker itself makes (the lifecycle head after a push, the incremental re-review's base,
   // the profile's diffs); the review view's other reads go through its handler's deps since M8d-3.
-} & Partial<FixPreviewClient & Pick<GitLabClient, "getIssue" | "listMergeRequestClosesIssuesPage" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
+} & Partial<FixPreviewClient & Pick<GitLabClient, "getCommit" | "getIssue" | "listMergeRequestClosesIssuesPage" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
 
 
 /** A custom gateway task's per-task token could not be issued (phase2 2.8 N7b); the cause is in the task log. */
@@ -531,6 +532,8 @@ interface PreparedRun {
   executionTask: Task;
   /** Local HEAD observed on CLI exit. Re-read it after executor cleanup before exporting any candidate. */
   dockerCommitsHead?: string;
+  /** In-memory observations for ordinary MR pushes without a preview. */
+  dockerWrite?: { checkout?: string; before?: string; actor?: { id?: number; email: string } };
   /** H4: what the agent task handler's `prepare` returned (M8d-3: replaced by what its `runAgent` returned), handed to its `complete`. */
   moduleState?: unknown;
   projectInputPath?: string;
@@ -1663,6 +1666,8 @@ export class Worker {
         },
         findDraft: scope => gitlab.findIssueImplementationMergeRequest(scope),
         createDraft: input => gitlab.createDraftMergeRequest(input),
+        observeDraft: (current, scope, iid) => recordTaskBranch(this.store, this.preparation.gitlabClient, current, owner,
+          { ...scope, iid }, { id: auth.actor.gitlabUserId, email: auth.email }, signal),
         reviewers: current => this.issueImplementationReviewerIds(current),
         annotationUrl: artifact => planReviewUrl(artifact, this.config.publicBaseUrl),
       }, signal);
@@ -2653,6 +2658,14 @@ export class Worker {
         });
         const runAgentHandler = admitted.agentHandler?.runAgent ? admitted.agentHandler : undefined;
         if (!runAgentHandler) {
+          const mr = executionTask.mergeRequest;
+          if (mr && (isNativeDirectMr(executionTask) || (isApprovedMergeRequestPlanImplementationTask(executionTask)
+            && !fixPreviewCheck(this.config.mrFixPreviewChecks, executionTask.project.id, mr.iid)))) {
+            const checkout = executionTask.workspacePath;
+            const before = checkout && await this.preparation.workspaceProvider?.readDockerHead?.(checkout).catch(() => undefined);
+            prepared.dockerWrite = { checkout, before, actor: containerActorAuth.ok
+              ? { id: containerActorAuth.actor.gitlabUserId, email: containerActorAuth.email } : undefined };
+          }
           const run = await runResumable(
             () => executionTask,
             runnerContextPreparation.codexResumeSessionId,
@@ -3320,13 +3333,22 @@ export class Worker {
           .catch(() => undefined);
       });
       await this.closeRetainedCredential(state);
+      const workspaceWriterExited = !state.releaseDockerMrWorkspace || state.dockerRetainedWorkspaceStopped || state.dockerWorkspaceExitProof === "confirmed";
+      if (run.dockerWrite && run.executionTask.mergeRequest && !runnerAbortController.signal.aborted) {
+        const { checkout, before, actor } = run.dockerWrite;
+        const { iid, sourceBranch, targetBranch } = run.executionTask.mergeRequest;
+        const headSha = workspaceWriterExited && state.observedRun?.backend === "docker" && checkout &&
+          checkout === run.executionTask.workspacePath && before && before === run.executionTask.headSha
+          ? await this.preparation.workspaceProvider?.readDockerHead?.(checkout).catch(() => undefined) : undefined;
+        await recordTaskBranch(this.store, this.preparation.gitlabClient, run.executionTask, runOwner,
+          { iid, sourceBranch, targetBranch, headSha: headSha ?? "" }, actor, runnerAbortController.signal);
+      }
       if (exitCode === 0 && !admitted.substrateReview && task.trigger === "CI_COMMITS") {
         // Keep the MR writer fence through publication. No actor credential ever reaches the retained checkout.
         const workspace = this.preparation.workspaceProvider;
         const refs = frozenRebaseRefs(run.executionTask);
         const { workspacePath } = run.executionTask;
-        if (!refs || !workspacePath || !run.dockerCommitsHead || !workspace?.exportDockerCommitsCandidate ||
-            (state.releaseDockerMrWorkspace && !state.dockerRetainedWorkspaceStopped && state.dockerWorkspaceExitProof !== "confirmed")) {
+        if (!refs || !workspacePath || !run.dockerCommitsHead || !workspace?.exportDockerCommitsCandidate || !workspaceWriterExited) {
           throw new Error("无法确认提交整理的执行状态或候选版本，未发布提交。");
         }
         const candidate = await workspace.exportDockerCommitsCandidate(
@@ -5040,6 +5062,9 @@ export class Worker {
         draftMergeRequestWebUrl: draft.webUrl,
       });
     }
+    await recordTaskBranch(this.store, this.preparation.gitlabClient, task, runOwner,
+      { iid: draft.iid, sourceBranch: commit.branchName, targetBranch, headSha: commit.headSha },
+      actorAuth.ok ? { id: actorAuth.actor.gitlabUserId, email: actorAuth.email } : undefined);
     await this.store.addLog(
       task.id,
       "gitlab",
@@ -5390,8 +5415,10 @@ export class Worker {
       throw new Error("无法确认提交整理任务的原始分支版本，请在当前 MR 重新发送 /ci-commits。");
     }
     await this.seedCodegraphIndex(task, preparedWorkspace.workspacePath);
-    if (task.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON && task.headSha && task.headSha !== preparedWorkspace.headSha) {
-      const reason = "Merge request head changed after the GitLab review note was verified";
+    const reviewNote = task.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON;
+    if (task.headSha && task.headSha !== preparedWorkspace.headSha && (reviewNote || isNoPlanTask(task))) {
+      const reason = reviewNote ? "Merge request head changed after the GitLab review note was verified"
+        : "MR 源提交已变化，未执行直接写入。请核对当前版本后重新发送 --no-plan 命令。";
       await this.cancelRunningTask(task.id, reason, runOwner);
       throw new Error(reason);
     }

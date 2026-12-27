@@ -18,6 +18,8 @@ const scenarios = [
   { area: "readiness", name: "connect-results-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-ready-desktop", route: "/projects", width: 1440, height: 900 },
   { area: "readiness", name: "first-review-ready-desktop-en", route: "/projects", width: 1440, height: 900 },
+  { area: "readiness", name: "execution-checks-desktop", route: "/profile/43/connection", width: 1440, height: 900 },
+  { area: "readiness", name: "execution-checks-desktop-en", route: "/profile/43/connection", width: 1280, height: 900 },
   { area: "readiness", name: "first-review-ready-narrow", route: "/projects", width: 390, height: 844 },
   { area: "readiness", name: "first-review-partial-narrow", route: "/projects", width: 390, height: 844 },
   { area: "readiness", name: "first-review-repair-narrow", route: "/projects", width: 390, height: 844 },
@@ -48,6 +50,26 @@ let submitted = false;
 let writes = 0;
 let bindingReads = 0;
 let projectMoved = false;
+let checkReads: number[] = [];
+const failedTask = {
+  id: "check-review", trigger: "SLASH_REVIEW", status: "FAILED", agent: "codex",
+  project: { id: 43, pathWithNamespace: "sample/frontend/fe-sdk" }, payload: {}, dedupeKey: "check-43",
+  mergeRequest: { iid: 8, title: "Check example", sourceBranch: "topic", targetBranch: "main" },
+  headSha: "bc12ef08".repeat(5), createdAt: "2026-12-16T08:10:00Z",
+};
+const failedGroup = { key: "mr:43:8", kind: "mr", iid: 8, title: failedTask.mergeRequest.title, project: failedTask.project,
+  latestTask: failedTask, taskCount: 1, lastActivityAt: failedTask.createdAt, expandable: false };
+function executionChecks(projectId: number) {
+  const none = { status: "unverified" };
+  const result = (status: string, taskId: string, sha: string) => projectId === 44 ? none
+    : { status, taskId, headSha: sha.repeat(5), createdAt: failedTask.createdAt };
+  return { projectId, perTrigger: 8, unassigned: projectId === 43 ? 2 : 0, checks: [
+    { capability: "review", docker: result("passed", "review-ok", "9edac3f1"), substrate: result("failed", failedTask.id, "bc12ef08") },
+    { capability: "plan", docker: result("unauthorized", "plan-denied", "45fd0347"), substrate: result("passed", "plan-ok", "5fa3bd17") },
+    { capability: "commits", docker: result("passed", "commits-ok", "37e10caf"), substrate: none },
+    { capability: "implementation", docker: none, substrate: result("failed", "implementation-failed", "6a1bd96c") },
+  ] };
+}
 
 function fixtureApi(url: URL, body: string): { status?: number; value: unknown } {
   switch (url.pathname) {
@@ -56,7 +78,17 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
       projects: repositories.filter((repo) => repo.id === 42 || (submitted && repo.id === 43))
         .map((repo) => ({ projectId: repo.id, path: repo.pathWithNamespace })),
     } };
-    case "/api/task-groups": return { value: { groups: [], total: 0 } };
+    case "/api/projects/43/execution-checks":
+    case "/api/projects/44/execution-checks": {
+      const id = Number(url.pathname.split("/")[3]);
+      checkReads.push(id);
+      return { value: executionChecks(id) };
+    }
+    case "/api/task-groups": return activeScenario.startsWith("execution-checks") && url.searchParams.get("project") === "43"
+      ? { value: { groups: [failedGroup], statusCounts: { all: 1, failed: 1, blocked: 0, completed: 0, running: 0 } } }
+      : { value: { groups: [], total: 0 } };
+    case "/api/task-groups/locate": return { value: { groupKey: failedGroup.key, rowTaskId: failedTask.id, group: failedGroup } };
+    case "/api/tasks/check-review": return { value: { task: failedTask, logs: [] } };
     case "/api/approvals": return { value: { plans: [], approvals: [] } };
     case "/api/project-stars": return { value: { projectIds: [42] } };
     case "/api/credential-targets": return { value: { targets: repositories.map((repo) => ({
@@ -144,10 +176,92 @@ async function finish() {
   await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario }) });
 }
 
+async function verifyBackends() {
+  const selector = '[data-testid="execution-checks"]';
+  const get = suffix => find(selector + " " + suffix);
+  const go = id => {
+    history.pushState(null, "", "/profile/" + id + "/connection");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  };
+  let mode = "normal", release;
+  const request = window.fetch.bind(window);
+  window.fetch = async (input, options) => {
+    const url = new URL(input, location.href);
+    if (!url.pathname.endsWith("/execution-checks")) return request(input, options);
+    if (options?.cache !== "no-store" || (options.method && options.method !== "GET")) throw Error("Invalid verification request");
+    const response = await request(input, options);
+    if (mode === "denied") return Response.json({ error: "fixture-hidden" }, { status: 404 });
+    if (mode === "delayed") {
+      const accepted = await response.json();
+      await new Promise(resolve => { release = resolve; });
+      return Response.json(accepted);
+    }
+    return response;
+  };
+  async function open(name) {
+    await waitFor(() => byText(".project-summary h1", name) && get("summary") &&
+      !find(selector).open && !get("table"), "Verification was not initially collapsed for " + name);
+    get("summary").click();
+    await waitFor(() => get("tbody tr:nth-child(4)"), "Missing backend evidence for " + name);
+  }
+  await open("fe-sdk");
+  const current = () => get('a[href="/tasks?project=43&task=check-review"]');
+  if (!current() || !current().closest("td").textContent.includes("bc12ef08") ||
+      !["通过", "失败", "未获授权", "缺少证据", "另有 2 条"].every(label => find(selector).textContent.includes(label))) {
+    throw Error("Missing backend, commit, unassigned count or outcome");
+  }
+  if (scenario.endsWith("-en")) {
+    const table = get("table");
+    find(".operator-identity").click();
+    await waitFor(() => find("#account-links .console-language"), "No language control");
+    const language = find("#account-links .console-language");
+    language.value = "en";
+    language.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => ["Backend verification", "Passed", "Failed", "Not authorized", "No evidence", "View task"]
+      .every(label => find(selector).textContent.includes(label)), "Backend checks failed to follow the language choice");
+    find(".operator-identity").click();
+    if (get("table") !== table || /[\u4e00-\u9fff]/.test(find(selector).innerText)) throw Error("Backend checks reset or mixed languages");
+  } else {
+    get("summary").click();
+    await waitFor(() => !find(selector).open && !get("table"), "Collapsed verification retained task evidence");
+    await open("fe-sdk");
+    current().click();
+    await waitFor(() => location.pathname === "/tasks" && location.search === "?project=43&task=check-review" &&
+      byText(".detail-title h2", "Check example") && find('.detail-actions [aria-label="重跑"]'),
+      "Failed check did not lead to its task and existing retry control");
+    go(43);
+    await open("fe-sdk");
+    mode = "denied";
+    get(".pp-card-foot button").click();
+    await waitFor(() => get(".inline-notice")?.textContent.includes("项目权限"), "Missing permission notice");
+    if (get("table") || current() || find(selector).textContent.includes("fixture-hidden")) throw Error("Revocation retained old evidence");
+    mode = "normal";
+    get(".inline-notice button").click();
+    await waitFor(current, "Evidence could not be rechecked");
+    mode = "delayed";
+    get(".pp-card-foot button").click();
+    await waitFor(() => release && !get("table"), "Old response remained while rechecking");
+    mode = "normal";
+    go(44);
+    await open("fe-icons");
+    release();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (get("a") || find(selector).textContent.includes("bc12ef08") ||
+      ![...get("tbody").querySelectorAll("td")].every(cell => cell.textContent.includes("缺少证据"))) {
+      throw Error("Late project results replaced the new project's empty evidence");
+    }
+    go(43);
+    await open("fe-sdk");
+  }
+  await waitFor(() => current() && get("table") && find(".project-first-review"), "Final desktop evidence did not settle");
+  await finish();
+}
+
 (async () => {
   try {
     await waitFor(() => document.readyState === "complete" && document.visibilityState === "visible",
       "The initial fixture document did not finish loading");
+    if (scenario.startsWith("execution-checks")) return await verifyBackends();
     await waitFor(() => byText("button", "接入项目"), "Projects did not render the connect action");
     byText("button", "接入项目").click();
     await waitFor(() => find("dialog[open] #repo-pattern"), "Project search did not render");
@@ -282,6 +396,8 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
     if (url.pathname.startsWith("/api/")) {
       let body = "";
       for await (const chunk of request) body += chunk;
+      if (activeScenario.startsWith("execution-checks") && request.method !== "GET" &&
+        url.pathname !== "/api/gitlab/projects/connect-status") writes++;
       if (url.pathname.startsWith("/api/gitlab/projects/connect") && projectRequests.length < 24) {
         const projectIds = url.pathname.endsWith("/connect-status") && body
           ? (JSON.parse(body) as { projectIds?: unknown }).projectIds : undefined;
@@ -324,7 +440,9 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
   try {
     for (const { name, route, area, width, height } of scenarios) {
       activeScenario = name;
-      submitted = false;
+      const execution = name.startsWith("execution-checks");
+      submitted = execution;
+      checkReads = [];
       writes = 0;
       bindingReads = 0;
       projectMoved = false;
@@ -348,12 +466,20 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
           await captureConsoleVisual(profile, origin, area, `${name}-failure.png`, undefined, { width, height }).catch(() => undefined);
         }
         expect(observed, JSON.stringify(projectRequests)).toEqual({ scenario: name });
-        expect(writes).toBe(1);
+        expect(writes).toBe(execution ? 0 : 1);
+        // Open twice, return from the task, lose access, recover, delay a
+        // refresh, switch projects and return. Language alone needs no read.
+        expect(checkReads).toEqual(!execution ? [] : name.endsWith("-en") ? [43] : [43, 43, 43, 43, 43, 43, 44, 43]);
         if (name.includes("forbidden") || name.includes("ready")) expect(bindingReads).toBe(1);
         if (name.includes("transferred")) expect(bindingReads).toBe(0);
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
-          width, height, scrollTo: name.includes("first-review") && !name.includes("repair")
+          width, height, scrollTo: execution ? '[data-testid="execution-checks"]' : name.includes("first-review") && !name.includes("repair")
             ? ".project-review-readiness" : undefined,
+          ...(execution && { check: `(() => {
+            const panel = document.querySelector('[data-testid="execution-checks"]');
+            const box = panel.getBoundingClientRect();
+            return panel.open && box.top >= 0 && box.bottom <= innerHeight && panel.scrollWidth <= panel.clientWidth + 1;
+          })()` }),
         });
       } finally {
         clearTimeout(timer);
