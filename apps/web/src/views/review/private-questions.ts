@@ -88,6 +88,18 @@ export function questionRevision({ currentUser, view, diff, capabilities }: Ques
   return { headSha: view.headSha, baseSha: diff.baseSha, startSha: diff.startSha, viewTaskId: view.viewTaskId };
 }
 
+/** Only a React state key. Never persist private text, code or images in browser storage. */
+export function questionDraftScope(viewer: string | undefined,
+  view: Pick<ReviewViewResponse["view"], "projectId" | "mergeRequestIid" | "id">, revision: QuestionRevision | null) {
+  return JSON.stringify([viewer, view.projectId, view.mergeRequestIid, view.id,
+    revision?.headSha, revision?.baseSha, revision?.startSha, revision?.viewTaskId]);
+}
+
+// The API also returns 404 when GitLab no longer grants access to the project or MR.
+export function questionAccessLost(error: unknown): boolean {
+  return error instanceof ApiError && [401, 403, 404].includes(error.status);
+}
+
 function path(viewId: string): string {
   return `/api/review-views/${encodeURIComponent(viewId)}/questions`;
 }

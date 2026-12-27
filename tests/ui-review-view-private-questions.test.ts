@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DiffHunk } from "../packages/shared/src/index.ts";
 import { dragTo, extendLineSelection, selectionAnchor } from "../apps/web/src/views/review/comments.ts";
-import { cancelPrivateQuestion, pastePrivateImages, listPrivateQuestions, postPrivateQuestion, questionAnchorLabel, questionAttempt, questionRevision, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
+import { cancelPrivateQuestion, pastePrivateImages, listPrivateQuestions, postPrivateQuestion, questionAnchorLabel, questionAttempt, questionDraftScope, questionRevision, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
 
 const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
 const diff = { headSha, baseSha, startSha };
@@ -26,6 +26,21 @@ describe("review view private question contract", () => {
     expect(questionRevision({ ...response(true), currentUser: null })).toBeNull();
     expect(questionRevision(response(true))).toEqual({ ...diff, viewTaskId: view.viewTaskId });
     expect(questionRevision({ ...response(true), view: { ...response(true).view, status: "SUPERSEDED" } })).toBeNull();
+  });
+
+  it("isolates unsent questions by viewer, project, review and exact diff even when file and line IDs match", () => {
+    const target = { ...view, projectId: 25, mergeRequestIid: 3 };
+    const revision = questionRevision(response(true))!;
+    const scope = questionDraftScope("reader", target, revision);
+    expect(questionDraftScope("reader", target, { ...revision })).toBe(scope);
+    expect(questionDraftScope("other", target, revision)).not.toBe(scope);
+    expect(questionDraftScope("reader", { ...target, projectId: 27 }, revision)).not.toBe(scope);
+    expect(questionDraftScope("reader", { ...target, mergeRequestIid: 4 }, revision)).not.toBe(scope);
+    expect(questionDraftScope("reader", { ...target, id: "regenerated" }, revision)).not.toBe(scope);
+    expect(questionDraftScope("reader", target, null)).not.toBe(scope);
+    for (const field of ["headSha", "baseSha", "startSha", "viewTaskId"]) {
+      expect(questionDraftScope("reader", target, { ...revision, [field]: "changed" })).not.toBe(scope);
+    }
   });
 
   it.each(["old", "new"] as const)("keeps the selected %s side when the same lines exist on both sides", side => {
@@ -85,7 +100,7 @@ describe("review view private question contract", () => {
     const revision = questionRevision(response(true))!;
     const anchor = { hunkId: "f1.h1", side: "old" as const, line: 7, endLine: 8 };
     const requestId = "c35975bf-e286-48d6-8648-5c4f58602b91";
-    const selection = { ...revision, label: "previous.ts:−7–−8", fileId: "f1", anchor };
+    const selection = { ...revision, label: "previous.ts:−7–−8", fileId: "f1", anchor, excerpt: "local source" };
     await expect(postPrivateQuestion("test/view", selection, "Why?", requestId)).resolves.toBe("question");
     const [url, opts] = fetch.mock.calls[0]!;
     expect(url).toBe("/api/review-views/test%2Fview/questions");
