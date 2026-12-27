@@ -190,7 +190,8 @@ try {
   await step("确认这份授权可用");
   const verify = '[data-testid="cred-verify-owned"]';
   get(verify).click();
-  await wait(() => credential.verifiedOk === false && find(title, "确认这份授权可用") && !get(verify)?.disabled, "failed verify");
+  await wait(() => find('[data-testid="cred-row-owned"] .cred-note', "请重试") &&
+    find(title, "确认这份授权可用") && get(verify)?.disabled === false, "failed verify");
   get(verify).click();
   await step("已验证，可以绑定项目");
   const persisted = JSON.parse(progress());

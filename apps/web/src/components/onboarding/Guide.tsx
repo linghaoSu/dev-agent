@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import type { AgentName } from "@ci-agent/shared";
 import { useAgentNames } from "../../coding-agent-addons.ts";
 import { copyText } from "../../lib/clipboard.ts";
+import { useMediaQuery } from "../../views/review/layout.ts";
 import { localSettingsReturn, projectIdValid } from "../../views/settings/scope-links.ts";
 import { TaskLocaleContext, type TaskLocale } from "../task-i18n.ts";
 
@@ -75,6 +76,8 @@ export function GuideProvider({ children, userId, docsUrl, empty }: {
   const { pathname, search, hash, state } = useLocation();
   const navigate = useNavigate();
   const agents = useAgentNames();
+  // The compact shell (≤900px) has no desktop guide controls or overlay.
+  const desktop = useMediaQuery("(min-width: 901px)");
   const locale = useContext(TaskLocaleContext);
   const key = "ci-agent.setup." + userId;
   const [saved, setSaved] = useState<Progress | undefined>(() => {
@@ -90,8 +93,9 @@ export function GuideProvider({ children, userId, docsUrl, empty }: {
   const current = guidePosition(pathname, new URLSearchParams(search).get("project"), fromProject && fromProject.projectId ? fromProject : saved);
   const { page, projectId, agent, credentialId }: Progress = current ?? { page: "start" };
   useEffect(() => {
-    if (!completed && !saved && empty && page === "start" && pathname === "/tasks") setActive(true);
-  }, [completed, empty, page, pathname, saved]);
+    if (!desktop) setActive(false);
+    else if (!completed && !saved && empty && page === "start" && pathname === "/tasks") setActive(true);
+  }, [desktop, completed, empty, page, pathname, saved]);
 
   useEffect(() => {
     if (!active) return;
@@ -106,7 +110,7 @@ export function GuideProvider({ children, userId, docsUrl, empty }: {
     try { localStorage.setItem(key, JSON.stringify({ page, projectId, agent })); } catch { /* Storage is optional. */ }
   }, [active, pathname, search, hash, page, projectId, agent, key]);
 
-  if (!current) return <GuideContext.Provider value={null}>{children}</GuideContext.Provider>;
+  if (!current || !desktop) return <GuideContext.Provider value={null}>{children}</GuideContext.Provider>;
   const guide: Guide = {
     ...current, active, resume: Boolean(saved), example: exampleUrl(docsUrl, locale),
     start() {
