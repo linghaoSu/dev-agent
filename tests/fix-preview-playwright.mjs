@@ -12,7 +12,8 @@ let served = "a".repeat(40), login = 0, outside = 0, redirect = "/site-9/";
 let child = sha, mounted = true;
 let assetStatus = 304;
 let shellLoads = 0, requestAfterLogin = true;
-let apiStatus = 200, rows = ["synthetic"], latestProof;
+let apiStatus = 200, rows = ["synthetic"], latestProof, latestTimings;
+let rejectShellAt, timeoutAt;
 let overlap, refreshAt;
 let probes;
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
@@ -20,6 +21,7 @@ execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days
 const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/tmp/cert") }, (req, res) => {
   if (req.url === "/shell-9") {
     shellLoads++;
+    if (shellLoads === rejectShellAt) return res.writeHead(404).end("private-page");
     return res.writeHead(200, { "content-type": "text/html" }).end(mounted
       ? '<script>window.mount = () => fetch("/ui/app-9/?live").then(r => r.text())</script>'
       : '<script>window.mount = () => "shell only"</script>');
@@ -186,11 +188,13 @@ const verifier = previewServer({
   },
   async check(page) {
     await page.waitForLoadState("domcontentloaded");
+    if (timeoutAt === "check") await page.locator("#private-check").waitFor({ timeout: 50 });
     await page.evaluate(() => window.mount());
     if (requestAfterLogin) await page.evaluate(() => fetch("/api/items").then(r => r.text()));
     return 1;
   },
-  async compare(_page, _state, response) {
+  async compare(page, _state, response) {
+    if (timeoutAt === "compare") await page.locator("#private-compare").waitFor({ timeout: 50 });
     return { fieldsMatch: (await response.json())[0] === "synthetic", empty: false };
   },
 }, 22: {
@@ -209,18 +213,33 @@ async function failedRefresh(page) {
 }
 const socketPath = "/tmp/fix-preview.sock";
 await once(verifier.listen(socketPath), "listening");
-function verify(projectId = 17, stage, binding = {}, signal) {
+function verify(projectId = 17, stage, binding = {}, signal, step) {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, method: "POST", path: "/verify", signal }, async res => {
+    const headers = step ? { "x-preview-step": step } : {};
+    const req = request({ socketPath, method: "POST", path: "/verify", signal, headers }, async res => {
       let body = "";
       for await (const chunk of res) body += chunk;
       latestProof = JSON.parse(res.headers["x-preview-proof"] ?? "{}");
+      latestTimings = JSON.parse(res.headers["x-preview-timings"] ?? "{}");
       resolve([res.statusCode, body, ...(stage ? [res.headers["x-preview-stage"]] : [])]);
     });
     req.on("error", reject);
     req.end(JSON.stringify({ projectId, iid: 9, previewUrl: origin + ([18, 21].includes(projectId) ? "/shell-9" : "/site-9"), sha,
       taskId: "task-" + account, sourceBranch: "preview", ...binding }));
   });
+}
+
+function assertTimings(steps, failed, timeout = false) {
+  const expected = { v: 1 };
+  for (const step of steps) {
+    const key = step + "Ms", ms = latestTimings[key];
+    assert.ok(Number.isInteger(ms) && ms >= 0, key);
+    expected[key] = ms;
+  }
+  if (failed) expected.failed = failed;
+  if (timeout) expected.timeout = true;
+  // Reject any additional keys, URLs, selector text or exception details.
+  assert.deepEqual(latestTimings, expected);
 }
 
 async function pair({ status = 200, headers, second, cancel = [], deny = false } = {}) {
@@ -266,12 +285,15 @@ async function pair({ status = 200, headers, second, cancel = [], deny = false }
 
 try {
   assert.deepEqual(await verify(19, true, { sourceBranch: "wrong" }), [422, "", "binding"]);
+  assertTimings(["binding"], "binding");
   assert.deepEqual(await verify(19, true, { taskId: "task-two" }), [422, "", "binding"]);
   assert.equal(launches, 0);
   assert.deepEqual(await verify(), [202, ""]);
   assert.equal(latestProof.reason, "version_mismatch");
   assert.equal(latestProof.loginMs, null);
   assert.deepEqual(await verify(18), [202, ""]);
+  const probe = ["binding", "browser", "probe"];
+  assertTimings(probe);
   assert.equal(login, 0);
   served = sha;
   assert.deepEqual(await verify(), [200, JSON.stringify({ sha, count: 2 })]);
@@ -280,7 +302,22 @@ try {
   assert.deepEqual(await verify(17, true), [422, "", "login"]);
   assert.equal(login, 2);
   redirect = "/shell-9";
+  const navigation = [...probe, "setup", "navigate"];
+  const signedIn = [...navigation, "login"];
+  // The default policy reloads even when the sign-in return has the exact preview path.
+  shellLoads = 0;
+  rejectShellAt = 1;
+  assert.deepEqual(await verify(18, true), [422, "", "navigation"]);
+  assertTimings(navigation, "navigate");
+  shellLoads = 0;
+  rejectShellAt = 3;
+  assert.deepEqual(await verify(18, true), [422, "", "navigation"]);
+  assertTimings([...signedIn, "reload"], "reload");
+  shellLoads = 0;
+  rejectShellAt = undefined;
   assert.deepEqual(await verify(18), [200, JSON.stringify({ sha, count: 1 })]);
+  assert.equal(shellLoads, 3);
+  assertTimings([...signedIn, "reload", "check", "revision"]);
   overlap = Promise.withResolvers();
   setTimeout(overlap.reject, 15_000, new Error("Checks did not overlap")).unref();
   const ok = [200, JSON.stringify({ sha, count: 1 })];
@@ -292,6 +329,21 @@ try {
   shellLoads = 0;
   assert.deepEqual(await verify(21), ok);
   assert.equal(shellLoads, 2, "the sign-in return already loaded the shell");
+  const compared = [...signedIn, "check", "compare", "revision"];
+  assertTimings(compared);
+  const step = latestProof.step;
+  assert.match(step, /^[a-f0-9]{64}$/);
+  assert.equal(latestProof.compareMs, undefined);
+  assert.deepEqual(await verify(21, true, {}, undefined, "0".repeat(64)), [422, "", "binding"]);
+  assertTimings(["binding"], "binding");
+  timeoutAt = "check";
+  assert.deepEqual(await verify(21, true, {}, undefined, step), [422, "", "check"]);
+  assertTimings([...signedIn, "check"], "check", true);
+  timeoutAt = "compare";
+  assert.deepEqual(await verify(21, true), [422, "", "api"]);
+  assertTimings(compared, "compare", true);
+  assert.equal(latestProof.step, step);
+  timeoutAt = undefined;
   requestAfterLogin = false;
   assert.deepEqual(await verify(21, true), [422, "", "api"]);
   requestAfterLogin = true;
@@ -308,12 +360,14 @@ try {
   assert.deepEqual(await pair(), [1, 200, 200]);
   redirect = "/auth/landing";
   assert.deepEqual(await verify(21), ok);
+  assertTimings([...compared, "reload"]);
   redirect = "/shell-9";
   child = "a".repeat(40);
   assert.deepEqual(await verify(21), [422, ""]);
   assert.deepEqual(await verify(18), [422, ""]);
   mounted = false;
   assert.deepEqual(await verify(21, true), [422, "", "revision"]);
+  assertTimings(compared, "revision");
   assert.deepEqual(await verify(18), [422, ""]);
   redirect = "/site-9/";
   requestAfterLogin = false;

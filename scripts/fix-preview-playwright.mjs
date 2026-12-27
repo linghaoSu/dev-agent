@@ -148,10 +148,10 @@ async function verify(browser, probes, project, { projectId, taskId, sourceBranc
   signal.addEventListener("abort", release, { once: true });
   try {
     signal.throwIfAborted();
-    setStage("navigation");
     let stale = false, denied = false, matched = false, observed = false;
     let authenticated = !project.login;
     if (revisionPath) {
+      setStage("navigation", "probe");
       const key = revisionPath === apiPath ? undefined : JSON.stringify([projectId, iid, sourceBranch, sha, revisionPath, proof.step]);
       const status = await revisionStatus(probes, key, signal, async owner => {
         // This context is still empty. Keep only its anonymous GET alive if
@@ -176,6 +176,7 @@ async function verify(browser, probes, project, { projectId, taskId, sourceBranc
       }
       matched = true;
     }
+    setStage("navigation", "setup");
     const page = await context.newPage();
     let apiRequest, apiResponse, loginFailure;
     let signingIn = false;
@@ -265,6 +266,7 @@ async function verify(browser, probes, project, { projectId, taskId, sourceBranc
     page.on("framenavigated", frame => {
       if (frame === page.mainFrame() && !allowed(new URL(frame.url()))) denied = true;
     });
+    setStage("navigation", "navigate");
     try {
       const landing = await page.goto(previewUrl, { waitUntil: "domcontentloaded" });
       if (landing && !landing.ok()) {
@@ -292,10 +294,10 @@ async function verify(browser, probes, project, { projectId, taskId, sourceBranc
       }
     }
     if (revisionPath && project.login) {
-      setStage("navigation");
       // Reuse only the exact SSO return page. We still require a fresh revision request and API comparison below.
       const current = new URL(page.url());
       if (!reuseLanding || !allowed(current) || current.pathname !== preview.pathname) {
+        setStage("navigation", "reload");
         const landing = await page.goto(previewUrl, { waitUntil: "domcontentloaded" });
         if (landing && !landing.ok()) {
           proof.reason = statusReason(landing.status()) ?? "navigation_failed";
@@ -309,19 +311,19 @@ async function verify(browser, probes, project, { projectId, taskId, sourceBranc
       count = await project.check(page, state) ?? 1;
     } catch (error) {
       if (apiRequest && !apiResponse?.ok()) {
-        setStage("api");
+        setStage("api", "check");
         proof.reason = statusReason(apiResponse?.status()) ?? "api_unavailable";
       }
       throw error;
     }
     const checkedRequest = apiRequest;
-    let comparisonFailed = false;
+    let comparisonError;
     if (apiPath) {
-      setStage("api");
+      setStage("api", "compare");
       try {
         await compareApi(project, page, state, apiResponse, proof);
-      } catch {
-        comparisonFailed = true;
+      } catch (error) {
+        comparisonError = error instanceof Error ? error : new Error("API check failed");
       }
     }
     setStage("revision");
@@ -343,14 +345,15 @@ async function verify(browser, probes, project, { projectId, taskId, sourceBranc
       proof.apiMs = null;
       delete proof.apiAvailable;
       proof.reason = "api_unavailable";
-      comparisonFailed = true;
+      comparisonError ??= new Error("API check failed");
     }
-    if (comparisonFailed) {
-      setStage("api");
-      throw new Error("API check failed");
+    if (comparisonError) {
+      setStage("api", "compare");
+      throw comparisonError;
     }
     return { sha, count };
   } finally {
+    setStage(); // Stop the last operation before context teardown.
     signal.removeEventListener("abort", release);
     await release();
   }
@@ -398,20 +401,27 @@ export function previewServer(browser, projects) {
   const probes = new Map();
   return createServer(async (request, response) => {
     const controller = new AbortController();
-    let stage = "binding";
+    let stage = "binding", step = stage, deadline;
     const proof = { v: 1, loginMs: null, pageMs: null, apiMs: null };
+    // Socket diagnostics stay separate from the strict v1 proof and the retry fingerprint.
+    const timings = { v: 1 };
     let since = performance.now();
-    const setStage = next => {
+    const setStage = (next, detail = next) => {
       const now = performance.now();
+      // A failed comparison can be reported after revision verification. Keep its actual interval.
+      timings[step + "Ms"] ??= Math.round(now - since);
+      if (!next) return;
       const key = stage === "login" ? "loginMs" : stage === "browser" ? "browserMs"
         : ["navigation", "check", "revision"].includes(stage) ? "pageMs" : null;
       if (key) proof[key] = (proof[key] ?? 0) + Math.round(now - since);
       since = now;
       stage = next;
+      step = detail;
     };
     const finish = () => {
       setStage(stage);
       response.setHeader("x-preview-proof", JSON.stringify(proof));
+      response.setHeader("x-preview-timings", JSON.stringify(timings));
     };
     response.on("close", () => controller.abort());
     try {
@@ -422,14 +432,17 @@ export function previewServer(browser, projects) {
         if (body.length > 8192) return response.writeHead(413).end();
       }
       const input = JSON.parse(body);
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
+      deadline = AbortSignal.timeout(120_000);
+      const signal = AbortSignal.any([controller.signal, deadline]);
       const result = await verify(browser, probes, projects[input.projectId], input, signal, setStage, proof, request.headers["x-preview-step"]);
       signal.throwIfAborted();
       finish();
       if (!result) return response.writeHead(202).end();
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
-    } catch {
+    } catch (error) {
       // Playwright and project assertion errors may contain URLs, cookies or API data.
+      timings.failed = step;
+      if (deadline?.aborted || (error instanceof Error && error.name === "TimeoutError")) timings.timeout = true;
       finish();
       response.writeHead(422, { "x-preview-stage": stage }).end();
     }
