@@ -13,6 +13,8 @@ export interface FixPreviewEvidence {
   source: "playwright" | "pipeline";
   retry: boolean;
   prepareMs?: number;
+  /** Time to acquire a new browser context, already included in prepareMs. */
+  browserMs?: number;
   loginMs?: number | null;
   pageMs?: number | null;
   apiMs?: number | null;
@@ -63,6 +65,8 @@ export function publicFixPreview(taskId: string, raw: unknown): PublicFixPreview
   if (failure) facts.reason = failure;
   if (stage) facts.failedStage = stage;
   if (data.source === "playwright") {
+    if (facts.prepareMs !== undefined && typeof data.browserMs === "number" && Number.isSafeInteger(data.browserMs) &&
+        data.browserMs >= 0 && data.browserMs <= facts.prepareMs) facts.browserMs = data.browserMs;
     if (typeof data.versionMatch === "boolean") facts.versionMatch = data.versionMatch;
     if (positive(data.apiRef) && data.apiRef <= 10_000) facts.apiRef = data.apiRef;
     if (facts.apiRef && facts.versionMatch === true && data.apiAvailable === true) {

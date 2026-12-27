@@ -24,6 +24,55 @@ function statusReason(status) {
   if (status === 202) return "build_pending";
 }
 
+async function readRevision(context, url, sha) {
+  const response = await context.request.get(url, { maxRedirects: 0, headers: { "cache-control": "no-cache" } });
+  try {
+    const code = response.status(), headers = response.headers();
+    const facts = {};
+    const status = code !== 200 ? statusReason(code) ?? "navigation_failed"
+      : matchesRevision(await response.text(), sha, facts) ? "ready" : facts.reason;
+    const share = (code === 202 || (code === 200 && /^text\/html(?:\s*;|$)/i.test(headers["content-type"] ?? ""))) &&
+      !["set-cookie", "location", "www-authenticate"].some(key => Object.hasOwn(headers, key)) &&
+      !/\b(?:private|no-store)\b/i.test(headers["cache-control"] ?? "") &&
+      !/(?:\*|cookie|authorization)/i.test(headers.vary ?? "");
+    return { status, share };
+  } finally {
+    await response.dispose();
+  }
+}
+
+// Only concurrent, independently authorized callers see the same anonymous status.
+// A private result or transport error belongs to the initiating request alone.
+async function revisionStatus(probes, key, signal, read) {
+  if (!key) return (await read(signal)).status;
+  let probe = probes.get(key), own;
+  if (!probe) {
+    probe = { controller: new AbortController(), readers: 0 };
+    probes.set(key, probe);
+    const response = read(probe.controller.signal);
+    own = response.then(result => result.status);
+    probe.status = response.then(result => result.share ? result.status : undefined, () => undefined).finally(() => {
+      if (probes.get(key) === probe) probes.delete(key);
+    });
+  }
+  probe.readers++;
+  const cancelled = Promise.withResolvers();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    const status = await Promise.race([own ?? probe.status, cancelled.promise]);
+    signal.throwIfAborted();
+    if (status) return status;
+  } finally {
+    signal.removeEventListener("abort", abort);
+    if (--probe.readers === 0 && probes.get(key) === probe) {
+      probes.delete(key);
+      probe.controller.abort();
+    }
+  }
+  return (await read(signal)).status;
+}
+
 // Only the verifier sees the response or business data. The trusted module
 // compares the actual page and API, and returns an aggregate for this attempt.
 async function compareApi(project, page, state, response, proof) {
@@ -55,7 +104,7 @@ async function compareApi(project, page, state, response, proof) {
 }
 
 // This process and the project checks live outside the task and its checkout.
-async function verify(browser, project, { projectId, taskId, sourceBranch, iid, previewUrl, sha }, signal, setStage, proof, expectedStep) {
+async function verify(browser, probes, project, { projectId, taskId, sourceBranch, iid, previewUrl, sha }, signal, setStage, proof, expectedStep) {
   if (!Number.isSafeInteger(projectId) || projectId < 1 ||
       typeof taskId !== "string" || !taskId || typeof sourceBranch !== "string" || !sourceBranch ||
       !Number.isSafeInteger(iid) || iid < 1 || !/^[a-f0-9]{40}$/.test(sha) ||
@@ -93,40 +142,56 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
   signal.throwIfAborted();
   setStage("browser");
   const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: false });
-  const close = () => context.close().catch(() => undefined);
-  signal.addEventListener("abort", close, { once: true });
+  let closing, probing = false;
+  const close = () => closing ??= context.close().catch(() => undefined);
+  const release = () => probing ? undefined : close();
+  signal.addEventListener("abort", release, { once: true });
   try {
     signal.throwIfAborted();
     setStage("navigation");
     let stale = false, denied = false, matched = false, observed = false;
     let authenticated = !project.login;
     if (revisionPath) {
-      // A shared shell only loads the MR's actual HTML after sign-in.
-      const probe = await context.request.get(preview.origin + revisionPath, {
-        maxRedirects: 0, headers: { "cache-control": "no-cache" },
-      });
-      try {
-        if (probe.status() !== 200) {
-          proof.reason = statusReason(probe.status()) ?? "navigation_failed";
-          if (proof.reason === "build_pending") return;
-          throw new Error("Revision unavailable");
+      const key = revisionPath === apiPath ? undefined : JSON.stringify([projectId, iid, sourceBranch, sha, revisionPath, proof.step]);
+      const status = await revisionStatus(probes, key, signal, async owner => {
+        // This context is still empty. Keep only its anonymous GET alive if
+        // its caller leaves while another task is waiting for that GET.
+        probing = true;
+        owner.addEventListener("abort", close, { once: true });
+        try {
+          owner.throwIfAborted();
+          return await readRevision(context, preview.origin + revisionPath, sha);
+        } finally {
+          probing = false;
+          owner.removeEventListener("abort", close);
+          if (signal.aborted) await close();
         }
-        if (!matchesRevision(await probe.text(), sha, proof)) return;
-        matched = true;
-      } finally {
-        await probe.dispose();
+      });
+      signal.throwIfAborted();
+      if (status !== "ready") {
+        proof.reason = status;
+        if (status === "version_mismatch") proof.versionMatch = false;
+        if (status === "build_pending" || status === "version_mismatch") return;
+        throw new Error("Revision unavailable");
       }
+      matched = true;
     }
     const page = await context.newPage();
-    let apiResponse, loginFailure;
-    const authenticatedRequests = new WeakSet();
+    let apiRequest, apiResponse, loginFailure;
     let signingIn = false;
+    // A refresh supersedes the previous result even if it fails or is cancelled.
+    page.on("request", request => {
+      if (!apiPath || !authenticated || !["fetch", "xhr"].includes(request.resourceType())) return;
+      const url = new URL(request.url());
+      if (url.pathname !== apiPath || !allowed(url)) return;
+      apiRequest = request;
+      apiResponse = undefined;
+    });
     page.on("response", response => {
       const url = new URL(response.url());
       if (!allowed(url)) return;
       if (signingIn && response.request().isNavigationRequest()) loginFailure = statusReason(response.status());
-      if (url.pathname === apiPath && ["fetch", "xhr"].includes(response.request().resourceType()) &&
-          (!reuseLanding || authenticatedRequests.has(response.request()))) apiResponse = response;
+      if (response.request() === apiRequest) apiResponse = response;
     });
     // Playwright routes see only the first URL of a redirected navigation.
     // Chromium pauses each hop, including an SSO form submission and its redirects.
@@ -177,7 +242,6 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
       try {
         const checkRevision = revisionPath === url.pathname && ["fetch", "xhr"].includes(request.resourceType());
         const afterLogin = authenticated;
-        if (reuseLanding && afterLogin && url.pathname === apiPath) authenticatedRequests.add(request);
         response = await route.fetch({ maxRedirects: 0 });
         // A cached shell asset may revalidate during the post-login reload.
         // A 304 has no new destination and still cannot prove a revision below.
@@ -215,11 +279,11 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
     let state;
     if (project.login) {
       setStage("login");
-      apiResponse = undefined;
       signingIn = true;
       try {
         state = await project.login(page);
         if (loginFailure) throw new Error("Authorization failed");
+        authenticated = true;
       } catch (error) {
         if (loginFailure) proof.reason = loginFailure;
         throw error;
@@ -229,7 +293,6 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
     }
     if (revisionPath && project.login) {
       setStage("navigation");
-      authenticated = true;
       // Reuse only the exact SSO return page. We still require a fresh revision request and API comparison below.
       const current = new URL(page.url());
       if (!reuseLanding || !allowed(current) || current.pathname !== preview.pathname) {
@@ -245,12 +308,13 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
     try {
       count = await project.check(page, state) ?? 1;
     } catch (error) {
-      if (apiResponse && !apiResponse.ok()) {
+      if (apiRequest && !apiResponse?.ok()) {
         setStage("api");
-        proof.reason = statusReason(apiResponse.status()) ?? "api_unavailable";
+        proof.reason = statusReason(apiResponse?.status()) ?? "api_unavailable";
       }
       throw error;
     }
+    const checkedRequest = apiRequest;
     let comparisonFailed = false;
     if (apiPath) {
       setStage("api");
@@ -273,14 +337,22 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
     }
     if (!Number.isSafeInteger(count) || count < 1) throw new Error("Invalid check count");
     proof.versionMatch = true;
+    if (checkedRequest !== apiRequest) {
+      delete proof.fieldsMatch;
+      delete proof.totalMatches;
+      proof.apiMs = null;
+      delete proof.apiAvailable;
+      proof.reason = "api_unavailable";
+      comparisonFailed = true;
+    }
     if (comparisonFailed) {
       setStage("api");
       throw new Error("API check failed");
     }
     return { sha, count };
   } finally {
-    signal.removeEventListener("abort", close);
-    await close();
+    signal.removeEventListener("abort", release);
+    await release();
   }
 }
 
@@ -323,6 +395,7 @@ export function idlePreviewBrowser(launch, idleMs = 60_000) {
 }
 
 export function previewServer(browser, projects) {
+  const probes = new Map();
   return createServer(async (request, response) => {
     const controller = new AbortController();
     let stage = "binding";
@@ -350,7 +423,7 @@ export function previewServer(browser, projects) {
       }
       const input = JSON.parse(body);
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
-      const result = await verify(browser, projects[input.projectId], input, signal, setStage, proof, request.headers["x-preview-step"]);
+      const result = await verify(browser, probes, projects[input.projectId], input, signal, setStage, proof, request.headers["x-preview-step"]);
       signal.throwIfAborted();
       finish();
       if (!result) return response.writeHead(202).end();

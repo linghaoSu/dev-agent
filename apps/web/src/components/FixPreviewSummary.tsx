@@ -53,17 +53,19 @@ export function FixPreviewSummary({ task, preview, locale }: {
   const verified = completed && !reason && observed && facts?.fieldsMatch === true && facts.totalMatches === true;
   const status = verified ? t("页面与接口相符", "Page and API match")
     : !completed || reason ? t("待复验", "Awaiting recheck") : t("已记录部分证据", "Partial evidence");
+  const pipeline = Boolean(current.pipelineId) || facts?.source === "pipeline";
   const source = current.pipelineId ? t(`流水线 #${current.pipelineId}`, `Pipeline #${current.pipelineId}`)
-    : facts?.source === "pipeline" ? t("部署流水线", "Deployment pipeline") : "Playwright";
+    : pipeline ? t("部署流水线", "Deployment pipeline") : "Playwright";
   const detail = reason ? failures[reason][en ? 1 : 0]
     : completed ? t(`${source} 记录了 ${current.count} 项检查。`, `${source} recorded ${current.count} checks.`)
       : t("仅复验已推送的提交，不会再次推送。", "Only the published commit is checked. No new push is made.");
-  const labels: Record<PreviewStage | "queue", string> = {
-    queue: t("排队", "Queue"), prepare: t("预览准备", "Preparation"), login: t("登录", "Sign-in"),
-    page: t("页面", "Page"), api: t("接口", "API"),
+  const labels: Record<PreviewStage | "queue" | "browser", string> = {
+    queue: t("排队", "Queue"), prepare: t("预览准备", "Preparation"), browser: t("其中浏览器执行器", "Browser setup (included)"),
+    login: t("登录", "Sign-in"), page: t("站点页面", "Site page"), api: t("业务接口", "Business API"),
   };
   const queued = facts?.retry ? null : Date.parse(task.startedAt ?? "") - Date.parse(task.createdAt);
-  const durations = { queue: queued, prepare: facts?.prepareMs, login: facts?.loginMs, page: facts?.pageMs, api: facts?.apiMs };
+  const durations = { queue: queued, prepare: facts?.prepareMs, browser: facts?.browserMs,
+    login: facts?.loginMs, page: facts?.pageMs, api: facts?.apiMs };
   const duration = (ms?: number | null) => ms === null ? t("未执行", "Not run")
     : ms === undefined || !Number.isFinite(ms) || ms < 0 ? unavailable
       : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`;
@@ -95,6 +97,9 @@ export function FixPreviewSummary({ task, preview, locale }: {
         <summary>{t("复验步骤与耗时", "Preview steps and timings")} · {source} <ChevronDown aria-hidden="true" size={15} /></summary>
         <div>
           {previous?.evidence?.reason && <p>{t("上次复验", "Previous attempt")} · {failures[previous.evidence.reason][en ? 1 : 0]}</p>}
+          <p className="review-view-tasks-hint">{facts?.retry
+            ? t("仅复验，未重新准备执行镜像。", "This recheck skipped runner image setup.")
+            : t("执行镜像的准备耗时未单独记录。", "Runner image setup was not timed separately.")}</p>
           <div className="task-facts">
             {(Object.keys(labels) as Array<keyof typeof labels>).map(stage => {
               const isFailure = stage === facts?.failedStage;
@@ -103,10 +108,10 @@ export function FixPreviewSummary({ task, preview, locale }: {
               </div>;
             })}
           </div>
-          <p className="review-view-tasks-hint">{t(
-            "按已授权配置核对提交与部署，再检查登录、页面与接口。接口耗时可能与页面加载重叠。",
-            "Check the authorized commit and deployment, then sign-in, page and API. API time may overlap page loading.",
-          )}</p>
+          <p className="review-view-tasks-hint">{pipeline
+            ? t("流水线未上报的分项耗时显示为不可用。", "Timings omitted by the pipeline are unavailable.")
+            : t("浏览器执行器按需启动，每次复验使用新会话。站点页面和业务接口的耗时可能重叠。",
+              "The browser starts on demand. Each check uses a fresh session. Page and API timings may overlap.")}</p>
         </div>
       </details>
     </>
