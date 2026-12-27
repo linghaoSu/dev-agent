@@ -170,6 +170,14 @@ try {
   await wait(() => get(selector), "candidate");
   get(selector).click();
   await step("只接入选中的仓库");
+  const beforeSwitch = progress();
+  for (const [language, heading] of [["en-GB", "Check your selection"], ["fr-FR", "只接入选中的仓库"]]) {
+    Object.defineProperty(navigator, "language", { configurable: true, value: language });
+    window.dispatchEvent(new Event("languagechange"));
+    await step(heading);
+    if (progress() !== beforeSwitch || !get(selector)?.checked || writes.length)
+      throw Error("Switching console language changed the onboarding selection or connected a project");
+  }
   get(".repo-picker .repo-foot .btn-primary").click();
   await step("确认接入范围");
   const noEarlyConnect = writes.length === 0;

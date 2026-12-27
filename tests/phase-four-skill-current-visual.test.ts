@@ -580,7 +580,9 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
                 document.querySelector(".view-scroll").scrollTop = 0;
                 const theme = ${JSON.stringify(theme)};
                 if (document.documentElement.dataset.theme !== theme) {
-                  const label = theme === "dark" ? "切换到深色主题" : "切换到浅色主题";
+                  const label = document.documentElement.lang === "en"
+                    ? (theme === "dark" ? "Switch to dark theme" : "Switch to light theme")
+                    : (theme === "dark" ? "切换到深色主题" : "切换到浅色主题");
                   document.querySelector('.topbar [aria-label="' + label + '"]').click();
                 }
                 await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));

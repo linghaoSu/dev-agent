@@ -588,8 +588,12 @@ it.skipIf(!chrome || !visual)("captures the connected project directory, onboard
     } else if (url.pathname === "/visual-fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(browserScript);
     } else if (url.pathname === "/projects" || url.pathname === "/settings/project" || url.pathname === "/settings/group") {
+      // The group fixtures check exact Chinese labels and source text. Keep
+      // directory and onboarding on the browser default, including at 390px.
+      const localized = activeScenario.startsWith("group-")
+        ? html.replace("<head>", '<head><script>localStorage.setItem("ci-agent.consoleLanguage","zh-CN")</script>') : html;
       const entry = activeScenario.endsWith("-light")
-        ? html.replace("<head>", '<head><script>localStorage.setItem("ci-agent.theme","light")</script>') : html;
+        ? localized.replace("<head>", '<head><script>localStorage.setItem("ci-agent.theme","light")</script>') : localized;
       response.writeHead(200, { "content-type": "text/html" }).end(entry);
     } else if (assets.has(url.pathname)) {
       const mime = url.pathname.endsWith(".css") ? "text/css" : url.pathname.endsWith(".js")

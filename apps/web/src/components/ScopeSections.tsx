@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
+import { useTaskMessages } from "./task-i18n.ts";
 
 export function focusSettingsSection(id: string, block: "start" | "center" = "start") {
   const section = document.getElementById(id);
@@ -22,20 +23,21 @@ export function focusSettingsSection(id: string, block: "start" | "center" = "st
 export function ScopeSections({ scope, skills, subgroups, children }: {
   scope: "group" | "project" | "directory"; skills: boolean; subgroups?: boolean; children: ReactNode;
 }) {
+  const en = useTaskMessages().locale === "en";
   const project = scope === "project";
   const directory = scope === "directory";
   const { hash, key } = useLocation();
   const first = directory ? "scope-directory" : "defaults";
   const [active, setActive] = useState(first);
-  const items = directory ? { "scope-directory": "切换范围", "project-connection": "仓库接入" } : {
-    defaults: project ? "运行偏好" : "默认行为",
-    credentials: "凭证",
-    "review-settings": "评审设置",
-    ...(project ? { "project-prompt": "全局 Prompt" } : {}),
-    "ignore-rules": "忽略规则",
-    ...(skills ? { "skill-binding": "槽位技能" } : {}),
-    ...(project ? { "profile-settings": "画像设置" } : {}),
-    ...(subgroups ? { "child-groups": "子群组" } : {}),
+  const items = directory ? { "scope-directory": en ? "Switch scope" : "切换范围", "project-connection": en ? "Repository setup" : "仓库接入" } : {
+    defaults: project ? (en ? "Run preferences" : "运行偏好") : (en ? "Defaults" : "默认行为"),
+    credentials: en ? "Credentials" : "凭证",
+    "review-settings": en ? "Review settings" : "评审设置",
+    ...(project ? { "project-prompt": en ? "Project prompt" : "全局 Prompt" } : {}),
+    "ignore-rules": en ? "Ignore rules" : "忽略规则",
+    ...(skills ? { "skill-binding": en ? "Slot skills" : "槽位技能" } : {}),
+    ...(project ? { "profile-settings": en ? "Profile settings" : "画像设置" } : {}),
+    ...(subgroups ? { "child-groups": en ? "Subgroups" : "子群组" } : {}),
   };
   // Keep bookmarks and return links intact. Local jumps only move focus.
   useEffect(() => {
@@ -46,7 +48,9 @@ export function ScopeSections({ scope, skills, subgroups, children }: {
     }
   }, [directory, hash, key, skills]);
   return <div className="scope-layout">
-    <nav className="scope-rail" aria-label={directory ? "项目管理分区" : project ? "项目设置分区" : "群组设置分区"}>
+    <nav className="scope-rail" aria-label={en
+      ? (directory ? "Project management" : project ? "Project settings" : "Group settings")
+      : (directory ? "项目管理分区" : project ? "项目设置分区" : "群组设置分区")}>
       {Object.entries(items).map(([id, label]) => <button key={id} type="button" aria-controls={id}
         aria-current={(active in items ? active : first) === id ? "location" : undefined}
         onClick={() => focusSettingsSection(id)}>{label}</button>)}
