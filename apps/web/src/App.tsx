@@ -452,7 +452,9 @@ export function App() {
         const result = await rerunTask(task.id, agent ? { agent } : {});
         setTasksError(null);
         await refreshTasks();
-        selectTask(result.taskId);
+        if (result.status === "verified") {
+          if (selectedIdRef.current === result.taskId) setDetail(null);
+        } else selectTask(result.taskId);
       } catch (rerunError) {
         setTasksError(rerunError instanceof Error ? rerunError.message : String(rerunError));
       } finally {
