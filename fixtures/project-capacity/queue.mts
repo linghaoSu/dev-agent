@@ -17,6 +17,7 @@ import type { AgentRunner, RunnerEvents } from "../../packages/runner/src/agent-
 import type { Task } from "../../packages/shared/src/types.ts";
 import { ENFORCE_FIXTURE_OWNER } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
+import { mixedTraffic, type QuestionReaders } from "./mixed.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
@@ -42,7 +43,8 @@ app.get<{ Params: { id: string } }>("/task/:id", async (request, reply) => {
   if (task) return taskForOperatorApi(task);
 });
 
-async function run(backend: Backend, capped: boolean, round: number) {
+export async function harness(backend: Backend, capped: boolean,
+  execute: (id: string, route: Backend) => Promise<"ask" | void>, questions?: QuestionReaders) {
   const config = loadConfig({
     GITLAB_URL: "https://gitlab.example.invalid", RUNNER_DOCKER_NETWORK: "none",
     CODEGRAPH_INIT_ENABLED: "0", REVIEW_VIEW_ENABLED: "0", REVIEW_VIEW_HOVER_ENABLED: "0",
@@ -52,28 +54,18 @@ async function run(backend: Backend, capped: boolean, round: number) {
     WORKSPACE_BUSY_RETRY_INITIAL_SECONDS: "1", WORKSPACE_BUSY_RETRY_MAX_SECONDS: "1",
   });
   const queue = createTaskQueue(undefined, { concurrency: config.taskQueueConcurrency });
-  const tasks: Pick<Task, "id" | "project">[] = [];
-  const seen = new Set<string>();
-  let active = 0, peak = 0;
-  const execute = async (id: string, route: Backend) => {
-    assert.equal(route, backend);
-    const task = tasks.find(item => item.id === id);
-    assert(task && !seen.has(id));
-    seen.add(id);
-    if (task.project.id === 11) peak = Math.max(peak, ++active);
-    await sleep(duration(task.project.id));
-    if (task.project.id === 11) active--;
-  };
   const review = { changeSummary: "Synthetic review complete", comments: [] };
+  const answer = "The example now adds the arguments.";
   const runner = {
     ensurePersistentContainer: async ({ containerName }: { containerName: string }) => containerName,
     executePromptInContainer: async ({ taskId }: { taskId: string }, events: RunnerEvents) => {
-      await execute(taskId, "docker");
-      events.onStdout(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(review) } }) + "\n");
+      const text = await execute(taskId, "docker") === "ask" ? answer : JSON.stringify(review);
+      events.onStdout(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }) + "\n");
       return 0;
     },
   } as unknown as AgentRunner;
   const worker = await createEnforceWorker(store, config, runner, undefined, {
+    ...questions?.(config.botUsername),
     enqueueTask: (id, options) => queue.enqueue(id, options),
     workspaceProvider: {
       async prepareMergeRequest(_project, mr) {
@@ -85,15 +77,31 @@ async function run(backend: Backend, capped: boolean, round: number) {
       isWorkspaceDirty: async () => false, discardIssueWorkspace: async () => {},
     },
     substrateReview: backend === "substrate" ? {
-      modelProvider: "codex-native-oauth", supports: () => true, requiresInitialReview: () => true,
+      modelProvider: "codex-native-oauth", supports: () => true, requiresInitialReview: task => task.trigger === "SLASH_REVIEW",
       dispatch: async (task, runOwner, prompt, checkClaim) => {
         await prompt();
         await checkClaim();
         assert.equal((await store.getTask(task.id))?.runOwner, runOwner);
-        await execute(task.id, "substrate");
+        if (await execute(task.id, "substrate") === "ask") return { status: "answered", targetSha: headSha, markdown: answer };
         return { status: "completed", targetSha: headSha, review };
       },
     } : undefined,
+  });
+  return { queue, worker };
+}
+
+async function run(backend: Backend, capped: boolean, round: number) {
+  const tasks: Pick<Task, "id" | "project">[] = [];
+  const seen = new Set<string>();
+  let active = 0, peak = 0;
+  const { queue, worker } = await harness(backend, capped, async (id, route) => {
+    assert.equal(route, backend);
+    const task = tasks.find(item => item.id === id);
+    assert(task && !seen.has(id));
+    seen.add(id);
+    if (task.project.id === 11) peak = Math.max(peak, ++active);
+    await sleep(duration(task.project.id));
+    if (task.project.id === 11) active--;
   });
   try {
     for (const project of new Set(arrivals)) {
@@ -174,6 +182,16 @@ try {
   }, null, 2));
   console.log(JSON.stringify(comparisons));
   assert(comparisons.every(item => item.correct));
+  const mixed = [];
+  for (let round = 1; round <= 3; round++) {
+    for (const backend of ["docker", "substrate"] as const) {
+      mixed.push(await mixedTraffic(store, harness, backend, round, headSha));
+    }
+  }
+  await writeFile(join(root, "capacity", "mixed.json"), JSON.stringify({
+    execution: "synthetic", store: "postgresql", queue: "in-process", concurrency: 2, perProject: 1,
+    baseline: "no pending or running tasks", rounds: mixed,
+  }, null, 2));
 } finally {
   await app.close();
   await db.$disconnect();

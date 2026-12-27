@@ -1780,11 +1780,11 @@ export class PrismaTaskStore implements TaskStore {
         if (capacity && row.status === "PENDING") {
           // Count and claim share a Serializable transaction across server
           // processes. A stale owner must reconcile before its run frees a slot.
-          const running = await tx.task.count({ where: {
+          const [running] = await tx.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: {
             projectId: row.projectId, status: "RUNNING", privateReviewQuestion: false,
             trigger: { notIn: capacity.excludedTriggers },
           } });
-          if (running >= capacity.limit) {
+          if ((running?._count._all ?? 0) >= capacity.limit) {
             await tx.task.update({ where: { id: row.id },
               data: taskPatchData(projectCapacityDelay(row.id, row.payloadJson, capacity)) });
             return undefined;
