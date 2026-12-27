@@ -29,7 +29,7 @@ import type { ProjectConnectGitLab } from "./http/gitlab-project-connect.ts";
 import { GitLabClient } from "@ci-agent/gitlab";
 import type { TaskLaunchGate } from "./task-launch-request.ts";
 import { createProxyTaskTokenService, type ProxyTaskTokenService } from "./proxy-task-token.ts";
-import { createCopilotCredentialDelivery, type CredentialDelivery } from "./credential-delivery.ts";
+import { createCopilotCredentialDelivery, revokeConsoleTaskTokens, type CredentialDelivery } from "./credential-delivery.ts";
 import type { DefaultAgentSelection } from "./default-agent.ts";
 import { InteractiveLoginManager } from "./interactive-login.ts";
 import { WebhookInboxReplayer } from "./webhook-inbox.ts";
@@ -347,8 +347,7 @@ export async function createServerApp({
     fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb, substrateCodexModel, substrateSessionIssuer,
     ...(observeQuota ? { observeQuota } : {}),
   });
-  // 每一条取消路径都要带上它：用户在控制台点「取消任务」走的正是 http/task-actions.ts 取消路由里的三个调用点，
-  // 漏传会让被取消任务的容器在 TTL 到期前仍能用原凭证转发。
+  // Automatic cancellations. The console also attributes the revocation to the operator in task-actions.ts.
   const REVOKE_PROXY_TASK_TOKENS: CancelTaskOptions = {
     revokeProxyTaskTokens: (id) => credentialDelivery.revoke({ taskId: id }).then(() => undefined),
   };
@@ -449,13 +448,12 @@ export async function createServerApp({
   });
 
   // 模块任务在控制台的展示与单独取消（ports/task-handler.ts 的 TaskConsoleHooks，consolidation-plan-2026-11「1.3 的 MR 拆分」H6）。
-  // 平台侧接线在 http/module-console.ts（consolidation-plan-2026-11「阶段一零散退出项」S1）；带代理令牌吊销的取消在这里交进去。
+  // 平台侧接线在 http/module-console.ts，取消时由 task-actions.ts 传入当前操作员的撤销上下文。
   const {
     describeModuleChildTask, moduleParentTaskId, moduleParentRowFields, moduleRerunnable, moduleCancelRequiresSystemManager, cancelModuleTaskOnly,
   } = createModuleConsole({
     taskConsole: createTaskConsoleRegistry(moduleTaskConsoleHooks({ store, config, hoverDiffPostgres })),
     ports: () => modulePorts,
-    cancelTask: (task, errorMessage) => cancelTaskIfActive(task.id, store, errorMessage, queue, statusReporter, runner, REVOKE_PROXY_TASK_TOKENS),
   });
 
   registerTaskListRoutes(fastify, {
@@ -526,7 +524,7 @@ export async function createServerApp({
 
   registerTaskActionRoutes(fastify, {
     nativeReviewScope, config, store, queue, runner, gitlabClient, statusReporter, sessions, launchGate, userAuth, taskForUser,
-    revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, cancelModuleTaskOnly, moduleRerunnable, moduleCancelRequiresSystemManager,
+    credentialDelivery, cancelModuleTaskOnly, moduleRerunnable, moduleCancelRequiresSystemManager,
   });
 
   registerTaskSessionRoutes(fastify, { store, userAuth, sessions, gitlabUserClientFactory, taskForUser });
@@ -563,8 +561,10 @@ export async function createServerApp({
       ? { resolveTargetCredential: launchGate.resolveTargetCredential }
       : {}),
     // 先作废令牌再动容器：反过来会留下一个「容器已停但令牌仍有效」的窗口。
-    onCredentialBindingRemoved: async ({ credentialId }) => {
-      await credentialDelivery.revoke({ credentialId }).catch(() => undefined);
+    onCredentialBindingRemoved: async ({ credentialId, actor, projectId }) => {
+      await revokeConsoleTaskTokens(credentialDelivery, store, { credentialId }, { actor, projectId }).catch(() => {
+        fastify.log.warn({ credentialId }, "Proxy task token revocation failed");
+      });
       await credentialContainers.invalidate({ credentialId, trigger: "unbind" });
     },
   });

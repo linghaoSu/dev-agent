@@ -32,6 +32,19 @@ function event(patch: Partial<AuditEvent>): AuditEvent {
 }
 
 describe("AuditTimeline", () => {
+  it("distinguishes temporary token revocation from deleting an account credential", () => {
+    const actor = { username: "alice" };
+    const html = render([
+      event({ id: "task", actor, action: "task_token_revoke", taskId: "one", result: "ok", detail: "25" }),
+      event({ id: "account", actor, action: "task_token_revoke", credentialId: "two", result: "failed" }),
+      event({ id: "delete", actor, action: "credential_delete", credentialId: "two", result: "apikey:codex" }),
+    ]);
+    expect(html).toContain("@alice");
+    expect(html).toContain("本任务的临时令牌 · 已撤销 25 个");
+    expect(html).toContain("该凭证签发的临时任务令牌 · 撤销未确认");
+    expect(html).toContain("删除账号凭证");
+    expect(html).toContain('class="warn"');
+  });
   /**
    * The credential writers store `result` as a JSON object, so without a
    * dedicated branch the timeline would print the serialized payload verbatim.

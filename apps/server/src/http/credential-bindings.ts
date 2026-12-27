@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { GitLabProject } from "@ci-agent/gitlab";
-import type { AgentName, CredentialDistributionMap, CredentialDistributionMode, CredentialQuota } from "@ci-agent/shared";
+import type { ActorIdentity, AgentName, CredentialDistributionMap, CredentialDistributionMode, CredentialQuota } from "@ci-agent/shared";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import type { AppConfig } from "../config.ts";
 import { enrichCodexQuotaPlanType, quotaUnavailableReason } from "../credential-quota.ts";
@@ -42,6 +42,8 @@ export interface CredentialBindingGitLab {
  * for ordering against the HTTP response.
  */
 export type CredentialBindingRemovedHook = (binding: {
+  actor: ActorIdentity;
+  projectId: number;
   credentialId: string;
   bindingId: string;
   targetKind: CredentialTargetKind;
@@ -639,6 +641,8 @@ export function registerCredentialBindingRoutes(
       // Not awaited: the unbind is already durable, and P2-7 stops containers
       // here — the caller must not wait out a chain of `docker stop` timeouts.
       void hook({
+        actor: actorIdentityFromOAuth(user, config.gitlabUrl),
+        projectId: target.auditProjectId,
         credentialId: binding.credentialId,
         bindingId: binding.id,
         targetKind: binding.targetKind,

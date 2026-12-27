@@ -1690,7 +1690,8 @@ function DeleteCredentialDialog({
             ? `该凭证的 ${credential.bindingCount} 处绑定立即失效`
             : "该凭证的全部绑定立即失效"}
         </li>
-        <li>同时删除服务端凭证目录（含 CLI 自动刷新的 token），不可恢复</li>
+        <li>撤销该凭证签发的临时令牌，可能中断相关任务和会话。</li>
+        <li>删除服务端保存的账号凭证，无法恢复。提供方的密钥和账号授权需另行撤销。</li>
         {credential.label === MIGRATED_COPILOT_LABEL ? (
           // The deployment-level Copilot row: the generic migration warning
           // below says nothing true about it.
