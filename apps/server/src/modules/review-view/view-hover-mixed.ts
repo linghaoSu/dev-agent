@@ -40,6 +40,9 @@ export class SubstrateMixedViewHover implements NativeViewHoverPort {
     const outcomes = await Promise.allSettled([go(context, input), vue(context, input)]);
     context.signal.throwIfAborted();
     const results = outcomes.flatMap(outcome => outcome.status === "fulfilled" ? [outcome.value] : []);
+    // A rejected dispatch has no Actor receipt. Never report two lost
+    // dispatches as a successful empty warmup or forward raw backend errors.
+    if (!results.length) throw new Error("Go 和 Vue 依赖预热均未返回结果");
     const status = results.every(result => result.status === "prewarmed") && results.length === outcomes.length ? "prewarmed"
       : results.some(result => result.status !== "failed") ? "partial" : "failed";
     const vueFailure = results.find(result => result.vueFailure)?.vueFailure;
@@ -67,8 +70,8 @@ export class SubstrateMixedViewHover implements NativeViewHoverPort {
     context.signal.throwIfAborted();
     const successes = settled.flatMap(item => item.typed ? [item.typed] : []);
     if (!successes.length) {
-      return { status: settled.some(item => item.result.status === "workspace-dependencies-required")
-        ? "workspace-dependencies-required" : "failed" };
+      const missing = settled.find(item => item.result.status === "workspace-dependencies-required")?.result;
+      return missing ?? { status: "failed" };
     }
     const merged = mergeExtractorResults(successes);
     for (const item of settled) {

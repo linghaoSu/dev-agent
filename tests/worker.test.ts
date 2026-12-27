@@ -49,7 +49,7 @@ import { tryAcquireWorkspaceLease } from "../apps/server/src/workspace-lease.ts"
 import type { DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import type { AgentLog, AgentName, Task } from "../packages/shared/src/index.ts";
-import type { AppConfig } from "../apps/server/src/config.ts";
+import { defaultReviewViewHoverConfig, type AppConfig } from "../apps/server/src/config.ts";
 import type { CredentialAuditRecord } from "../apps/server/src/credential-scope.ts";
 
 type IsAny<T> = 0 extends (1 & T) ? true : false;
@@ -2725,6 +2725,58 @@ describe("Worker", () => {
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it.each([true, false])("warms a new native draft only after the verified /review lifecycle exists (current head: %s)", async current => {
+    const store = new InMemoryStore();
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+    const mergeRequest = { iid: 29, sourceBranch: "feature", targetBranch: "main", title: "Draft: Add a table" };
+    const task = await store.createTask({ ...createStatusInput(), trigger: "SLASH_REVIEW", generation: 1, mergeRequest, headSha,
+      command: { kind: "review", scope: "diff" }, payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth",
+        credentialId: "fixture-credential", model: "fixture-model" } } });
+    const projectId = task.project.id;
+    const lifecycle = () => store.getMergeRequestLifecycle(projectId, mergeRequest.iid);
+    expect(await lifecycle()).toBeUndefined();
+    await store.updateProjectSettings(projectId, { reviewViewMode: "on", reviewViewTiming: "immediate" });
+    const getMergeRequest = async () => ({ draft: true, state: "opened", iid: mergeRequest.iid, project_id: projectId,
+      source_project_id: projectId, source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch,
+      diff_refs: { base_sha: baseSha, start_sha: startSha, head_sha: current ? headSha : "d".repeat(40) } });
+    let staged: SubstrateReviewInput | undefined;
+    const substrateReview = new SubstrateReviewDispatcher({
+      project: task.project, modelProvider: "codex-native-oauth", gitlabOrigin: "https://gitlab.example",
+      gitlab: { getMergeRequest, getProject: async () => ({ id: projectId, path_with_namespace: task.project.pathWithNamespace }) },
+      receipts: { stagedInput: async () => staged, stageInput: async (_id, _owner, _run, input) => { staged = input; return true; },
+        result: async () => ({ status: "completed", targetSha: headSha, review: { changeSummary: "Reviewed the table", comments: [] } }) },
+      plan: vi.fn(), actors: { start: vi.fn() }, runs: { get: async () => undefined },
+    });
+    const queued = vi.fn();
+    const preparation: WorkerPreparationDependencies = {
+      substrateReview, gitlabClient: { getMergeRequest, createDraftMergeRequest: vi.fn() },
+      enqueueTask: async id => { queued(await store.getTask(id)); },
+    };
+    const config = createConfig();
+    config.reviewViewHover = defaultReviewViewHoverConfig(config.workspaceRoot);
+    const worker = await createEnforceWorker(store, config, {} as DockerAgentRunner, undefined, preparation);
+    const hook = preparation.reviewLifecycle!.hooks.find(h => h.onReviewStarted)!;
+    const begin = hook.onReviewStarted!;
+    const observed = vi.fn();
+    hook.onReviewStarted = async (ctx, ports) => {
+      observed(await lifecycle());
+      return begin(ctx, ports);
+    };
+    await worker.processTask(task.id);
+    if (!current) {
+      expect((await store.getTask(task.id))?.errorMessage).toContain("no longer matches");
+      expect(observed).not.toHaveBeenCalled();
+      expect(queued).not.toHaveBeenCalled();
+      return;
+    }
+    expect(observed).toHaveBeenCalledOnce();
+    expect(observed).toHaveBeenCalledWith(expect.objectContaining({ generation: 1, headSha, status: "OPEN" }));
+    await eventually(() => expect(queued).toHaveBeenCalledWith(expect.objectContaining({
+      trigger: "MR_REVIEW_VIEW_HOVER", headSha, generation: 1,
+      payload: expect.objectContaining({ reviewViewHover: { reviewTaskId: task.id, prewarm: { baseSha, startSha } } }),
+    })));
   });
 
   it.each(["SLASH_REVIEW", "MR_ASSIGNED_REVIEW"] as const)(
