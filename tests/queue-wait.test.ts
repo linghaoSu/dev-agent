@@ -59,7 +59,7 @@ describe("project queue wait", () => {
       await worker.processTask(id);
       const delayed = (await store.getTask(id))!;
       expect(taskForOperatorApi(delayed)).toMatchObject({
-        id, createdAt: pending!.createdAt, status: "PENDING", waitingReason: "project_capacity",
+        id, createdAt: iso(0), status: "PENDING", waitingReason: "project_capacity",
       });
       expect(claim).toHaveBeenCalledWith(expect.objectContaining({ taskId: id, substrateReview: backend === "substrate" }));
       expect(enqueueTask).toHaveBeenCalledWith(id, { delayMs: Date.parse(delayed.processAfter!) - now });
