@@ -15,7 +15,11 @@ function gatewayTargets(routes: SubstrateReviewOptions[], config: ReturnType<typ
   for (const route of routes) {
     const { rules } = reviewEgressSettings(route, config.gitlabUrl, undefined, config.substrateEgressAllowedHosts);
     const preview = route.playwright && new URL(route.playwright.previewOrigin);
-    if (preview?.protocol === "http:") targets.add(`Browser -> ${preview.origin} (Actor loopback)`);
+    // Issue recording has an independent, loopback-only browser descriptor.
+    const issuePreview = route.approvedIssueImplementation?.playwright?.previewOrigin;
+    for (const origin of [preview?.protocol === "http:" ? preview.origin : undefined, issuePreview]) {
+      if (origin) targets.add(`Browser -> ${origin} (Actor loopback)`);
+    }
     for (const rule of rules) {
       const destination = rule.https ?? rule.http ?? rule.tlsPassthrough!;
       const header = rule.https?.effects?.replaceHeaders[0];
@@ -142,7 +146,7 @@ export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets"
       ...serverTargets(config),
       control,
       `Server -> issuer  ${issuer}/openid/v1/jwks`,
-      "Cluster egress and browser targets for configured reviews",
+      "Cluster egress and browser targets for configured project routes",
       ...targets,
       "Pending: check private DNS and certificate trust from the cluster gateway and browser. Confirm signed callbacks with a routed review.",
     ].join("\n");

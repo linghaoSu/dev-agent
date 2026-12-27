@@ -217,6 +217,37 @@ it("prints the effective review destinations offline without exposing credential
   expect(request).not.toHaveBeenCalled();
 }, 20000);
 
+it("lists the optional Issue browser once without changing gateway access or requiring a review browser", async () => {
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  const env = await fixture();
+  const file = env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE;
+  const settings = JSON.parse(await readFile(file, "utf8"));
+  const { review, additionalReviews: [pack] } = settings;
+  delete review.playwright;
+  settings.additionalReviews = [];
+  review.approvedIssueImplementation = { images: review.images };
+  const targets = async () => {
+    await writeFile(file, JSON.stringify(settings));
+    return (await checkReviewEgress(env, "targets")).split("\n");
+  };
+  const disabled = await targets();
+  expect(disabled.join("\n")).not.toContain("Actor loopback");
+  const pin = (role: string, hex: string) => `registry.example.test/dev-agent-substrate-${role}@sha256:${hex.repeat(64)}`;
+  review.approvedIssueImplementation.playwright = {
+    image: pin("playwright", "d"), codexImage: pin("codex-playwright", "e"), managerImage: pin("manager", "f"),
+    previewOrigin: "http://127.0.0.1:4173",
+  };
+  const loopback = "Browser -> http://127.0.0.1:4173 (Actor loopback)";
+  const enabled = await targets();
+  expect(enabled).toContain(loopback);
+  expect(enabled.filter(line => line !== loopback)).toEqual(disabled);
+  settings.additionalReviews = [pack];
+  review.approvedIssueImplementation.playwright.directManagerImage = pin("manager", "7");
+  expect((await targets()).filter(line => line.includes("Actor loopback"))).toEqual([loopback]);
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("previews the exact callback diff offline, including stale generic allowances, without changing live routes", async () => {
   const request = vi.fn();
   vi.stubGlobal("fetch", request);
