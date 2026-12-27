@@ -110,6 +110,25 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 
 Docker uses the selected credential for batch tasks and interactive terminals. Batch tasks use `accept-edits`. Operations requiring further approvals may be unavailable. Native Substrate supports assigned reviews and `/review` with the native model gateway enabled. The Actor receives a placeholder. The server checks the project, Actor, task, model and lease before forwarding to Google. Allow HTTPS egress to `generativelanguage.googleapis.com:443` from Docker and the native gateway. The Actor does not need direct Google access.
 
+#### Let AGY propose one line for approval
+
+This optional workflow is off by default. It limits the adapter to review permissions on both backends. The server publishes the exact approved change. Add the following fields to the existing `addon-agy` entry in `CODING_AGENT_ADDONS`. Replace both synthetic project identifiers with the approved project's values.
+
+```json
+{
+  "operations": ["review"],
+  "approvedMrPatch": { "projectId": 17, "projectPath": "fixture/agy" }
+}
+```
+
+Keep the API key binding and reviewed image digests. Configure the plan archive and leave integration variables unset. On Substrate, use the primary project with `allowMrFixPlan`, `approvedMrImplementation` and `substrateGeminiImage` already configured. Secondary review projects and grants for individual Codex MRs cannot enable this workflow. Preflight the registry and restart the server and workers together.
+
+1. In an open same-project MR, request `/fix --agent addon-agy Fix sum.js to add the two arguments.` Docker uses a disposable copy of the fixed commit and mounts only the selected model credential, read-only. Substrate uses its existing review supervisor. Neither receives publication credentials or a previous session.
+2. Open the plan archive. Verify the MR, branches, head, generation, file, line and complete diff against the plan hash in the task. Only one nonempty line in an existing regular UTF-8 file is supported. Hidden paths, tabs, trailing whitespace, extra fields and additional changes are rejected. The server reconstructs the tree independently of the adapter workspace.
+3. A project member with approval and source-branch write access can use `/plan approve`. The server checks the archived plan hash, approving GitLab user, current branch and exact Git tree, then commits as the approver. Check the confirmed commit and plan hash in the receipt. A lost push response triggers a branch read before retry. A matching commit completes without another model call or push.
+
+If the source, route or authorization changes, stop and inspect the task. Use a fresh explicit `/fix` for a new version. A direct `--no-plan` request, batch, revision or session cannot use this grant. To disable proposals, remove `approvedMrPatch` and keep `"operations":["review"]`. Removing the operations list would restore the adapter's default Docker capabilities.
+
 ### Compare two login methods before onboarding another agent
 
 Use the [isolated addon workflow](https://github.com/linghaoSu/dev-agent/blob/main/.github/workflows/docker-coding-agent-addon.yml) to rehearse the integration without an account. Run it from a reviewed revision in GitHub Actions. The two jobs create separate copies of the same broken `sum.js`. Within each job, check that Docker and the native Substrate supervisor review the **same commit** and report the subtraction on line 1.

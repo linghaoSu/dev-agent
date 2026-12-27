@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -8,6 +8,7 @@ import Fastify from "fastify";
 import { expect, it, onTestFinished, vi } from "vitest";
 
 import { parseCodingAgentAddons, substrateAddonGateway } from "../apps/server/src/coding-agent-addons.ts";
+import { parseAgyPatch } from "../apps/server/src/agy-mr-patch.ts";
 import { resolveCredentialInjection } from "../apps/server/src/credential-injection.ts";
 import { registerSubstrateClaudeGateway } from "../apps/server/src/http/gateway-proxy.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
@@ -30,7 +31,8 @@ const event = (part: object) => "data: " + JSON.stringify({
 }) + "\n\n";
 const review = event({ text: JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] }) });
 
-async function run(target: "auth" | "docker" | "substrate" | "edit", image: string, socket?: string, credentials?: string) {
+async function run(target: "auth" | "docker" | "substrate" | "edit" | "docker-proposal" | "substrate-proposal",
+  image: string, socket?: string, credentials?: string) {
   const tls = join(process.env.RUNNER_TEMP!, "agy-tls");
   const workspace = join(process.env.RUNNER_TEMP!, "agy-workspace");
   const { stdout } = await promisify(execFile)("docker", [
@@ -51,6 +53,10 @@ async function run(target: "auth" | "docker" | "substrate" | "edit", image: stri
     ].join("\n"), "sh", headSha, target,
   ], { timeout: 60_000 });
   console.log(stdout.trim(), image);
+  if (target.endsWith("-proposal")) {
+    const candidate = stdout.split("\n").find(line => line.startsWith("AGY proposal "));
+    return parseAgyPatch(candidate?.slice("AGY proposal ".length) ?? "");
+  }
 }
 
 it.runIf(headSha)("edits with AGY and preserves the binding across upgrades until service change or owner deletion", async () => {
@@ -134,10 +140,12 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
       await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
       const { publicKey } = generateKeyPairSync("ed25519");
       expect(await receipts.bindManagerKey(task.id, actor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+      let activeActor = actor;
       const authorize = authorizeSubstrateClaudeReview({ config, store, project, receipts,
-        verify: async token => token === "synthetic-actor" ? actor : undefined });
+        verify: async token => token === "synthetic-actor" ? activeActor : undefined });
+      const nativeReplies = [review];
       const upstream = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
-        new Response(review, { headers: { "content-type": "text/event-stream" } }));
+        new Response(nativeReplies.shift() ?? review, { headers: { "content-type": "text/event-stream" } }));
       const dockerReplies = [review];
       gateway.post("/v1beta/models/*", async (req, reply) => {
         expect(req.url).toBe(resource);
@@ -163,6 +171,42 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
           event({ text: "Fixed sum.js" }),
         );
         await run("edit", docker, socket, injection!.hostDir);
+
+        const candidate = parseAgyPatch(await readFile("fixtures/agy-addon/proposal.json", "utf8"));
+        const proposal = await store.createTask({ trigger: "MR_FIX_PLAN", project, headSha, agent, generation: 1,
+          command: { kind: "fix", agent, instruction: "Fix sum.js to add the two arguments." },
+          mergeRequest: { iid: 2, sourceBranch: "proposal", targetBranch: "main" },
+          payload: { runnerSubstrateReview: true, agyMrPatch: "plan", providerResolved: {
+            actual: "custom", gateway: "gemini-apikey", model, credentialId: selected.credentialId } } });
+        await store.updateTask(proposal.id, { status: "RUNNING", runOwner: "fixture", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+        expect(await receipts.stageInput(proposal.id, "fixture", proposal.id, { targetSha: headSha, baseSha: "a".repeat(40),
+          outputKind: "mr-fix-plan", targetBranch: "main", prompt: "Fix sum.js to add the two arguments.",
+          repositoryUrl: "https://git.example.test/fixture/agy.git" })).toBe(true);
+        activeActor = { atespace: "ci", name: "agy-proposal", uid: randomUUID() };
+        await runs.reserve({ actor: activeActor, runId: proposal.id, taskId: proposal.id, targetSha: headSha, planHash: "fixture",
+          templateVersion: "fixture", actorTemplate: { atespace: "ci", name: "review-template" } });
+        await runs.compareAndSet(proposal.id, 0, { state: "running", actorUid: activeActor.uid });
+        expect(await receipts.bindManagerKey(proposal.id, activeActor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+        expect(await authorize("synthetic-actor", "gemini-apikey")).toBeUndefined();
+        const installProposals = (projectId: number) => parseCodingAgentAddons(JSON.stringify([{
+          ...install("gemini")[0], operations: ["review"], approvedMrPatch: { projectId, projectPath: project.pathWithNamespace },
+        }]));
+        config.codingAgentAddons = installProposals(18);
+        expect(await authorize("synthetic-actor", "gemini-apikey")).toBeUndefined();
+        config.codingAgentAddons = installProposals(project.id);
+        const grant = await authorize("synthetic-actor", "gemini-apikey");
+        expect(grant?.credentialId).toBe(credentialId);
+        const replies = [event({ functionCall: { name: "read_file", args: { Path: file } } }),
+          event({ text: JSON.stringify(candidate) })];
+        dockerReplies.push(...replies);
+        nativeReplies.push(...replies);
+        expect(await run("docker-proposal", docker, socket, injection!.hostDir)).toEqual(candidate);
+        expect(await run("substrate-proposal", substrateAddonGateway(config.codingAgentAddons[0])!.image, socket)).toEqual(candidate);
+        expect(upstream).toHaveBeenCalledTimes(3);
+        config.codingAgentAddons = install("gemini");
+        expect(await grant?.isActive()).toBe(false);
+        await store.updateTask(proposal.id, { status: "COMPLETED" });
+        activeActor = actor;
       }
 
       if (phase === "rollback") {

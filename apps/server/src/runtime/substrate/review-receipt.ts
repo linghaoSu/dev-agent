@@ -312,8 +312,11 @@ const ordinaryReviewScope = Prisma.sql`(task."payloadJson"->'runnerSubstrateRevi
 
 const reviewOnlyScope = Prisma.sql`(task.agent = 'codex' AND ${ordinaryReviewScope})`;
 // Model requests and pack checkout must agree on the addon's protocol and credential.
+const agyProposalScope = Prisma.sql`(task.trigger = 'MR_FIX_PLAN' AND task."agentAddon" = 'addon-agy'
+  AND task."payloadJson"->>'agyMrPatch' = 'plan' AND receipt.input->>'outputKind' = 'mr-fix-plan'
+  AND task."mergeRequestIid" IS NOT NULL AND task."issueIid" IS NULL)`;
 const addonCredentialScope = Prisma.sql`(task.agent = 'addon' AND credential.agent = task."agentAddon"
-  AND task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
+  AND (task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW') OR ${agyProposalScope})
   AND ((task."agentAddon" = 'addon-agy' AND credential.method = 'apikey'
       AND task."payloadJson"#>>'{providerResolved,gateway}' = 'gemini-apikey')
     OR (task."agentAddon" <> 'addon-agy' AND credential.method IN ('apikey', 'oauth')
@@ -420,8 +423,8 @@ export class SubstrateReviewReceipts {
 
   async modelBinding(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string },
     gateway: SubstrateReviewGateway = "codex-native-oauth",
-    additional?: readonly AdditionalReviewProject[]): Promise<SubstrateReviewModelBinding | undefined> {
-    const state = await this.readModelState(actor, project, gateway, false, additional);
+    additional?: readonly AdditionalReviewProject[], allowAgyProposal = false): Promise<SubstrateReviewModelBinding | undefined> {
+    const state = await this.readModelState(actor, project, gateway, false, additional, allowAgyProposal);
     if (!state || state.detached) return;
     const { runId, taskId, model, credentialId } = state;
     return { runId, taskId, model, credentialId, ...(state.agentAddon ? { agentAddon: state.agentAddon } : {}) };
@@ -434,7 +437,8 @@ export class SubstrateReviewReceipts {
   }
 
   private async readModelState(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string },
-    gateway: SubstrateReviewGateway, allowHandoff: boolean, additional: readonly AdditionalReviewProject[] = []): Promise<CodexModelState | undefined> {
+    gateway: SubstrateReviewGateway, allowHandoff: boolean, additional: readonly AdditionalReviewProject[] = [],
+    allowAgyProposal = false): Promise<CodexModelState | undefined> {
     const codex = gateway === "codex-native-oauth";
     const builtinCredential = codex
       ? Prisma.sql`task.agent = 'codex' AND credential.agent = 'codex' AND credential.method = 'oauth'`
@@ -442,7 +446,7 @@ export class SubstrateReviewReceipts {
         ? Prisma.sql`task.agent = 'claude' AND credential.agent = 'claude' AND credential.method = 'apikey'`
         : Prisma.sql`FALSE`;
     const triggerScope = !codex
-      ? Prisma.sql`task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`
+      ? Prisma.sql`(task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW') OR (${allowAgyProposal} AND ${agyProposalScope}))`
       : Prisma.sql`(
         task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'PROFILE_CHANGE_NOTICE', 'PROFILE_HARVEST')
         OR receipt.input->>'outputKind' = 'view-round'

@@ -1,4 +1,5 @@
 import { autoFixFromTaskPayload } from "../auto-fix-payload.ts";
+import { isAgyPatchTask } from "../agy-mr-patch.ts";
 import { reviewFollowupFromTaskPayload } from "../prompt-contract.ts";
 import { commandInheritsContext, mergeRunnerContextReusePayload, runnerContextReuseDisabled, runnerContextReuseEnabled, runnerContextReuseFromPayload } from "../context-reuse.ts";
 import { enqueueWithQueuedStatusNote, isRecord } from "./task-enqueue.ts";
@@ -323,6 +324,10 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   }
   if (publicMrQuestionFromTask(sourceTask)) {
     return { statusCode: 400, body: { error: "请在当前 MR 重新发送 /ask" } };
+  }
+  if (isAgyPatchTask(sourceTask, "publish") || isAgyPatchTask(sourceTask, "plan")) {
+    // A generic rerun may select a different agent or inherit a retained Docker workspace.
+    return { statusCode: 409, body: { error: "AGY 单行候选不能复制重跑，请先核对原提交和审批状态，再在原 MR 明确发起修复。" } };
   }
   if (!(input.moduleRerunnable(sourceTask.trigger) ?? isRerunnableTaskTrigger(sourceTask.trigger))) {
     return { statusCode: 400, body: { error: "Task trigger cannot be rerun" } };

@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
+import { readApprovedAgyPatch, withAgyPatchTree } from "../../agy-mr-patch.ts";
+import type { AppConfig } from "../../config.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import type { TaskStore } from "../../store.ts";
 import type { PublishVerifiedRebaseInput, WorkspaceProvider } from "../../workspace.ts";
@@ -31,10 +33,12 @@ export function readPublishedSubstrateApprovedMr(task: Task) {
   return { headSha: intent.headSha, generation: task.generation };
 }
 
+export type MrCandidate = SubstrateGitCandidate | { approvedAgyPatch: Pick<AppConfig, "codingAgentAddons"> };
+
 export async function publishSubstrateApprovedMrCandidate(
   task: Task,
   owner: string,
-  candidate: SubstrateGitCandidate,
+  candidate: MrCandidate,
   deps: ApprovedMrPublisherDeps,
   signal: AbortSignal,
 ): Promise<{ headSha: string }> {
@@ -43,18 +47,34 @@ export async function publishSubstrateApprovedMrCandidate(
   const previous = (current?.payload as Record<string, unknown> | undefined)?.[key] as Record<string, unknown> | undefined;
   const knownHead = typeof previous?.headSha === "string" && sha.test(previous.headSha) ? previous.headSha : undefined;
   const approval = publicationBinding(task);
-  const verifyApproval = (publishedHead?: string) => loadPublicationScope(deps.store, task.id, owner, publishedHead, approval);
-  const approved = await verifyApproval(knownHead);
+  const verifyApproval = async (publishedHead?: string) => {
+    const scope = await loadPublicationScope(deps.store, task.id, owner, publishedHead, approval);
+    if ("approvedAgyPatch" in candidate) {
+      if (scope.kind !== "merge-request" || !scope.artifact || !("markdown" in scope)) {
+        throw new Error("AGY requires an approved merge request plan");
+      }
+      const patch = readApprovedAgyPatch(candidate.approvedAgyPatch, scope.task,
+        await deps.store.getTask(scope.artifact.taskId), scope.markdown);
+      return { scope, patch };
+    }
+    if (!isPinnedSubstrateReview(scope.task) || scope.task.agent !== "codex") {
+      throw new Error("Native implementation requires a Codex Git candidate");
+    }
+    return { scope };
+  };
+  const { scope: approved, patch } = await verifyApproval(knownHead);
   const { artifact, task: approvedTask } = approved;
   const mr = approvedTask.mergeRequest;
-  if (!mr || !isPinnedSubstrateReview(approvedTask) || approved.kind !== "merge-request" ||
+  if (!mr || approved.kind !== "merge-request" ||
     (mr.sourceProject && (mr.sourceProject.id !== approvedTask.project.id ||
       mr.sourceProject.pathWithNamespace !== approvedTask.project.pathWithNamespace))) {
     throw new Error("Native implementation requires its original direct merge request");
   }
   const scope = { project: approved.task.project, sourceBranch: mr.sourceBranch, baseSha: approved.task.headSha };
-  const frozen = { ...approval, candidateTree: candidate.candidateTree,
-    bundleSha256: candidate.bundleSha256, baseSha: scope.baseSha, sourceBranch: scope.sourceBranch };
+  const frozen = { ...approval, baseSha: scope.baseSha, sourceBranch: scope.sourceBranch,
+    ...("approvedAgyPatch" in candidate
+      ? { candidateTree: patch!.candidateTree, agyPath: patch!.replacement.path, agyLine: patch!.replacement.line }
+      : { candidateTree: candidate.candidateTree, bundleSha256: candidate.bundleSha256 }) };
   if (previous !== undefined && (!knownHead || !isDeepStrictEqual(previous, { ...frozen, headSha: knownHead, published: previous.published === true }))) {
     throw new Error("Native implementation candidate differs from the saved publication intent");
   }
@@ -73,8 +93,9 @@ export async function publishSubstrateApprovedMrCandidate(
   }
   if (previous?.published === true || remoteHead !== scope.baseSha) throw new Error("Approved merge request branch changed before publication");
 
-  return withVerifiedSubstrateGitCandidate(candidate, { kind: "implementation", baseSha: scope.baseSha },
-    path => deps.workspace.prepareVerifiedImplementationReference(path, scope), async ({ workspacePath, candidateTree }) => {
+  const prepare = (path: string) => deps.workspace.prepareVerifiedImplementationReference(path, scope);
+  const publish = async ({ workspacePath, candidateTree }: { workspacePath: string; candidateTree: string }) => {
+      if (candidateTree !== frozen.candidateTree) throw new Error("Implementation differs from the approved tree");
       await verifyApproval();
       const { headSha } = await deps.workspace.createVerifiedImplementationCommit({
         workspacePath, candidateTree, baseSha: scope.baseSha, approvedAt: artifact?.approvedAt ?? approved.task.createdAt,
@@ -83,7 +104,7 @@ export async function publishSubstrateApprovedMrCandidate(
       });
       if (knownHead && headSha !== knownHead) throw new Error("Native implementation commit identity changed on retry");
       await save(headSha, false);
-      const current = await verifyApproval();
+      const { scope: current } = await verifyApproval();
       await deps.beforePush?.(current.task);
       signal.throwIfAborted();
       try {
@@ -97,5 +118,9 @@ export async function publishSubstrateApprovedMrCandidate(
       }
       await save(headSha, true);
       return { headSha };
-    }, signal);
+  };
+  if ("approvedAgyPatch" in candidate) {
+    return withAgyPatchTree(patch!.replacement, scope.baseSha, prepare, signal, publish);
+  }
+  return withVerifiedSubstrateGitCandidate(candidate, { kind: "implementation", baseSha: scope.baseSha }, prepare, publish, signal);
 }

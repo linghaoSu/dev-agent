@@ -134,11 +134,12 @@ export async function writePlanArtifactSource(input: {
   task: Task;
   artifactId: string;
   logs: PlanArtifactLog[];
+  verifiedPlan?: string;
 }): Promise<PlanArtifactSource> {
   const artifactRoot = input.config.plannotatorArtifactDir ?? path.join(input.config.workspaceRoot, "plan-artifacts");
   const sourceDir = path.join(artifactRoot, input.artifactId);
   const sourcePath = path.join(sourceDir, "source.md");
-  const markdown = renderPlanMarkdown(input.task, input.logs);
+  const markdown = input.verifiedPlan ?? renderPlanMarkdown(input.task, input.logs);
   await mkdir(sourceDir, { recursive: true });
   await writeFile(sourcePath, markdown, "utf8");
   return { sourcePath, markdown };

@@ -1,6 +1,7 @@
 import { credentialServerDir } from "./credential-dirs.ts";
 import { isCodingAgentAddon } from "@ci-agent/shared";
-import { addonCredentialIssue, addonOperationRefusal, codingAgentAddon, substrateAddonGateway } from "./coding-agent-addons.ts";
+import { addonCredentialIssue, addonOperationRefusal, agyPatchRole, codingAgentAddon, substrateAddonGateway } from "./coding-agent-addons.ts";
+import { agyPatchInstructions, isAgyPatchTask, parseAgyPatch, renderAgyPatchPlan, requireAgyPatchTask, withAgyPatchTree } from "./agy-mr-patch.ts";
 import { readAddonApiKey } from "./credential-storage.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -63,6 +64,7 @@ import { prepareReviewViewSnapshot, type ReviewViewSnapshot } from "./workspace-
 import { REVIEW_TASK_VIEW_ID_KEY, triggerTraits } from "./trigger-traits.ts";
 import { buildRetainedContainerLabels } from "./retained-container.ts";
 import {
+  credentialMounts,
   runnerEnvForMergeRequest,
   managedMountDestinations,
   runnerEnvForTask,
@@ -136,7 +138,7 @@ import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcqu
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
 import { publishSubstrateApprovedIssueDraft } from "./runtime/substrate/approved-issue-publication.ts";
 import { isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
-import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr } from "./runtime/substrate/approved-mr-publication.ts";
+import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr, type MrCandidate } from "./runtime/substrate/approved-mr-publication.ts";
 import { SubstratePublicationPending } from "./runtime/substrate/publication-pending.ts";
 import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
 import { IssuePolicyError, STALE_ISSUE_CONTEXT_MESSAGE, UNKNOWN_ISSUE_CONTEXT_FRESHNESS_MESSAGE, approvedIssueBranchName, approvedIssueCommitSubject, approvedPlanPayload, formatPlanArtifactSubagentDetails, hasIssueContextFreshnessWarning, hasStaleIssueContextWarning, isApprovedIssueImplementationTask, isApprovedMergeRequestPlanImplementationTask, isIssueContextTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask, issueImplementationCommitBody, issueImplementationDraftDescription, taskWritesToRepo } from "./worker-support/issue-plan.ts";
@@ -517,6 +519,7 @@ interface AdmittedTask {
 
 /** consolidation-plan-2026-11「1.3 的 MR 拆分」H3b1: what the preparation hands to the execution and completion (Worker.prepareRun). */
 interface PreparedRun {
+  agyProposal?: ReturnType<typeof parseAgyPatch>;
   /** The prepared, runnable task (after an agent task handler's prepare, the task it handed back). */
   runnableTask: Task;
   gitLabContextSnapshot: GitLabContextSnapshot | undefined;
@@ -953,8 +956,16 @@ export class Worker {
     }
     state.startupCompleted = true;
     // The adapter declaration may have changed while the task was queued.
-    const refusal = addonOperationRefusal(this.config, runningTask.agent, runningTask.trigger, admitted.substrateReview ? "substrate" : "docker");
+    const refusal = addonOperationRefusal(this.config, runningTask.agent, runningTask.trigger, admitted.substrateReview ? "substrate" : "docker", runningTask.project);
     if (refusal) throw new Error(refusal);
+    const agyPatch = agyPatchRole(this.config, runningTask.agent, runningTask.trigger, runningTask.project);
+    if (agyPatch || isAgyPatchTask(runningTask, "plan") || isAgyPatchTask(runningTask, "publish")) {
+      if (!agyPatch || Object.keys(this.config.integrationParams ?? {}).length || !this.config.plannotatorExecutable
+        || (admitted.substrateReview && !admitted.substrateReview.supports(runningTask))) {
+        throw new Error("The isolated AGY proposal route or plan archive is unavailable");
+      }
+      requireAgyPatchTask(this.config, runningTask, agyPatch);
+    }
     // Same-MR mutual exclusion must exist BEFORE preparation: the shared
     // persistent container is inspected and possibly recreated inside
     // prepareMergeRequestTask, while the workspace lease is only acquired
@@ -970,8 +981,8 @@ export class Worker {
     // §17.2: a review view (and its comparison) runs in its own snapshot and
     // a disposable container, so it takes neither lease: it never makes a
     // /review or /fix wait, and nothing it waits for can move its tree.
-    const snapshotRun = agentHandler?.workspace === "snapshot" && Boolean(runningTask.mergeRequest);
-    if (!admitted.substrateReview && runningTask.mergeRequest && !snapshotRun && this.preparation.ownDockerMrWorkspace) {
+    const snapshotRun = (agentHandler?.workspace === "snapshot" || agyPatch === "plan") && Boolean(runningTask.mergeRequest);
+    if (!admitted.substrateReview && runningTask.mergeRequest && !snapshotRun && !agyPatch && this.preparation.ownDockerMrWorkspace) {
       state.releaseDockerMrWorkspace = await this.preparation.ownDockerMrWorkspace(runningTask, runOwner);
       if (!state.releaseDockerMrWorkspace) {
         await this.deferForBusyWorkspace(runningTask, runOwner,
@@ -1067,7 +1078,22 @@ export class Worker {
           } },
         };
       }
+    } else if (agyPatch === "publish") {
+      preparedTask = runningTask;
     } else if (snapshotRun) {
+      if (agyPatch === "plan") {
+        const mr = runningTask.mergeRequest!;
+        const details = await this.preparation.gitlabClient?.getMergeRequest?.(runningTask.project.id, mr.iid);
+        if (!details || details.state !== "opened" || details.iid !== mr.iid || details.source_project_id !== runningTask.project.id
+          || details.target_project_id !== runningTask.project.id || details.source_branch !== mr.sourceBranch
+          || details.target_branch !== mr.targetBranch || details.diff_refs?.head_sha !== runningTask.headSha) {
+          throw new Error("AGY proposal lost the original merge request head");
+        }
+        if (runningTask.generation === 1) await this.store.upsertMergeRequestLifecycle({
+          projectId: runningTask.project.id, mergeRequestIid: mr.iid, status: "OPEN", headSha: runningTask.headSha,
+          generation: 1, containerId: "", workspacePath: "", onlyIfMissing: true,
+        });
+      }
       // M8c-2 / M8d-3: a snapshot handler names the commits it reads besides its head.
       const prepared = await this.prepareSnapshotTask(runningTask, runOwner, {
         requiredShas: async () => (await agentHandler?.snapshotShas?.(runningTask, this.preparation.taskHandlers!.ports)) ?? [],
@@ -1148,17 +1174,17 @@ export class Worker {
         await readFixPreviewMr(gitlab as FixPreviewClient, { ...runnableTask.mergeRequest, projectId: runnableTask.project.id, check },
           runnerAbortController.signal);
       }
-      if (!admitted.substrateReview) await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
+      if (!admitted.substrateReview && !agyPatch) await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
     const substrateIssueContext = admitted.substrateReview &&
       (isIssuePlanTask(runnableTask) || isIssueImplementationTask(runnableTask));
     const savedIssueContext = substrateIssueContext ? await this.store.getLatestGitLabContextSnapshotForTask(runnableTask.id) : undefined;
-    const gitLabContextSnapshot = publicMrQuestionFromTask(runnableTask) ? undefined
+    const gitLabContextSnapshot = publicMrQuestionFromTask(runnableTask) || agyPatch === "publish" ? undefined
       : savedIssueContext ?? await this.prepareGitLabContext(runnableTask);
     if (substrateIssueContext && gitLabContextSnapshot?.selector !== "issue-plan") {
       throw new Error("Substrate Issue plan requires its saved GitLab context");
     }
-    const runnerContextPreparation = admitted.substrateReview ? { task: runnableTask }
+    const runnerContextPreparation = admitted.substrateReview || agyPatch ? { task: runnableTask }
       : await this.prepareRunnerContextReuse(runnableTask, runOwner);
     const executionTask = runnerContextPreparation.task;
     const executingTask = await this.store.updateTaskIfStatusAndRunOwner(executionTask.id, "RUNNING", runOwner, {
@@ -1332,6 +1358,7 @@ export class Worker {
         : [];
       if (visual.warning) warnings.push(visual.warning);
       const { prompt, composition, blockTexts } = buildPromptWithComposition(task, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, contextReuse, undefined, warnings, {
+        ...(isAgyPatchTask(task, "plan") ? { agyPatchInstructions } : {}),
         promptLanguage, incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
         playwrightBrowser: substrateReview?.usesPlaywright?.(task) ?? false,
         playwrightPreviewOrigin: substrateReview?.previewOriginFor?.(task),
@@ -1392,6 +1419,11 @@ export class Worker {
       if (reuse?.inheritContext) await this.resolvePlanRevisionContext(reuse, current, true);
     }
     const { substrateAssistantLog, substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
+    if (isAgyPatchTask(task, "plan")) {
+      if (result.status !== "planned") throw new Error("AGY did not return a proposal");
+      prepared.agyProposal = parseAgyPatch(result.markdown);
+      return 0;
+    }
     let message: string;
     if (rebase && result.status === "git-candidate") {
       const workspace = this.preparation.workspaceProvider;
@@ -1455,7 +1487,7 @@ export class Worker {
   }
 
   private async publishNativeApprovedMr(task: Task, owner: string,
-    candidate: import("./runtime/substrate/git-candidate.ts").SubstrateGitCandidate, state: TaskRunState, signal: AbortSignal) {
+    candidate: MrCandidate, state: TaskRunState, signal: AbortSignal) {
     const workspace = this.preparation.workspaceProvider;
     const route = this.preparation.substrateReview?.forTask?.(task);
     if (!task.mergeRequest || !workspace?.prepareVerifiedImplementationReference ||
@@ -1673,6 +1705,18 @@ export class Worker {
    * 跨段的可变状态仍是 state 的字段，catch 与 finally 读到的就是这里写进去的值。
    */
   private async executeRun(state: TaskRunState, admitted: AdmittedTask, prepared: PreparedRun, runnerAbortController: AbortController): Promise<number> {
+    if (isAgyPatchTask(prepared.executionTask, "plan")
+      && await this.store.getMergeRequestPlanArtifactForTask(prepared.executionTask.id)) return 0;
+    if (isAgyPatchTask(prepared.executionTask, "publish")) {
+      const task = prepared.executionTask;
+      const head = await this.publishNativeApprovedMr(task, admitted.runOwner, { approvedAgyPatch: this.config }, state, runnerAbortController.signal);
+      const approved = approvedPlanPayload(task);
+      const message = JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: `agy-published-${task.id}`,
+        text: `服务端已按 GitLab 用户 #${task.approvalActor!.gitlabUserId} 批准的 AGY 计划 ` +
+          "`" + approved.planHash + "` 发布并回读确认提交 `" + head + "`。" } });
+      if (!(await this.store.getLogs(task.id)).some(log => log.message === message)) await this.store.addLog(task.id, "stdout", message);
+      return 0;
+    }
     if (admitted.substrateReview) return this.executeSubstrateReview(state, admitted, prepared, runnerAbortController.signal);
     const { runOwner, credentialScopeOutcome } = admitted;
     const { rebuildPersistRedactor, sweepAfterRun, recordRunnerLog, drainRunnerLogs, flushRunnerLogs } = state;
@@ -1709,7 +1753,8 @@ export class Worker {
             }, executionTask)
           : undefined;
         const glabProxyKey = deriveGlabProxyKey(this.config, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey));
-        const glabEnv = executionTask.trigger === "PROFILE_CHANGE_NOTICE"
+        const agyProposal = isAgyPatchTask(executionTask, "plan");
+        const glabEnv = executionTask.trigger === "PROFILE_CHANGE_NOTICE" || agyProposal
           ? {}
           : taskGlabProxyEnv(this.config, glabProxyKey)(executionTask, {
               allowCurrentProjectWrite: taskWritesToRepo(executionTask),
@@ -2123,7 +2168,7 @@ export class Worker {
         const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask, runOwner) : undefined;
         // Keep the MR container and workspace available for subsequent sessions.
         // The browser agent writes only a disposable checkout of the verified head.
-        const reviewSnapshot = browserReview ? await prepareReviewViewSnapshot({
+        const reviewSnapshot = agyProposal ? state.reviewViewSnapshot : browserReview ? await prepareReviewViewSnapshot({
           workspaceRoot: this.config.workspaceRoot, task: executionTask, headSha: executionTask.headSha!,
           sourceWorkspace: executionTask.workspacePath, isolatedReview: true,
         }) : undefined;
@@ -2170,6 +2215,7 @@ export class Worker {
             ] : [],
             {
               promptLanguage,
+              ...(agyProposal ? { agyPatchInstructions } : {}),
               ...(projectPrompt ? { projectPrompt } : {}),
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],
               playwrightBrowser: Boolean(playwrightBrowser),
@@ -2192,7 +2238,9 @@ export class Worker {
           lastPromptBlockTexts = blockTexts;
           // Retained MR containers: lifecycle-stable mounts (ignore per-exec mount list on docker exec).
           // Ephemeral runs: task-scoped browser + shared RO caps parent.
-          const volumeMounts = taskForRun.containerId && !reviewSnapshot
+          const volumeMounts = agyProposal
+            ? credentialMounts(taskForRun.agent, credentialInjection?.hostDir, this.config).map(mount => ({ ...mount, readOnly: true }))
+            : taskForRun.containerId && !reviewSnapshot
             ? runnerVolumeMountsForMergeRequestLifecycle(
                 taskForRun,
                 this.config,
@@ -2293,9 +2341,14 @@ export class Worker {
           // checkAuth runs in a separate container. Recheck after it as well so
           // an unbind/disable during that probe cannot reach the real runner.
           await this.assertCredentialResolutionStillUsable(executionTask, routableCredential);
+          // Keep untrusted proposal text out of live Markdown, GitLab summaries and persistent task logs.
+          let proposalOutput = "";
           const events = {
-            onStdout: (line: string) => sink("stdout", line),
-            onStderr: (line: string) => sink("stderr", line),
+            onStdout: (line: string) => {
+              if (!agyProposal) sink("stdout", line);
+              else if (proposalOutput.length <= 32_768) proposalOutput += line.slice(0, 32_769);
+            },
+            onStderr: (line: string) => { if (!agyProposal) sink("stderr", line); },
           };
           const launchTask = executionTask;
           const { id, containerId: containerName, workspacePath, headSha } = launchTask;
@@ -2308,9 +2361,11 @@ export class Worker {
             const viewEvents = launchTask.trigger === "MR_REVIEW_VIEW" || launchTask.trigger === "MR_REVIEW_VIEW_COMPARE"
               ? reviewViewRunnerEvents(events) : undefined;
             try {
-              return await this.dockerTaskRuntime.startTask({
+              const exit = await this.dockerTaskRuntime.startTask({
                 task: launchTask, runOwner, options, events: viewEvents ?? events, reserveCredential, copilotResponses,
               });
+              if (agyProposal && exit === 0) prepared.agyProposal = parseAgyPatch(proposalOutput, true);
+              return exit;
             } finally {
               viewEvents?.flush();
             }
@@ -2649,7 +2704,7 @@ export class Worker {
    * 非 0 退出（取提示后抛错）、对比 / 变更须知 / 画像收集 / 审查视图的完成分派、issue、完成写回、SUPERSEDED / CANCELLED 分支、回写 GitLab。
    * 原来的 `return` 是提前结束完成段，含义不变；抛错由 processTaskOwned 的 catch（failRun）接住，与原来相同。
    */
-  private async completeRun(state: TaskRunState, admitted: AdmittedTask, run: Pick<PreparedRun, "runnableTask" | "moduleState">, exitCode: number, runnerAbortController: AbortController): Promise<void> {
+  private async completeRun(state: TaskRunState, admitted: AdmittedTask, run: Pick<PreparedRun, "runnableTask" | "moduleState" | "agyProposal">, exitCode: number, runnerAbortController: AbortController): Promise<void> {
     const { task, runOwner } = admitted;
     const { runnerOutputTail, runnerPartialLine, pushRunnerTailLine } = state;
     const { runnableTask } = run;
@@ -2678,7 +2733,11 @@ export class Worker {
     }
     const completionStatus = "COMPLETED";
     if (runnableTask.mergeRequest && isMergeRequestPlanTask(runnableTask) && this.config.plannotatorExecutable) {
-      await this.publishMergeRequestPlanArtifact(runnableTask);
+      if (run.agyProposal) {
+        const content = JSON.stringify(run.agyProposal);
+        if (state.persistRedactor.redact(content) !== content) throw new Error("AGY proposal contains credentials");
+      }
+      await this.publishMergeRequestPlanArtifact(runnableTask, runnerAbortController.signal, run.agyProposal);
     }
     if (runnableTask.issue && !(admitted.substrateReview && isIssueImplementationTask(runnableTask))) {
       if (isIssueImplementationTask(runnableTask)) {
@@ -2706,7 +2765,7 @@ export class Worker {
       const gitlab = this.preparation.gitlabClient;
       const mr = runnableTask.mergeRequest;
       const latest = await this.store.getTask(task.id);
-      const sha = latest && isPinnedSubstrateReview(latest) ? readPublishedSubstrateApprovedMr(latest)?.headSha
+      const sha = latest && (isPinnedSubstrateReview(latest) || isAgyPatchTask(latest, "publish")) ? readPublishedSubstrateApprovedMr(latest)?.headSha
         : runnableTask.workspacePath && await this.preparation.workspaceProvider?.readDockerHead?.(runnableTask.workspacePath);
       if (!mr || !sha || !runnableTask.headSha || !gitlab?.getMergeRequest || !gitlab.getBranchHeadSha ||
           !gitlab.compareRefs || ("deployJob" in check && (!gitlab.getPipelineTestReport || !gitlab.listPipelineJobsWithArtifacts))) {
@@ -2866,13 +2925,14 @@ export class Worker {
       state.substrateRecovery = { shutdown: true, message: "Substrate Worker detached for shutdown" };
       return;
     }
-    if (admitted.substrateReview && error instanceof SubstratePublicationPending) {
+    if ((admitted.substrateReview || isAgyPatchTask(task, "publish")) && error instanceof SubstratePublicationPending) {
       const key = "substratePublicationReconciliationAttempts";
       const value = (currentTask.payload as Record<string, unknown> | undefined)?.[key];
       const attempts = typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
       if (attempts < 8 && await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
         key, value: attempts + 1 })) {
-        state.substrateRecovery = { shutdown: false, message: "Substrate publication needs GitLab reconciliation", retryDelayMs: 30_000 };
+        state.substrateRecovery = { shutdown: false, message: isAgyPatchTask(task, "publish")
+          ? "AGY publication needs GitLab reconciliation" : "Substrate publication needs GitLab reconciliation", retryDelayMs: 30_000 };
         return;
       }
     }
@@ -3259,7 +3319,7 @@ export class Worker {
    */
   private async advanceLifecycleHeadAfterPush(task: Task): Promise<void> {
     if (!task.mergeRequest || !triggerTraits(task.trigger).pushesFromContainer) return;
-    const publishedHead = isPinnedSubstrateReview(task)
+    const publishedHead = isPinnedSubstrateReview(task) || isAgyPatchTask(task, "publish")
       ? readPublishedSubstrateApprovedMr(task)?.headSha ?? readPublishedSubstrateRebase(task)?.candidateSha : undefined;
     const getMergeRequest = this.preparation.gitlabClient?.getMergeRequest;
     if (!publishedHead && !getMergeRequest) return;
@@ -4599,7 +4659,7 @@ export class Worker {
     }
   }
 
-  private async publishMergeRequestPlanArtifact(task: Task): Promise<void> {
+  private async publishMergeRequestPlanArtifact(task: Task, signal: AbortSignal, replacement?: PreparedRun["agyProposal"]): Promise<void> {
     const executable = this.config.plannotatorExecutable;
     if (!task.mergeRequest || !task.headSha || !executable) {
       return;
@@ -4607,7 +4667,7 @@ export class Worker {
     // Task recovery can resume after publication but before Task finalization.
     // Reuse even a superseded artifact so an older task cannot publish again
     // and supersede the current approval target.
-    const existing = isPinnedSubstrateReview(task)
+    const existing = isPinnedSubstrateReview(task) || isAgyPatchTask(task, "plan")
       ? await this.store.getMergeRequestPlanArtifactForTask(task.id) : undefined;
     if (existing) {
       if ((existing.plannotatorJson as { pending?: boolean } | undefined)?.pending) {
@@ -4631,12 +4691,18 @@ export class Worker {
         }`,
       );
     }
-    const source = await writePlanArtifactSource({
-      config: this.config,
-      task,
-      artifactId,
-      logs,
-    });
+    let verifiedPlan: string | undefined;
+    if (isAgyPatchTask(task, "plan")) {
+      const scope = requireAgyPatchTask(this.config, task, "plan");
+      const workspace = this.preparation.workspaceProvider;
+      if (!task.runOwner || !workspace?.prepareVerifiedImplementationReference) throw new Error("AGY proposal verification is unavailable");
+      if (!replacement) throw new Error("Missing AGY proposal");
+      verifiedPlan = await withAgyPatchTree(replacement, scope.baseSha,
+        path => workspace.prepareVerifiedImplementationReference!(path, scope), signal,
+        async ({ candidateTree }) => renderAgyPatchPlan(task, replacement, candidateTree));
+      await this.ensureTaskRunnableForCompletion(task, task.runOwner);
+    }
+    const source = await writePlanArtifactSource({ config: this.config, task, artifactId, logs, verifiedPlan });
     const hash = planHash(source.markdown);
     const artifact = await this.store.createMergeRequestPlanArtifact({
       id: artifactId,
@@ -4655,6 +4721,12 @@ export class Worker {
       plannotatorJson: { pending: true },
     });
     const archiveUrl = buildPlanArchiveUrl(this.config.publicBaseUrl, artifact.id);
+    if (verifiedPlan && replacement) {
+      await this.store.addLog(task.id, "stdout", JSON.stringify({ type: "item.completed", item: {
+        type: "agent_message", id: `agy-preview-${task.id}`,
+        text: "AGY 单行候选 `" + replacement.path + ":" + replacement.line + "`，计划 `" + hash + "`。请在计划归档中核对完整差异。",
+      } }));
+    }
     try {
       const annotation = await this.createPlannotatorAnnotation({
         executable,
@@ -5716,7 +5788,8 @@ export class Worker {
       patch.reportableGeneration = publication.generation;
       patch.reportableHeadSha = publication.candidateSha;
     }
-    if ((task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task)) && input.status === "COMPLETED" && isPinnedSubstrateReview(task)) {
+    if ((task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task)) && input.status === "COMPLETED"
+      && (isPinnedSubstrateReview(task) || isAgyPatchTask(task, "publish"))) {
       const latest = await this.store.getTask(task.id);
       const publication = latest && readPublishedSubstrateApprovedMr(latest);
       if (!publication) throw new Error("Native implementation cannot complete before confirming its published commit");
@@ -5747,7 +5820,8 @@ export class Worker {
     const stillRunnable = (message: string) =>
       options.readOnly ? this.ensureTaskStillRunning(task.id, message, runOwner) : this.ensureMergeRequestTaskRunnable(task, task.headSha, message, runOwner);
     await stillRunnable("Task cancelled before review view preparation started");
-    if (!options.readOnly) await this.refreshSkills(task);
+    const agyProposal = isAgyPatchTask(task, "plan");
+    if (!options.readOnly && !agyProposal) await this.refreshSkills(task);
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, mergeRequest.iid);
     const provider = this.preparation.workspaceProvider;
     const snapshot = await prepareReviewViewSnapshot({
@@ -5755,7 +5829,7 @@ export class Worker {
       task,
       headSha: task.headSha,
       requiredShas: await options.requiredShas(),
-      ...(lifecycle?.workspacePath ? { sourceWorkspace: lifecycle.workspacePath } : {}),
+      ...(agyProposal ? { isolatedReview: true } : lifecycle?.workspacePath ? { sourceWorkspace: lifecycle.workspacePath } : {}),
       ...(provider?.fetchMergeRequestCommits
         ? { fetchMissing: (snapshotPath: string, shas: string[]) => provider.fetchMergeRequestCommits!(snapshotPath, task.project, mergeRequest, shas) }
         : {}),
@@ -7020,7 +7094,8 @@ export class Worker {
       }
       return undefined;
     }
-    if (task.status === "COMPLETED" && (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task)) && isPinnedSubstrateReview(task)) {
+    if (task.status === "COMPLETED" && (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task))
+      && (isPinnedSubstrateReview(task) || isAgyPatchTask(task, "publish"))) {
       const published = readPublishedSubstrateApprovedMr(task);
       if (!published || task.reportableHeadSha !== published.headSha || task.reportableGeneration !== published.generation ||
         lifecycle?.status !== "OPEN" || lifecycle.generation !== published.generation) {
