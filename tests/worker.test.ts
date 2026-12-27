@@ -6,11 +6,13 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import Fastify from "fastify";
 
 import { describe, expect, it, vi } from "vitest";
 
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { taskForOperatorApi } from "../apps/server/src/http/operator-api.ts";
+import { registerDockerGeminiReviewGateway } from "../apps/server/src/http/gateway-proxy.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { buildIssueRunnerContextReuse, buildMergeRequestRunnerContextReuse, rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
@@ -248,6 +250,107 @@ describe("Worker", () => {
         expect(JSON.stringify([saved.payload, await store.getLogs(task.id)])).not.toContain("synthetic-agy-secret");
       }
     } finally { await rm(credentialsRoot, { recursive: true, force: true }); }
+  });
+
+  it.each(["gateway", "legacy", "unsupported", "unconfigured", "issuance"] as const)("delivers a Docker AGY MR review grant (%s)", async mode => {
+    const credentialsRoot = await mkdtemp(path.join(tmpdir(), "agy-docker-review-"));
+    const workspacePath = path.join(credentialsRoot, "checkout");
+    const app = Fastify();
+    try {
+      await mkdir(workspacePath);
+      const store = new InMemoryStore();
+      const agent = "addon-agy", model = "gemini-3.8-flash", headSha = "a".repeat(40);
+      const image = "example.org/agy@sha256:" + "a".repeat(64);
+      const config: AppConfig = { ...createConfig(), credentialsRoot, codingAgentAddons: [{
+        id: agent, displayName: "AGY", login: ["apikey"], image, ...(mode !== "legacy" && { dockerGeminiReview: true }),
+      }] };
+      const credentialId = await seedEnforceCredential(store, { agent, method: "apikey" });
+      const scope = { credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 } as const;
+      const grant = await store.createCredentialBinding(scope);
+      const key = "synthetic-agy-secret";
+      await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "apiKey", key);
+      if (mode !== "unconfigured") await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model } } });
+      const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), agent, trigger: "SLASH_REVIEW",
+        command: { kind: "review", scope: "diff" }, headSha, payload: { providerRequest: { agent } },
+        mergeRequest: { iid: 7, sourceBranch: "feature", targetBranch: "main" } });
+      if (!task) throw new Error("Expected a reserved review task");
+      const tokens = createProxyTaskTokenService(store);
+      const issue = vi.spyOn(tokens, "issue");
+      if (mode === "issuance") issue.mockRejectedValueOnce(new Error("synthetic issuance failure"));
+      const delivery = createCopilotCredentialDelivery({ tokens, config });
+      const upstream = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => Response.json({ ok: true }));
+      await registerDockerGeminiReviewGateway(app, { store, config, taskTokens: delivery, modelUpstream: { fetch: upstream } });
+      const resource = "/v1beta/models/" + model + ":generateContent";
+      const statuses: number[] = [];
+      const runner = {
+        imageLabels: vi.fn(async () => mode === "unsupported" ? {} : { "io.dev-agent.agy-review-gateway": "1" }),
+        ensurePersistentContainer: vi.fn(async (_options: { env: unknown; volumeMounts: unknown; managedMountDestinations: string[] }) =>
+          "ci-agent-mr-123-7"),
+        checkAuth: vi.fn(async () => 0),
+        executePromptInContainer: vi.fn(async ({ env }: { env: Record<string, string> }, events: RunnerEvents) => {
+          if (mode === "gateway") {
+            const token = env.DEV_AGENT_AGY_REVIEW_TOKEN!;
+            const url = new URL(env.DEV_AGENT_AGY_REVIEW_GATEWAY!).pathname + resource;
+            const send = async (payload: object, query = "", presented = token) => statuses.push((await app.inject({
+              method: "POST", url: url + query, headers: { "x-goog-api-key": presented }, payload,
+            })).statusCode);
+            await send({ model }, "", key);
+            await send({ model });
+            await send({ model: "other" });
+            await send({ model }, "?key=extra");
+            await send({ model, contents: [{ text: token }] });
+            await store.deleteCredentialBinding(grant.id);
+            await store.createCredentialBinding(scope);
+            await send({ model });
+          }
+          events.onStdout(JSON.stringify({ type: "result", subtype: "success", is_error: false,
+            result: JSON.stringify({ changeSummary: "Reviewed sum.js", comments: [] }) }) + "\n");
+          return 0;
+        }),
+      };
+      const worker = await createEnforceWorker(store, config, runner as unknown as DockerAgentRunner, undefined, {
+        credentialDelivery: delivery,
+        credentialDeliveries: createCredentialDeliveryRegistry([delivery, createCustomCredentialDelivery({ tokens, config })]),
+        workspaceProvider: { prepareMergeRequest: async () => ({ workspacePath, headSha }),
+          prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+      });
+      await worker.processTask(task.id);
+      const saved = (await store.getTask(task.id))!;
+      expect(runner.checkAuth).toHaveBeenCalledTimes(mode === "legacy" ? 1 : 0);
+      expect(issue).toHaveBeenCalledTimes(mode === "gateway" || mode === "issuance" ? 1 : 0);
+      const creation = runner.ensurePersistentContainer.mock.calls[0]?.[0];
+      if (mode === "legacy") {
+        expect(runner.imageLabels).not.toHaveBeenCalled();
+        expect(creation).toMatchObject({ env: { DEV_AGENT_AUTH_DIR: "/run/secrets/dev-agent-addon" } });
+        expect(runner.executePromptInContainer).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(runner.imageLabels).toHaveBeenCalledWith(image);
+      if (mode === "unsupported") expect(creation).toBeUndefined();
+      else {
+        // Compare this destination so a retained pre-upgrade container with an old key mount is recreated.
+        expect(creation?.managedMountDestinations).toContain("/run/secrets/dev-agent-addon");
+        expect(JSON.stringify([creation?.env, creation?.volumeMounts])).not.toMatch(/DEV_AGENT_AUTH_DIR|\/run\/secrets\/dev-agent-addon|ci-agent-task-/);
+      }
+      if (mode !== "gateway") {
+        expect(runner.executePromptInContainer).not.toHaveBeenCalled();
+        expect(saved.status).toBe("FAILED");
+        return;
+      }
+      expect(saved.status, saved.errorMessage).toBe("COMPLETED");
+      expect(providerResolvedFromTask(saved)).toMatchObject({ actual: "custom", gateway: "gemini-apikey", model,
+        credentialId, addonBindingId: grant.id });
+      expect(statuses).toEqual([401, 200, 403, 403, 403, 401]);
+      const launch = runner.executePromptInContainer.mock.calls[0]![0];
+      expect(JSON.stringify(launch)).not.toMatch(/DEV_AGENT_AUTH_DIR|\/run\/secrets\/dev-agent-addon|synthetic-agy-secret/);
+      const token = launch.env.DEV_AGENT_AGY_REVIEW_TOKEN!;
+      expect(token).toMatch(/^ci-agent-task-/);
+      expect(await tokens.resolve(token)).toBeUndefined();
+      expect(upstream).toHaveBeenCalledOnce();
+      expect(upstream.mock.calls[0]).toMatchObject(["https://generativelanguage.googleapis.com" + resource,
+        { headers: { "x-goog-api-key": key }, redirect: "error" }]);
+      expect(JSON.stringify([upstream.mock.calls, saved.payload, await store.getLogs(task.id)])).not.toContain(token);
+    } finally { await app.close(); await rm(credentialsRoot, { recursive: true, force: true }); }
   });
 
   it.each(["unbind", "service"] as const)("rechecks the original Docker addon grant after the auth probe (%s)", async change => {

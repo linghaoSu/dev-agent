@@ -768,6 +768,23 @@ export function claudeApiKeyGatewayBaseUrl(proxyBaseUrl: string, credentialId: s
   return `${proxyBaseUrl.replace(/\/$/, "")}/proxy/gateway/${encodeURIComponent(credentialId)}/claude`;
 }
 
+export const DOCKER_GEMINI_REVIEW_PATH = "/proxy/gemini";
+
+export function withDockerGeminiReview(launch: ProviderLaunchResult, proxyBaseUrl: string): ProviderLaunchResult {
+  if (!launch.model || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(launch.model)) {
+    throw new Error("请为 Docker AGY 评审配置明确的 Gemini 模型");
+  }
+  return {
+    ...launch,
+    resolved: { provider: "custom", gateway: "gemini-apikey" },
+    injection: {
+      ...launch.injection,
+      env: { ...launch.injection.env, DEV_AGENT_AGY_REVIEW_GATEWAY: proxyBaseUrl + DOCKER_GEMINI_REVIEW_PATH },
+      proxyTokenEnvKey: "DEV_AGENT_AGY_REVIEW_TOKEN",
+    },
+  };
+}
+
 /** Keep native Claude model and effort selection while sending inference through the scoped Messages gateway. */
 export function withClaudeApiKeyGateway(
   launch: ProviderLaunchResult, proxyBaseUrl: string, credentialId: string, taskProxyToken?: string,

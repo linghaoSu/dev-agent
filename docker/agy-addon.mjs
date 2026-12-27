@@ -7,9 +7,19 @@ import { parseArgs } from "node:util";
 const google = "https://generativelanguage.googleapis.com";
 const [command, ...args] = process.argv.slice(2);
 const nativeTerminal = command === "session" && process.env.CI_AGENT_AGY_SESSION === "1";
+const reviewGateway = process.env.DEV_AGENT_AGY_REVIEW_GATEWAY;
+const reviewToken = process.env.DEV_AGENT_AGY_REVIEW_TOKEN;
 
 function credentials() {
   const { DEV_AGENT_AUTH_DIR: dir, ANTHROPIC_BASE_URL: gateway, ANTHROPIC_AUTH_TOKEN: token } = process.env;
+  if (reviewGateway !== undefined || reviewToken !== undefined) {
+    if (command !== "run" || dir || process.env.DEV_AGENT_AGY_PROPOSAL === "1" ||
+        !/^ci-agent-task-[A-Za-z0-9_-]{43}$/.test(reviewToken ?? "")) throw new Error();
+    const url = new URL(reviewGateway);
+    if (!["https:", "http:"].includes(url.protocol) || url.search || url.hash || url.username || url.password ||
+        !url.pathname.endsWith("/proxy/gemini")) throw new Error();
+    return { GEMINI_API_KEY: reviewToken, GOOGLE_GEMINI_BASE_URL: reviewGateway };
+  }
   if (dir && !nativeTerminal) {
     const { apiKey } = JSON.parse(readFileSync(join(dir, "auth.json"), "utf8"));
     if (typeof apiKey !== "string" || !/^\S+$/.test(apiKey)) throw new Error();
@@ -68,7 +78,7 @@ function launch(auth, home) {
     const content = readFileSync(0, "utf8");
     if (!content.trim()) throw new Error();
     // Docker tasks can edit the checkout even when the CLI's terminal sandbox is unavailable.
-    if (process.env.DEV_AGENT_AUTH_DIR && process.env.DEV_AGENT_AGY_PROPOSAL !== "1") flags.push("--mode", "accept-edits");
+    if ((process.env.DEV_AGENT_AUTH_DIR || reviewGateway) && process.env.DEV_AGENT_AGY_PROPOSAL !== "1") flags.push("--mode", "accept-edits");
     flags.push("--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json");
     io = {
       stdio: ["pipe", "pipe", "ignore"], encoding: "utf8", maxBuffer: 16 * 1024 * 1024, killSignal: "SIGKILL",

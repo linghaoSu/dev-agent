@@ -16,7 +16,7 @@ import { legacyCopilotProxyToken, providerResolvedFromTask } from "../provider-c
 import { createCredentialDeliveryAudit, type CredentialDelivery } from "../credential-delivery.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
 import { parseEncryptionKey } from "../token-cipher.ts";
-import { registerCodexApiKeyGateway, registerGatewayProxy, registerSubstrateCodexGateway } from "./gateway-proxy.ts";
+import { registerCodexApiKeyGateway, registerDockerGeminiReviewGateway, registerGatewayProxy, registerSubstrateCodexGateway } from "./gateway-proxy.ts";
 import type { GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { registerProviderProxy } from "./provider-proxy.ts";
 import { authorizeChatGptSessionModel } from "./route-access.ts";
@@ -101,6 +101,11 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     nativeClaude: { config, modelUpstream: modelUpstream ?? { fetch } },
   });
 
+  if (config.codingAgentAddons?.some(entry => entry.dockerGeminiReview)) {
+    await registerDockerGeminiReviewGateway(fastify, {
+      config, store, taskTokens: credentialDelivery, observeQuota, modelUpstream: modelUpstream ?? { fetch },
+    });
+  }
   const nativeCodexAuthorization = createNativeCodexModelAuthorization({ config, store, db: nativeCodexRefreshDb,
     fetcher: modelUpstream?.fetch ?? fetch });
   if (substrateCodexModel) {

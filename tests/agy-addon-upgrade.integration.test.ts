@@ -12,8 +12,9 @@ import { addonForRun, addonVersionForClaim, taskAddonVersion } from "../apps/ser
 import { ADDON_OPERATIONS } from "../packages/shared/src/types.ts";
 import { addonCapabilities, addonOperationRefusal, parseCodingAgentAddons, substrateAddonGateway } from "../apps/server/src/coding-agent-addons.ts";
 import { resolveCredentialInjection } from "../apps/server/src/credential-injection.ts";
-import { registerSubstrateClaudeGateway } from "../apps/server/src/http/gateway-proxy.ts";
+import { registerDockerGeminiReviewGateway, registerSubstrateClaudeGateway } from "../apps/server/src/http/gateway-proxy.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
+import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { runnerImageForAgent } from "../apps/server/src/runner-options.ts";
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { authorizeSubstrateClaudeReview } from "../apps/server/src/runtime/substrate/review-claude-binding.ts";
@@ -34,8 +35,8 @@ const event = (part: object) => "data: " + JSON.stringify({
 }) + "\n\n";
 const review = event({ text: JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] }) });
 
-async function run(target: "auth" | "docker" | "substrate" | "edit" | "docker-proposal" | "substrate-proposal",
-  image: string, socket?: string, credentials?: string) {
+async function run(target: "auth" | "docker" | "docker-gateway" | "substrate" | "edit" | "docker-proposal" | "substrate-proposal",
+  image: string, socket?: string, credentials?: string, reviewToken?: string) {
   const tls = join(process.env.RUNNER_TEMP!, "agy-tls");
   const workspace = join(process.env.RUNNER_TEMP!, "agy-workspace");
   const { stdout } = await promisify(execFile)("docker", [
@@ -45,6 +46,7 @@ async function run(target: "auth" | "docker" | "substrate" | "edit" | "docker-pr
     "-v", tls + "/roots.pem:/run/ci-agent-trust/roots.pem:ro", "-v", tls + "/roots.pem:/etc/ssl/certs/ca-certificates.crt:ro",
     "-e", "NODE_EXTRA_CA_CERTS=/run/ci-agent-trust/roots.pem",
     ...(credentials ? ["-v", credentials + ":/run/credentials:ro"] : []),
+    ...(reviewToken ? ["-e", "DEV_AGENT_AGY_REVIEW_TOKEN", "-e", "DEV_AGENT_AGY_REVIEW_GATEWAY=http://gateway.example.test/proxy/gemini"] : []),
     ...(socket ? ["-v", socket + ":/run/model.sock:ro", "-v", workspace + ":/fixture:ro"] : []),
     image, "-ec", [
       'if [ "$2" != auth ]; then',
@@ -54,7 +56,7 @@ async function run(target: "auth" | "docker" | "substrate" | "edit" | "docker-pr
       'fi',
       'exec node /fixtures/agy-addon/verify.mjs "$1" "$2"',
     ].join("\n"), "sh", headSha, target,
-  ], { timeout: 60_000 });
+  ], { timeout: 60_000, env: { ...process.env, DEV_AGENT_AGY_REVIEW_TOKEN: reviewToken } });
   console.log(stdout.trim(), image);
   if (target.endsWith("-proposal")) {
     const candidate = stdout.split("\n").find(line => line.startsWith("AGY proposal "));
@@ -178,7 +180,8 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
         payload: { runnerSubstrateReview: true, providerResolved: { actual: "custom", gateway: "gemini-apikey",
           model, credentialId: selected.credentialId, addonBindingId: selected.bindingId } } });
       const dockerTask = await store.createTask({
-        project, agent, trigger: "SLASH_REVIEW", payload: {}, dedupeSuffix: "docker-" + phase,
+        project, agent, trigger: "SLASH_REVIEW", headSha, mergeRequest: { iid: 3, sourceBranch: "topic", targetBranch: "main" },
+        payload: {}, dedupeSuffix: "docker-" + phase,
       });
       const control = await store.createTask({
         project: { id: 18, pathWithNamespace: "fixture/other" }, agent, trigger: "SLASH_REVIEW", payload: {}, dedupeSuffix: phase,
@@ -265,7 +268,11 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
       const nativeReplies = [review];
       const upstream = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
         new Response(nativeReplies.shift() ?? review, { headers: { "content-type": "text/event-stream" } }));
-      const dockerReplies = [review];
+      const dockerReplies = phase === "upgrade" ? [] : [review];
+      const dockerUpstream = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+        new Response(review, { headers: { "content-type": "text/event-stream" } }));
+      const tokens = createProxyTaskTokenService(store);
+      await registerDockerGeminiReviewGateway(gateway, { config, store, taskTokens: tokens, modelUpstream: { fetch: dockerUpstream } });
       gateway.post("/v1beta/models/*", async (req, reply) => {
         expect(req.url).toBe(resource);
         expect(req.headers["x-goog-api-key"]).toBe(key);
@@ -280,7 +287,23 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
       const native = substrateAddonGateway(addonForRun(config.codingAgentAddons[0], nativeClaim, "substrate"))!.image;
       expect(docker).toBe(images.image);
       expect(native).toBe(images.substrateGeminiImage);
-      await run("docker", docker, socket, injection!.hostDir);
+      if (phase === "upgrade") {
+        expect((await promisify(execFile)("docker", ["image", "inspect", "--format",
+          '{{index .Config.Labels "io.dev-agent.agy-review-gateway"}}', docker])).stdout.trim()).toBe("1");
+        config.codingAgentAddons[0]!.dockerGeminiReview = true;
+        await store.updateTask(dockerTask.id, { payload: { ...(dockerClaim.payload as object),
+          providerResolved: { actual: "custom", gateway: "gemini-apikey", model, credentialId, addonBindingId: bindingId } } });
+        const issued = await tokens.issue({ taskId: dockerTask.id, credentialId });
+        try {
+          await run("docker-gateway", docker, socket, undefined, issued.token);
+          expect(dockerUpstream).toHaveBeenCalledOnce();
+          expect(dockerUpstream.mock.calls[0]).toMatchObject(["https://generativelanguage.googleapis.com" + resource,
+            { headers: { "x-goog-api-key": key } }]);
+        } finally { await tokens.revoke({ taskId: dockerTask.id }); }
+      } else {
+        await run("docker", docker, socket, injection!.hostDir);
+        expect(dockerUpstream).not.toHaveBeenCalled();
+      }
       await run("substrate", native, socket);
       await store.updateTask(dockerTask.id, { status: "COMPLETED" });
       config.codingAgentAddons = globalRegistry;

@@ -107,6 +107,10 @@ describe("coding agent addons", () => {
     const agy = { id: "addon-agy", displayName: "Antigravity", image, login: ["apikey"], substrateGeminiImage: image };
     const read = (entry: unknown) => loadConfig({ CODING_AGENT_ADDONS: JSON.stringify([entry]) });
     expect(read(agy).codingAgentAddons).toEqual([agy]);
+    const gateway = { ...agy, dockerGeminiReview: true, operations: ["review"] };
+    expect(read(gateway).codingAgentAddons).toEqual([gateway]);
+    expect(() => read({ ...addon, dockerGeminiReview: true })).toThrow(/dockerGeminiReview/);
+    expect(() => read({ ...gateway, operations: ["session"] })).toThrow(/dockerGeminiReview/);
     expect(parseSlashCommand("/review --agent addon-agy")).toMatchObject({ agent: agy.id });
     const deployment = { ...read(agy), integrationParams: { API_TEST_BASE_URL: "https://preview.example.test" } };
     for (const runnerEnv of [runnerEnvForIssue, runnerEnvForMergeRequest]) {

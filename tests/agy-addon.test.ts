@@ -55,8 +55,15 @@ it.each([200, 302, 403])("checks the mounted key with Google without following r
   expect(readFileSync(join(auth, "auth.json"), "utf8")).toBe(JSON.stringify({ apiKey }));
 });
 
-it.each(["Docker", "Substrate"])("reviews the same file on %s with isolated settings and a single stdin turn", backend => {
+const dockerGateway = {
+  DEV_AGENT_AUTH_DIR: undefined,
+  DEV_AGENT_AGY_REVIEW_TOKEN: "ci-agent-task-" + "A".repeat(43),
+  DEV_AGENT_AGY_REVIEW_GATEWAY: "http://server:8787/proxy/gemini",
+};
+
+it.each(["Docker", "Docker gateway", "Substrate"])("reviews the same file on %s with isolated settings and a single stdin turn", backend => {
   const native = backend === "Substrate";
+  const proxied = backend === "Docker gateway";
   const browser = native ? { CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: "/run/ci-agent-browser-command/ready.json" }
     : { CI_AGENT_PLAYWRIGHT_SOCKET: "/tmp/fixture/browser.sock", BROWSER_TASK_ARTIFACT_DIR: "/tmp/fixture/task" };
   const child = invoke(["run", ...selection], {
@@ -64,6 +71,7 @@ it.each(["Docker", "Substrate"])("reviews the same file on %s with isolated sett
     BROWSER_ARTIFACT_ROOT: "/tmp/fixture", BROWSER_RECORDING_ENABLED: "1",
     SELENIUM_REMOTE_URL: "https://legacy.example.test", SELENIUM_PREVIEW_URL: "https://legacy.example.test/preview",
     ...(native ? supervisor : {
+      ...(proxied && dockerGateway),
       CI_AGENT_INTEGRATION_KEYS: JSON.stringify(["VITE_API_URL", "GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY", "SELENIUM_PREVIEW_URL"]),
       VITE_API_URL: "https://preview.example.test", UNBOUND_TOKEN: "unrelated",
     }),
@@ -77,8 +85,8 @@ it.each(["Docker", "Substrate"])("reviews the same file on %s with isolated sett
   expect(args).toEqual([...flags, ...(native ? [] : ["--mode", "accept-edits"]),
     "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json"]);
   expect(JSON.parse(input)).toEqual({ event: "user", message: { content: prompt } });
-  expect(env.GEMINI_API_KEY).toBe(native ? placeholder : apiKey);
-  expect(env.GOOGLE_GEMINI_BASE_URL).toBe(native ? gateway : google);
+  expect(env.GEMINI_API_KEY).toBe(native ? placeholder : proxied ? dockerGateway.DEV_AGENT_AGY_REVIEW_TOKEN : apiKey);
+  expect(env.GOOGLE_GEMINI_BASE_URL).toBe(native ? gateway : proxied ? dockerGateway.DEV_AGENT_AGY_REVIEW_GATEWAY : google);
   expect(env.SSL_CERT_FILE).toBe(native ? supervisor.SSL_CERT_FILE : undefined);
   expect(env.GIT_CONFIG_COUNT).toBe("1");
   expect(env).toMatchObject(browser);
@@ -92,6 +100,16 @@ it.each(["Docker", "Substrate"])("reviews the same file on %s with isolated sett
   for (const key of ["AGY_ADC_AUTH", "GOOGLE_API_KEY", "HTTPS_PROXY", "DEV_AGENT_AUTH_DIR", "ANTHROPIC_AUTH_TOKEN"]) {
     expect(env).not.toHaveProperty(key);
   }
+});
+
+it("never switches a Docker review grant to the mounted key, a probe or a terminal", () => {
+  expect(invoke(["run", ...selection], { ...dockerGateway, DEV_AGENT_AUTH_DIR: auth }).status).toBe(1);
+  expect(invoke(["run", ...selection], { ...dockerGateway, DEV_AGENT_AGY_REVIEW_GATEWAY: google }).status).toBe(1);
+  expect(invoke(["run", ...selection], { ...dockerGateway, DEV_AGENT_AGY_REVIEW_TOKEN: undefined }).status).toBe(1);
+  expect(invoke(["auth", "check"], dockerGateway).status).toBe(1);
+  expect(invoke(["session"], dockerGateway).status).toBe(1);
+  expect(existsSync(join(workspace, "probe.json"))).toBe(false);
+  expect(existsSync(join(workspace, "invocation.json"))).toBe(false);
 });
 
 it("starts the Docker terminal without print flags", () => {

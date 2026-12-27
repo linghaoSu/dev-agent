@@ -1,7 +1,7 @@
 import { credentialServerDir } from "./credential-dirs.ts";
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { groupPathsOf } from "./credential-resolver.ts";
-import { addonCredentialIssue, addonOperationRefusal, agyPatchRole, codingAgentAddon, substrateAddonGateway } from "./coding-agent-addons.ts";
+import { addonCredentialIssue, addonOperationRefusal, agyPatchRole, codingAgentAddon, substrateAddonGateway, usesDockerGeminiReview } from "./coding-agent-addons.ts";
 import { agyPatchInstructions, isAgyPatchTask, parseAgyPatch, renderAgyPatchPlan, requireAgyPatchTask, withAgyPatchTree } from "./agy-mr-patch.ts";
 import { readAddonApiKey } from "./credential-storage.ts";
 import { randomUUID } from "node:crypto";
@@ -112,7 +112,7 @@ import {
   PROXY_TOKEN_FILE_ENV,
 } from "./proxy-token-file.ts";
 import type { ResolvedRunPreference } from "./preference-resolver.ts";
-import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withClaudeApiKeyGateway, withCodexApiKeyGateway, withCodexOAuthGateway } from "./provider-config.ts";
+import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withClaudeApiKeyGateway, withCodexApiKeyGateway, withCodexOAuthGateway, withDockerGeminiReview } from "./provider-config.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint, reviewViewRunnerEvents } from "./runner-failure-hint.ts";
 import { mkdir, readFile } from "node:fs/promises";
@@ -1036,6 +1036,14 @@ export class Worker {
     // The adapter declaration may have changed while the task was queued.
     const refusal = addonOperationRefusal(this.config, runningTask.agent, runningTask.trigger, admitted.substrateReview ? "substrate" : "docker", runningTask.project);
     if (refusal) throw new Error(refusal);
+    if (!admitted.substrateReview && runningTask.agent === "addon-agy" &&
+        (runningTask.trigger === "SLASH_REVIEW" || runningTask.trigger === "MR_ASSIGNED_REVIEW")) {
+      if (usesDockerGeminiReview(this.config, runningTask)) {
+        await this.dockerTaskRuntime.requireGeminiReviewImage(runnerImageForAgent(this.config, runningTask.agent, runningTask));
+      } else if (providerResolvedFromTask(runningTask)?.gateway === "gemini-apikey") {
+        throw new Error("原 Docker AGY 评审网关已停用，请核对扩展配置");
+      }
+    }
     const agyPatch = agyPatchRole(this.config, runningTask.agent, runningTask.trigger, runningTask.project);
     if (agyPatch || isAgyPatchTask(runningTask, "plan") || isAgyPatchTask(runningTask, "publish")) {
       if (!agyPatch || Object.keys(this.config.integrationParams ?? {}).length || !this.config.plannotatorExecutable
@@ -1964,8 +1972,12 @@ export class Worker {
         const codexApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "codex"
           && controlled === undefined;
         const claudeApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "claude";
+        const dockerGeminiReview = usesDockerGeminiReview(this.config, executionTask);
+        if (dockerGeminiReview && (routableCredential?.method !== "apikey" || !routableCredential.bindingId)) {
+          throw new Error("Docker AGY 评审需要有效的 Gemini API Key 绑定");
+        }
         const deliveredMethod = codexApiKeyGateway ? "codex-apikey" : codexNativeOAuthGateway ? "codex-native-oauth"
-          : claudeApiKeyGateway ? "custom" : routableCredential
+          : claudeApiKeyGateway || dockerGeminiReview ? "custom" : routableCredential
           ? deliveredMethodOf(routableCredential.method)
           : copilotCredentialIdForTask(executionTask) ? "copilot" as const : undefined;
         const issuingDelivery = !deliveredMethod ? undefined
@@ -2037,7 +2049,7 @@ export class Worker {
           : claudeApiKeyGateway && routableCredential
             ? withClaudeApiKeyGateway(baseProviderLaunch,
               providerInput.proxyBaseUrl, routableCredential.credentialId)
-            : baseProviderLaunch;
+            : dockerGeminiReview ? withDockerGeminiReview(baseProviderLaunch, providerInput.proxyBaseUrl) : baseProviderLaunch;
         state.credentialSecretsForRedaction = [
           ...state.credentialSecretsForRedaction,
           ...(providerLaunch.redactSecrets ?? []),
@@ -2133,6 +2145,7 @@ export class Worker {
             codexApiKeyGateway: codexApiKeyGateway || providerResolvedFromTask(executionTask)?.gateway === "codex-apikey",
             codexNativeOAuthGateway: codexNativeOAuthGateway || recorded?.gateway === "codex-native-oauth",
             claudeApiKeyGateway: claudeApiKeyGateway || providerResolvedFromTask(executionTask)?.gateway === "claude-apikey",
+            dockerGeminiReview,
             getCredential: (id) => admittedCredential?.id === id
               ? Promise.resolve(admittedCredential.row)
               : this.store.getCredential(id),
@@ -2160,7 +2173,7 @@ export class Worker {
         ];
         rebuildPersistRedactor();
         const inheritedHistory = runnerContextPreparation.gatewayHistory;
-        const codexGateway = providerLaunch.resolved.gateway;
+        const codexGateway = !dockerGeminiReview && providerLaunch.resolved.gateway;
         if (inheritedHistory && (!codexGateway || inheritedHistory.credentialId !== injection.credentialId)) {
           await inheritedHistory.pin.release({ kind: "stopped" }).catch(() => undefined);
           throw new Error("Codex gateway history credential changed before launch");
@@ -5484,6 +5497,7 @@ export class Worker {
       let createInjection: CredentialInjection | undefined;
       let createCredentialUnknown = false;
       const codexNativeOAuthGateway = this.usesCodexNativeOAuthGateway(task);
+      const dockerGeminiReview = usesDockerGeminiReview(this.config, task);
       const resolveInjection = (credentialId: string | undefined) => resolveCredentialInjection({
         config: this.config,
         agent: task.agent,
@@ -5491,6 +5505,7 @@ export class Worker {
         codexApiKeyGateway: true,
         codexNativeOAuthGateway,
         claudeApiKeyGateway: true,
+        dockerGeminiReview,
         getCredential: (id) => admittedCredential?.id === id
           ? Promise.resolve(admittedCredential.row)
           : this.store.getCredential(id),
@@ -5535,7 +5550,7 @@ export class Worker {
         (createInjection.method === "apikey" ||
           (codexNativeOAuthGateway && createInjection.method === "oauth"));
       const usesClaudeGateway = createInjection?.agent === "claude" && createInjection.method === "apikey";
-      const ensuredInjection = await this.requireInjection(task.id, createInjection, usesCodexGateway || usesClaudeGateway ? "custom" : undefined);
+      const ensuredInjection = await this.requireInjection(task.id, createInjection, usesCodexGateway || usesClaudeGateway || dockerGeminiReview ? "custom" : undefined);
       const gatewayHistory = usesCodexGateway
         ? await this.preparation.codexGatewayHistory?.prepare(ensuredInjection.credentialId, { taskId: task.id }) : undefined;
       const historyMount = gatewayHistory && codexGatewayHistoryMount(this.config, gatewayHistory.sessionsHostPath);

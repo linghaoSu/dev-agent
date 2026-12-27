@@ -1,26 +1,29 @@
-// The container has no external network. Both hostnames resolve to this local TLS server.
+// Both hostnames resolve to loopback. The Docker callback uses HTTP inside this isolated container.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer as createHttpServer, request } from "node:http";
 import { createServer } from "node:https";
 
 const native = process.argv[3] === "substrate" || process.argv[3] === "substrate-proposal";
+const dockerGateway = process.argv[3] === "docker-gateway";
 const proposal = process.argv[3].endsWith("-proposal");
 const probe = process.argv[3] === "auth";
 const edit = process.argv[3] === "edit";
 const prompt = edit || proposal ? "Fix sum.js to add the two arguments." : "Review sum.js";
 const model = "gemini-3.8-flash";
 const answer = JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] });
-const key = native ? "substrate-egress-placeholder" : "synthetic-agy";
+const key = native ? "substrate-egress-placeholder" : dockerGateway ? process.env.DEV_AGENT_AGY_REVIEW_TOKEN : "synthetic-agy";
+if (dockerGateway) assert.ok(/^ci-agent-task-[A-Za-z0-9_-]{43}$/.test(key));
 const calls = [];
-const server = createServer({
+const server = dockerGateway ? createHttpServer() : createServer({
   key: readFileSync("/fixture-tls/key.pem"), cert: readFileSync("/fixture-tls/roots.pem"),
-}, async (req, res) => {
-  const host = native ? "gateway.example.test" : "generativelanguage.googleapis.com";
+});
+server.on("request", async (req, res) => {
+  const host = native || dockerGateway ? "gateway.example.test" : "generativelanguage.googleapis.com";
   assert.equal(req.headers.host, host);
-  assert.equal(req.headers["x-goog-api-key"], key);
+  assert.ok(req.headers["x-goog-api-key"] === key);
   calls.push(req.method);
   if (!native && req.method === "GET") {
     assert.equal(req.url, "/v1beta/models?pageSize=1");
@@ -28,7 +31,7 @@ const server = createServer({
     res.end(JSON.stringify({ models: [{ name: "models/" + model }] }));
     return;
   }
-  const base = native ? "/internal/substrate/claude" : "";
+  const base = native ? "/internal/substrate/claude" : dockerGateway ? "/proxy/gemini" : "";
   assert.equal(req.url, base + "/v1beta/models/" + model + ":streamGenerateContent?alt=sse");
   let body = "";
   for await (const part of req) body += part;
@@ -56,7 +59,7 @@ const server = createServer({
 
 async function addon(args) {
   const child = spawn("/usr/local/bin/dev-agent-addon", args, {
-    env: { ...process.env, DEV_AGENT_AUTH_DIR: "/run/credentials", ...(proposal ? { DEV_AGENT_AGY_PROPOSAL: "1" } : {}) },
+    env: { ...process.env, ...(!dockerGateway && { DEV_AGENT_AUTH_DIR: "/run/credentials" }), ...(proposal ? { DEV_AGENT_AGY_PROPOSAL: "1" } : {}) },
     stdio: ["pipe", "pipe", "inherit"], timeout: 45000,
   });
   let data = "";
@@ -67,7 +70,7 @@ async function addon(args) {
   return data;
 }
 
-server.listen(443, "127.0.0.1");
+server.listen(dockerGateway ? 80 : 443, "127.0.0.1");
 await once(server, "listening");
 try {
   if (!probe) assert.match(readFileSync("sum.js", "utf8"), /a - b/);

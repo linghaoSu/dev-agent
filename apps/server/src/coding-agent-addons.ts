@@ -1,10 +1,11 @@
 import { ADDON_OPERATIONS, isCodingAgentAddon, type AddonCapabilities, type AddonOperation, type AgentName,
-  type CodingAgentAddonId, type ProjectRef, type TriggerType } from "@ci-agent/shared";
+  type CodingAgentAddonId, type ProjectRef, type Task, type TriggerType } from "@ci-agent/shared";
 import { z } from "zod";
 import { pilotSchema, pinnedImage, validAddonPilot } from "./addon-pilot.ts";
 
 import type { AppConfig } from "./config.ts";
 import { AGENT_NAMES } from "./default-agent.ts";
+import { isPinnedSubstrateReview, savedRunnerRoute } from "./runner-route.ts";
 import { triggerTraits } from "./trigger-traits.ts";
 
 const scopedProject = z.object({
@@ -18,6 +19,7 @@ const addon = z.object({
   image: pinnedImage,
   substrateAnthropicImage: pinnedImage.optional(),
   substrateGeminiImage: pinnedImage.optional(),
+  dockerGeminiReview: z.boolean().optional(),
   approvedMrPatch: scopedProject.optional(),
   substrateGeminiSession: scopedProject.extend({ image: pinnedImage }).strict().optional(),
   pilot: pilotSchema.optional(),
@@ -26,6 +28,8 @@ const addon = z.object({
   login: z.array(z.enum(["apikey", "json", "interactive"])).min(1).max(3).refine(values => new Set(values).size === values.length),
 }).strict()
   .refine(validAddonPilot, { path: ["pilot"] })
+  .refine(entry => entry.dockerGeminiReview === undefined || (entry.id === "addon-agy" &&
+    (!entry.operations || entry.operations.includes("review"))), { path: ["dockerGeminiReview"] })
   // Never combine the proposal-only route with general container write or session permissions.
   .refine(entry => !entry.approvedMrPatch || (entry.id === "addon-agy"
     && entry.operations?.length === 1 && entry.operations[0] === "review"), { path: ["approvedMrPatch"] })
@@ -88,6 +92,14 @@ export function codingAgentAddon(config: Pick<AppConfig, "codingAgentAddons">, i
   const entry = config.codingAgentAddons?.find(entry => entry.id === id);
   if (entry?.pilot && !validAddonPilot(entry)) throw new AddonConfigError("Addon pilot approval does not match the selected release");
   return entry;
+}
+
+/** Only ordinary Docker MR reviews opt into the AGY task-token protocol. */
+export function usesDockerGeminiReview(config: Pick<AppConfig, "codingAgentAddons">, task: Task): boolean {
+  return task.agent === "addon-agy" && !!task.mergeRequest && !task.privateReviewQuestion &&
+    (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW") &&
+    !isPinnedSubstrateReview(task) && savedRunnerRoute(task) !== "ax" &&
+    codingAgentAddon(config, task.agent)?.dockerGeminiReview === true;
 }
 
 /** A task-detail terminal is a separate scoped role. It grants no general session or publication capability. */
