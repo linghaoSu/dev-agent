@@ -228,6 +228,15 @@ export interface PromptLanguageSettings {
   };
 }
 
+/** Read-only preview, from the platform down to the edited scope. No prompt bodies. */
+export interface PromptLanguagePreview {
+  layers: Array<PromptLanguageSettings & {
+    scope: { layer: "system" | "project" } | { layer: "group"; groupPath: string };
+  }>;
+  /** Only platform administrators may see cross-project totals. */
+  impact?: { changed: number; unknown: number };
+}
+
 /**
  * Which layer of the run-preference hierarchy one FIELD resolved from.
  *

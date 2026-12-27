@@ -9,7 +9,7 @@ import { DefaultAgentSelectionError, isAgentName, type DefaultAgentSelection } f
 import { isCustomProviderMethod } from "../custom-provider.ts";
 import { assertAgentModelChoice, getModelSelection, replaceModelSelection } from "../model-selection.ts";
 import { groupPathFromProjectPath } from "../preference-resolver.ts";
-import { readPromptLanguageSettings, type PromptLanguageScope } from "../prompt-language.ts";
+import { previewPromptLanguage, readPromptLanguageSettings, type PromptLanguageScope } from "../prompt-language.ts";
 import type { ProviderConfigInput } from "../provider-config.ts";
 import type { TaskLaunchGate } from "../task-launch-request.ts";
 import { ProviderAuthError } from "../provider-auth.ts";
@@ -34,6 +34,7 @@ import { isAgentAuthManager, parseGroupPath, parseProjectId, SCOPE_SETTINGS_ACCE
 // service-wide resources and requires a project id.
 const GLOBAL_PREFERENCE_AUDIT_PROJECT_ID = 0;
 const languagePatch = z.object({ promptLanguage: z.enum(PROMPT_LANGUAGES).nullable() }).strict();
+const languagePreview = z.enum([...PROMPT_LANGUAGES, "inherit"] as const);
 
 /** Store shape a run preference choice crosses the wire in; `effort` per P1b-1 D1. */
 export interface PreferenceChoiceBody {
@@ -126,7 +127,7 @@ export interface EffectivePreferenceView {
 export interface PreferenceRoutesDeps {
   store: Pick<TaskStore, "getRunPreference" | "listRunPreferences" | "upsertRunPreference" | "createAuditEvent"
     | "getSystemSettings" | "updateSystemSettings" | "listGroupSettings" | "updateGroupSettings"
-    | "getProjectSettings" | "updateProjectSettings">;
+    | "getProjectSettings" | "updateProjectSettings" | "listPromptLanguageOverrides" | "listConnectedProjects">;
   config: Pick<AppConfig, "codingAgentAddons" | "gitlabUrl" | "agentAuthManagerUsers" | "defaultAgent">;
   userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessWithPath" | "groupAccessLevel">;
   /** Absent means this deployment cannot persist a default agent; the mirror is skipped, not refused. */
@@ -446,6 +447,13 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     const scope: PromptLanguageScope | undefined = target.scope.scopeKind === "project"
       ? { id: target.auditProjectId, pathWithNamespace: target.projectPath! }
       : target.scope.scopeKind === "group" ? { groupPath: target.scopeRef! } : undefined;
+    const preview = (request.query as { preview?: unknown }).preview;
+    if (request.method === "GET" && preview !== undefined) {
+      const choice = languagePreview.safeParse(preview);
+      if (!choice.success) throw new PreferenceRouteError(400, "请选择支持的回复语言或继承上级", "invalid_request");
+      const admin = !userAuth.enabled || Boolean(user && hasWriteScope(user) && isAgentAuthManager(user.username, config.agentAuthManagerUsers));
+      return previewPromptLanguage(store, scope, choice.data === "inherit" ? null : choice.data, admin);
+    }
     if (request.method === "PUT") {
       const patch = languagePatch.safeParse(request.body);
       if (!patch.success) throw new PreferenceRouteError(400, "请选择支持的回复语言或清除偏好", "invalid_request");
@@ -475,7 +483,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
         const routes = await scopedProviderRoutes(target);
         return {
           ...toView(target, await store.getRunPreference(target.scope), preferenceFlags()), ...routes,
-          ...(scopeKind === "project" && !hasWriteScope(user) ? { readOnly: true } : {}),
+          ...(!hasWriteScope(user) ? { readOnly: true } : {}),
         };
       }));
     fastify.route({

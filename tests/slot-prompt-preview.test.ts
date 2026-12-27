@@ -222,15 +222,23 @@ describe("POST /api/skills/v1/bindings/{scope}/preview", () => {
         payload: { roles: ["review"], sample: { browserEnvironment } },
       });
       expect(response.statusCode).toBe(200);
-      return text(response.json().previews[0]);
+      const { promptLanguage, previews } = response.json();
+      return { promptLanguage, prompt: text(previews[0]) };
     };
+    await store.updateSystemSettings({ promptLanguage: "zh-CN" });
+    const platform = await preview(false);
+    expect(platform.promptLanguage).toEqual({ value: "zh-CN", source: { layer: "system" } });
+    expect(platform.prompt).toContain("使用简体中文");
     await store.updateGroupSettings("fe/infra", { promptLanguage: "en" }, 1);
     const inherited = await preview(true);
-    expect(inherited).toContain("human-facing JSON text in English");
-    expect(inherited).toContain("ci-agent-playwright open");
-    expect(inherited).not.toContain("SELENIUM_");
+    expect(inherited.promptLanguage).toEqual({ value: "en", source: { layer: "group", groupPath: "fe/infra" } });
+    expect(inherited.prompt).toContain("human-facing JSON text in English");
+    expect(inherited.prompt).toContain("ci-agent-playwright open");
+    expect(inherited.prompt).not.toMatch(/selenium/i);
     await store.updateProjectSettings(7, { promptLanguage: "none" }, 1);
-    expect(await preview(false)).not.toMatch(/ci-agent-playwright|SELENIUM_|Final output language contract/);
+    const local = await preview(false);
+    expect(local.promptLanguage).toEqual({ value: "none", source: { layer: "project" } });
+    expect(local.prompt).not.toMatch(/browser|playwright|selenium|Final output language contract/i);
   });
 
   it("lists the slot skill, its package siblings and on-demand skills in the index, from the manifest", async () => {

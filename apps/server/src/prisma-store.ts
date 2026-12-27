@@ -2885,6 +2885,15 @@ export class PrismaTaskStore implements TaskStore {
     return count > 0;
   }
 
+  async listPromptLanguageOverrides() {
+    const where = { promptLanguage: { in: [...PROMPT_LANGUAGES] } };
+    const [projects, groups] = await Promise.all([
+      this.prisma.projectSetting.findMany({ where, select: { projectId: true } }),
+      this.prisma.groupSetting.findMany({ where, select: { groupPath: true } }),
+    ]);
+    return { projectIds: projects.map(row => row.projectId), groupPaths: groups.map(row => row.groupPath) };
+  }
+
   async getProjectSettings(projectId: number): Promise<ProjectSettingsRecord> {
     const row = await this.prisma.projectSetting.findUnique({ where: { projectId } });
     return row ? projectSettingsFromRow(row) : defaultProjectSettings(projectId);
