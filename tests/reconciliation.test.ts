@@ -393,6 +393,14 @@ describe("startup lifecycle reconciliation", () => {
       expected as never,
       { containerMismatchPolicy: "recreate" },
     )).toEqual({ action: "reuse" });
+    expect(expected.env).toMatchObject({ GITLAB_TOKEN: "", GITLAB_FE_PR_TOKEN: "" });
+    for (const alias of ["GITLAB_TOKEN", "GITLAB_FE_PR_TOKEN"]) {
+      expect(planPersistentContainerReuse(
+        { ...inspected, env: { ...inspected.env, [alias]: "legacy-bot" } } as never,
+        expected as never,
+        { containerMismatchPolicy: "recreate" },
+      )).toMatchObject({ action: "recreate" });
+    }
 
     // An unrelated mount mismatch recreates this same-image container during
     // startup. The comparison labels must not be copied to the replacement.

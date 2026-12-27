@@ -3789,6 +3789,7 @@ describe("Worker", () => {
       expect(prepareMergeRequest).toHaveBeenCalledTimes(docker ? 1 : 0);
       if (docker) {
         expect(ensurePersistentContainer).toHaveBeenCalledWith(expect.objectContaining({
+          labels: expect.objectContaining({ "ci-agent.git-auth": "none" }),
           env: expect.objectContaining({ GITLAB_TOKEN: "", GITLAB_FE_PR_TOKEN: "" }),
         }));
         expect(gitCredentialEnv).not.toHaveBeenCalled();
