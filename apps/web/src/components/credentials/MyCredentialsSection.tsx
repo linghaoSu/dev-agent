@@ -799,8 +799,11 @@ export function MyCredentialsSection({
       if (state.source === "interactive") await runInteractiveLogin(created);
     } catch (error) {
       reportUnauthorized(error);
-      setDialog({ ...state, value: "", providerTest: undefined, providerCatalog: undefined, submitting: false,
-        error: createErrorMessage(error) + (state.value ? "。凭证内容已清空，请重新填写。" : "") });
+      // A later reload error must not restore the draft after a successful save.
+      setDialog(current => current.submitting ? {
+        ...current, value: "", providerTest: undefined, providerCatalog: undefined, submitting: false,
+        error: createErrorMessage(error) + (current.value ? "。凭证内容已清空，请重新填写。" : ""),
+      } : current);
     }
   };
 
