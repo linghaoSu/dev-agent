@@ -5,8 +5,9 @@ import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateRevi
 import { substrateActorKeySet } from "./review-intake.ts";
 
 // Use the same routes as the dispatcher. Never print the policy or its credential references.
-function gatewayTargets(routes: SubstrateReviewOptions[], config: ReturnType<typeof loadConfig>) {
+function gatewayTargets(routes: SubstrateReviewOptions[], config: ReturnType<typeof loadConfig>, oldCallback?: URL) {
   const targets = new Set<string>();
+  let retainsOldCallback = false;
   for (const route of routes) {
     const { rules } = reviewEgressSettings(route, config.gitlabUrl, undefined, config.substrateEgressAllowedHosts);
     const preview = route.playwright && new URL(route.playwright.previewOrigin);
@@ -18,12 +19,26 @@ function gatewayTargets(routes: SubstrateReviewOptions[], config: ReturnType<typ
         : rule.tlsPassthrough ? "TLS passthrough" : "HTTP";
       for (const host of destination.hostnames) {
         const port = destination.ports?.numbers?.join(",") ?? "*";
+        if (oldCallback?.hostname === host && (oldCallback.port || "443") === port) retainsOldCallback = true;
         const browser = preview?.protocol === "https:" && preview.hostname === host && (preview.port || "443") === port;
         targets.add(`${browser ? "Browser via review gateway" : "Review gateway"} -> ${host}:${port} (${mode})`);
       }
     }
   }
-  return targets;
+  return { targets, retainsOldCallback };
+}
+
+function serverTargets(config: ReturnType<typeof loadConfig>) {
+  const browser = config.playwrightBrowser;
+  const origins = new Set(Object.values(browser?.projectOrigins ?? {}).flat());
+  return [
+    "Configured destinations only. No network requests.",
+    `Server -> GitLab  ${new URL(config.gitlabUrl).origin}`,
+    `Server -> model upstream  ${config.serverEgressProxy?.url ?? "direct"}`,
+    ...(browser ? [`Docker browser -> proxy  ${browser.proxyUrl}`,
+      ...[...origins].map(origin => `Docker browser via proxy -> ${origin} (project policy)`)] : []),
+    "Pending: verify model connectivity and any browser origins from their own networks.",
+  ];
 }
 
 export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets" | "issuer" | "callback" | { reviewOrigin: string }) {
@@ -31,37 +46,42 @@ export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets"
   try {
     const config = loadConfig(env);
     const file = config.substrateActorCleanupConfigFile;
+    if (!file && check === "targets") return serverTargets(config).join("\n");
     if (!file) throw new Error();
     const { cleanup, review, additionalReviews } = await readSubstrateDeploymentConfig(file);
     const control = `Server -> Control  ${cleanup.address} (TLS gRPC${cleanup.authority ? ", SNI " + cleanup.authority : ""})`;
-    if (!review && check === "targets") return control + "\nNo review routes configured.";
+    if (!review && check === "targets") return [...serverTargets(config), control, "No review routes configured."].join("\n");
     stage = "review configuration and SUBSTRATE_ACTOR_JWT_ISSUER";
     const issuer = config.substrateActorJwtIssuer;
     if (!review || !issuer) throw new Error();
     const keys = substrateActorKeySet(issuer);
-    const proxy = config.serverEgressProxy;
     stage = "review origins, credential references and SUBSTRATE_EGRESS_ALLOWED_HOSTS";
     const routes = [review, ...(additionalReviews ?? [])];
-    const targets = gatewayTargets(routes, config);
+    const { targets } = gatewayTargets(routes, config);
     if (typeof check === "object") {
-      const proposed = gatewayTargets(routes.map(route => ({ ...route, reviewOrigin: check.reviewOrigin })), config);
-      const current = new URL(review.reviewOrigin).origin;
+      const current = new URL(review.reviewOrigin);
+      const { targets: proposed, retainsOldCallback } = gatewayTargets(
+        routes.map(route => ({ ...route, reviewOrigin: check.reviewOrigin })), config, current);
       const next = new URL(check.reviewOrigin).origin;
-      if (current === next) return "Review callback unchanged.";
+      if (current.origin === next) return "Review callback unchanged.";
       return [
         "Offline preview only. No configuration or permissions changed.",
-        `- Web ingress  ${current}/internal/substrate/`,
+        `Affected review routes: ${routes.length} (review.reviewOrigin${routes.length > 1 ? " and additionalReviews[*].reviewOrigin" : ""}).`,
+        `- Web ingress  ${current.origin}/internal/substrate/`,
         `+ Web ingress  ${next}/internal/substrate/`,
         ...[...targets].filter(target => !proposed.has(target)).map(target => "- " + target),
         ...[...proposed].filter(target => !targets.has(target)).map(target => "+ " + target),
-        "Recheck gateway DNS, TLS, source IP and signed callbacks. Remove obsolete allowlist entries.",
+        ...(retainsOldCallback ? ["BLOCKED: the old callback remains reachable under another rule. Review SUBSTRATE_EGRESS_ALLOWED_HOSTS and remove obsolete access before switching."] : []),
+        "Recheck private DNS, TLS, source IP and signed callbacks from the cluster gateway to the new Web ingress.",
       ].join("\n");
     }
     if (check === "targets") return [
+      ...serverTargets(config),
       control,
       `Server -> issuer  ${issuer}/openid/v1/jwks`,
-      `Server -> model upstream  ${proxy ? proxy.url : "direct"}`,
+      "Cluster egress and browser targets for configured reviews",
       ...targets,
+      "Pending: check private DNS and certificate trust from the cluster gateway and browser. Confirm signed callbacks with a routed review.",
     ].join("\n");
     if (check === "callback") {
       stage = "callback gateway port, TLS certificate and connectivity";
@@ -69,14 +89,17 @@ export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets"
         credentials: "omit", redirect: "manual", signal: AbortSignal.timeout(5_000),
       }).catch((error: unknown) => {
         const cause = error instanceof Error ? error.cause : undefined;
-        if (cause && typeof cause === "object" && "code" in cause && (cause.code === "ENOTFOUND" || cause.code === "EAI_AGAIN")) {
-          stage = "DNS resolution for the callback host";
+        if (cause && typeof cause === "object" && "code" in cause) {
+          if (cause.code === "ENOTFOUND" || cause.code === "EAI_AGAIN") stage = "Server DNS resolution for the callback host";
+          if (typeof cause.code === "string" && /CERT|SELF_SIGNED|UNABLE_TO_VERIFY/.test(cause.code)) {
+            stage = "callback TLS certificate name, validity and CA trust on Server";
+          }
         }
         throw error;
       });
       await response.body?.cancel();
       if (response.status === 401 && !response.headers.get("content-type")?.toLowerCase().includes("text/html")) {
-        return "Anonymous callback rejected (HTTP 401). Verify signed Actor callbacks from the gateway separately.";
+        return "Server reached the configured callback over HTTPS. Anonymous callback rejected (HTTP 401). Verify gateway DNS, TLS and signed Actor callbacks separately.";
       }
       const hint = response.status === 404 ? "the /internal/substrate/ route and enabled review configuration"
         : response.status === 403 ? "callback ingress permissions"
@@ -89,7 +112,7 @@ export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets"
     stage = "issuer HTTPS and /openid/v1/jwks";
     await keys.reload();
     if (!keys.jwks()?.keys.length) throw new Error();
-    return "Review rules and model proxy configuration parsed. Issuer JWKS reachable and non-empty. Verify Actor callbacks separately.";
+    return "Server HTTPS check passed. Issuer JWKS reachable and non-empty. Review rules and model proxy configuration parsed. Model connectivity and signed Actor callbacks remain untested.";
   } catch {
     throw new Error(`Substrate egress check failed. Check ${stage}.`);
   }
