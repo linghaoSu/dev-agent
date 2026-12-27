@@ -32,7 +32,15 @@ export function isTaskDetailStable(task: Task): boolean {
       task.reportStatus === "SUPPRESSED");
 }
 
+// Only questions pinned to a public GitLab note need a fresh /ask. A plain
+// SESSION_ASK can still use the normal rerun path.
+export function requiresNewMrQuestion(task: Task): boolean {
+  return task.trigger === "SESSION_ASK" && !task.privateReviewQuestion &&
+    Boolean((task.payload as { axPublicMrQuestion?: unknown } | undefined)?.axPublicMrQuestion);
+}
+
 export function canRerunTask(task: Task | null): boolean {
+  if (task && requiresNewMrQuestion(task)) return false;
   // AGY never copies the proposal or publication. The detail page only offers
   // the original task's preview action after the server confirms that push.
   if (task?.agent === "addon-agy" && task.payload && typeof task.payload === "object" && "agyMrPatch" in task.payload) {
