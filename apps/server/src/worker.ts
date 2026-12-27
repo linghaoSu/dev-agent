@@ -1378,6 +1378,10 @@ export class Worker {
         await this.store.addLog(task.id, "system", "无法更新 Substrate Worker 等待状态").catch(() => undefined);
       }
     };
+    // A rejected rewrite on an unassigned MR can leave its old head behind.
+    // Snapshot it before the dispatcher verifies this new command's GitLab refs.
+    const prior = task.trigger === "CI_COMMITS" && task.mergeRequest
+      ? await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid) : undefined;
     const result = await substrateReview!.dispatch(task, runOwner, async () => {
       if (publicAnswerPrompt !== undefined) return publicAnswerPrompt;
       // A slash command can be the first event for an MR. The dispatcher has now
@@ -1397,6 +1401,29 @@ export class Worker {
       }
       if (task.trigger === "CI_REBASE") return "Rebase the frozen source onto the frozen target using Git.";
       if (task.trigger === "CI_COMMITS") {
+        if (prior?.status === "OPEN" && prior.generation === task.generation && prior.headSha && prior.headSha !== task.headSha) {
+          const refs = frozenRebaseRefs(task);
+          const auth = await this.resolveFinalActorWriteAuthForTask(task);
+          if (!refs || !auth.ok) throw new Error("无法确认提交整理任务的原授权和源分支版本。");
+          state.actorTokensForRedaction.push(auth.token);
+          state.rebuildPersistRedactor();
+          if (await this.readRebaseSource(task, refs, auth.token, signal) !== refs.sourceSha) {
+            throw new Error("MR 源提交已变化，请在当前 MR 重新发送 /ci-commits。");
+          }
+          const current = await this.ensureTaskRunnableForRunner(task, runOwner);
+          signal.throwIfAborted();
+          if (hasCommitsPublication(current) || !(Date.parse(current.runClaimUntil ?? "") > Date.now())) {
+            throw new Error("提交整理任务已进入发布阶段或租约已过期。");
+          }
+          const updated = await this.store.upsertMergeRequestLifecycle({
+            projectId: prior.projectId, mergeRequestIid: prior.mergeRequestIid, generation: prior.generation,
+            containerId: prior.containerId, workspacePath: prior.workspacePath, status: "OPEN",
+            onlyIfHeadSha: prior.headSha, headSha: refs.sourceSha,
+          });
+          if (updated.status !== "OPEN" || updated.generation !== prior.generation || updated.headSha !== refs.sourceSha) {
+            throw new Error("提交整理任务对应的 MR 版本已经变更。");
+          }
+        }
         const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], undefined, undefined, undefined, [], {
           axRebaseCandidate: true, playwrightBrowser: false, promptLanguage: taskPromptLanguage(task),
         });

@@ -3457,6 +3457,10 @@ describe("Worker", () => {
 
   it.each([
     { supported: true, refused: false, commits: true, outcome: "publishes reorganized commits on the original base" },
+    { supported: true, refused: false, commits: true, retry: "fresh", outcome: "publishes a new native /ci-commits after a source change" },
+    { supported: true, refused: false, commits: true, retry: "fresh", docker: true, outcome: "publishes a new Docker /ci-commits after a source change" },
+    { supported: true, refused: false, commits: true, retry: "race", outcome: "keeps a newer head observed during native branch verification" },
+    { supported: true, refused: false, commits: true, retry: "denied", outcome: "keeps the old head when the native actor lost branch access" },
     { supported: true, refused: false, commits: true, interrupted: "push", outcome: "reconciles the native push without an acknowledgement" },
     { supported: true, refused: false, commits: true, docker: true, outcome: "publishes the Docker rewrite after a local retry" },
     { supported: true, refused: false, commits: true, docker: true, interrupted: "push", outcome: "reconciles the Docker push without an acknowledgement" },
@@ -3468,7 +3472,7 @@ describe("Worker", () => {
     { supported: true, refused: false, outcome: "reports the authorized publication" },
     { supported: true, refused: true, outcome: "stops an ambiguous resolution before publication" },
     { supported: false, refused: false, outcome: "fails before launching another runtime" },
-  ])("verified Git publication $outcome", async ({ supported, refused, commits, unchanged, interrupted, docker, unconfirmed }) => {
+  ])("verified Git publication $outcome", async ({ supported, refused, commits, unchanged, interrupted, docker, unconfirmed, retry }) => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-rebase-"));
     const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
       "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
@@ -3515,25 +3519,30 @@ describe("Worker", () => {
       if (docker) await git(tempDir, "switch", "--detach", source);
       const store = new InMemoryStore();
       const triggerActor = { gitlabUserId: 79, username: "actor", name: "Actor", email: "actor@example.test" };
-      const task = await store.createTask({
+      const request: CreateTaskInput = {
         ...createStatusInput(), trigger: commits ? "CI_COMMITS" : "CI_REBASE", triggerActor, headSha: source, generation: 1,
         agent: docker ? "claude" : "codex",
-        command: commits ? { kind: "ci-commits", instruction: "合并为一个提交" } : { kind: "ci-rebase" },
+        command: commits ? { kind: "ci-commits", ...(!retry && { instruction: "合并为一个提交" }) } : { kind: "ci-rebase" },
         mergeRequest: { iid: 29, sourceBranch: "topic", targetBranch: "main" },
         payload: { [commits ? "ciCommits" : "ciRebase"]: { targetProjectId: 123, targetHeadSha: target },
           ...(docker ? {} : { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } }) },
-      });
+      };
+      const prior = retry ? await git(tempDir, "rev-parse", source + "^") : source;
+      let task = await store.createTask(retry ? { ...request, headSha: prior, dedupeSuffix: "ci-commits:1" } : request);
       await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
-        generation: 1, headSha: source, status: "OPEN", containerId: "", workspacePath: "" });
+        generation: 1, headSha: prior, status: "OPEN", containerId: "", workspacePath: "" });
       let remoteHead = source;
       vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockResolvedValue({
         state: "opened", iid: 29, project_id: task.project.id, source_project_id: task.project.id,
         target_project_id: task.project.id, source_branch: "topic", target_branch: "main",
       });
       vi.spyOn(GitLabClient.prototype, "getProject").mockResolvedValue({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace });
-      vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
-        name: "topic", can_push: true, commit: { id: remoteHead },
-      }));
+      vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => {
+        const retrying = retry && task.headSha === source;
+        if (retrying && retry === "race") await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
+          generation: 1, headSha: "d".repeat(40), status: "OPEN", containerId: "", workspacePath: "" });
+        return { name: "topic", can_push: !(retrying && retry === "denied"), commit: { id: remoteHead } };
+      });
       const releaseWriter = vi.fn(async () => undefined);
       const enqueueReportRetry = vi.fn(async () => undefined);
       const publishVerifiedRebase = vi.fn(async (input: PublishVerifiedRebaseInput) => {
@@ -3592,7 +3601,7 @@ describe("Worker", () => {
             dispatch: async (_task, _owner, prompt) => {
               const text = await prompt();
               if (commits) {
-                expect(text).toContain("合并为一个提交");
+                if (!retry) expect(text).toContain("合并为一个提交");
                 expect(text).toContain("keep original merge-base");
                 expect(text).toContain(target);
                 expect(text).toContain("Do NOT run git push");
@@ -3600,7 +3609,7 @@ describe("Worker", () => {
               } else expect(text).toContain("Rebase the frozen source");
               expect(text).not.toContain("synthetic-actor-token");
               if (refused) return { status: "failed", targetSha: source, exitCode: 71 };
-              return { status: "git-candidate", targetSha: source, candidate: {
+              return { status: "git-candidate", targetSha: _task.headSha!, candidate: {
                 candidateSha, candidateTree: tree, bundleSha256: createHash("sha256").update(bytes).digest("hex"), bytes,
               } };
             },
@@ -3620,6 +3629,29 @@ describe("Worker", () => {
           }) },
         });
       await worker.processTask(task.id);
+      if (retry) {
+        // The remote moved from the first commit to the second while the
+        // original request was active. No automatic review updated the MR.
+        expect((await store.getTask(task.id))?.status).toBe("FAILED");
+        expect((await store.getMergeRequestLifecycle(123, 29))?.headSha).toBe(prior);
+        expect(await git(remote, "rev-list", "--count", base + "..topic")).toBe("2");
+        expect(publishVerifiedRebase).not.toHaveBeenCalled();
+        expect(reportSuccess).not.toHaveBeenCalled();
+        prepareMergeRequest.mockClear();
+        releaseWriter.mockClear();
+        task = await store.createTask({ ...request, dedupeSuffix: "ci-commits:2" });
+        await worker.processTask(task.id);
+        if (retry !== "fresh") {
+          expect((await store.getTask(task.id))?.status).toBe("FAILED");
+          expect((await store.getMergeRequestLifecycle(123, 29))?.headSha).toBe(retry === "race" ? "d".repeat(40) : prior);
+          expect(publishVerifiedRebase).not.toHaveBeenCalled();
+          expect(reportSuccess).not.toHaveBeenCalled();
+          return;
+        }
+        expect(await git(remote, "rev-list", "--count", base + "..topic")).toBe("1");
+        expect(await git(remote, "rev-parse", "topic^{tree}")).toBe(await git(tempDir, "rev-parse", source + "^{tree}"));
+        expect((await store.getMergeRequestLifecycle(123, 29))?.headSha).toBe(candidateSha);
+      }
       expect(executePrompt).not.toHaveBeenCalled();
       expect(prepareMergeRequest).toHaveBeenCalledTimes(docker ? 1 : 0);
       if (docker) {
