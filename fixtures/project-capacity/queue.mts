@@ -96,11 +96,16 @@ async function run(backend: Backend, capped: boolean, round: number) {
     } : undefined,
   });
   try {
+    for (const project of new Set(arrivals)) {
+      await store.upsertRunPreference({ scopeKind: "project", scopeRef: String(project) },
+        { perAgent: { codex: { model: "gpt-5.5" } } });
+    }
     for (const project of arrivals) {
       const { task } = await store.reserveMergeRequestReviewTask({
         project: { id: project, pathWithNamespace: paths(project), defaultBranch: "main" },
         mergeRequest: { iid: ++iid, sourceBranch: "change", targetBranch: "main" },
-        agent: "codex", trigger: "SLASH_REVIEW", command: { kind: "review", scope: "diff" }, generation: 1, headSha, payload: {},
+        agent: "codex", trigger: "SLASH_REVIEW", command: { kind: "review", scope: "diff" }, generation: 1, headSha,
+        triggerActor: { gitlabUserId: project, username: "fixture-" + project }, payload: { object_kind: "note" },
       });
       assert(task);
       tasks.push(task);
@@ -121,7 +126,14 @@ async function run(backend: Backend, capped: boolean, round: number) {
     let failures = 0, exposure = 0;
     for (const row of saved) {
       const project = row.project.id, sibling = project === 11 ? 22 : 11;
-      if (row.status !== "COMPLETED" || !seen.has(row.id) || isPinnedSubstrateReview(row) !== (backend === "substrate")) failures++;
+      if (row.status !== "COMPLETED" || !seen.has(row.id) || isPinnedSubstrateReview(row) !== (backend === "substrate")) {
+        if (!failures && round === 1) console.error("Fixture task failure", {
+          backend, capped, status: row.status, phase: row.workerPhase, ran: seen.has(row.id),
+          error: row.errorMessage?.slice(0, 240),
+          system: (await store.getLogs(row.id)).filter(log => log.stream === "system").slice(-3).map(log => log.message.slice(0, 160)),
+        });
+        failures++;
+      }
       if (project === 22 && row.startedAt) waits.push(Date.parse(row.startedAt) - start);
       const read = (id: number) => app.inject({ url: "/task/" + row.id, headers: { viewer: String(id) } });
       const own = await read(project);
