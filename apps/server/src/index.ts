@@ -50,6 +50,7 @@ import { createWorkerForQueue, WORKER_DRAIN_TIMEOUT_MS } from "./worker.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
 import { WorkspaceProvider } from "./workspace.ts";
 import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
+import { developerOAuthExpiry } from "./http/route-access.ts";
 import { createProjectEnvironment } from "./project-environment.ts";
 import { createModulePorts } from "./module-ports.ts";
 import { SkillRegistry } from "./skills/registry.ts";
@@ -148,6 +149,7 @@ const workerUserAuth = userAuth.enabled
   ? {
       authenticateUserId: (gitlabUserId: number) => userAuth.authenticateUserId(gitlabUserId),
       hasWriteScope,
+      developerOAuthExpiry: (userId: number, projectId: number) => developerOAuthExpiry(userAuth, userId, projectId),
       gitCredentialEnv: gitCredentialGrantKey ? taskGitCredentialEnv(config, gitCredentialGrantKey) : undefined,
       storedAccessToken: (gitlabUserId: number) => userAuth.storedAccessToken(gitlabUserId),
       subscribeActorTokens: (gitlabUserId: number, onToken: (token: string) => void) => actorTokenFeed.subscribe(gitlabUserId, onToken),

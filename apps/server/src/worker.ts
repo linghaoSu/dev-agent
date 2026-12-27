@@ -13,7 +13,7 @@ import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, 
 import type { AgentRunner, BatchExecutionOptions, ExecutePromptOptions } from "@ci-agent/runner";
 import { TaskExecutionUnconfirmedError } from "@ci-agent/runner/src/agent-runner.ts";
 import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, GITLAB_REVIEW_NOTE_RERUN_REASON, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
-import { canRunDockerPlaywrightReview, isDockerReview, usesDockerPlaywright } from "./docker-playwright-preview.ts";
+import { canRunDockerPlaywrightReview, isDockerVisualTask, usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
@@ -138,7 +138,7 @@ import { workspaceAcquiredLog, workspaceBusyRetryDelayMs, WorkspaceWaits, type W
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
 import { publishSubstrateApprovedIssueDraft } from "./runtime/substrate/approved-issue-publication.ts";
-import { isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
+import { directWriteBinding, isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
 import { recordTaskBranch } from "./worker-support/branch-readback.ts";
 import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr, type MrCandidate } from "./runtime/substrate/approved-mr-publication.ts";
 import { SubstratePublicationPending } from "./runtime/substrate/publication-pending.ts";
@@ -250,6 +250,7 @@ interface NativeResumePreparation {
 
 export interface WorkerActorWriteAuth extends ActorWriteAuthResolver {
   hasWriteScope(user: Pick<ActorWriteAuthUser, "scopes">): boolean;
+  developerOAuthExpiry?(userId: number, projectId: number): Promise<string | undefined>;
   /**
    * Env that lets the container's git askpass fetch the actor's current token
    * at push time (see `git-credential-grant.ts`). Absent, or undefined, keeps
@@ -2088,8 +2089,15 @@ export class Worker {
         // Never accept a browser grant from a webhook or a previous execution.
         delete launchPayload.dockerPlaywrightReview;
         delete launchPayload.dockerVisualReview;
-        const browserAvailable = (probe: Task) => Boolean(this.config.browserArtifactRoot) && canRunDockerPlaywrightReview(this.config, probe);
-        const visual = isDockerReview(executionTask)
+        const directIssue = executionTask.trigger === "ISSUE_PLANNED_IMPLEMENTATION";
+        const directOrigin = directIssue ? this.config.playwrightBrowser?.directIssueOrigins?.[String(executionTask.project.id)] : undefined;
+        const browserAvailable = async (probe: Task) => {
+          if (!this.config.browserArtifactRoot || !canRunDockerPlaywrightReview(this.config, probe)) return false;
+          if (!directIssue) return true;
+          const { directActorId } = directWriteBinding(probe);
+          return Boolean(await this.preparation.userAuth?.developerOAuthExpiry?.(directActorId, probe.project.id));
+        };
+        const visual = isDockerVisualTask(executionTask) && (!directIssue || directOrigin)
           ? await resolveVisualReview({ ...executionTask, payload: launchPayload }, this.store, this.preparation.gitlabClient,
               browserAvailable, runnerAbortController.signal, true)
           : undefined;
@@ -2266,7 +2274,8 @@ export class Worker {
           }
         }
         const browserPolicy = this.config.playwrightBrowser;
-        const allowedOrigins = browserPolicy?.projectOrigins[String(executionTask.project.id)];
+        const allowedOrigins = directIssue ? (directOrigin ? [directOrigin] : undefined)
+          : browserPolicy?.projectOrigins[String(executionTask.project.id)];
         let playwrightBrowser: BatchExecutionOptions["playwrightBrowser"];
         if (browserReview || (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION")) {
           playwrightBrowser = (browserReview ? undefined : this.preparation.dockerPlaywrightBrowser?.(executionTask)) ??
@@ -2293,7 +2302,8 @@ export class Worker {
         const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask, runOwner) : undefined;
         // Keep the MR container and workspace available for subsequent sessions.
         // The browser agent writes only a disposable checkout of the verified head.
-        const reviewSnapshot = agyProposal ? state.reviewViewSnapshot : browserReview ? await prepareReviewViewSnapshot({
+        // A direct Issue already owns a disposable checkout. The server must publish from that same directory.
+        const reviewSnapshot = agyProposal ? state.reviewViewSnapshot : browserReview && !directIssue ? await prepareReviewViewSnapshot({
           workspaceRoot: this.config.workspaceRoot, task: executionTask, headSha: executionTask.headSha!,
           sourceWorkspace: executionTask.workspacePath, isolatedReview: true,
         }) : undefined;
@@ -2313,12 +2323,12 @@ export class Worker {
         const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string): BatchExecutionOptions => {
           const env: Record<string, string> = {
             ...runnerEnvForTask(taskForRun, this.config, injection, Boolean(playwrightBrowser)),
-            ...(reviewSnapshot ? {} : actorEnvOverride),
+            ...(reviewSnapshot || browserReview ? {} : actorEnvOverride),
             ...providerInjection.env,
             ...(historyMount ? { CODEX_HOME: path.posix.dirname(historyMount.destination) } : {}),
           };
           for (const key of proxyTokenEnvKeysToDrop) delete env[key];
-          if (reviewSnapshot) {
+          if (reviewSnapshot || browserReview) {
             delete env.GITLAB_FE_PR_TOKEN;
             delete env.GITLAB_TOKEN;
             delete env.GITLAB_URL;
@@ -2336,7 +2346,9 @@ export class Worker {
             runnerContextPreparation.contextReuse,
             env,
             browserReview ? [
-              "This MR matched a visual verification rule. Try a safe interaction on the approved preview for this change, check its result and capture a screenshot. If blocked, continue the review and report what remains unverified.",
+              directIssue
+                ? "The project's HTTPS preview shows the deployed version. Record observations as deployed behavior only. Verify unpublished changes separately in the workspace. Never credit a preview observation as verification of those changes."
+                : "This MR matched a visual verification rule. Try a safe interaction on the approved preview for this change, check its result and capture a screenshot. If blocked, continue the review and report what remains unverified.",
             ] : [],
             {
               promptLanguage,

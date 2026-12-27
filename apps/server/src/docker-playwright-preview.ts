@@ -5,7 +5,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { Task } from "@ci-agent/shared";
-import type { AppConfig } from "./config.ts";
+import { gitlabUserAuthConfigured, type AppConfig } from "./config.ts";
 import type { PlaywrightPreviewFrameSource, PlaywrightPreviewLease } from "./ports/playwright-preview.ts";
 
 const maxFrameBytes = 2 * 1024 * 1024;
@@ -20,8 +20,14 @@ export function isDockerPreviewTask(task: Task): boolean {
   return !isPinnedSubstrateReview(task) && savedRunnerRoute(task) !== "ax";
 }
 
-export function isDockerReview(task: Task): boolean {
-  return isDockerPreviewTask(task) && Boolean(task.mergeRequest) && !task.issue && !task.privateReviewQuestion &&
+// These tasks share the scoped browser and Reporter-only preview. Approved
+// Issue implementations use the separate deployment policy below.
+export function isDockerVisualTask(task: Task): boolean {
+  if (!isDockerPreviewTask(task) || task.privateReviewQuestion) return false;
+  if (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION") {
+    return Boolean(task.issue && !task.mergeRequest && !task.containerId && !task.approvalActor);
+  }
+  return Boolean(task.mergeRequest) && !task.issue &&
     (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "MR_UPDATED_REVIEW" || task.trigger === "SLASH_REVIEW");
 }
 
@@ -31,16 +37,21 @@ export function hasIsolatedReviewArtifacts(task: Pick<Task, "id"> & Partial<Pick
   return (task.payload as { dockerPlaywrightReview?: unknown } | undefined)?.dockerPlaywrightReview === task.id;
 }
 
-export function canRunDockerPlaywrightReview(config: Pick<AppConfig, "playwrightBrowser">, task: Task): boolean {
-  if (!isDockerReview(task) || !config.playwrightBrowser?.projectOrigins[String(task.project.id)]) return false;
+type BrowserConfig = Pick<AppConfig, "playwrightBrowser" | "gitlabOAuthClientId" | "gitlabOAuthClientSecret" | "gitlabUserTokenEncryptionKey">;
+
+export function canRunDockerPlaywrightReview(config: BrowserConfig, task: Task): boolean {
+  if (!isDockerVisualTask(task) || !config.playwrightBrowser?.projectOrigins[String(task.project.id)]) return false;
   if (task.command?.kind === "review" && task.command.integration === false) return false;
   if (task.mergeRequest?.sourceProject && task.mergeRequest.sourceProject.id !== task.project.id) return false;
   const provider = providerResolvedFromTask(task);
-  return task.agent === "codex" && Boolean(provider?.credentialId) && (provider?.actual === "copilot" ||
-    (provider?.actual === "custom" && (provider.gateway === "codex-apikey" || provider.gateway === "codex-native-oauth")));
+  if (task.agent !== "codex" || !provider?.credentialId) return false;
+  if (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION") {
+    if (!config.playwrightBrowser.directIssueOrigins?.[String(task.project.id)] || !gitlabUserAuthConfigured(config)) return false;
+  } else if (provider.actual === "copilot") return true;
+  return provider.actual === "custom" && (provider.gateway === "codex-apikey" || provider.gateway === "codex-native-oauth");
 }
 
-export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser" | "runnerDockerNetwork" | "serverEgressProxy">, task: Task): boolean {
+export function usesDockerPlaywright(config: BrowserConfig & Pick<AppConfig, "runnerDockerNetwork" | "serverEgressProxy">, task: Task): boolean {
   if (task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
     return hasIsolatedReviewArtifacts(task) && canRunDockerPlaywrightReview(config, task);
   }

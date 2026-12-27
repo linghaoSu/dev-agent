@@ -28,7 +28,7 @@ const viewer = {
 // The HTTP route verifies the JPEG envelope, while decoding is the browser's job.
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]);
 
-async function fixture({ oauth = true, enabled = true } = {}) {
+async function fixture({ oauth = true, enabled = true, directIssue = false } = {}) {
   const config = loadConfig({
     PUBLIC_BASE_URL: origin,
     ...(oauth ? {
@@ -39,8 +39,9 @@ async function fixture({ oauth = true, enabled = true } = {}) {
   });
   const store = new InMemoryStore();
   const task = await store.createTask({
-    trigger: "MR_ASSIGNED_REVIEW", project: { id: 123, pathWithNamespace: "group/project" },
-    mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" },
+    project: { id: 123, pathWithNamespace: "group/project" },
+    ...(directIssue ? { trigger: "ISSUE_PLANNED_IMPLEMENTATION" as const, issue: { iid: 4 } }
+      : { trigger: "MR_ASSIGNED_REVIEW" as const, mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" } }),
     agent: "codex", payload: {}, triggerActor: { gitlabUserId: 7, username: "initiator" },
   });
   await store.updateTask(task.id, {
@@ -193,8 +194,8 @@ describe("task-bound read-only Playwright preview", () => {
     expect(projectAccess).toHaveBeenCalledWith(viewer, task.project.id, 20);
   });
 
-  it("checks MR project access before reading a Docker review preview or frame", async () => {
-    const { app, store, task, projectAccess, latestFrame, frameUrl, pageUrl } = await fixture();
+  it.each([false, true])("checks Reporter access before a scoped Docker preview or frame (direct Issue %s)", async directIssue => {
+    const { app, store, task, projectAccess, latestFrame, frameUrl, pageUrl } = await fixture({ directIssue });
     await store.updateTask(task.id, { payload: { dockerPlaywrightReview: task.id } });
     const headers = { cookie, origin };
     for (const url of [pageUrl, frameUrl]) expect((await app.inject({ url, headers })).statusCode).toBe(404);

@@ -5,7 +5,8 @@ import { expect, it } from "vitest";
 import { loadConfig } from "../apps/server/src/config.ts";
 
 it.runIf(process.env.GITHUB_ACTIONS === "true")("uses task-owned Playwright with and without an external control plane", async () => {
-  const policy = { proxyUrl: "http://browser-proxy.example.test:3128", projectOrigins: { 123: ["https://preview.example.test"] } };
+  const policy = { proxyUrl: "http://browser-proxy.example.test:3128", projectOrigins: { 123: ["https://preview.example.test"] },
+    directIssueOrigins: { 123: "https://preview.example.test" } };
   async function compose(...overrides: string[]) {
     const { stdout } = await promisify(execFile)("docker", [
       "compose", "--project-name", "dev-agent", "--env-file", "/dev/null", "-f", "deploy/docker-compose.yml",

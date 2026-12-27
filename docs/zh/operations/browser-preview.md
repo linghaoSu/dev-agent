@@ -20,6 +20,20 @@ PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","proj
 
 在同项目 MR 上执行 `/review --integration`，指定获准的测试页面。核对浏览器操作记录、项目 Reporter 能否打开预览，以及无权访问项目的已登录用户是否被拒绝。再用 `--no-integration` 复查，确认没有浏览器入口。最后打开 MR 会话，确认原工作区仍可使用。
 
+### 直接实施 Issue
+
+Docker 的这项功能默认关闭。运维人员可在现有 `PLAYWRIGHT_BROWSER_POLICY` 中增加 `directIssueOrigins`。每个项目只能选择本项目 `projectOrigins` 已允许的一个 HTTPS 来源。以下为合成项目示例。
+
+```dotenv
+PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","projectOrigins":{"123":["https://preview.example"]},"directIssueOrigins":{"123":"https://preview.example"}}'
+```
+
+启用 GitLab OAuth，设置 `BROWSER_ARTIFACT_ROOT`，使用支持任务级 Responses 通道的 Runner 和已绑定的 Codex API Key 或 ChatGPT OAuth 网关。发起人须有项目 Developer 权限及写入授权。原任务和当前 Issue 均须有 `copilot/planned` 标签。Issue 仍在本项目、处于打开状态、非机密，且当前标签命中已启用的「Issue 标签」规则时才提供浏览器。「所有 MR」不适用于此入口。启动前再次核对授权和规则，撤权时停止已准备好的浏览器任务。
+
+浏览器通过独立容器访问指定的已部署页面。Docker 无法用该入口访问实施工作区里的回环服务。**页面记录只能说明已部署版本的行为**，工作区修改需要单独验证。服务端仍从原任务目录提交修改并创建 Draft MR。实时画面和录制需要项目 Reporter 权限。
+
+要退出试用，请从 `directIssueOrigins` 中移除该项目并按现有流程重载部署配置。新任务不再分配此浏览器。保留原有 `projectOrigins` 即可继续使用 MR 评审和已批准 Issue 的策略。
+
 ### 已批准的 Issue 实施
 
 策略名单内的 Docker Issue 实施任务在 Codex 使用已绑定的 API Key、支持 Responses 的作用域内 Copilot 模型，或使用已绑定的原生 ChatGPT OAuth 凭据且服务器可直连模型时，以 `none` 网络模式启动。请安装支持任务私有模型传输的 Runner 镜像。原生 OAuth 要求未设置 `SERVER_EGRESS_PROXY`，并且服务器可通过 TLS 直连 `chatgpt.com:443` 和 `auth.openai.com:443`。隧道校验 TLS 主机名，保留 Codex 与上游之间的 TLS 会话。Docker 上的其他浏览器配置仍需设置 `RUNNER_DOCKER_NETWORK=none`，并确认 Agent 在该模式下可以访问模型服务。

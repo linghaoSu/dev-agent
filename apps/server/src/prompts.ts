@@ -526,6 +526,7 @@ function buildPromptInternal(
     ? options.playwrightPreviewOrigin : undefined;
   const trackedRuntimeValidation = track("runtime-validation-contract", runtimeValidationContract(browserInPlay, requiredReviewOrigin));
   const trackedEvidenceBudget = track("evidence-budget", evidenceBudgetInstructions());
+  const serverPublishesDirect = options.nativeDirectWrite || (browserInPlay && task.trigger === "ISSUE_PLANNED_IMPLEMENTATION");
   const header = track("header", [
     "You are a GitLab webhook review robot.",
     "Do not include private reasoning in the final answer.",
@@ -537,18 +538,18 @@ function buildPromptInternal(
         : CI_REBASE_PUSH_PERMISSION
       : task.trigger === "CI_COMMITS"
         ? CI_COMMITS_PUSH_PERMISSION
-      : options.nativeDirectWrite
+      : serverPublishesDirect
         ? "Modify files and run focused verification. Leave changes in the working tree. Do not commit, push, or use GitLab write APIs."
       : options.nativeApprovedPlanMarkdown
         ? "Implement the approved plan locally. Leave the changes in the working tree without committing, pushing, or using GitLab write APIs."
         : isFixWritingTask(task) ? FIX_WRITING_PUSH_PERMISSION
         : READ_ONLY_PUSH_BOUNDARY,
-    ...(triggerTraits(task.trigger).writesToRepo && task.trigger !== "CI_COMMITS" && !options.axRebaseCandidate && !options.nativeDirectWrite && !options.nativeApprovedPlanMarkdown ? [
+    ...(triggerTraits(task.trigger).writesToRepo && task.trigger !== "CI_COMMITS" && !options.axRebaseCandidate && !serverPublishesDirect && !options.nativeApprovedPlanMarkdown ? [
       "For GitLab REST API requests, use the existing `GITLAB_TOKEN` environment variable in the `Authorization: Bearer $GITLAB_TOKEN` header; Bearer supports both OAuth access tokens and personal access tokens. Do not use bot token aliases, HTTP Basic authentication, or `PRIVATE-TOKEN` guesses for API requests, and do not extract API credentials with `git credential fill`; Git transport authentication is already configured separately. Never print token values, dump credential files, or include authentication headers in logs or the final answer.",
     ] : []),
     // #60 T3.0: `header` is element 0 of every trigger's prompt array, so the
     // override structurally precedes every skill statement.
-    options.nativeApprovedPlanMarkdown || options.nativeDirectWrite
+    options.nativeApprovedPlanMarkdown || serverPublishesDirect
       ? NATIVE_IMPLEMENTATION_SKILL_AUTHORITY
       : SKILL_PUSH_AUTHORITY_OVERRIDE,
     "",

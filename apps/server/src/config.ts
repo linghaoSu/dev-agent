@@ -112,7 +112,7 @@ export interface AppConfig {
   interactiveLoginCommands?: Partial<Record<AuthConfigurableAgent, string[]>>;
   runnerDockerNetwork?: string;
   /** Deployment-owned origin policy. Only listed projects may use Docker Playwright. */
-  playwrightBrowser?: { proxyUrl: string; projectOrigins: Record<string, string[]> };
+  playwrightBrowser?: { proxyUrl: string; projectOrigins: Record<string, string[]>; directIssueOrigins?: Record<string, string> };
   browserArtifactRoot?: string;
   /**
    * Skill package registry (prompt-skill-separation stage 3). On by default at
@@ -770,7 +770,7 @@ function assertNoRetiredEnvNames(env: NodeJS.ProcessEnv): void {
 
 function parsePlaywrightBrowserPolicy(value: string | undefined): AppConfig["playwrightBrowser"] {
   if (!value?.trim()) return undefined;
-  const fail = () => new Error("PLAYWRIGHT_BROWSER_POLICY requires an HTTP proxy origin and up to 32 HTTP origins per GitLab project");
+  const fail = () => new Error("PLAYWRIGHT_BROWSER_POLICY requires an HTTP proxy origin and up to 32 HTTP origins per GitLab project. Each optional directIssueOrigins entry must select one of that project's HTTPS origins.");
   const origin = (input: unknown) => {
     if (typeof input !== "string") throw fail();
     const url = new URL(input);
@@ -780,7 +780,7 @@ function parsePlaywrightBrowserPolicy(value: string | undefined): AppConfig["pla
   try {
     const input: unknown = JSON.parse(value);
     if (!input || typeof input !== "object" || Array.isArray(input)) throw fail();
-    const { proxyUrl, projectOrigins } = input as Record<string, unknown>;
+    const { proxyUrl, projectOrigins, directIssueOrigins } = input as Record<string, unknown>;
     if (!projectOrigins || typeof projectOrigins !== "object" || Array.isArray(projectOrigins)) throw fail();
     const projects = Object.entries(projectOrigins);
     if (!projects.length) throw fail();
@@ -789,7 +789,17 @@ function parsePlaywrightBrowserPolicy(value: string | undefined): AppConfig["pla
           !Array.isArray(values) || !values.length || values.length > 32) throw fail();
       return [id, [...new Set(values.map(origin))]];
     });
-    return { proxyUrl: origin(proxyUrl), projectOrigins: Object.fromEntries(origins) };
+    const listed = Object.fromEntries(origins);
+    const direct: Record<string, string> = {};
+    if (directIssueOrigins !== undefined) {
+      if (!directIssueOrigins || typeof directIssueOrigins !== "object" || Array.isArray(directIssueOrigins)) throw fail();
+      for (const [id, value] of Object.entries(directIssueOrigins)) {
+        const selected = origin(value);
+        if (!selected.startsWith("https://") || !Object.hasOwn(listed, id) || !listed[id].includes(selected)) throw fail();
+        direct[id] = selected;
+      }
+    }
+    return { proxyUrl: origin(proxyUrl), projectOrigins: listed, ...(directIssueOrigins !== undefined && { directIssueOrigins: direct }) };
   } catch {
     // Configuration errors never copy URL values into startup logs.
     throw fail();

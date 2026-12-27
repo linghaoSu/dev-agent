@@ -31,6 +31,19 @@ describe("server config", () => {
       .toThrow(/^PLAYWRIGHT_BROWSER_POLICY requires/);
   });
 
+  it("requires a separate, single HTTPS origin from the same project's existing list for direct Issues", () => {
+    const load = (directIssueOrigins?: unknown) => loadConfig({ PLAYWRIGHT_BROWSER_POLICY: JSON.stringify({
+      proxyUrl: "http://proxy.example", directIssueOrigins,
+      projectOrigins: { 123: ["https://preview.example", "http://local.example"], 456: ["https://other.example"] },
+    }) }).playwrightBrowser;
+    expect(load()?.directIssueOrigins).toBeUndefined();
+    expect(load({ 123: "https://preview.example/" })?.directIssueOrigins).toEqual({ 123: "https://preview.example" });
+    for (const value of [true, { 456: "https://preview.example" }, { 123: "http://local.example" },
+      { 123: ["https://preview.example"] }, { 123: "https://user:synthetic@preview.example" }]) {
+      expect(() => load(value)).toThrow(/^PLAYWRIGHT_BROWSER_POLICY requires [^@]+$/);
+    }
+  });
+
   it("keeps mandatory bot co-author by default and accepts only an explicit forbid policy", () => {
     expect(loadConfig({}).agentGitCoAuthorPolicy).toBe("required");
     expect(loadConfig({ CI_AGENT_GIT_COAUTHOR_POLICY: "forbid" }).agentGitCoAuthorPolicy).toBe("forbid");

@@ -10,6 +10,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { GitLabContextProvider } from "../apps/server/src/gitlab-context.ts";
 import { rerunReviewTask, rerunTask } from "../apps/server/src/http/task-rerun.ts";
+import { developerOAuthExpiry } from "../apps/server/src/http/route-access.ts";
+import { reviewBrowserWasOff } from "../apps/server/src/review-visual-verification.ts";
 import { taskPromptLanguage } from "../apps/server/src/prompt-language.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
 import { createWorkerPreparationDependencies, type Worker, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
@@ -2817,6 +2819,103 @@ describe("worker-owned task preparation", () => {
       expect(run.logs.some((message) => message.includes("MR_REVIEW_TRIGGER is not reviewer"))).toBe(true);
     });
   });
+
+  it.each(["enabled", "default", "disabled", "missing trigger", "planned removed", "foreign", "confidential", "unmatched", "no access", "revoked"] as const)(
+    "isolates the opt-in Docker direct Issue browser and preserves the server's working tree (%s)", async mode => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "issue-pw-"));
+      const draft = vi.fn(async () => Response.json({ iid: 89, web_url: "https://gitlab.example/group/project/-/merge_requests/89" }));
+      vi.stubGlobal("fetch", draft);
+      try {
+        const store = new InMemoryStore();
+        await store.updateProjectSettings(123, { reviewVisualVerification: mode !== "disabled",
+          reviewVisualRules: { all: true, issueLabels: ["ui"], mrLabels: [], mrKeywords: [], promptKeywords: [] } });
+        const task = await store.createTask(createIssueInput({
+          trigger: "ISSUE_PLANNED_IMPLEMENTATION", triggerActor: { gitlabUserId: 42, username: "alice" },
+          payload: { issueAutomation: { intent: "implementation", labels: mode === "missing trigger" ? ["ui"] : ["copilot/planned", "ui"] } },
+        }));
+        const workspacePath = path.join(root, task.id);
+        await mkdir(workspacePath);
+        const origin = "https://preview.example";
+        const config: AppConfig = { ...createConfig(), workspaceRoot: root, browserArtifactRoot: path.join(root, "browser"),
+          gitlabOAuthClientId: "client", gitlabOAuthClientSecret: "fixture", gitlabUserTokenEncryptionKey: Buffer.alloc(32, 1).toString("base64"),
+          runnerDockerNetwork: "bridge", playwrightBrowser: { proxyUrl: "http://proxy.example",
+            projectOrigins: { 123: [origin, "https://other.example"] },
+            ...(mode !== "default" && { directIssueOrigins: { 123: origin } }) } };
+        const tokens = createProxyTaskTokenService(store);
+        const delivery = createCodexNativeOAuthCredentialDelivery({ tokens, config });
+        const actor = { id: 42, username: "alice", accessToken: "synthetic-actor", accessTokenExpiresAt: "2099-01-01T00:00:00Z",
+          scopes: ["api", "write_repository"] };
+        const auth = { authenticateUserId: async () => actor, hasProjectAccess: vi.fn(async () => mode !== "no access" && mode !== "revoked") };
+        if (mode === "revoked") auth.hasProjectAccess.mockResolvedValueOnce(true);
+        const getIssue = vi.fn(async () => ({ iid: 7, project_id: mode === "foreign" ? 456 : 123, state: "opened", confidential: mode === "confidential",
+          labels: mode === "planned removed" ? ["ui"] : mode === "unmatched" ? ["copilot/planned"] : ["copilot/planned", "ui"] }));
+        const executePrompt = vi.fn(async (options: ExecutePromptOptions) => {
+          await writeFile(path.join(options.workspaceHostPath!, "change.txt"), "local change");
+          return 0;
+        });
+        const push = vi.fn(async ({ workspacePath, branchName }: { workspacePath: string; branchName: string }) => {
+          expect(await readFile(path.join(workspacePath, "change.txt"), "utf8")).toBe("local change");
+          return { branchName, headSha: "b".repeat(40) };
+        });
+        const hooks = createNoopIssuePolicyHooks();
+        const worker = await createEnforceWorker(store, config, { executePrompt } as unknown as DockerAgentRunner, undefined, {
+          workspaceProvider: { prepareMergeRequest: vi.fn(), prepareIssue: async () => ({ workspacePath, headSha: "a".repeat(40) }),
+            commitAndPushIssueBranch: push, ...hooks },
+          gitlabClient: { getIssue, createDraftMergeRequest: vi.fn(),
+            getMergeRequest: async () => ({ iid: 89, state: "opened", source_project_id: 123, target_project_id: 123,
+              source_branch: `ci-agent/issue-7-task-${task.id.slice(0, 8)}`, target_branch: "main", sha: "b".repeat(40) }),
+            getCommit: async () => ({ id: "b".repeat(40), parent_ids: ["a".repeat(40)] }),
+            getBranchHeadSha: async () => "b".repeat(40),
+            compareRefs: async () => ({ diffs: [{ old_path: "change.txt", new_path: "change.txt" }] }),
+          },
+          userAuth: { authenticateUserId: auth.authenticateUserId, hasWriteScope: () => true,
+            developerOAuthExpiry: (userId, projectId) => developerOAuthExpiry(auth, userId, projectId) },
+          credentialDelivery: delivery, credentialDeliveries: createCredentialDeliveryRegistry([delivery]),
+        });
+        await worker.processTask(task.id);
+        const saved = (await store.getTask(task.id))!;
+        if (mode === "revoked") {
+          expect(saved.errorMessage).toContain("无法确认当前浏览器验证权限");
+          expect(executePrompt).not.toHaveBeenCalled();
+          expect(push).not.toHaveBeenCalled();
+          expect(draft).not.toHaveBeenCalled();
+          return;
+        }
+        expect(saved.status, saved.errorMessage).toBe("COMPLETED");
+        expect(push).toHaveBeenCalledOnce();
+        expect(draft).toHaveBeenCalledOnce();
+        expect(hooks.discardIssueWorkspace).toHaveBeenCalledWith(workspacePath);
+        const run = executePrompt.mock.calls[0][0];
+        expect(run.workspaceHostPath).toBe(workspacePath);
+        if (mode !== "enabled") {
+          if (mode === "default" || mode === "disabled") expect(getIssue).not.toHaveBeenCalled();
+          expect(reviewBrowserWasOff(saved)).toBe(true);
+          expect(run.playwrightBrowser).toBeUndefined();
+          expect(run.prompt).not.toMatch(/ci-agent-playwright|ci-agent-selenium/);
+          expect(run.env).not.toHaveProperty("BROWSER_TASK_ARTIFACT_DIR");
+          return;
+        }
+        expect(auth.hasProjectAccess).toHaveBeenCalledWith(actor, 123, 30);
+        expect(getIssue).toHaveBeenCalledTimes(2);
+        expect(saved.payload).toMatchObject({ dockerPlaywrightReview: task.id, dockerVisualReview: { status: "enabled", trigger: "issueLabels" } });
+        expect(taskExecutionEvidence(saved, []).effect).toEqual({ stage: "pushed", source: "source-branch", headSha: "b".repeat(40) });
+        expect(run).toMatchObject({ dockerNetwork: "none", providerTransport: { kind: "codex-responses" },
+          playwrightBrowser: { preview: true, dockerRelay: true, origins: [origin] },
+          env: { BROWSER_TASK_ARTIFACT_DIR: path.join(config.browserArtifactRoot!, task.id), CODEX_API_KEY: expect.any(String) } });
+        expect(run.prompt).toContain("ci-agent-playwright");
+        expect(run.prompt).toContain("unpublished changes");
+        expect(run.prompt).not.toMatch(/GITLAB_TOKEN|selenium/i);
+        for (const key of ["GITLAB_TOKEN", "GITLAB_FE_PR_TOKEN", "CI_AGENT_GLAB_TOKEN"]) expect(run.env).not.toHaveProperty(key);
+        expect(run.volumeMounts?.some(mount => mount.destination.includes("approved-issue-plan"))).toBe(false);
+        const preview = run.volumeMounts!.find(mount => mount.destination === "/run/ci-agent-playwright-preview")!;
+        await expect(stat(preview.source)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(stat(run.providerTransport!.socketPath)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(tokens.resolve(run.env!.CODEX_API_KEY)).resolves.toBeUndefined();
+      } finally {
+        vi.unstubAllGlobals();
+        await rm(root, { recursive: true, force: true });
+      }
+    });
 
   it("finalizes planned issue implementation without a plan artifact", async () => {
     const store = new InMemoryStore();
