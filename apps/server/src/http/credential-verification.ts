@@ -420,7 +420,8 @@ export function registerCredentialVerifyRoutes(fastify: FastifyInstance, {
         authenticated: Boolean(user),
       });
       if (refusal) return socket.close(refusal.code, refusal.reason);
-      return interactiveLogin.attach(credentialId, user!, socket);
+      const { sessionId } = request.query as { sessionId?: string };
+      return interactiveLogin.attach(credentialId, user!, socket, sessionId);
     })().catch(() => socket.close(1011, "Login session attach failed"));
   });
 }

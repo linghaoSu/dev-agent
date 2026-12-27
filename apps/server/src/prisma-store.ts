@@ -130,6 +130,7 @@ import {
   isNoPlanTaskInput,
   makeMergeRequestLifecycleKey,
   makeTaskDedupeKey,
+  newTaskIdentity,
   GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX,
   gitLabJoinedReviewNoteMessage,
   gitLabReviewNoteSource,
@@ -540,6 +541,10 @@ interface PrismaGitLabContextSnapshotDelegate {
 }
 
 interface PrismaGitLabUserCredentialDelegate {
+  findMany(args: {
+    where: { gitlabUserId: { in: number[] } };
+    select: { gitlabUserId: true; username: true };
+  }): Promise<Pick<PrismaGitLabUserCredentialRow, "gitlabUserId" | "username">[]>;
   findUnique(args: Prisma.GitLabUserCredentialFindUniqueArgs): Promise<PrismaGitLabUserCredentialRow | null>;
   upsert(args: Prisma.GitLabUserCredentialUpsertArgs): Promise<PrismaGitLabUserCredentialRow>;
   update(args: Prisma.GitLabUserCredentialUpdateArgs): Promise<PrismaGitLabUserCredentialRow>;
@@ -2222,6 +2227,14 @@ export class PrismaTaskStore implements TaskStore {
       orderBy: [{ timestamp: "asc" }, { id: "asc" }],
     });
     return rows.map(tokenUsageEventFromRow);
+  }
+
+  async listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>> {
+    const users = await this.prisma.gitLabUserCredential.findMany({
+      where: { gitlabUserId: { in: gitlabUserIds } },
+      select: { gitlabUserId: true, username: true },
+    });
+    return new Map(users.map(({ gitlabUserId, username }) => [gitlabUserId, username]));
   }
 
   async backfillTokenUsage(): Promise<number> {
@@ -7093,7 +7106,9 @@ function activePlanAsideFrom(artifact: PrismaIssuePlanArtifactModel | PrismaMerg
 
 function taskCreateData(input: CreateTaskInput, dedupeKey: string): Prisma.TaskUncheckedCreateInput {
   const groupKey = taskGroupKeyWithoutId(input);
+  const { id, payload } = newTaskIdentity(input);
   return {
+    id,
     trigger: input.trigger,
     status: "PENDING",
     projectId: input.project.id,
@@ -7118,7 +7133,7 @@ function taskCreateData(input: CreateTaskInput, dedupeKey: string): Prisma.TaskU
     targetBranch: input.mergeRequest?.targetBranch,
     ...agentFields(input.agent),
     commandJson: input.command ? toJson(input.command) : undefined,
-    payloadJson: toJson(input.payload),
+    payloadJson: toJson(payload),
     triggerActorJson: input.triggerActor ? toJson(input.triggerActor) : undefined,
     approvalActorJson: input.approvalActor ? toJson(input.approvalActor) : undefined,
     dedupeKey,

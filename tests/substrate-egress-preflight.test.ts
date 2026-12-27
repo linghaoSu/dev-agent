@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { checkReviewEgress } from "../apps/server/src/runtime/substrate/check-egress.ts";
+import { checkAddonUpstreams } from "../apps/server/src/runtime/substrate/check-addon-upstreams.ts";
 import { parseGlobalEgressAllowedRules } from "../apps/server/src/runtime/substrate/review-config.ts";
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -37,6 +38,31 @@ async function fixture() {
     SUBSTRATE_EGRESS_ALLOWED_HOSTS: "callback.example.test:8443,http://docs.example.test:8080",
   };
 }
+
+it("shows project choices without secrets, network activity or implicit changes to a second project", async () => {
+  const env = await fixture();
+  const file = env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE;
+  const settings = JSON.parse(await readFile(file, "utf8"));
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  expect(await checkReviewEgress({ GITLAB_URL: env.GITLAB_URL }, "routes")).toContain("Unlisted projects use Docker");
+  expect(await checkReviewEgress(env, "routes")).toContain("project=12 initial-review=substrate");
+  settings.review.initialReviewBackend = "docker";
+  settings.review.allowMrFixPlan = true;
+  settings.review.approvedMrImplementation = { images: settings.review.images };
+  settings.scopedMrImplementation = { project: { id: 14, pathWithNamespace: "group/isolated" },
+    mergeRequestIid: 87, sourceBranch: "private-branch", headSha: "c".repeat(40), gitlabUserId: 9 };
+  await writeFile(file, JSON.stringify(settings));
+  const summary = await checkReviewEgress(env, "routes");
+  expect(summary).toContain("project=12 initial-review=docker updated-review=docker mr-plan=substrate mr-implementation=substrate");
+  expect(summary).toContain("project=13 initial-review=substrate updated-review=docker implementation=docker native-terminal=disabled");
+  expect(summary).toContain("project=14 mr=!87");
+  expect(summary).not.toMatch(/group\/|other\/|ate-secret|example\.test|private-branch|cccccccc|token|sha256/);
+  settings.review.initialReviewBackend = "unknown";
+  await writeFile(file, JSON.stringify(settings));
+  await expect(checkReviewEgress(env, "routes")).rejects.toThrow(/configuration/);
+  expect(request).not.toHaveBeenCalled();
+});
 
 it("lists Docker browser policy origins separately from review rules without contacting either network", async () => {
   const request = vi.fn();
@@ -125,6 +151,39 @@ it("checks the configured issuer only and reports the failed stage without echoi
   await expect(checkReviewEgress({ ...env, SERVER_EGRESS_PROXY_AUTH_FILE: "/missing/secret" }, "issuer"))
     .rejects.toThrow("Substrate egress check failed. Check model proxy configuration and authentication file.");
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("checks enabled addon gateways only, through the Server proxy without account headers, redirects or inference", async () => {
+  const image = "registry.example.test/addon@sha256:" + "b".repeat(64);
+  const agy = { id: "addon-agy", displayName: "AGY", login: ["apikey"], image, substrateGeminiImage: image };
+  const ink = { id: "addon-ink", displayName: "Ink", login: ["interactive"], image, substrateAnthropicImage: image };
+  const env = { ...await fixture(), GITLAB_FE_PR_TOKEN: "private-fixture",
+    CODING_AGENT_ADDONS: JSON.stringify([agy, { ...ink, operations: ["implementation"] }]) };
+  const request = vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 }));
+  vi.stubGlobal("fetch", request);
+  const result = await checkAddonUpstreams(env);
+  expect(result).toContain("configured proxy");
+  expect(result).toContain("HTTPS reached (HTTP 404)");
+  expect(result).not.toMatch(/private-fixture|relay\.example|anthropic/);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledWith("https://generativelanguage.googleapis.com/", {
+    method: "HEAD", credentials: "omit", redirect: "manual", signal: expect.any(AbortSignal), dispatcher: expect.anything(),
+  });
+  request.mockClear();
+  await expect(checkAddonUpstreams({ ...env, CODING_AGENT_ADDONS: JSON.stringify([{ ...ink, operations: ["session"] }]) }))
+    .resolves.toContain("No requests made");
+  await expect(checkAddonUpstreams({ ...env, SUBSTRATE_EGRESS_ALLOWED_HOSTS: "generativelanguage.googleapis.com:443" }))
+    .rejects.toThrow("direct Actor access");
+  await expect(checkAddonUpstreams({ ...env, SERVER_EGRESS_PROXY_AUTH_FILE: "/missing/private-fixture" }))
+    .rejects.toThrow("model proxy settings");
+  await expect(checkAddonUpstreams({ ...env, NODE_TLS_REJECT_UNAUTHORIZED: "0" })).rejects.toThrow("certificate verification");
+  expect(request).not.toHaveBeenCalled();
+
+  request.mockRejectedValueOnce(new TypeError("private-fixture", { cause: { code: "ERR_TLS_CERT_ALTNAME_INVALID" } }))
+    .mockResolvedValueOnce(Response.redirect("https://private-fixture.example.test"));
+  const both = { ...env, CODING_AGENT_ADDONS: JSON.stringify([agy, ink, { ...ink, id: "addon-pen" }]) };
+  await expect(checkAddonUpstreams(both)).rejects.toThrow(/TLS certificate[\s\S]+api\.anthropic\.com[\s\S]+HTTP 302/);
+  expect(request.mock.calls.map(([url]) => url)).toEqual(["https://generativelanguage.googleapis.com/", "https://api.anthropic.com/"]);
 });
 
 it("probes only the approved callback route anonymously and separates DNS, routing and authorization failures", async () => {

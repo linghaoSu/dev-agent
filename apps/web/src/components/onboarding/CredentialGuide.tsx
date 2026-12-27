@@ -1,15 +1,18 @@
 import { useContext, useEffect } from "react";
-import type { AgentName } from "@ci-agent/shared";
+import { isCodingAgentAddon, type AgentName } from "@ci-agent/shared";
 import type { CredentialView } from "../../api.ts";
-import { CodingAgentAddons, useAgentNames } from "../../coding-agent-addons.ts";
+import { addonLoginMethods, CodingAgentAddons, useAgentNames } from "../../coding-agent-addons.ts";
 import { credentialMatchesRunner } from "../CredentialBindingsSection.tsx";
 import { labelForAgent } from "../shared.ts";
 import { TaskLocaleContext } from "../task-i18n.ts";
 import { GuideStep, useGuide } from "./Guide.tsx";
 
-export function suggestedCredential(rows: CredentialView[], agent?: AgentName, id?: string) {
+export function suggestedCredential(rows: CredentialView[], agent?: AgentName, id?: string, verify?: boolean) {
   if (id) return rows.find(row => row.id === id);
   const matching = rows.filter(row => !agent || credentialMatchesRunner(row, agent));
+  // After a reload the chosen credential ID is deliberately gone. Never silently
+  // substitute a different verified credential for an interrupted verification.
+  if (verify) return matching.length === 1 ? matching[0] : undefined;
   return matching.find(row => !row.disabledReason && !row.copilotPending && row.verifiedOk)
     ?? matching.find(row => !row.readOnlyMigrated && (!row.disabledReason || row.copilotPending));
 }
@@ -18,6 +21,14 @@ export function PersonalGuide({ canWrite, unavailable, open }: {
   canWrite: boolean; unavailable: boolean; open: () => void;
 }) {
   const en = useContext(TaskLocaleContext) === "en";
+  const guide = useGuide();
+  const addons = useContext(CodingAgentAddons);
+  if (guide && isCodingAgentAddon(guide.agent) && !addonLoginMethods(addons.find(item => item.id === guide.agent)).length) {
+    return <GuideStep stage={6} target=".cred-section .cred-head" access
+      title={en ? "No supported sign-in method" : "暂无可用的登录方式"}
+      description={en ? "Ask an administrator to check the Agent's sign-in configuration. Keep your existing credentials and bindings."
+        : "请联系管理员核对 Agent 的登录配置。保留现有凭证和绑定，无需填写密钥。"} />;
+  }
   if (unavailable) return <GuideStep stage={6} target=".cred-section .settings-card" access
     title={en ? "Credentials unavailable" : "暂时无法读取凭证"}
     description={en ? "Check GitLab access and retry the list. Your project is saved for later." : "请检查 GitLab 登录状态并重试。引导会保留当前项目。"} />;
@@ -25,6 +36,11 @@ export function PersonalGuide({ canWrite, unavailable, open }: {
     title={en ? "GitLab authorization required" : "需要提升 GitLab 授权"}
     description={en ? "To manage personal credentials, authorize the required GitLab scopes. You can resume after returning."
       : "添加或验证个人凭证前需要提升 GitLab 授权。授权返回后可继续引导。"} />;
+  if (guide?.verify) return <GuideStep stage={8} target=".cred-section .credential-list" align="end"
+    title={en ? "Resume verification" : "继续验证原凭证"}
+    description={en ? "Check the Agent and label. Verify the original credential on its row, or create a new one if it has been removed."
+      : "核对 Agent 和凭证名称，在原凭证行继续验证。若已移除，请重新添加。"}
+    link={[en ? "New credential" : "新建凭证", open]} />;
   return <GuideStep stage={6} target=".cred-actions .btn-primary" align="end"
     title={en ? "Add a personal credential" : "添加个人凭证"}
     description={en ? "Choose a credential source and a sign-in method supported by the Agent. Only enter secrets in the credential form."
@@ -32,10 +48,20 @@ export function PersonalGuide({ canWrite, unavailable, open }: {
     action={[en ? "New credential" : "新建凭证", open]} />;
 }
 
-export function FormGuide({ agent, kind }: { agent: AgentName; kind: "interactive" | "oauth" | "apikey" | "copilot" | "custom" }) {
+export function FormGuide({ agent, kind, unsupported }: {
+  agent: AgentName; kind: "interactive" | "oauth" | "apikey" | "copilot" | "custom"; unsupported?: boolean;
+}) {
   const en = useContext(TaskLocaleContext) === "en";
+  const guide = useGuide();
+  useEffect(() => {
+    if (guide && kind !== "custom" && kind !== "copilot") guide.select(agent);
+  }, [guide, agent, kind]);
   const addon = useContext(CodingAgentAddons).find(item => item.id === agent);
   const name = addon?.displayName ?? labelForAgent(agent);
+  if (unsupported) return <GuideStep stage={7} target=".cred-dialog .cred-step select" side="right"
+    title={en ? "No supported sign-in method" : "暂无可用的登录方式"}
+    description={en ? "Check this Agent's declared sign-in methods with your administrator. Existing bindings remain visible."
+      : "请管理员检查扩展声明的登录方式，已有绑定仍可查看。"} />;
   const target = ".cred-dialog .cred-step .segmented";
   if (kind === "interactive") return <GuideStep stage={7} target={target} side="right"
     title={en ? `Sign in to ${name}` : `使用 ${name} 交互式登录`}
@@ -71,8 +97,8 @@ export function RowGuide({ row, primary, open }: {
   const agents = useAgentNames();
   const agent = guide?.agent && credentialMatchesRunner(row, guide.agent) ? guide.agent : agents.find(item => credentialMatchesRunner(row, item));
   useEffect(() => {
-    if (guide && agent && guide.agent !== agent) guide.select(agent, row.id);
-  }, [guide, agent, row.id]);
+    if (guide && agent) guide.select(agent, row.id, row.verifiedOk ? undefined : true);
+  }, [guide, agent, row.id, row.verifiedOk]);
   if (!guide) return null;
   const target = `[data-testid="cred-row-${CSS.escape(row.id)}"]`;
   if (row.verifiedOk && !row.disabledReason && !row.copilotPending && agent) {

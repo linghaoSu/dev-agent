@@ -1,5 +1,6 @@
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { codingAgentAddon } from "./coding-agent-addons.ts";
+import { isAgyPatchTask } from "./agy-mr-patch.ts";
 import { isPinnedSubstrateReview } from "./runner-route.ts";
 import { hasIsolatedReviewArtifacts } from "./docker-playwright-preview.ts";
 import type { AgentName, Task } from "@ci-agent/shared";
@@ -30,6 +31,9 @@ export function runnerEnvForTask(
     // Explicitly mask both aliases in the container's creation *and* exec environments.
     // An existing container with a nonempty token must fail the retained environment comparison.
     return { ...runnerEnvForMergeRequest(config, injection), GITLAB_TOKEN: "", GITLAB_FE_PR_TOKEN: "" };
+  }
+  if (isAgyPatchTask(task, "plan")) {
+    return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection), DEV_AGENT_AGY_PROPOSAL: "1" };
   }
   const dir = playwrightBrowser ? browserTaskArtifactDir(task, config) : undefined;
   return {

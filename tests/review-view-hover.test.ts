@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +22,9 @@ import {
   runningReviewViewHover,
 } from "../apps/server/src/modules/review-view/hover.ts";
 import {
+  evictHoverCache,
   linkNodeModules,
+  listCacheUnits,
   NodeModulesCache,
 } from "../apps/server/src/modules/review-view/hover-cache.ts";
 import { runProcess } from "../apps/server/src/container-exec/child-process.ts";
@@ -442,6 +444,24 @@ describe("computeReviewViewHover (§18.8, real git + extractor)", () => {
     const index = await computeReviewViewHover({ viewId: "v1", projectId: 7, workspacePath: repo, diff: await diff() }, deps(fakeStore(), local.runner));
     expect(index).toMatchObject({ status: "ready" });
     expect(local.installs()).toBe(2);
+  });
+
+  it("keeps both mounted entries during extraction even under disk pressure, then releases them", async () => {
+    headSha = await commitAll(repo, { "pnpm-lock.yaml": "# changed\n" }, "different dependencies");
+    const cacheRoot = path.join(dir, "hover", "cache");
+    const local = localRunner();
+    const run: ContainerRunner = async (request) => {
+      if (!request.name.startsWith("ci-agent-hover-install-")) {
+        await evictHoverCache({ cacheRoot, maxBytes: 0, all: true });
+        expect((await listCacheUnits(cacheRoot)).map(unit => unit.busy)).toEqual([true, true]);
+      }
+      return local.runner(request);
+    };
+    const result = await computeReviewViewHover({ viewId: "v1", projectId: 7, workspacePath: repo, diff: await diff() },
+      deps(fakeStore(), run, { cacheMaxBytes: 1 }));
+    expect(result?.status).toBe("ready");
+    await evictHoverCache({ cacheRoot, maxBytes: 0, all: true });
+    expect(await listCacheUnits(cacheRoot)).toEqual([]);
   });
 
   it("§18.8.15 hovers deleted lines on base in the same run: old lines, defs at baseSha, no extra install", async () => {
@@ -1190,6 +1210,29 @@ describe("NodeModulesCache LRU and watermark", () => {
     await entry("new", 600, "2026-11-09T00:00:00.000Z");
     await cache({ maxBytes: 1000 }).evict();
     expect((await readdir(path.join(root, "node"))).sort()).toEqual(["new"]);
+  });
+
+  it("joins only matching project, dependency and runner references, and reaps expired install leftovers", async () => {
+    const checkout = path.join(root, "checkout");
+    await mkdir(checkout);
+    await writeFile(path.join(checkout, "pnpm-lock.yaml"), "x");
+    const lock = { dir: "", manager: "pnpm" as const, lockfile: "pnpm-lock.yaml", lockfileHash: "a".repeat(64) };
+    const local = localRunner();
+    const create = (digest: string) => new NodeModulesCache({ cacheRoot: root, maxBytes: 1e9, minFreePercent: 15,
+      installTimeoutMs: 1000, image: "runner@sha256:" + digest.repeat(64), run: local.runner, freePercent: async () => 80 });
+    const first = create("1");
+    const [a, b] = await Promise.all([first.ensure(7, checkout, lock), create("1").ensure(7, checkout, lock)]);
+    expect(a.dir).toBe(b.dir);
+    expect(local.installs()).toBe(1);
+    await expect(first.peek(8, lock)).resolves.toBeUndefined();
+    await expect(first.peek(7, { ...lock, lockfileHash: "b".repeat(64) })).resolves.toBeUndefined();
+    await expect(create("2").peek(7, lock)).resolves.toBeUndefined();
+    const expired = a.dir + ".tmp-expired";
+    await mkdir(expired);
+    await utimes(expired, 1, 1);
+    await first.evict();
+    expect(await readdir(path.dirname(a.dir))).toEqual([path.basename(a.dir)]);
+    await expect(first.ensure(7, checkout, lock)).resolves.toEqual({ dir: a.dir, hit: true });
   });
 
   it("empties idle entries below the free-space watermark and refuses to install if that is not enough", async () => {

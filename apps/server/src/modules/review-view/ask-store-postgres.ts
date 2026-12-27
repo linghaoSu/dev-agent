@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 
 import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
-import { ReviewViewQuestionConflictError, validQuestion, type AskScope, type ReviewViewQuestionStore, type VisibleQuestion } from "./ask-store.ts";
+import { questionPageSize, ReviewViewQuestionConflictError, validQuestion, type AskScope, type AskWindow, type ReviewViewQuestionStore, type VisibleQuestion } from "./ask-store.ts";
 
 interface AskDb {
   $queryRaw<T>(query: Prisma.Sql): Promise<T>;
@@ -53,7 +53,15 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
     },
 
     /** Call after authenticating the OAuth user and checking live project permission. */
-    async listForOwner(scope: AskScope) {
+    async listForOwner(scope: AskScope, { before, peek, id }: AskWindow = {}) {
+      // Resolve the cursor under the same owner and version predicates as the page.
+      // Use database timestamps directly so tied rows and concurrent inserts are stable.
+      const boundary = !before ? Prisma.empty : Prisma.sql`
+        JOIN (
+          SELECT q.id, q."createdAt" FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
+          WHERE q.id = ${before} AND ${ownerScope(scope)} AND ${pinnedReviewQuestion}
+        ) cursor_row ON q."createdAt" < cursor_row."createdAt"
+          OR (q."createdAt" = cursor_row."createdAt" AND q.id > cursor_row.id)`;
       return db.$queryRaw<VisibleQuestion[]>(Prisma.sql`
         SELECT q.id, q.question, q.answer, q.selection,
           COALESCE(t.status = 'FAILED' AND t."startedAt" IS NULL, false) AS "admissionFailed",
@@ -72,9 +80,11 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
           CASE WHEN q.status = 'PENDING' AND t.status IN ('RUNNING', 'CANCELLED', 'FAILED')
             THEN t.status::text ELSE q.status::text END AS status, q."createdAt"
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
+        ${boundary}
         LEFT JOIN "Task" t ON t.id = q."taskId" AND t."privateReviewQuestion"
         WHERE ${ownerScope(scope)} AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}
-        ORDER BY q."createdAt" DESC, q.id LIMIT 50`);
+          ${id ? Prisma.sql`AND q.id = ${id}` : Prisma.empty}
+        ORDER BY q."createdAt" DESC, q.id LIMIT ${questionPageSize + (peek ? 1 : 0)}`);
     },
 
     /** Claim once. An expired run may already have dispatched and requires separate reconciliation. */

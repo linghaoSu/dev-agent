@@ -31,7 +31,7 @@ import {
   type ProxyTokenDeliveryCapability,
   type ProxyTokenFileHandle,
 } from "./proxy-token-file.ts";
-import type { AuditStore, ProxyTaskTokenFilter } from "./store.ts";
+import type { AuditStore, CreateAuditEventInput, ProxyTaskTokenFilter } from "./store.ts";
 
 /**
  * 由网关交付的凭证方式。1.6 只有 Copilot；2.8 N5 加自定义网关（`custom`，对应 provider-config.ts 的 custom 一族：
@@ -110,7 +110,27 @@ export function createCodexNativeOAuthCredentialDelivery(deps: TokenServiceDeliv
   return createTokenServiceDelivery({ ...deps, method: "codex-native-oauth", provider: "custom" });
 }
 
-/** 凭证交付的审计出口。1.6 只收现有的这一种；签发、吊销不新增审计种类（consolidation-plan-2026-11「1.6 的 MR 拆分」与第 8 节第 19 项）。 */
+/** Console actions only. Routine expiry, rotation and failed duplicate cancels are not user revocations. */
+export async function revokeConsoleTaskTokens(
+  delivery: Pick<CredentialDelivery, "revoke">,
+  store: Pick<AuditStore, "createAuditEvent">,
+  filter: { taskId: string } | { credentialId: string },
+  context: Pick<CreateAuditEventInput, "actor" | "projectId" | "mergeRequestIid" | "issueIid">,
+): Promise<void> {
+  const count = await delivery.revoke(filter).catch(() => undefined);
+  if (count === 0) return;
+  // Do not serialize the filter, a bearer, its hash or any upstream failure text.
+  await store.createAuditEvent({
+    ...context,
+    ...("taskId" in filter ? { taskId: filter.taskId } : { credentialId: filter.credentialId }),
+    action: "task_token_revoke",
+    source: "console",
+    result: count === undefined ? "failed" : "ok",
+    ...(count !== undefined && { detail: String(count) }),
+  }).catch(() => undefined);
+  if (count === undefined) throw new Error("Task token revocation unconfirmed");
+}
+
 export interface CredentialDeliveryAudit {
   /** 每任务令牌鉴权通过、但背后的凭证不可用（转发时）。 */
   denied(input: { taskId: string; credentialId: string }): Promise<void>;

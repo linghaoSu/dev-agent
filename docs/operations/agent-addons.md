@@ -74,6 +74,21 @@ To rehearse an adapter rollback, run the [addon workflow](https://github.com/lin
 
 The **Synthetic AGY adapter verification** job summary lists enabled and refused operations per backend and phase. Docker enables implementation only during the upgrade and runs AGY on a disposable copy of `sum.js`. The job checks the corrected addition and a one-line replacement in the Git diff. After restoring the original `serviceId`, it confirms access on both backends before the owner deletes the test credential. The job checks that the binding and credential directory disappear and both backends refuse reuse. Revoking a key at Google is a separate operation.
 
+### Check gateway connectivity after an upgrade
+
+Use the Server image and Compose settings for the deployment. After the offline check, run this optional probe for configured native addon reviews.
+
+```bash
+docker compose --project-name dev-agent --env-file deploy/.env \
+  -f deploy/docker-compose.yml -f deploy/examples/substrate-external.compose.yml \
+  run --rm --no-deps --pull never -w /app/apps/server server \
+  node --import tsx src/check-coding-agent-addons.ts --upstreams
+```
+
+The probe first checks the configured review rules. Remove any direct Actor route to `api.anthropic.com` or `generativelanguage.googleapis.com` before retrying. Only the Server contacts enabled gateway origins. It uses the configured model proxy when present, sends one anonymous HTTPS `HEAD /` per service and refuses redirects. The probe accepts no address, reads no account key and creates no Actor. Proxy authentication uses the existing Server settings.
+
+HTTP 2xx, 401, 404 or 405 confirms HTTPS reachability only. Check DNS, certificate trust and [egress restrictions](./substrate-egress) on failure. Verify sign-in and the routed review separately.
+
 ### Adapter contract
 
 Use a compatible runner image with `sh`, `script`, and an executable at `/usr/local/bin/dev-agent-addon`. The platform passes arguments directly. A small adapter in the image translates these calls into the vendor CLI. In Docker, `DEV_AGENT_AUTH_DIR` points at one user's mounted credential directory for this agent.
@@ -125,6 +140,25 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 3. Comment `/review --agent addon-agy` on a test MR. Check the backend, model and actual review result in task details.
 
 Docker uses the selected credential for batch tasks and interactive terminals. Batch tasks use `accept-edits`. Operations requiring further approvals may be unavailable. Native Substrate supports assigned reviews and `/review` with the native model gateway enabled. The Actor receives a placeholder. The server checks the project, Actor, task, model and lease before forwarding to Google. Allow HTTPS egress to `generativelanguage.googleapis.com:443` from Docker and the native gateway. The Actor does not need direct Google access.
+
+#### Let AGY propose one line for approval
+
+This optional workflow is off by default. It limits the adapter to review permissions on both backends. The server publishes the exact approved change. Add the following fields to the existing `addon-agy` entry in `CODING_AGENT_ADDONS`. Replace both synthetic project identifiers with the approved project's values.
+
+```json
+{
+  "operations": ["review"],
+  "approvedMrPatch": { "projectId": 17, "projectPath": "fixture/agy" }
+}
+```
+
+Keep the API key binding and reviewed image digests. Configure the plan archive and leave integration variables unset. On Substrate, use the primary project with `allowMrFixPlan`, `approvedMrImplementation` and `substrateGeminiImage` already configured. Secondary review projects and grants for individual Codex MRs cannot enable this workflow. Preflight the registry and restart the server and workers together.
+
+1. In an open same-project MR, request `/fix --agent addon-agy Fix sum.js to add the two arguments.` Docker uses a disposable copy of the fixed commit and mounts only the selected model credential, read-only. Substrate uses its existing review supervisor. Neither receives publication credentials or a previous session.
+2. Open the plan archive. Verify the MR, branches, head, generation, file, line and complete diff against the plan hash in the task. Only one nonempty line in an existing regular UTF-8 file is supported. Hidden paths, tabs, trailing whitespace, extra fields and additional changes are rejected. The server reconstructs the tree independently of the adapter workspace.
+3. A project member with approval and source-branch write access can use `/plan approve`. The server checks the archived plan hash, approving GitLab user, current branch and exact Git tree, then commits as the approver. Check the confirmed commit and plan hash in the receipt. A lost push response triggers a branch read before retry. A matching commit completes without another model call or push.
+
+If the source, route or authorization changes, stop and inspect the task. Use a fresh explicit `/fix` for a new version. A direct `--no-plan` request, batch, revision or session cannot use this grant. To disable proposals, remove `approvedMrPatch` and keep `"operations":["review"]`. Removing the operations list would restore the adapter's default Docker capabilities.
 
 ### Compare two login methods before onboarding another agent
 

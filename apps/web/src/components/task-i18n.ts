@@ -4,14 +4,51 @@ import { QUICK_ACCESS_MESSAGES, resolveQuickAccessLocale, type QuickAccessLocale
 export type TaskLocale = QuickAccessLocale;
 export const TaskLocaleContext = createContext<TaskLocale>("zh-CN");
 
+type ConsoleLanguage = TaskLocale | "browser";
+const languageKey = "ci-agent.consoleLanguage";
+let temporaryChoice: ConsoleLanguage | undefined;
+
+function preference(): ConsoleLanguage {
+  if (temporaryChoice) return temporaryChoice;
+  try {
+    const value = window.localStorage.getItem(languageKey);
+    if (value === "en" || value === "zh-CN") return value;
+  } catch { /* Browser storage can be disabled. */ }
+  return "browser";
+}
+
+export function changeConsoleLanguage(value: string) {
+  if (value !== "browser" && value !== "zh-CN" && value !== "en") return;
+  try {
+    if (value === "browser") window.localStorage.removeItem(languageKey);
+    else window.localStorage.setItem(languageKey, value);
+    temporaryChoice = undefined;
+  } catch { temporaryChoice = value; }
+  // The native storage event only reaches other tabs.
+  window.dispatchEvent(new Event(languageKey));
+}
+
 function subscribe(onChange: () => void) {
   window.addEventListener("languagechange", onChange);
-  return () => window.removeEventListener("languagechange", onChange);
+  window.addEventListener("storage", onChange);
+  window.addEventListener(languageKey, onChange);
+  return () => {
+    window.removeEventListener("languagechange", onChange);
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener(languageKey, onChange);
+  };
+}
+
+export function useConsoleLanguage() {
+  return useSyncExternalStore(subscribe, preference, () => "browser" as const);
 }
 
 // The console follows the viewer. A project's prompt language belongs to the agent.
 export function useBrowserTaskLocale(): TaskLocale {
-  return useSyncExternalStore(subscribe, () => resolveQuickAccessLocale(navigator.language), () => "zh-CN" as const);
+  return useSyncExternalStore(subscribe, () => {
+    const choice = preference();
+    return choice === "browser" ? resolveQuickAccessLocale(navigator.language) : choice;
+  }, () => "zh-CN" as const);
 }
 
 const zh = {

@@ -13,6 +13,7 @@ import {
 } from "../apps/web/src/views/skills/model.ts";
 import { detectSource, nameStatusText } from "../apps/web/src/views/skills/RegisterWizard.tsx";
 import { prefillExtraDraft, skillBindingFocus } from "../apps/web/src/components/SkillBindingSection.tsx";
+import { getQuickAccessMessages } from "../apps/web/src/components/quick-access-i18n.ts";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -89,7 +90,10 @@ describe("skill package API client", () => {
 
 describe("skill package view wiring", () => {
   it("routes /skills only when the registry is enabled", () => {
-    expect(appSource).toContain('{ to: "/skills", label: "技能包", icon: Package, primary: true }');
+    expect(appSource).toContain('{ to: "/skills", view: "skills" as const, icon: Package, primary: true }');
+    expect(appSource).toContain("skills: pages.skills");
+    expect(getQuickAccessMessages("zh-CN").pages.skills).toBe("技能包");
+    expect(getQuickAccessMessages("en-GB").pages.skills).toBe("Skill packages");
     expect(appSource).toContain('(item.to !== "/skills" || auth.skillRegistryEnabled)');
     expect(appSource).toContain("auth.skillRegistryEnabled ? (");
   });

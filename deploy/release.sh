@@ -19,10 +19,10 @@ case "$action:$#" in
     fi
     prepull=true ;;
   connect:4|connect:5) ;;
-  targets:2) [[ $2 == --callback ]] || fail "Expected --callback." ;;
+  targets:2) [[ $2 == --callback || $2 == --routes ]] || fail "Expected --callback or --routes." ;;
   targets:3) [[ $2 == --review-origin ]] || fail "Expected --review-origin HTTPS_ORIGIN." ;;
   check:1|targets:1|up:1) ;;
-  *) fail "Usage: bash deploy/release.sh guide TAG | init TAG | upgrade TAG PREVIOUS_ENV [--prepull] | connect HOST:PORT ATESPACE CREDENTIAL_DIR [AUTHORITY] | targets [--callback | --review-origin HTTPS_ORIGIN] | check [TAG] | up [TAG [--prepull]] | nightly [--expect-manifest sha256:DIGEST]" ;;
+  *) fail "Usage: bash deploy/release.sh guide TAG | init TAG | upgrade TAG PREVIOUS_ENV [--prepull] | connect HOST:PORT ATESPACE CREDENTIAL_DIR [AUTHORITY] | targets [--routes | --callback | --review-origin HTTPS_ORIGIN] | check [TAG] | up [TAG [--prepull]] | nightly [--expect-manifest sha256:DIGEST]" ;;
 esac
 cd "$(dirname "$0")"
 if [[ $action == init || $action == upgrade ]]; then
@@ -297,7 +297,7 @@ check_existing_mounts() {
     done
 }
 targets() {
-  [[ $1 == --targets || -n $substrate ]] || fail "Configure external Substrate first."
+  [[ $1 == --targets || $1 == --routes || -n $substrate ]] || fail "Configure external Substrate first."
   compose run --rm --no-deps --pull never -w /app/apps/server server node --import tsx src/runtime/substrate/check-egress.ts "$@"
 }
 upgrade_check() {

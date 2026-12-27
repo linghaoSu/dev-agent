@@ -1,4 +1,4 @@
-import { useLayoutEffect, useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
 import type { DiffFile } from "@ci-agent/shared";
 import { StickToBottom as Conversation, type StickToBottomContext } from "use-stick-to-bottom";
 import { MessagesSquare, PanelLeft, PanelRight, Paperclip, Sparkles, X } from "lucide-react";
@@ -10,9 +10,17 @@ import { ApiError } from "../../api.ts";
 import type { ChatTarget } from "./question-jump.ts";
 import { Icon } from "./icons.tsx";
 import { filePath } from "./model.ts";
-import { pastePrivateImages, steerPrivateQuestion, type PrivateImage, cancelPrivateQuestion, questionAccessLost, questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, recoverQuestionSelections, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionReference, type QuestionSelection } from "./private-questions.ts";
+import {
+  cancelPrivateQuestion, matchesPrivateQuestion, pastePrivateImages, postPrivateQuestion, questionAccessLost,
+  questionAnchorLabel, questionAttempt, questionInProgress, readQuestionHistory, recoverQuestionSelections,
+  sameQuestionRevision, steerPrivateQuestion, type PrivateImage, type QuestionAttempt, type QuestionReference,
+  type QuestionRevision, type QuestionSelection, type ReviewQuestion,
+} from "./private-questions.ts";
 
-type PrivateRow = Awaited<ReturnType<typeof listPrivateQuestions>>["questions"][number] & { hadControl?: boolean };
+type PrivateRow = ReviewQuestion & { hadControl?: boolean };
+type HistoryPosition = { query: string; offset: number; anchor?: string };
+const pageSize = 12;
+const latest: HistoryPosition = { query: "", offset: 0 };
 
 const suggestions = ["概括这次修改和影响范围", "哪些改动最容易引入回归？", "有哪些值得补充的测试？"];
 const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败，请稍后重试", CANCELLED: "已取消" };
@@ -51,6 +59,9 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
   const [preview, setPreview] = useState<PrivateImage | null>(null);
   const [text, setText] = useState("");
   const [questions, setQuestions] = useState<PrivateRow[]>([]);
+  const [history, setHistory] = useState(latest);
+  const [hasMore, setHasMore] = useState(false);
+  const checkpoint = useRef<string[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [hidden, setHidden] = useState(false);
   const available = Boolean(revision) && !denied && !hidden;
@@ -69,6 +80,27 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
   const [queuedFor, setQueuedFor] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const stopped = useRef(new Set<string>());
+  const matches = useMemo(() => questions.filter(row => matchesPrivateQuestion(row, history.query)), [questions, history.query]);
+  const anchored = history.anchor ? matches.findIndex(row => row.id === history.anchor) : -1;
+  const offset = anchored < 0 ? history.offset : anchored;
+  const missingAnchor = Boolean(history.anchor && anchored < 0);
+  const page = missingAnchor ? [] : matches.slice(offset, offset + pageSize).reverse();
+  const seeking = hasMore && (matches.length <= offset + pageSize || missingAnchor);
+  const requested = useRef({ query: "", minimum: pageSize + 1, through: [] as string[] });
+  useLayoutEffect(() => {
+    requested.current = { query: history.query, minimum: offset + pageSize + 1,
+      through: [history.anchor, replyId, submitted].filter((id): id is string => Boolean(id)) };
+  }, [history, offset, replyId, submitted]);
+  useEffect(() => {
+    if (!verified || !seeking || loadError) return;
+    const timer = window.setTimeout(() => setRefresh(value => value + 1), history.query ? 300 : 0);
+    return () => window.clearTimeout(timer);
+  }, [verified, seeking, loadError, history, offset]);
+  const browse = (position: HistoryPosition) => {
+    setHistory(position);
+    requestAnimationFrame(() => void conversation.current?.scrollToBottom());
+  };
+  const move = (start: number) => browse({ query: history.query, offset: start, anchor: matches[start]?.id });
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -111,13 +143,23 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
   useEffect(() => {
     if (!open) return;
     const update = () => setHidden(document.hidden);
+    const resume = () => {
+      setLoaded(false);
+      setRefresh(value => value + 1);
+    };
     update();
     document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
+    window.addEventListener("online", resume);
+    window.addEventListener("pageshow", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("online", resume);
+      window.removeEventListener("pageshow", resume);
+    };
   }, [open]);
 
   useEffect(() => {
-    if (!open || !available) {
+    if (!open || !available || !revision) {
       setLoaded(false);
       setLoadError(null);
       return;
@@ -127,8 +169,14 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
     let retryDelay = 4000;
     const load = async () => {
       try {
-        const { questions: rows, canAskReview } = await listPrivateQuestions(viewId, controller.signal, viewer);
+        const { questions: rows, canAskReview, hasMore } = await readQuestionHistory(viewId, revision, controller.signal, viewer, {
+          ...requested.current, stopped: stopped.current, through: [...checkpoint.current, ...requested.current.through],
+        });
         if (controller.signal.aborted) return;
+        for (const row of rows) if (row.status === "CANCELLED") stopped.current.add(row.id);
+        const inProgress = rows.filter(row => questionInProgress(row) && !stopped.current.has(row.id));
+        checkpoint.current = rows.length ? [rows[0].id, ...inProgress.map(row => row.id)] : [];
+        setHasMore(hasMore);
         setLoaded(true);
         setCanAskReview(canAskReview === true);
         // A poll started before a confirmed stop may still report the old running state.
@@ -137,13 +185,13 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
           return rows.map(row => ({
             ...row,
             hadControl: row.canSteer === true || controlled.has(row.id),
-            status: stopped.current.has(row.id) ? "CANCELLED" as const : row.status,
+            ...(stopped.current.has(row.id) && { status: "CANCELLED" as const, answer: null, canSteer: false }),
           }));
         });
         setReplyId(id => rows.some(row => row.id === id && row.status === "FAILED") ? null : id);
         setLoadError(null);
         retryDelay = 4000;
-        if (rows.some(({ status }) => status === "PENDING" || status === "RUNNING") ||
+        if (inProgress.length ||
             (submitted && !rows.some(({ id }) => id === submitted))) timer = window.setTimeout(load, 4000);
       } catch (failure) {
         if (controller.signal.aborted) return;
@@ -162,7 +210,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
     };
     void load();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [open, viewer, viewId, available, submitted, refresh, onAccessLost]);
+  }, [open, viewer, viewId, revision, available, submitted, refresh, onAccessLost]);
 
   const focusReply = (id: string | null) => {
     setReplyId(id);
@@ -222,7 +270,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
       await cancelPrivateQuestion(viewId, id, viewer);
       if (!mounted.current) return false;
       stopped.current.add(id);
-      setQuestions(rows => rows.map(row => row.id === id ? { ...row, status: "CANCELLED" as const } : row));
+      setQuestions(rows => rows.map(row => row.id === id ? { ...row, status: "CANCELLED" as const, answer: null, canSteer: false } : row));
       return true;
     } catch (failure) {
       if (!mounted.current) return false;
@@ -267,7 +315,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
       }
       if (reply && active && !await interrupt(reply.id)) return;
       const next = await postPrivateQuestion(viewId, items, question, id, { viewer, replyToQuestionId: reply?.id, revision: selection, images });
-      void conversation.current?.scrollToBottom();
+      browse(latest);
       setSubmitted(next);
       if (items.length) onSent(items);
       if (attempt.current?.id === id) {
@@ -332,6 +380,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
           if (preview) return setPreview(null);
           const expanded = panel.current?.querySelector<HTMLDetailsElement>(".rv-chat-ref details[open]");
           if (expanded) { expanded.open = false; return; }
+          if (history.query) { event.preventDefault(); browse(latest); return; }
           onClose();
         }
       }}>
@@ -348,6 +397,16 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
             <span aria-hidden="true">−</span>
           </button>
         </div>
+        {verified && questions.length > 0 && <div className="rv-chat-history" role="group" aria-label="问答记录">
+          <input type="search" className="rv-route-search" placeholder="搜索问题或回答" aria-label="搜索问题或回答"
+            autoComplete="off" spellCheck={false} value={history.query}
+            onChange={event => browse({ query: event.target.value, offset: 0 })} />
+          <small aria-live="polite">{seeking ? "查找中…" : page.length
+            ? `${offset + 1}–${offset + page.length} / ${matches.length}${hasMore ? "+" : ""}` : "0 条"}</small>
+          <button type="button" className="rv-btn" disabled={seeking || (!hasMore && offset + pageSize >= matches.length)}
+            onClick={() => move(offset + pageSize)}>更早</button>
+          <button type="button" className="rv-btn" disabled={!offset} onClick={() => move(Math.max(0, offset - pageSize))}>较新</button>
+        </div>}
         <Conversation className="rv-chat-thread" initial="instant" resize="instant" contextRef={conversation}>
           {({ isAtBottom, scrollToBottom }) => <>
             <Conversation.Content scrollClassName="rv-dialog-body" className="rv-chat-messages" role="log" aria-label="私聊记录">
@@ -375,10 +434,17 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
                     }}>{prompt}<Icon name="arrow" /></button>
                   ))}
                 </div>}
-              {verified && [...questions].reverse().map(question => (
+              {verified && questions.length > 0 && !page.length && !loadError &&
+                <p role="status">{seeking ? "正在读取更早的记录…" : history.query ? "未找到匹配的问答。" : "这条记录已不可用。"}</p>}
+              {verified && page.map(question => (
                 <section className="rv-discussion" key={question.id}>
                   <div className="rv-chat-mine">
                     <strong>{question.replyToQuestionId ? "我的追问" : "我的问题"}</strong>
+                    {question.replyToQuestionId && (hasMore || questions.some(row => row.id === question.replyToQuestionId)) &&
+                      <button type="button" className="rv-chat-target" onClick={() =>
+                        browse({ query: "", offset: 0, anchor: question.replyToQuestionId! })}>
+                        <code>查看原问题 ↗</code>
+                      </button>}
                     <p>{question.question}</p>
                     {question.fileIds?.map(fileId => {
                       const file = files.get(fileId);
@@ -389,7 +455,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
                     })}
                     {question.scope === "review" ? (!question.fileIds?.length && <code>本次审查</code>) :
                       (question.selections ?? [{ fileId: question.fileId, anchor: question.anchor, startColumn: undefined, endColumn: undefined }]).map(({ fileId, anchor, startColumn, endColumn }, i) =>
-                        <button key={i} type="button" className="rv-chat-target" title="定位代码"
+                        <button key={i} type="button" className="rv-chat-target" title="定位代码" disabled={!files.has(fileId)}
                           onClick={() => onJump({ fileId, anchor, start: startColumn, end: endColumn })}>
                           <code>{questionAnchorLabel(files.get(fileId), fileId, anchor)}
                             {startColumn ? " · 列 " + startColumn + "–" + endColumn : ""} ↗</code>
@@ -417,7 +483,11 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
               ))}
               {verified && submitted && !questions.some(({ id }) => id === submitted) && <p role="status">等待处理</p>}
             </Conversation.Content>
-            {!isAtBottom && <button type="button" className="rv-btn rv-chat-latest" onClick={() => void scrollToBottom()}>
+            {(!isAtBottom || (verified && (offset > 0 || history.anchor || history.query))) &&
+              <button type="button" className="rv-btn rv-chat-latest" onClick={() => {
+                if (history !== latest) browse(latest);
+                else void scrollToBottom();
+              }}>
               <Icon name="down" />回到最新
             </button>}
           </>}

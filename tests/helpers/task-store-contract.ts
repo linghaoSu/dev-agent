@@ -588,10 +588,13 @@ export function defineTaskStoreContract({
         await expect(store.replaceGitLabUserTokens(42, "selector-stale", patch)).resolves.toBeUndefined();
         await store.deleteGitLabUserCredential(42, "selector-stale");
         await expect(store.getGitLabUserCredential(42)).resolves.toEqual(credential);
+        await expect(store.listUsageActorNames([42, 99])).resolves.toEqual(new Map([[42, "alice"]]));
+        await expect(store.listUsageActorNames([99])).resolves.toEqual(new Map());
 
         await expect(store.replaceGitLabUserTokens(42, credential.selectorHash, patch)).resolves.toMatchObject(patch);
         await store.deleteGitLabUserCredential(42, credential.selectorHash);
         await expect(store.getGitLabUserCredential(42)).resolves.toBeUndefined();
+        await expect(store.listUsageActorNames([42])).resolves.toEqual(new Map());
       });
     });
 
@@ -2200,6 +2203,9 @@ export function defineTaskStoreContract({
         expect(recovered?.payload).toMatchObject({
           object_kind: "merge_request", runnerSubstrateReview: true, taskPromptLanguage: { taskId: task.id, value: "none" },
         });
+        const retry = await store.createTask(createReviewInput({ dedupeSuffix: "retry", retryPromptLanguage: "none" }));
+        expect(retry.id).not.toBe(task.id);
+        expect(retry.payload).toMatchObject({ taskPromptLanguage: { taskId: retry.id, value: "none" } });
       });
     });
 

@@ -958,7 +958,7 @@ describe("verifyBlockReason and the rendered row", () => {
    */
   it("awaits the close request before handing back, and says so while it waits", () => {
     const finish = loginDialogSource.slice(loginDialogSource.indexOf("const finish"));
-    expect(finish).toContain("await stopInteractiveLogin(credential.id)");
+    expect(finish).toContain("await stopInteractiveLogin(credential.id, { sessionId: session.sessionId })");
     expect(finish.indexOf("await stopInteractiveLogin")).toBeLessThan(finish.indexOf("onClose(session)"));
     // The button cannot be pressed twice, and it names what is happening.
     expect(finish).toContain("正在结束会话并验证…");
@@ -976,7 +976,7 @@ describe("verifyBlockReason and the rendered row", () => {
     expect(loginDialogSource).toContain("放弃登录");
     expect(loginDialogSource).toContain("cred-login-abandon-${credential.id}");
     const abandon = loginDialogSource.slice(loginDialogSource.indexOf("const abandon"));
-    expect(abandon).toContain("stopInteractiveLogin(credential.id, { abandon: true })");
+    expect(abandon).toContain("stopInteractiveLogin(credential.id, { sessionId: session.sessionId, abandon: true })");
     expect(abandon.indexOf("await stopInteractiveLogin")).toBeLessThan(abandon.indexOf("onClose(session)"));
     expect(loginDialogSource).toMatch(/onCancel=\{[^}]*\n[^}]*void abandon\(\)/);
     expect(componentSource).toContain('verdict.code === "login_abandoned"');

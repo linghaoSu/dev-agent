@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 import type { TaskStore } from "../../store.ts";
-import { ReviewViewQuestionConflictError, validQuestion, type AskScope, type ReviewViewQuestionStore, type VisibleQuestion } from "./ask-store.ts";
+import { questionPageSize, ReviewViewQuestionConflictError, validQuestion, type AskScope, type ReviewViewQuestionStore, type VisibleQuestion } from "./ask-store.ts";
 
 interface StoredQuestion extends VisibleQuestion {
   scope: AskScope;
@@ -56,11 +56,13 @@ export function memoryReviewViewQuestions(views: Pick<TaskStore, "getReviewView"
       rows.set(row.id, structuredClone(row));
       return { id: row.id };
     },
-    async listForOwner(scope) {
+    async listForOwner(scope, { before, peek, id } = {}) {
       const view = await current(scope);
-      return [...rows.values()].filter(row => matches(row, scope, view))
-        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || a.id.localeCompare(b.id))
-        .slice(0, 50).map(visible);
+      const ordered = [...rows.values()].filter(row => (!id || row.id === id) && matches(row, scope, view))
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || a.id.localeCompare(b.id));
+      const start = before ? ordered.findIndex(row => row.id === before) + 1 : 0;
+      if (before && !start) return [];
+      return ordered.slice(start, start + questionPageSize + (peek ? 1 : 0)).map(visible);
     },
     async claim(scope, id, owner, until) {
       const row = await find(scope, id);

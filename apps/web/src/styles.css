@@ -7609,14 +7609,22 @@ a.actor-badge:hover .actor-name {
 
   .nav-list > .nav-item {
     justify-content: center;
+    min-width: 0;
     min-height: 36px;
     gap: 5px;
     padding: 6px 8px;
     white-space: nowrap;
   }
 
+  .nav-list > .nav-item > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .nav-item.nav-more {
     display: grid;
+    flex-shrink: 0;
     margin-inline-start: auto;
   }
 
@@ -7709,6 +7717,11 @@ a.actor-badge:hover .actor-name {
 }
 
 @media (max-width: 640px) {
+  .nav-list:lang(en) > .nav-item {
+    gap: 3px;
+    padding-inline: 3px;
+  }
+
   .topbar {
     min-height: 42px;
     gap: 6px;
@@ -7932,6 +7945,7 @@ a.actor-badge:hover .actor-name {
 .account-links .nav-item { font-size: 13px; }
 .account-links .nav-item + .nav-item { margin-top: 2px; }
 .account-links .nav-item:focus-visible { background: var(--surface-3); outline-offset: -1px; }
+.account-links .console-language { min-width: 154px; margin-top: 4px; font-size: 13px; }
 
 .settings-return {
   white-space: nowrap;
@@ -11264,6 +11278,10 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view .rv-btn.rv-chat-launcher[data-left=true],.review-view dialog.rv-question-dialog[data-left=true]{left:20px;right:auto}
 .review-view dialog.rv-question-dialog{width:min(422px,calc(100vw - 40px));height:min(760px,calc(100dvh - 96px));border-radius:16px}
 .review-view .rv-chat-thread{flex:1;min-height:0;position:relative}
+.review-view .rv-chat-history{display:flex;flex:none;align-items:center;gap:6px;padding:0 14px 8px;border-bottom:1px solid var(--border)}
+.review-view .rv-chat-history .rv-route-search{flex:1;min-width:0;min-height:32px;padding:5px 8px}
+.review-view .rv-chat-history small{color:var(--text-muted);font-size:11px;font-variant-numeric:tabular-nums}
+.review-view .rv-chat-history .rv-btn{font-size:12px;padding:4px 6px}
 .review-view .rv-chat-messages{padding:18px 4px 12px}
 .review-view .rv-chat-thread .rv-chat-latest{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);border-radius:18px;box-shadow:var(--shadow-md);background:var(--surface);border:1px solid var(--border-strong);padding:6px 12px}
 .review-view .rv-chat-turn{display:flex;align-items:center;gap:7px;color:var(--text);font-size:12px;margin:0 0 2px 12px;min-height:26px}

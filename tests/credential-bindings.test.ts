@@ -997,6 +997,8 @@ describe("credential binding API", () => {
     });
     expect(response.statusCode).toBe(204);
     expect(onCredentialBindingRemoved).toHaveBeenCalledWith({
+      actor: expect.objectContaining({ gitlabUserId: SIGNED_IN_USER_ID }),
+      projectId: 0,
       credentialId: credential.id,
       bindingId: binding.id,
       targetKind: "group",

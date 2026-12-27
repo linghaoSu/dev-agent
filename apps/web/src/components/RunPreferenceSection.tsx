@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { AGENT_EFFORT_LABEL, WEB_AGENT_EFFORT_OPTIONS } from "../agent-effort.ts";
 import { labelForAgent } from "./shared.ts";
+import { useTaskMessages } from "./task-i18n.ts";
 import { PromptLanguageRow } from "./PromptLanguageRow.tsx";
 import { GroupEditor, GroupRows, useActiveField, useGroupField, type GroupRow } from "./GroupEditor.tsx";
 import {
@@ -284,6 +285,7 @@ export function RunPreferenceSection({
   onUnauthorized?: (error: unknown) => void;
 }) {
   const agents = useAgentNames();
+  const en = useTaskMessages().locale === "en";
   const [view, setView] = useState<PreferenceView | null>(null);
   const [draft, setDraft] = useState<PreferenceDraft>(emptyPreferenceDraft);
   const [effective, setEffective] = useState<EffectivePreferenceView | null>(null);
@@ -478,17 +480,17 @@ export function RunPreferenceSection({
       </div>)}
     </div>;
     if (!project) return rows;
-    return renderScope(<section className="group-settings" aria-label="项目运行偏好">
+    return renderScope(<section className="group-settings" aria-label={en ? "Project run preferences" : "项目运行偏好"}>
       <section>
-        <h3 className="group-default-heading">运行偏好
+        <h3 className="group-default-heading">{en ? "Run preferences" : "运行偏好"}
           <button type="button" className="text-button group-preference-more" aria-expanded={moreProjectRows}
             onClick={() => {
               if (projectField[0].startsWith("more.") && !projectField[1]("", reset)) return;
               setMoreProjectRows(!moreProjectRows);
-            }} disabled={saving}>{moreProjectRows ? "收起其他模型与推理设置" : "其他模型与推理设置"}</button>
+            }} disabled={saving}>{en ? (moreProjectRows ? "Hide model settings" : "More model settings") : (moreProjectRows ? "收起其他模型与推理设置" : "其他模型与推理设置")}</button>
         </h3>
         <p>{scopeDescription(scope.kind, view.projectPath ?? `#${scope.ref}`)}</p>
-        {view.readOnly && <p className="run-pref-note">当前 GitLab 授权为只读，无法修改项目运行偏好。</p>}
+        {view.readOnly && <p className="run-pref-note">{en ? "Your GitLab access is read-only. You can inspect project preferences." : "当前 GitLab 授权为只读，无法修改项目运行偏好。"}</p>}
         {effective?.groupPathMissing && <p className="run-pref-note warn">{GROUP_PATH_MISSING_TEXT}</p>}
         {rows}
       </section>
@@ -581,6 +583,7 @@ export function RunPreferenceForm({
   view: PreferenceView | null;
 }) {
   const agents = useAgentNames();
+  const en = useTaskMessages().locale === "en";
   const loading = loadState === "loading";
   const failed = loadState === "error";
   // Not merely "busy": before the first successful read the draft is empty
@@ -625,7 +628,7 @@ export function RunPreferenceForm({
   return (
     <section className="settings-section" data-testid="run-preference">
       <div className="settings-label">
-        <h3>运行偏好</h3>
+        <h3>{en ? "Run preferences" : "运行偏好"}</h3>
         <p>{scopeDescription(scopeKind, scopeLabel)}</p>
       </div>
       <div className="settings-card run-pref-card">

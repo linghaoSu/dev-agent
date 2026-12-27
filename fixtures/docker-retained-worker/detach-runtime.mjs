@@ -2,7 +2,6 @@
 // claim/heartbeat/finalization and TERM must all run in the shipped server.
 export function loadSubstrateRuntime({ store }) {
   return {
-    requiresWorkerShutdown: true,
     close: async () => {},
     dispatcher: {
       supportsScope: () => true,

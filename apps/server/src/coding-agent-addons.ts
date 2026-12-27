@@ -1,5 +1,5 @@
 import { ADDON_OPERATIONS, isCodingAgentAddon, type AddonCapabilities, type AddonOperation, type AgentName,
-  type CodingAgentAddonId, type TriggerType } from "@ci-agent/shared";
+  type CodingAgentAddonId, type ProjectRef, type TriggerType } from "@ci-agent/shared";
 import { z } from "zod";
 
 import type { AppConfig } from "./config.ts";
@@ -14,10 +14,17 @@ const addon = z.object({
   image: pinnedImage,
   substrateAnthropicImage: pinnedImage.optional(),
   substrateGeminiImage: pinnedImage.optional(),
+  approvedMrPatch: z.object({
+    projectId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    projectPath: z.string().regex(/^[a-zA-Z0-9_-][\w.-]*(?:\/[a-zA-Z0-9_-][\w.-]*)+$/),
+  }).strict().optional(),
   operations: z.array(z.enum(ADDON_OPERATIONS)).min(1).max(ADDON_OPERATIONS.length)
     .refine(values => new Set(values).size === values.length).optional(),
   login: z.array(z.enum(["apikey", "json", "interactive"])).min(1).max(3).refine(values => new Set(values).size === values.length),
 }).strict()
+  // Never combine the proposal-only route with general container write or session permissions.
+  .refine(entry => !entry.approvedMrPatch || (entry.id === "addon-agy"
+    && entry.operations?.length === 1 && entry.operations[0] === "review"), { path: ["approvedMrPatch"] })
   .refine(entry => entry.id !== "addon-agy" || (entry.login.length === 1 && entry.login[0] === "apikey"), { path: ["login"] })
   .refine(entry => entry.id === "addon-agy" ? !entry.substrateAnthropicImage : !entry.substrateGeminiImage,
     { path: ["substrate"] });
@@ -72,6 +79,15 @@ export function codingAgentAddon(config: Pick<AppConfig, "codingAgentAddons">, i
   return config.codingAgentAddons?.find(entry => entry.id === id);
 }
 
+export function agyPatchRole(config: Pick<AppConfig, "codingAgentAddons">, agent: AgentName | undefined,
+  trigger: TriggerType, project?: ProjectRef): "plan" | "publish" | undefined {
+  if (agent !== "addon-agy" || !project) return;
+  const scope = codingAgentAddon(config, agent)?.approvedMrPatch;
+  if (!scope || scope.projectId !== project.id || scope.projectPath !== project.pathWithNamespace) return;
+  if (trigger === "MR_FIX_PLAN") return "plan";
+  if (trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") return "publish";
+}
+
 export const addonCredentialMessages = {
   addon_unavailable: "扩展不可用，请管理员检查 CODING_AGENT_ADDONS、Runner 配置和镜像中的 /usr/local/bin/dev-agent-addon",
   addon_service_changed: "扩展的授权服务已变更，请新建凭证，重新授权并绑定",
@@ -84,6 +100,12 @@ export function addonCredentialIssue(config: Pick<AppConfig, "codingAgentAddons"
   if (!installed) return "addon_unavailable";
   if (installed.serviceId !== credential.addonServiceId) return "addon_service_changed";
 }
+
+// The review gateway and its operator probe must use the same fixed service origins.
+export const REVIEW_API_KEY_ORIGINS = {
+  "claude-apikey": "https://api.anthropic.com",
+  "gemini-apikey": "https://generativelanguage.googleapis.com",
+} as const;
 
 export function substrateAddonGateway(entry: CodingAgentAddon | undefined) {
   if (entry?.operations && !entry.operations.includes("review")) return;
@@ -122,12 +144,13 @@ function addonOperation(trigger: TriggerType): AddonOperation | undefined {
 const operationLabels = { review: "评审", implementation: "实施", session: "交互会话" };
 
 export function addonOperationRefusal(config: Pick<AppConfig, "codingAgentAddons">,
-  agent: AgentName | undefined, trigger: TriggerType, backend: keyof AddonCapabilities): string | undefined {
+  agent: AgentName | undefined, trigger: TriggerType, backend: keyof AddonCapabilities, project?: ProjectRef): string | undefined {
   if (!isCodingAgentAddon(agent)) return;
   const operation = addonOperation(trigger);
   if (!operation) return;
   const entry = codingAgentAddon(config, agent);
   if (!entry) return addonCredentialMessages.addon_unavailable;
+  if (agyPatchRole(config, agent, trigger, project) && (backend === "docker" || entry.substrateGeminiImage)) return;
   const capabilities = addonCapabilities(entry, true);
   if (backend === "substrate" && trigger !== "MR_ASSIGNED_REVIEW" && trigger !== "SLASH_REVIEW") {
     return `Substrate 扩展仅支持指派首评和 /review，无法使用 ${agent} 执行此${operationLabels[operation]}操作。`;

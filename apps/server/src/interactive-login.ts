@@ -64,7 +64,7 @@ const CLOSED_SESSION_RETENTION_MS = 60_000;
 /** Token literals only land on disk part-way through the flow, so they are re-sampled. */
 const LITERAL_RESAMPLE_MS = 5_000;
 
-export type InteractiveLoginStatus = "starting" | "running" | "closed";
+export type InteractiveLoginStatus = "starting" | "running" | "verifying" | "closed";
 
 export interface InteractiveLoginView {
   sessionId: string;
@@ -133,6 +133,7 @@ interface InteractiveLoginSession {
   process?: InteractiveProcessHandle;
   launch?: Promise<InteractiveProcessHandle>;
   socket?: LoginSocketLike;
+  detached?: { until: number; timer: NodeJS.Timeout };
   verified?: InteractiveLoginView["verified"];
   finished: boolean;
   /** Set when the credential itself went away (deleted/disabled) under the flow. */
@@ -208,7 +209,10 @@ export class InteractiveLoginManager {
   get(credentialId: string, ownerGitlabUserId: number): InteractiveLoginView | undefined {
     const session = this.sessions.get(credentialId);
     if (session) {
-      return session.ownerGitlabUserId === ownerGitlabUserId ? viewOf(session) : undefined;
+      if (session.ownerGitlabUserId !== ownerGitlabUserId) return undefined;
+      // An exited process still owns its pending verdict, but cannot accept a new socket.
+      if (!this.isLive(session) && !session.verified) return { ...viewOf(session), status: "verifying" };
+      return viewOf(session);
     }
     const recent = this.recentVerdicts.get(credentialId);
     return recent && this.owners.get(credentialId) === ownerGitlabUserId ? recent : undefined;
@@ -325,7 +329,7 @@ export class InteractiveLoginManager {
       // never precedes the first literal sample.
       await this.wireProcess(session);
       session.process.resumeOutput?.();
-      this.arm(session, setTimeout(() => void this.finish(session), timeoutMs));
+      this.arm(session, setTimeout(() => void this.finish(session), Math.max(0, Date.parse(session.expiresAt) - this.now())));
       this.arm(
         session,
         setInterval(() => void this.resampleLiterals(session), LITERAL_RESAMPLE_MS),
@@ -351,10 +355,11 @@ export class InteractiveLoginManager {
   async stop(
     credentialId: string,
     user: AuthenticatedGitLabUser,
-    options: { abandon?: boolean } = {},
+    options: { abandon?: boolean; sessionId?: string } = {},
   ): Promise<boolean> {
     const session = this.sessions.get(credentialId);
     if (!session || session.ownerGitlabUserId !== user.id) return false;
+    if (options.sessionId !== undefined && options.sessionId !== session.id) return false;
     if (session.finished) return false;
     if (options.abandon) session.abandoned = true;
     await this.finish(session);
@@ -389,9 +394,10 @@ export class InteractiveLoginManager {
     credentialId: string,
     user: AuthenticatedGitLabUser,
     socket: LoginSocketLike,
+    expectedSessionId?: string,
   ): Promise<void> {
     const session = this.sessions.get(credentialId);
-    if (!session || session.finished || !session.process) {
+    if (!session || session.finished || !session.process || (expectedSessionId !== undefined && expectedSessionId !== session.id)) {
       socket.close(4404, "No active login session");
       return;
     }
@@ -400,7 +406,9 @@ export class InteractiveLoginManager {
       return;
     }
     const credential = await this.deps.store.getCredential(credentialId);
-    if (!credential) {
+    // The lookup may outlive this exact attempt, even if the same owner
+    // immediately started a new login against the same credential.
+    if (!credential || this.sessions.get(credentialId) !== session || !this.isLive(session)) {
       socket.close(4404, "No active login session");
       return;
     }
@@ -423,6 +431,8 @@ export class InteractiveLoginManager {
       socket.close(4409, "Login session already attached");
       return;
     }
+    clearTimeout(session.detached?.timer);
+    session.detached = undefined;
     session.socket = socket;
     // Replay before the first live chunk can reach this socket. The backlog is
     // kept rather than drained: a reattach within the grace window is the same
@@ -435,26 +445,34 @@ export class InteractiveLoginManager {
     if (session.backlogTrimmed) socket.send(TERMINAL_RESET);
     for (const chunk of session.backlog) socket.send(chunk);
     const process = session.process;
-    socket.on("message", (message, isBinary) => process.write(
-      isBinary && Buffer.isBuffer(message) ? message : message.toString(),
-    ));
+    socket.on("message", (message, isBinary) => {
+      if (session.socket !== socket || !this.isLive(session)) return;
+      process.write(isBinary && Buffer.isBuffer(message) ? message : message.toString());
+    });
     socket.on("close", () => {
       if (session.socket !== socket) return;
       session.socket = undefined;
       if (session.finished) return;
-      this.arm(
-        session,
-        setTimeout(() => {
-          if (!session.socket) void this.finish(session);
-        }, SOCKET_REATTACH_GRACE_MS),
-      );
+      const timer = setTimeout(() => {
+        if (session.detached?.timer === timer) void this.finish(session);
+      }, SOCKET_REATTACH_GRACE_MS);
+      timer.unref?.();
+      session.detached = { until: this.now() + SOCKET_REATTACH_GRACE_MS, timer };
     });
     process.resumeOutput?.();
+  }
+
+  private isLive(session: InteractiveLoginSession): boolean {
+    if (session.finished) return false;
+    if (this.now() < Math.min(Date.parse(session.expiresAt), session.detached?.until ?? Infinity)) return true;
+    void this.finish(session);
+    return false;
   }
 
   /** Stops every live session. Used by tests and by the existing fatal-error path. */
   async closeAll(): Promise<void> {
     await Promise.all([...this.sessions.values()].map(async (session) => {
+      clearTimeout(session.detached?.timer);
       for (const timer of session.timers) clearTimeout(timer as NodeJS.Timeout);
       session.timers = [];
       session.finished = true;
@@ -560,6 +578,7 @@ export class InteractiveLoginManager {
   private async finish(session: InteractiveLoginSession): Promise<void> {
     if (session.finished) return;
     session.finished = true;
+    clearTimeout(session.detached?.timer);
     for (const timer of session.timers) clearTimeout(timer as NodeJS.Timeout);
     session.timers = [];
     if (session.process && session.onData) session.process.off("data", session.onData);
@@ -708,13 +727,13 @@ function viewOf(session: InteractiveLoginSession): InteractiveLoginView {
     agent: session.agent,
     status: session.status,
     expiresAt: session.expiresAt,
-    websocketPath: interactiveLoginWebsocketPath(session.credentialId),
+    websocketPath: interactiveLoginWebsocketPath(session.credentialId, session.id),
     ...(session.verified ? { verified: session.verified } : {}),
   };
 }
 
-export function interactiveLoginWebsocketPath(credentialId: string): string {
-  return `/api/credentials/${encodeURIComponent(credentialId)}/interactive-login/session`;
+export function interactiveLoginWebsocketPath(credentialId: string, sessionId: string): string {
+  return `/api/credentials/${encodeURIComponent(credentialId)}/interactive-login/session?sessionId=${encodeURIComponent(sessionId)}`;
 }
 
 /**

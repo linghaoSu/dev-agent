@@ -1812,7 +1812,7 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
     expect(source.at).toEqual(expect.any(String));
     const card = await inject("POST", `/api/review-views/${view.id}/lookup`, { at: { lookup: source.at }, kind: "quickinfo", line: 4, col: 1 }, READER);
     expect(card.json()).toMatchObject({ status: "ready", token: { hover: "const z: number" } });
-    expect(asked[0]).toEqual({ target: { projectId: 7, mergeRequestIid: 3, sha: HEAD, language: "ts", file: { kind: "repo", path: "src/z.ts" } }, kind: "quickinfo" });
+    expect(asked[0]).toEqual({ target: { sourceTaskId: "review-1", projectId: 7, mergeRequestIid: 3, sha: HEAD, language: "ts", file: { kind: "repo", path: "src/z.ts" } }, kind: "quickinfo" });
   });
 });
 
@@ -1913,7 +1913,7 @@ describe("POST /api/review-views/:id/lookup (§18.8.19)", () => {
     expect(response.statusCode).toBe(200);
     const body = response.json();
     expect(body).toMatchObject({ status: "ready", token: { hover: "interface Box" }, defAt: expect.any(String), symbolAt: { "q1.0": expect.any(String) } });
-    expect(asked[0]).toEqual({ target: { projectId: 7, mergeRequestIid: 3, sha: HEAD, language: "ts", file: { kind: "repo", path: "src/util.ts" }, from: "src/a.ts" }, kind: "quickinfo", line: 3, col: 17 });
+    expect(asked[0]).toEqual({ target: { sourceTaskId: "review-1", projectId: 7, mergeRequestIid: 3, sha: HEAD, language: "ts", file: { kind: "repo", path: "src/util.ts" }, from: "src/a.ts" }, kind: "quickinfo", line: 3, col: 17 });
     // The next step goes through the issued anchors only.
     await post(view.id, { at: { lookup: body.defAt }, kind: "quickinfo", line: 9, col: 18 });
     expect(asked[1]!.target.file).toEqual({ kind: "repo", path: "src/box.ts" });

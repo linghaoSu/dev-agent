@@ -7,7 +7,7 @@ import type { CommandResult, ContainerMount, ContainerRunner } from "../../ports
 
 /**
  * §18.8.8 risk 5 / decision 3: one `node_modules` per (project, install root,
- * lockfile), reused across MRs and by the base side when its lockfile is the
+ * lockfile, runner image), reused across MRs and by the base side when its lockfile is the
  * same. Installed with `--ignore-scripts` in a throwaway runner container
  * (the MR's code is untrusted), in a temp dir renamed into place once
  * complete, so a reader never sees half an install.
@@ -75,9 +75,10 @@ export async function findInstallRoot(checkout: string, fileDir: string): Promis
   }
 }
 
-export function cacheEntryName(projectId: number, root: Pick<InstallRoot, "dir" | "manager" | "lockfileHash">): string {
+export function cacheEntryName(projectId: number, root: Pick<InstallRoot, "dir" | "manager" | "lockfileHash">, image: string): string {
   const dirHash = createHash("sha256").update(root.dir).digest("hex").slice(0, 8);
-  return `${projectId}-${root.manager}-${dirHash}-${root.lockfileHash.slice(0, 20)}`;
+  const key = createHash("sha256").update(JSON.stringify([root.lockfileHash, image])).digest("hex").slice(0, 20);
+  return `${projectId}-${root.manager}-${dirHash}-${key}`;
 }
 
 export class HoverUnavailableError extends Error {}
@@ -116,7 +117,7 @@ export class NodeModulesCache {
   }
 
   entryDir(projectId: number, root: InstallRoot): string {
-    return path.join(this.nodeRoot, cacheEntryName(projectId, root));
+    return path.join(this.nodeRoot, cacheEntryName(projectId, root, this.options.image));
   }
 
   /**
@@ -235,9 +236,7 @@ export class NodeModulesCache {
   /**
    * LRU down to `maxBytes` over every unit of the cache (node entries and the
    * Go caches); `all` empties every idle unit (watermark breach). `keep` (the
-   * entry just installed), in-flight installs and a Go cache in use are never
-   * evicted. Entries in use by a running extraction are read-only mounts:
-   * removing one mid-run only costs that run its types, so no lease is kept.
+   * entry just installed), in-flight installs and leased entries stay in place.
    */
   async evict(keep?: string, all = false): Promise<void> {
     await evictHoverCache({
@@ -284,20 +283,29 @@ export interface GoCacheMeta {
   measuredAt: string;
 }
 
-/** Go runs (prepare or extract) in flight, per cache root: a Go unit in use is never evicted. */
-const goLeases = new Map<string, number>();
+/** Each extraction or live lookup process holds its own reference to the mounted unit. */
+const leases = new Map<string, number>();
+const evicting = new Set<string>();
 
-/** Marks the Go cache under `cacheRoot` in use until the returned release is called. */
 export function leaseGoCache(cacheRoot: string): () => void {
-  goLeases.set(cacheRoot, (goLeases.get(cacheRoot) ?? 0) + 1);
+  return leaseHoverCacheUnit(path.join(cacheRoot, GO_CACHE_DIR));
+}
+
+export function leaseHoverCacheUnit(dir: string): () => void {
+  if (evicting.has(dir)) throw new HoverUnavailableError("依赖缓存正在清理，请稍后重试");
+  leases.set(dir, (leases.get(dir) ?? 0) + 1);
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    const left = (goLeases.get(cacheRoot) ?? 1) - 1;
-    if (left > 0) goLeases.set(cacheRoot, left);
-    else goLeases.delete(cacheRoot);
+    const left = (leases.get(dir) ?? 1) - 1;
+    if (left > 0) leases.set(dir, left);
+    else leases.delete(dir);
   };
+}
+
+function cacheUnitBusy(dir: string): boolean {
+  return leases.has(dir) || installs.has(dir) || evicting.has(dir);
 }
 
 export function goCacheMetaPath(cacheRoot: string): string {
@@ -334,11 +342,12 @@ export async function listCacheUnits(cacheRoot: string): Promise<HoverCacheUnit[
     kind: "node_modules",
     sizeBytes: meta.sizeBytes,
     lastUsedAt: meta.lastUsedAt,
-    busy: installs.has(dir),
+    busy: cacheUnitBusy(dir),
   }));
   const go = await readGoCacheMeta(cacheRoot);
   if (go) {
-    units.push({ dir: path.join(cacheRoot, GO_CACHE_DIR), kind: "go", sizeBytes: go.sizeBytes, lastUsedAt: go.lastUsedAt, busy: (goLeases.get(cacheRoot) ?? 0) > 0 });
+    const dir = path.join(cacheRoot, GO_CACHE_DIR);
+    units.push({ dir, kind: "go", sizeBytes: go.sizeBytes, lastUsedAt: go.lastUsedAt, busy: cacheUnitBusy(dir) });
   }
   return units;
 }
@@ -370,8 +379,14 @@ export async function evictHoverCache(options: EvictOptions): Promise<void> {
   let total = units.reduce((sum, unit) => sum + unit.sizeBytes, 0);
   for (const unit of units) {
     if (!options.all && total <= options.maxBytes) break;
-    if (unit.dir === options.keep || unit.busy) continue;
-    await removeUnit(unit);
+    // A reader may have arrived while another unit was being removed.
+    if (unit.dir === options.keep || unit.busy || cacheUnitBusy(unit.dir)) continue;
+    evicting.add(unit.dir);
+    try {
+      await removeUnit(unit);
+    } finally {
+      evicting.delete(unit.dir);
+    }
     total -= unit.sizeBytes;
     options.log?.(`类型信息：${unit.kind === "go" ? "Go 模块缓存与构建缓存" : "依赖缓存"}淘汰 ${path.basename(unit.dir)}（${formatBytes(unit.sizeBytes)}）`);
   }

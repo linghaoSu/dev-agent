@@ -1,10 +1,13 @@
 import { useLayoutEffect, useRef } from "react";
 import { Navigate, useLocation } from "react-router-dom";
+import { ConsoleLanguageSelect } from "../../components/ConsoleLanguageSelect.tsx";
+import { useTaskMessages } from "../../components/task-i18n.ts";
 import { MyCredentialsSection } from "../../components/credentials/MyCredentialsSection.tsx";
 import { useSettingsContext } from "./SettingsLayout.tsx";
 
 export function PersonalSettingsPage() {
   const { hash, state, search } = useLocation();
+  const en = useTaskMessages().locale === "en";
   useLayoutEffect(() => {
     if (hash === "#preferences") document.getElementById("preferences")?.focus();
   }, [hash]);
@@ -24,29 +27,37 @@ export function PersonalSettingsPage() {
   return (
     <div className="set-group">
       <div className="set-group-head">
-        <h2>个人设置</h2>
-        <span>本地偏好保存在当前浏览器。</span>
+        <h2>{en ? "Personal settings" : "个人设置"}</h2>
+        <span>{en ? "Preferences are saved in this browser." : "本地偏好保存在当前浏览器。"}</span>
       </div>
 
       <section className="settings-section" id="preferences" tabIndex={-1}>
         <div className="settings-label">
-          <h3>本地偏好</h3>
-          <p>主题与通知提醒。</p>
+          <h3>{en ? "Local preferences" : "本地偏好"}</h3>
+          <p>{en ? "Language, theme and notifications." : "语言、主题与通知提醒。"}</p>
         </div>
         <div className="settings-card">
           <div className="pref-row">
             <div className="pref-label">
-              <strong>主题</strong>
-              <span>深浅色跟随此处或顶栏切换</span>
+              <strong>{en ? "Console language" : "界面语言"}</strong>
+              <span>{en ? "Untranslated labels use Simplified Chinese. Model output follows its own settings."
+                : "未翻译的内容按简体中文显示。模型输出语言沿用任务设置。"}</span>
             </div>
-            <div className="segmented" role="group" aria-label="界面主题">
+            <ConsoleLanguageSelect />
+          </div>
+          <div className="pref-row">
+            <div className="pref-label">
+              <strong>{en ? "Theme" : "主题"}</strong>
+              <span>{en ? "Use this control or the toolbar to change the theme." : "深浅色跟随此处或顶栏切换"}</span>
+            </div>
+            <div className="segmented" role="group" aria-label={en ? "Theme" : "界面主题"}>
               <button
                 aria-pressed={theme === "dark"}
                 className={theme === "dark" ? "selected" : undefined}
                 onClick={() => theme === "dark" || onToggleTheme()}
                 type="button"
               >
-                深色
+                {en ? "Dark" : "深色"}
               </button>
               <button
                 aria-pressed={theme === "light"}
@@ -54,17 +65,17 @@ export function PersonalSettingsPage() {
                 onClick={() => theme === "light" || onToggleTheme()}
                 type="button"
               >
-                浅色
+                {en ? "Light" : "浅色"}
               </button>
             </div>
           </div>
           <label className="pref-row">
             <div className="pref-label">
-              <strong>审批浏览器通知</strong>
-              <span>有新的待审批计划时提醒</span>
+              <strong>{en ? "Approval notifications" : "审批浏览器通知"}</strong>
+              <span>{en ? "Notify me when a plan needs approval." : "有新的待审批计划时提醒"}</span>
             </div>
             <input
-              aria-label="审批浏览器通知"
+              aria-label={en ? "Approval notifications" : "审批浏览器通知"}
               checked={approvalNotificationsEnabled}
               className="switch"
               onChange={(event) => onApprovalNotificationsChange(event.currentTarget.checked)}
@@ -73,10 +84,10 @@ export function PersonalSettingsPage() {
           </label>
           <div className="pref-row">
             <div className="pref-label">
-              <strong>通知范围</strong>
-              <span>只提醒我触发的计划，或所有人的</span>
+              <strong>{en ? "Notify me about" : "通知范围"}</strong>
+              <span>{en ? "Choose whose plans trigger a notification." : "只提醒我触发的计划，或所有人的"}</span>
             </div>
-            <div className="segmented" role="group" aria-label="审批通知范围">
+            <div className="segmented" role="group" aria-label={en ? "Approval notification scope" : "审批通知范围"}>
               <button
                 aria-pressed={approvalNotificationScope === "mine"}
                 className={approvalNotificationScope === "mine" ? "selected" : undefined}
@@ -84,7 +95,7 @@ export function PersonalSettingsPage() {
                 onClick={() => onApprovalNotificationScopeChange("mine")}
                 type="button"
               >
-                仅我触发的
+                {en ? "My plans" : "仅我触发的"}
               </button>
               <button
                 aria-pressed={approvalNotificationScope === "all"}
@@ -93,7 +104,7 @@ export function PersonalSettingsPage() {
                 onClick={() => onApprovalNotificationScopeChange("all")}
                 type="button"
               >
-                全部
+                {en ? "All plans" : "全部"}
               </button>
             </div>
           </div>
@@ -108,9 +119,10 @@ export function PersonalSettingsPage() {
 export function PersonalCredentialsPage() {
   const { canWriteCredentials, gitlabUsername, onUnauthorized } = useSettingsContext();
   const section = useRef<HTMLElement>(null);
+  const en = useTaskMessages().locale === "en";
   useLayoutEffect(() => section.current?.focus({ preventScroll: true }), []);
   return (
-    <section aria-label="我的凭证" className="personal-credentials-page" id="credentials" ref={section} tabIndex={-1}>
+    <section aria-label={en ? "My credentials" : "我的凭证"} className="personal-credentials-page" id="credentials" ref={section} tabIndex={-1}>
       <MyCredentialsSection canWrite={canWriteCredentials} gitlabUsername={gitlabUsername} onUnauthorized={onUnauthorized} />
     </section>
   );
