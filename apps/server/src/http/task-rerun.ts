@@ -21,6 +21,7 @@ import {
   type TaskLaunchGate,
 } from "../task-launch-request.ts";
 import { MANUAL_REVIEW_RERUN_REASON, MANUAL_TASK_RERUN_REASON } from "@ci-agent/shared";
+import type { GitLabMergeRequestDetails } from "@ci-agent/gitlab";
 import type { ServerAppDependencies } from "../app.ts";
 import type { AppConfig } from "../config.ts";
 import { isRetiredTerminalTurnQuestion, publicMrQuestionFromTask } from "../review-question/public-task.ts";
@@ -143,6 +144,10 @@ async function nativeReviewHead(input: NativeReviewRerunDeps, agent: AgentName, 
 }
 
 async function liveMrHead(input: NativeReviewRerunDeps, lifecycleHead?: string) {
+  return (await liveMrDetails(input, lifecycleHead))?.diff_refs?.head_sha ?? null;
+}
+
+async function liveMrDetails(input: NativeReviewRerunDeps, lifecycleHead?: string) {
   const { project, mergeRequest } = input.sourceTask;
   if (!mergeRequest || !input.gitlabClient) return null;
   const mr = await input.gitlabClient.getMergeRequest(project.id, mergeRequest.iid).catch(() => undefined);
@@ -151,7 +156,7 @@ async function liveMrHead(input: NativeReviewRerunDeps, lifecycleHead?: string) 
       mr.source_project_id !== project.id || mr.target_branch !== mergeRequest.targetBranch ||
       mr.source_branch !== mergeRequest.sourceBranch || !sha || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha) ||
       (mr.sha !== undefined && mr.sha !== sha) || (lifecycleHead && lifecycleHead !== sha)) return null;
-  return sha;
+  return mr;
 }
 
 export async function rerunReviewTask(input: NativeReviewRerunDeps & {
@@ -326,7 +331,7 @@ async function canVerifyAgyPublication(input: PlanRerunDeps, artifact: MergeRequ
 
 // Check before rerunGeneration: a stale plan must not reopen a closed lifecycle.
 async function checkNativeMrPlan(input: PlanRerunDeps, legacyPlan: boolean, previewHead?: string):
-  Promise<TaskRerunResult | { approved?: MergeRequestPlanArtifact; revision?: MergeRequestPlanArtifact }> {
+  Promise<TaskRerunResult | { approved?: MergeRequestPlanArtifact; revision?: MergeRequestPlanArtifact; current?: GitLabMergeRequestDetails }> {
   const { sourceTask: task, store } = input;
   if (!previewHead && !legacyPlan && (!nativePlanOrWrite(task) || !task.trigger.startsWith("MR_FIX_PLAN"))) return {};
   const mr = task.mergeRequest;
@@ -335,7 +340,9 @@ async function checkNativeMrPlan(input: PlanRerunDeps, legacyPlan: boolean, prev
   const lifecycle = mr && await store.getMergeRequestLifecycle(task.project.id, mr.iid);
   if (!mr || !head || !lifecycle || (lifecycle.status !== "OPEN" && !(legacyPlan && lifecycle.status === "CLOSED")) ||
       lifecycle.generation !== task.generation ||
-      lifecycle.headSha !== expected || await liveMrHead(input, expected) !== expected) return unverifiedHead;
+      lifecycle.headSha !== expected) return unverifiedHead;
+  const current = await liveMrDetails(input, expected);
+  if (!current || current.diff_refs?.head_sha !== expected) return unverifiedHead;
   const latest = await store.getLatestMergeRequestPlanArtifact(task.project.id, mr.iid, head, task.generation);
   const changed = { statusCode: 409, body: { error: "修复计划已变更或已批准，请查看当前计划后再操作" } };
   if (legacyPlan || task.trigger === "MR_FIX_PLAN") return latest ? changed : {};
@@ -363,7 +370,7 @@ async function checkNativeMrPlan(input: PlanRerunDeps, legacyPlan: boolean, prev
   if (previewHead && isAgyPatchTask(task, "publish") && !await canVerifyAgyPublication(input, latest).catch(() => false)) {
     return { statusCode: 409, body: { error: "无法核对 AGY 原项目授权、提案或发布回执，未重新推送。" } };
   }
-  return { approved: latest };
+  return { approved: latest, current };
 }
 
 // A confirmed publication cannot enter the implementation queue again. The
@@ -580,6 +587,9 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     ...(sourceTask.issue ? { issue: sourceTask.issue } : {}),
     agent: createInput.agent,
     trigger: createInput.trigger,
+    ...(createInput.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && {
+      mrApproval: { actor: sourceTask.approvalActor, current: mrPlan.current },
+    }),
     explicit,
     payload: launchPayload,
     // Same rule as the review rerun: the rerun's agent is inherited from the

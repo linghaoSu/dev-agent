@@ -37,7 +37,7 @@ import {
   resolveRunPreference,
   type ResolvedRunPreference,
 } from "./preference-resolver.ts";
-import type { LaunchRunnerSupport } from "./launch-runner-support.ts";
+import type { LaunchRunnerSupport, LaunchRunnerSupportInput } from "./launch-runner-support.ts";
 import { providerRequestFromTask, type ProviderLaunchRequest } from "./provider-config.ts";
 import { createTerminalStatusNote, type StatusReporter } from "./status-note.ts";
 import type { CredentialBindingTarget, CredentialMethod, TaskStore } from "./store.ts";
@@ -94,6 +94,7 @@ export interface LaunchIntent {
   trigger: TriggerType;
   explicit: ExplicitLaunchRequest;
   triggerActor?: ActorIdentity;
+  mrApproval?: LaunchRunnerSupportInput["mrApproval"];
   /** The site's `headSha`; part of the denied record's stable dedupe dimension. */
   headSha?: string;
   /**

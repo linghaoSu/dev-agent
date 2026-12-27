@@ -3,7 +3,7 @@
 // moved verbatim out of the former http/helpers.ts (consolidation-plan-2026-11
 // §5 1.1).
 import { type RunnerContextReuse, commandInheritsContext, mergeRunnerContextReusePayload, runnerContextReuseDisabled, runnerContextReuseEnabled } from "../context-reuse.ts";
-import { gitLabWebhookNoteId, mergeRequestFromPayload, projectFromPayload } from "@ci-agent/gitlab";
+import { gitLabWebhookNoteId, mergeRequestFromPayload, projectFromPayload, type GitLabMergeRequestDetails } from "@ci-agent/gitlab";
 import type { ServerAppDependencies } from "../app.ts";
 import type { AppConfig } from "../config.ts";
 import { agyPatchRole } from "../coding-agent-addons.ts";
@@ -38,6 +38,7 @@ export type MergeRequestPlanTargetResult =
       ok: true;
       project: ProjectRef;
       mergeRequest: NonNullable<CreateTaskInput["mergeRequest"]>;
+      details?: GitLabMergeRequestDetails;
       headSha: string;
       generation: number;
       lifecycle?: MergeRequestLifecycle;
@@ -79,6 +80,7 @@ export async function resolveMergeRequestPlanTarget(
     ok: true,
     project,
     mergeRequest: details ? mergeRequestWithDetails(payloadMergeRequest, details) : payloadMergeRequest,
+    details,
     headSha,
     generation: lifecycle?.status === "OPEN" ? lifecycle.generation : 1,
     lifecycle,
@@ -93,6 +95,7 @@ export async function createMergeRequestPlanImplementationTask(input: {
   store: TaskStore;
   project: ProjectRef;
   mergeRequest: NonNullable<CreateTaskInput["mergeRequest"]>;
+  details?: GitLabMergeRequestDetails;
   lifecycle?: MergeRequestLifecycle;
   approvalNoteId: string;
   rerunReason: string;
@@ -117,6 +120,8 @@ export async function createMergeRequestPlanImplementationTask(input: {
     return { denied: { admit: false, runnerUnsupported: true, noteText: "AGY 候选授权与原计划不一致，请核对项目设置后重新生成计划。" } };
   }
   const explicit = explicitFromCommand(input.command);
+  const triggerActor = actorIdentityFromGitLabUser(input.payload.user, input.config.gitlabUrl);
+  const approvalActor = input.approvalActor ?? triggerActor;
   // Before takePlanStatusNote: a denial after the takeover would strand the
   // plan's status note on a task that never runs.
   const preflight = await preflightLaunch(input.launchGate, {
@@ -131,6 +136,7 @@ export async function createMergeRequestPlanImplementationTask(input: {
     // START (the /fix plan-creation sites obey); the implementation locks to
     // the agent that wrote the plan.
     lockAgent: true,
+    mrApproval: { actor: approvalActor, current: input.details },
     ...(input.approvalActor ? { triggerActor: input.approvalActor } : {}),
     headSha: input.artifact.headSha,
   });
@@ -169,8 +175,8 @@ export async function createMergeRequestPlanImplementationTask(input: {
       ...buildProviderRequest(explicit),
       ...preflight.payload,
     },
-    triggerActor: actorIdentityFromGitLabUser(input.payload.user, input.config.gitlabUrl),
-    approvalActor: input.approvalActor ?? actorIdentityFromGitLabUser(input.payload.user, input.config.gitlabUrl),
+    triggerActor,
+    approvalActor,
     headSha: input.artifact.headSha,
     generation: input.artifact.generation,
     containerId: !agyPatch && input.lifecycle?.status === "OPEN" ? input.lifecycle.containerId : undefined,
@@ -487,6 +493,7 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
         project,
         mergeRequest,
         lifecycle,
+        details: target.details,
         approvalNoteId: noteId,
         rerunReason: "mr_plan_approved_retry",
         contextReuse,
@@ -569,6 +576,7 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
     project,
     mergeRequest,
     lifecycle,
+    details: target.details,
     approvalNoteId: noteId,
     rerunReason: "mr_plan_approved",
     approvalActor: actor,
