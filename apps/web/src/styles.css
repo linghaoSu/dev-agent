@@ -7609,14 +7609,22 @@ a.actor-badge:hover .actor-name {
 
   .nav-list > .nav-item {
     justify-content: center;
+    min-width: 0;
     min-height: 36px;
     gap: 5px;
     padding: 6px 8px;
     white-space: nowrap;
   }
 
+  .nav-list > .nav-item > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .nav-item.nav-more {
     display: grid;
+    flex-shrink: 0;
     margin-inline-start: auto;
   }
 
@@ -7709,6 +7717,11 @@ a.actor-badge:hover .actor-name {
 }
 
 @media (max-width: 640px) {
+  .nav-list:lang(en) > .nav-item {
+    gap: 3px;
+    padding-inline: 3px;
+  }
+
   .topbar {
     min-height: 42px;
     gap: 6px;

@@ -100,10 +100,24 @@ export async function captureConsoleVisual(
           if (result && typeof result === "object" && "measurements" in result) {
             measurements = result.measurements;
           } else if (result !== true) {
-            return reject(new Error(typeof result === "string" ? result : "Console viewport layout assertion failed"));
+            if (typeof result === "string") return reject(failure(result));
+            // Read geometry only from this loopback fixture. Do not capture
+            // text, field values or the contents of browser storage.
+            return send(8, "Runtime.evaluate", {
+              expression: `JSON.stringify({
+                language: document.documentElement.lang, viewport: [innerWidth, innerHeight],
+                widths: Object.fromEntries(["html", ".nav-list", ".topbar", ".view-scroll", ".project-table-wrap"]
+                  .map(selector => {
+                    const element = document.querySelector(selector);
+                    return [selector, element && [element.clientWidth, element.scrollWidth]];
+                  })),
+              })`,
+              returnByValue: true,
+            });
           }
           return capture();
         }
+        if (message.id === 8) return reject(failure(`Console viewport layout assertion failed ${message.result?.result?.value}`));
         if (message.id !== 1) return;
         if (message.result?.data) resolve(message.result.data);
         else reject(new Error("Chrome returned no screenshot"));
