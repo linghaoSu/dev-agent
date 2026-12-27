@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/compose-rollback.yml
       - deploy/release.sh
+      - deploy/inspect-restore.*
       - deploy/pull-release.sh
       - deploy/docker-compose.yml
       - deploy/.env.example
@@ -53,6 +54,8 @@ jobs:
             bash scripts/verify-substrate-addon-image.sh "$RUNNER_TEMP/$asset" codex "$tag" "$sha" "$sha" 0.174.0 "$image" > "$RUNNER_TEMP/$1.image"
           }
           verify baseline f5fa0e880ef5c4e4f8237b50cf6e5251b8b96bbb0f1128e15ea8cd5ce532a77c
+          gh release download "v0.0.0-dev.$(git -C baseline rev-parse HEAD)" --repo linghaoSu/dev-agent \
+            --pattern deployment-manifest.json --dir "$RUNNER_TEMP"
           verify candidate c94d45661599a235ef61878bc29148e1ccbf016dc272286aa974a19cf0656042
-      - name: Install, migrate forward and restore the previous stack into fresh volumes
+      - name: Check interrupted upgrades and restore both snapshots into fresh volumes
         run: bash fixtures/compose-rollback/verify.sh
