@@ -184,7 +184,10 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
       const route = await readRoute();
       const plan = route && await planRoute(route, scope, selection.viewTaskId);
       if (!route || !plan) return;
-      const { value: promptLanguage } = await resolvePromptLanguage(plan.admission.preferences, route.project);
+      // The producer copies a follow-up's instructions from the locked,
+      // owner-checked parent. Only an independent question reads today's settings.
+      const promptLanguage = selection.replyToQuestionId === undefined
+        ? (await resolvePromptLanguage(plan.admission.preferences, route.project)).value : "none";
       const saved = await plan.admission.create(scope, requestId, selection, question, expiresAt, route, {
         model: plan.model, credentialId: plan.credentialId, ...(plan.oauth ? { oauth: true } : {}),
         ...(promptLanguage !== "none" && { promptLanguage }),

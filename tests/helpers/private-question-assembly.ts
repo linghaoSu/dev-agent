@@ -1,5 +1,6 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import * as dockerEvidence from "../../packages/runner/src/docker-private-evidence.ts";
@@ -17,9 +18,35 @@ import { createEnforceWorker } from "./enforce-worker.ts";
 
 type Composition = Parameters<typeof composePrivateReviewQuestions>[0];
 
+// Only Docker itself is replaced. The normal claim, prompt digest, local
+// socket relay, authorization and receipt still run against the test database.
+const privateQuestionRunner: typeof dockerEvidence.runDockerPrivateEvidence = async (runtime, input) => {
+  const relay = runtime.stateless;
+  if (!relay || !runtime.authorizeResponses) throw new Error("Expected a stateless question");
+  const identity = { backend: "docker" as const, taskId: input.taskId, attemptId: input.attemptId, imageId: runtime.image,
+    containerId: createHash("sha256").update(input.taskId).digest("hex"),
+    inputSha256: createHash("sha256").update(input.prompt).digest("hex") };
+  if (!await input.claimContainer(identity)) throw new Error("Question claim rejected");
+  const grant = await runtime.authorizeResponses(identity, input.signal ?? AbortSignal.timeout(5_000));
+  if (!grant) throw new Error("Question grant rejected");
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const call = request({ socketPath: relay.socketPath, path: "/v1/responses", method: "POST", signal: input.signal,
+        headers: { authorization: "Bearer " + grant.bearer, "content-type": "application/json" } }, response => {
+        response.once("error", reject);
+        response.once("end", () => response.statusCode === 200 ? resolve() : reject(new Error("Relay rejected input")));
+        response.resume();
+      });
+      call.once("error", reject);
+      call.end(JSON.stringify({ model: relay.model, input: input.prompt, store: false }));
+    });
+    return { answer: "viewer-only answer", receipt: { ...identity, removed: true, exitCode: 0 } };
+  } finally { await grant.revoke(); }
+};
+
 export async function exercisePrivateQuestion(db: Composition["db"], store: PrismaTaskStore, runs: PrismaActorRunStore,
-  mode: "oauth" | "steer" | "browser" | "apikey" | "revoked" | "disabled" | "docker-apikey" | "docker-oauth") {
-  const docker = mode === "docker-apikey" || mode === "docker-oauth";
+  mode: "oauth" | "steer" | "browser" | "apikey" | "revoked" | "disabled" | "docker-apikey" | "docker-oauth" | "docker-language" | "substrate-language") {
+  const docker = mode === "docker-apikey" || mode === "docker-oauth" || mode === "docker-language";
   const method = mode === "oauth" || mode === "steer" || mode === "browser" || mode === "docker-oauth" ? "oauth" : "apikey";
   const project = { id: 7, pathWithNamespace: "sample/review" };
   const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main" };
@@ -91,7 +118,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       } },
       substrate: mode === "disabled" ? undefined : { issuer, project, async execute({ runId, taskId, targetSha, assertLive, settle }) {
         await assertLive();
-        const actor = { atespace: "private", name: "only", uid: randomUUID() };
+        const actor = { atespace: "private", name: "question-" + taskId, uid: randomUUID() };
         await runs.reserve({ actor, runId, taskId, targetSha, planHash: "fixture", templateVersion: "fixture",
           actorTemplate: { atespace: actor.atespace, name: "test" } });
         await runs.compareAndSet(runId, 0, { state: "running", actorUid: actor.uid });
@@ -99,7 +126,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         const encode = (data: unknown) => Buffer.from(JSON.stringify(data)).toString("base64url");
         const message = encode({ alg: "ES256", typ: "JWT" }) + "." + encode({
           iss: issuer, aud: [PRIVATE_QUESTION_AUDIENCE], iat: now, nbf: now - 5, exp: now + 300,
-          sub: "actor/private/only", "actor.ate.dev": { atespace: actor.atespace, actorName: actor.name, actorUID: actor.uid },
+          sub: "actor/private/" + actor.name, "actor.ate.dev": { atespace: actor.atespace, actorName: actor.name, actorUID: actor.uid },
         });
         const token = message + "." + sign("sha256", Buffer.from(message), {
           key: signer.privateKey, dsaEncoding: "ieee-p1363",
@@ -198,6 +225,52 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     if (!composition.register || !composition.worker?.dispatchSubstrate) throw new Error("Missing private executor");
     const executePrompt = vi.fn();
     const worker = await createEnforceWorker(store, config, { executePrompt } as never, undefined, { privateQuestions: composition.worker });
+    if (mode === "docker-language" || mode === "substrate-language") {
+      const engine = vi.spyOn(dockerEvidence, "localPrivateDockerEngineId").mockResolvedValue("synthetic-docker-engine");
+      const launch = vi.spyOn(dockerEvidence, "runDockerPrivateEvidence").mockImplementation(privateQuestionRunner);
+      try {
+        const ask = async (language: "en" | "zh-CN" | "none", replyToQuestionId?: string) => {
+          const response = await app.inject({ method: "POST", url, headers: { viewer: "31", origin },
+            payload: { ...payload, requestId: randomUUID(), replyToQuestionId } });
+          expect(response.statusCode).toBe(202);
+          const taskId = tasks.at(-1)!;
+          await worker.processTask(taskId);
+          expect((await store.getTask(taskId))?.status).toBe("COMPLETED");
+          expect(fetch.mock.calls.length).toBe(tasks.length);
+          // Inspect precisely what the model received. Never include the
+          // prompt, headers, or the private turn in a failure report.
+          const body = JSON.parse(String(fetch.mock.calls.at(-1)![1]?.body));
+          const prompt = String(body.input);
+          const count = (pattern: RegExp) => prompt.match(pattern)?.length ?? 0;
+          expect({
+            contracts: count(/Final output language contract:/g), english: count(/human-facing JSON text in English/g),
+            chinese: count(/使用简体中文/g), project: count(/^## Project instructions$/gm),
+            pilot: count(/pilot-guidance/g), history: count(/Earlier private turns/g),
+            browser: count(/browser|visualVerification|selenium|playwright/gi), tools: body.tools?.length ?? 0,
+          }).toEqual({ contracts: Number(language !== "none"), english: Number(language === "en"),
+            chinese: Number(language === "zh-CN"), project: Number(language === "en"), pilot: Number(language === "en"),
+            history: Number(Boolean(replyToQuestionId)), browser: 0, tools: 0 });
+          return response.json().id as string;
+        };
+        await store.updateSystemSettings({ promptLanguage: "zh-CN" });
+        await store.updateGroupSettings("sample", { promptLanguage: "en" });
+        await store.updateProjectSettings(project.id, { projectPrompt: "pilot-guidance" });
+        const initial = await ask("en");
+        await store.updateProjectSettings(project.id, { promptLanguage: "none", projectPrompt: null });
+        const next = await ask("en", initial);
+        const neutral = await ask("none");
+        await store.updateGroupSettings("sample", { promptLanguage: null });
+        await store.updateProjectSettings(project.id, { promptLanguage: null });
+        await ask("en", next);
+        await ask("none", neutral);
+        await ask("zh-CN");
+        expect(launch.mock.calls.length).toBe(docker ? tasks.length : 0);
+      } finally {
+        launch.mockRestore();
+        engine.mockRestore();
+      }
+      return;
+    }
     if (docker) {
       const engine = vi.spyOn(dockerEvidence, "localPrivateDockerEngineId").mockResolvedValue("synthetic-docker-engine");
       const launch = vi.spyOn(dockerEvidence, "runDockerPrivateEvidence").mockRejectedValue(new Error("Unexpected inference"));
