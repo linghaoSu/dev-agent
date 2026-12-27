@@ -28,6 +28,8 @@ import {
 import { formatTimestamp, labelForAgent } from "./shared.ts";
 import { GroupEditor, GroupRows, useActiveField, useGroupField } from "./GroupEditor.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
+import { GuideButton, useGuide } from "./onboarding/Guide.tsx";
+import { BindingGuide, BindingStatusGuide } from "./onboarding/BindingGuide.tsx";
 
 type RunnerAgent = NonNullable<CredentialView["agent"]>;
 
@@ -47,7 +49,7 @@ export function credentialMatchesRunner(credential: CredentialView, runner: Runn
   if (credential.method === "copilot") return runner === "codex" || runner === "claude";
   if (credential.method === "openai_responses") return runner === "codex";
   if (credential.method === "openai_chat") return runner === "codex" || runner === "opencode";
-  if (credential.method === "anthropic_messages") return runner === "claude" || runner === "opencode";
+  if (credential.method === "anthropic_messages" || credential.method === "openai_chat_as_anthropic") return runner === "claude" || runner === "opencode";
   return credential.agent === runner;
 }
 
@@ -215,6 +217,9 @@ export function CredentialBindingsSection({
   const [canUnbindOthers, setCanUnbindOthers] = useState(initialCanUnbindOthers);
   const requestSeq = useRef(0);
   const active = useActiveField();
+  const guide = useGuide();
+  const guided = target.kind === "project" && guide?.page === "binding" && guide.projectId === target.ref;
+  const focusAgent = guided && guide.agent ? guide.agent : defaultAgent;
   const systemField = useGroupField(routeRequest ? "credential." + routeRequest.agent : "");
   const inRouter = useInRouterContext();
   const opened = useRef<string>();
@@ -262,10 +267,10 @@ export function CredentialBindingsSection({
     if (!focusRequest) { opened.current = undefined; return; }
     if (!active || target.kind !== "project" || focusRequest === opened.current) return;
     if (active[0]) { opened.current = focusRequest; return; }
-    if (!defaultAgent || bindingsLoading || bindingsError) return;
+    if (!focusAgent || bindingsLoading || bindingsError) return;
     opened.current = focusRequest;
-    active[1]("credential." + defaultAgent);
-  }, [active, target.kind, focusRequest, defaultAgent, bindingsLoading, bindingsError]);
+    active[1]("credential." + focusAgent);
+  }, [active, target.kind, focusRequest, focusAgent, bindingsLoading, bindingsError]);
 
   // Runner details may arrive while the list is loading. Honour each jump
   // once, including a repeat visit to an already expanded credential.
@@ -403,6 +408,7 @@ export function CredentialBindingsSection({
         const resume = bindings.find(item => value === "resume:" + item.id);
         const credential = credentials.find((item) => item.id === (resume?.credentialId ?? value.slice("credential:".length)));
         if (!credential) throw new Error("凭证已变化，请刷新后重试");
+        if (guided) guide.select(runner, credential.id);
         const created = await createCredentialBinding(target, credential.id, runner, false, resume?.id);
         if (bindingNeedsModelMapping(created)) {
           setMapping({ binding: created, prioritizeAfterSave: !shared });
@@ -482,6 +488,7 @@ export function CredentialBindingsSection({
   if (oauthMissing) {
     return (
       <div className="settings-card" data-testid="credential-bindings">
+        {guided && <BindingStatusGuide error />}
         <InlineNotice tone="warning">本部署未启用 GitLab OAuth，凭证路由不可用。</InlineNotice>
       </div>
     );
@@ -489,6 +496,8 @@ export function CredentialBindingsSection({
 
   const system = target.kind === "system";
   const project = target.kind === "project";
+  const showGuide = guided && !busy && !bindingsLoading && !confirming;
+  const failed = Boolean(bindingsError || credentialsError || error);
   const shared = !system;
   const scope = project ? "本项目" : system ? "部署级" : "本群组";
   const scopeName = project ? "项目" : "群组";
@@ -560,11 +569,14 @@ export function CredentialBindingsSection({
       setSuccess(null);
     }}>
       <div className="runner-route" data-runner={runner} data-testid={`runner-route-${runner}`}>
+        {showGuide && !failed && !mapping && <BindingGuide runner={runner} defaultAgent={defaultAgent}
+          bindings={runnerBindings} candidates={candidates} effective={effective} inherited={Boolean(activeInherited)}
+          currentUserId={currentUserId} />}
         <div className="runner-route-controls">
           <small>{shared ? `第一份凭证自动成为主凭证，后续添加的凭证依次兜底。Developer 及以上可将自己的兜底设为主凭证，${scopeName} Maintainer 及以上或系统管理员可将任一兜底设为主凭证或调整负载分布。` :
             primary ? "主凭证不可用时，按编号依次尝试。切换主要凭证后，原主凭证排到第 1 位。" :
             current ? "只能切换到自己的凭证。切换后原所有者的列表暂停使用。" : "选择自己的主凭证，选择后立即保存。"}</small>
-          {inRouter && <PersonalCredentialsLink />}
+          {inRouter && <PersonalCredentialsLink agent={runner} />}
         </div>
         {shared && (runnerBindings.length >= 2 || distributionMode !== "priority") && (
           <div className="credential-distribution-bar" data-testid={`runner-distribution-bar-${runner}`}>
@@ -817,6 +829,9 @@ export function CredentialBindingsSection({
   );
   return <div ref={section} className="runner-routes" data-testid="credential-bindings" role="group"
     aria-label={heading + " · " + targetLabel}>
+    {showGuide && (failed || mapping || !active?.[0].startsWith("credential.")) &&
+      <BindingStatusGuide mapping={Boolean(mapping)} error={failed}
+        open={focusAgent && active ? () => active[1]("credential." + focusAgent) : undefined} />}
     <p className="binding-hint">每个 Runner 单独设置。{shared ? `添加的凭证可供${scopeName}任务使用，额度余量对${scopeName} Developer 及以上可见。` : "只能选择自己的凭证，兜底列表和用量仅本人可见。"}</p>
     {hint && <p className="binding-hint">{hint}</p>}
     {project && !defaultAgent && <p className="binding-hint">默认 Agent 未确认</p>}
@@ -834,9 +849,11 @@ export function CredentialBindingsSection({
   </div>;
 }
 
-function PersonalCredentialsLink() {
+function PersonalCredentialsLink({ agent }: { agent?: RunnerAgent }) {
   const { pathname, search, hash } = useLocation();
-  return <Link to="/settings/credentials" state={{ settingsReturn: { pathname, search, hash } }}>我的凭证</Link>;
+  const guide = useGuide();
+  return <Link to="/settings/credentials" state={{ settingsReturn: { pathname, search, hash } }}
+    onClick={() => { if (agent && guide?.page === "binding" && agent !== guide.agent) guide.select(agent); }}>我的凭证</Link>;
 }
 
 export function ProjectCredentialRows({ projectId, ...props }: {
@@ -925,6 +942,7 @@ function ModelMappingDialog({
     >
       <div className="skill-dialog-inner">
         <header className="skill-dialog-head route-mapping-head">
+          <GuideButton resumeOnly />
           <span className="skill-dialog-title">
             <strong>{labelForAgent(binding.runnerAgent!)} · {methodText(binding.method)}</strong>
             <span>凭证「{binding.label}」</span>

@@ -6,6 +6,7 @@ import { scopeSettingsLink } from "./settings/scope-links.ts";
 import type { ConnectedProject } from "@ci-agent/shared";
 import { ApiError, fetchConnectedProjects } from "../api.ts";
 import { ProjectConnectPicker } from "../components/ProjectConnectSection.tsx";
+import { DirectoryGuide } from "../components/onboarding/ProjectGuide.tsx";
 import { ProjectStarButton } from "../components/ProjectStarButton.tsx";
 import { InlineNotice } from "../components/ui/inline-notice.tsx";
 import { formatTimestamp, relativeTime } from "../components/shared.ts";
@@ -194,7 +195,9 @@ export function ProjectsView() {
           {!matching.length && <p className="pp-empty">{data.length ? "没有匹配的项目。" : "你可查看的项目尚未接入。"}</p>}
         </div>
       )}
-      {connectOpen && <ProjectConnectPicker onClose={() => setConnectOpen(false)} onConnected={reload} />}
+      {connectOpen ? <ProjectConnectPicker onClose={() => setConnectOpen(false)} onConnected={reload} />
+        : (data || error) && <DirectoryGuide connected={Boolean(data?.length)}
+          retry={error ? reload : undefined} open={() => setConnectOpen(true)} />}
     </section>
   );
 }

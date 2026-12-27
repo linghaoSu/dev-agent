@@ -1,0 +1,258 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { expect, it } from "vitest";
+
+const require = createRequire(import.meta.url);
+const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
+  build(options: Record<string, unknown>): Promise<{ outputFiles: Array<{ text: string }> }>;
+};
+const chrome = process.env.WEBTTY_TEST_CHROMIUM;
+
+const fixture = String.raw`
+import { createRoot } from "react-dom/client";
+import { BrowserRouter } from "react-router-dom";
+import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
+import { App } from "./src/App.tsx";
+
+Object.defineProperty(navigator, "language", { configurable: true, value: "zh-CN" });
+const repo = { id: 71, name: "UI", pathWithNamespace: "sample/ui", webUrl: "https://gitlab.example/sample/ui" };
+const config = {
+  gitlabUrl: "https://gitlab.example", publicBaseUrl: location.origin,
+  webhookUrl: location.origin + "/gitlab/webhook", sslVerification: true,
+  botUsername: "demo-bot", reviewTrigger: "reviewer", requiredEvents: ["merge_requests_events"], oauthEnabled: true,
+};
+const source = { scopeKind: "system" };
+const agent = "addon-agy";
+const writes = [];
+let connected = false, credential, binding;
+const network = window.fetch.bind(window);
+window.fetch = async (input, options) => {
+  const url = new URL(input, location.origin);
+  const post = options?.method === "POST";
+  switch (url.pathname) {
+    case "/api/auth/gitlab/me": return Response.json({
+      user: { id: 42, username: "alice" }, canWrite: true, canManageAgentAuth: false,
+      docsUrl: "https://docs.example", codingAgentAddons: [{ id: agent, displayName: "AGY", login: ["apikey"] }],
+    });
+    case "/api/task-groups": return Response.json({ groups: [], statusCounts: { all: 0 } });
+    case "/api/project-stars": return Response.json({ projectIds: [] });
+    case "/api/approvals": return Response.json({ approvals: [] });
+    case "/api/projects/connected": return Response.json({ projects: [] });
+    case "/api/gitlab/connect-config": return Response.json(config);
+    case "/api/gitlab/projects/connect-candidates": {
+      const pattern = url.searchParams.get("pattern");
+      return Response.json({ ...config, pattern, projects: pattern === "absent" ? [] : [repo], truncated: false });
+    }
+    case "/api/gitlab/projects/connect-status": return Response.json({
+      projects: [{ ...repo, status: connected ? "configured" : "unconfigured", botAccessLevel: connected ? 30 : 0,
+        missing: connected ? [] : ["bot_access", "webhook"] }],
+    });
+    case "/api/gitlab/projects/connect":
+      connected = true;
+      writes.push(JSON.parse(options.body).projectIds);
+      return Response.json({ results: [{ ...repo, status: "ok", member: { action: "added" }, hook: { action: "created" } }] });
+    case "/api/projects/71/profile": return Response.json({
+      projectId: 71, projectPath: repo.pathWithNamespace, settings: DEFAULT_PROFILE_SETTINGS, role: "maintainer", rules: [],
+    });
+    case "/api/projects/71/settings/effective": return Response.json({
+      projectPath: repo.pathWithNamespace, settings: [
+        { key: "runPreference.defaultAgent", value: agent, source: { layer: "system" } },
+        { key: "credential.binding", value: binding ? { agent, status: "resolved", bindingId: binding.id }
+          : { agent, status: "none" }, source: { layer: "project" } },
+        { key: "reviewView.mode", value: false, source: { layer: "system" } },
+      ],
+    });
+    case "/api/auth-sources": return Response.json({ agents: [] });
+    case "/api/preferences/project/71": return Response.json({
+      scopeKind: "project", scopeRef: "71", projectPath: repo.pathWithNamespace, defaultAgent: null, perAgent: {},
+      layeredPreferenceEffective: true,
+    });
+    case "/api/preferences/effective": return Response.json({
+      defaultAgent: { value: agent, source }, perAgent: {}, chain: [source], layeredPreferenceEffective: true,
+    });
+    case "/api/credentials":
+      if (!post) return Response.json({ credentials: credential ? [credential] : [] });
+      writes.push("create");
+      credential = { id: "owned", agent, label: "sample-key", method: "apikey", ownerGitlabUserId: 42, ownerUsername: "alice",
+        createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" };
+      return Response.json(credential);
+    case "/api/credentials/owned/verify":
+      writes.push("verify");
+      credential.verifiedOk = credential.verifiedOk === false;
+      credential.verifiedAt = new Date().toISOString();
+      return Response.json({ verified: { ok: credential.verifiedOk, at: credential.verifiedAt,
+        message: credential.verifiedOk ? "验证成功" : "请重试" } });
+    case "/api/projects/71/credential-bindings":
+      if (!post) return Response.json({ bindings: binding ? [binding] : [], canUnbindOthers: true });
+      writes.push(JSON.parse(options.body));
+      binding = { ...credential, id: "binding-1", credentialId: credential.id, runnerAgent: agent, primary: true,
+        boundAt: credential.createdAt, boundByUserId: 42, targetKind: "project", targetRef: "71", effectiveForAgents: [agent] };
+      return Response.json(binding);
+    default:
+      if (post) writes.push(url.pathname);
+      return Response.json({ error: "Not part of this fixture" }, { status: 404 });
+  }
+};
+
+createRoot(document.getElementById("fixture")).render(<BrowserRouter><App /></BrowserRouter>);
+const get = selector => document.querySelector(selector);
+const find = (selector, label) => [...document.querySelectorAll(selector)].find(item => item.textContent.includes(label));
+const title = ".console-guide .driver-popover-title";
+const progress = () => localStorage.getItem("ci-agent.setup.42");
+const next = () => get(".console-guide .driver-popover-next-btn").click();
+async function wait(check, label) {
+  const deadline = performance.now() + 5000;
+  while (!check()) {
+    if (performance.now() >= deadline) throw Error(label + " on " + location.pathname + " (" + get(title)?.textContent + ")");
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  }
+}
+const step = label => wait(() => find(title, label), label);
+function type(selector, value) {
+  const field = get(selector);
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, value);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+}
+function choose(selector, value) {
+  const field = get(selector);
+  field.value = value;
+  field.dispatchEvent(new Event("change", { bubbles: true }));
+}
+try {
+  await step("先找到你的项目");
+  get(".sidebar a[href^='/projects']").click();
+  await step("选择一个 GitLab 项目");
+  get(".project-connect-button").click();
+  await step("搜索要接入的项目");
+  const focused = document.activeElement === get("#repo-pattern");
+  type("#repo-pattern", "absent");
+  await step("没有找到");
+  find(".guide-links button", "体验合成示例").click();
+  await step("只读示例");
+  next();
+  await wait(() => find(".console-guide", "demo/web !8"), "sample receipt");
+  const independentSample = !get(".guide-links a") && JSON.parse(progress()).page === "projects";
+  find(".guide-links button", "返回").click();
+  await step("没有找到");
+  find(".guide-links button", "查看接入申请").click();
+  await step("向维护者申请");
+  find(".guide-links button", "返回").click();
+  await step("没有找到");
+  type("#repo-pattern", "sample/ui");
+  const selector = 'input[aria-label="选择 sample/ui"]';
+  await wait(() => get(selector), "candidate");
+  get(selector).click();
+  await step("只接入选中的仓库");
+  get(".repo-picker .repo-foot .btn-primary").click();
+  await step("确认接入范围");
+  const noEarlyConnect = writes.length === 0;
+  get(".repo-confirm .auth-confirm-foot .btn-primary").click();
+  await step("逐项查看接入结果");
+  get(".repo-other-results a").click();
+  await step("检查 addon-agy 凭证");
+  get(".project-readiness-items a").click();
+  await wait(() => get(".runner-route-controls a[href='/settings/credentials']") && find(title, "凭证"), "project binding");
+  get(".runner-route-controls a[href='/settings/credentials']").click();
+  await step("添加个人凭证");
+  get('[data-testid="cred-new"]').click();
+  await step("Gemini API Key");
+  choose('[data-testid="cred-source-select"]', "codex");
+  await wait(() => !get('[data-testid="cred-kind-interactive"]').disabled, "switch source");
+  get('[data-testid="cred-kind-interactive"]').click();
+  await step("使用 Codex 交互式登录");
+  choose('[data-testid="cred-source-select"]', agent);
+  await step("Gemini API Key");
+  type(".cred-dialog input[type='text']", "sample-key");
+  type(".cred-dialog input[type='password']", "fixture-material");
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  await wait(() => !get(title) && get(".cred-dialog .guide-button"), "paused inside credential dialog");
+  const retained = get(".cred-dialog input[type='password']").value === "fixture-material";
+  get(".cred-dialog .guide-button").click();
+  await step("Gemini API Key");
+  const privateDraft = !get(".console-guide").textContent.includes("fixture-material") && !progress().includes("fixture-material");
+  const noEarlyCreate = writes.length === 1;
+  get(".cred-dialog .auth-confirm-foot .btn-primary").click();
+  await step("确认这份授权可用");
+  const verify = '[data-testid="cred-verify-owned"]';
+  get(verify).click();
+  await wait(() => credential.verifiedOk === false && find(title, "确认这份授权可用") && !get(verify)?.disabled, "failed verify");
+  get(verify).click();
+  await step("已验证，可以绑定项目");
+  const persisted = JSON.parse(progress());
+  next();
+  await step("选中后立即保存");
+  const noEarlyBinding = writes.length === 4;
+  choose('[data-testid="runner-credential-addon-agy"]', "credential:owned");
+  await step("检查「当前生效」");
+  next();
+  await step("四项已确认");
+  const firstReview = get(".project-first-review a").href;
+  next();
+  await step("找到对应的审查任务");
+  const awaitingReview = JSON.parse(progress()).page === "review" && location.search.includes("project=71");
+  await network("/receipt", { method: "POST", body: JSON.stringify({
+    focused, independentSample, noEarlyConnect, noEarlyCreate, retained, privateDraft, persisted, noEarlyBinding, firstReview, awaitingReview, writes,
+  }) });
+} catch (error) {
+  await network("/receipt", { method: "POST", body: JSON.stringify({ error: error.message, writes }) });
+}
+`;
+
+it.skipIf(!chrome)("guides the real console without submitting project, credential or binding changes on behalf of the operator", async () => {
+  const bundle = await esbuild.build({
+    bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
+    define: { "import.meta.env.DEV": "false", __CI_AGENT_BUILD_SHA__: JSON.stringify("feed".repeat(10)) },
+    alias: { "@": path.resolve("apps/web/src") },
+    stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") },
+  });
+  const css = await Promise.all(["node_modules/driver.js/dist/driver.css", "src/styles.css", "src/components/onboarding/guide.css"]
+    .map(file => readFile(path.resolve("apps/web", file), "utf8")));
+  let report!: (value: unknown) => void;
+  const receipt = new Promise<unknown>(resolve => { report = resolve; });
+  const server = createServer(async (request, response) => {
+    if (request.url === "/fixture.js") {
+      response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
+    } else if (request.url === "/receipt" && request.method === "POST") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      report(JSON.parse(body));
+      response.writeHead(204).end();
+    } else {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+        .end('<!doctype html><style>' + css.join("\n") + '</style><main id="fixture"></main><script type="module" src="/fixture.js"></script>');
+    }
+  });
+  const profile = await mkdtemp(path.join(os.tmpdir(), "onboarding-chromium-"));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No onboarding fixture socket");
+  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1440,900",
+    `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/tasks?scope=all`], { stdio: "ignore" });
+  const closed = once(child, "close");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    expect(await Promise.race([
+      receipt, closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No onboarding receipt")), 25_000); }),
+    ])).toEqual({
+      focused: true, independentSample: true,
+      noEarlyConnect: true, noEarlyCreate: true, retained: true, privateDraft: true, noEarlyBinding: true,
+      persisted: { page: "credentials", projectId: "71", agent: "addon-agy" },
+      firstReview: "https://gitlab.example/sample/ui/-/merge_requests", awaitingReview: true,
+      writes: [[71], "create", "verify", "verify", { credentialId: "owned", runnerAgent: "addon-agy" }],
+    });
+  } finally {
+    clearTimeout(timer);
+    child.kill();
+    await closed.catch(() => undefined);
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}, 35_000);

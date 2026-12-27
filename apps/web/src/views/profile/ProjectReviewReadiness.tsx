@@ -14,6 +14,7 @@ import {
   type ProjectSettingSource,
 } from "../../api.ts";
 import { AGENT_LABEL } from "../../components/credentials/MyCredentialsSection.tsx";
+import { ReadinessGuide } from "../../components/onboarding/ProjectGuide.tsx";
 
 type Readiness = {
   effective?: ProjectEffectiveSettings;
@@ -49,14 +50,15 @@ function ReadinessRow({ label, status, children }: {
   return <div className={status}><dt><Icon aria-hidden="true" size={16} />{label}</dt>{children}</div>;
 }
 
-export function ProjectReviewReadiness({ projectId, connection, overview = false }: {
+export function ProjectReviewReadiness({ projectId, connection, overview = false, guideRecheck }: {
   projectId: number;
   connection: ProjectConnectPreviewItem | null | undefined;
   overview?: boolean;
+  guideRecheck?: () => void;
 }) {
   const [open, setOpen] = useState(true);
   const [readiness, setReadiness] = useState<Readiness>();
-  const [binding, setBinding] = useState<CredentialBinding>();
+  const [binding, setBinding] = useState<CredentialBinding | null>();
   useEffect(() => {
     let current = true;
     const id = String(projectId);
@@ -86,8 +88,8 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
     setBinding(undefined);
     if (target) {
       void fetchCredentialBindings(target).then(
-        ({ bindings }) => { if (current) setBinding(bindings.find(({ id }) => id === bindingId)); },
-        () => { if (current) setBinding(undefined); },
+        ({ bindings }) => { if (current) setBinding(bindings.find(({ id }) => id === bindingId) ?? null); },
+        () => { if (current) setBinding(null); },
       );
     }
     return () => { current = false; };
@@ -105,8 +107,12 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
     : "Agent";
   const activeBinding = bindingId && binding?.id === bindingId ? binding : undefined;
   const credentialInvalid = activeBinding?.disabledReason !== undefined || activeBinding?.verifiedOk === false;
-  const credentialReady = activeBinding?.verifiedOk === true && !credentialInvalid;
+  const credentialReady = activeBinding?.verifiedOk === true && !credentialInvalid
+    && activeBinding.quotaState !== "exhausted" && activeBinding.quotaState !== "reserved"
+    && (activeBinding.effectiveForAgents?.some(item => item === agent) ?? activeBinding.effective ?? true);
   const credentialMissing = selected?.status === "none";
+  const checkCredential = credentialMissing || credentialInvalid || Boolean(activeBinding && !credentialReady);
+  const checkingBinding = bindingId && credential && bindingTarget(String(projectId), credential.source) && binding === undefined;
   const reviewTrigger = readiness?.config?.reviewTrigger;
   const botUsername = readiness?.config?.botUsername;
   const credentialText = credentialMissing ? "未找到可用凭证"
@@ -127,6 +133,9 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
 
   return (
     <section className="pp-card project-review-readiness" aria-label="首评审就绪" id={overview ? "first-review" : undefined}>
+      {guideRecheck && readiness && connection !== undefined && !checkingBinding &&
+        <ReadinessGuide connection={connection} ready={allConfirmed && Boolean(reviewUrl)}
+          checkCredential={checkCredential} agent={name} open={open} recheck={guideRecheck} />}
       <div className="pp-card-head">
         <h2>{overview ? "首评审就绪" : <button aria-controls="project-readiness-detail" aria-expanded={open}
           className="project-readiness-toggle" onClick={() => setOpen(!open)} type="button">
@@ -146,7 +155,7 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
             {selected?.status === "resolved" && credential && (
               <dd className="pp-note">{activeBinding?.label ? `${activeBinding.label} · ` : ""}来源 {settingSource(credential.source)}</dd>
             )}
-            {(credentialMissing || credentialInvalid) && <dd>
+            {checkCredential && <dd>
               <Link state={{ settingsReturn: overview ? { pathname: `/profile/${projectId}`, hash: "#first-review" }
                 : { pathname: `/profile/${projectId}/connection` } }}
                 to={`/profile/${projectId}/settings#credentials`}>检查项目凭证</Link>
