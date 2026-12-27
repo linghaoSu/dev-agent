@@ -397,7 +397,7 @@ export class SubstrateReviewDispatcher {
     return { targetBranch, targetSha };
   }
 
-  async dispatch(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: () => Promise<unknown>,
+  async dispatch(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: (phase?: "review-browser-start") => Promise<unknown>,
     cancellation: AbortSignal, projectInput?: ProjectReferenceInput,
     readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>,
     gitIdentity?: SubstrateReviewInput["gitIdentity"],
@@ -445,7 +445,7 @@ export class SubstrateReviewDispatcher {
     }
   }
 
-  private async dispatchRun(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: () => Promise<unknown>,
+  private async dispatchRun(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: (phase?: "review-browser-start") => Promise<unknown>,
     signal: AbortSignal, progress: (phase: string, detail?: string, suppressHeartbeat?: boolean) => Promise<void>,
     projectInput?: ProjectReferenceInput,
     readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>,
@@ -514,6 +514,7 @@ export class SubstrateReviewDispatcher {
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
     if (staged.skillPackages && (!this.skillStore || notice)) throw new Error("Substrate checkout cannot deliver pinned skills");
+    const browserReview = staged.browserArtifactsVersion && ["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger);
     let storeClaim: ReviewStoreClaim | undefined;
     if (staged.outputKind !== outputKind) throw new Error("Substrate task changed its pinned output kind");
     if (notice) {
@@ -576,7 +577,8 @@ export class SubstrateReviewDispatcher {
           const checkOwner = async () => {
             await continuation?.assertApproved();
             await assertTestEgress?.();
-            await assertClaim();
+            if (browserReview) await assertClaim("review-browser-start");
+            else await assertClaim();
             if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Substrate review cannot start without its active task claim");
           };
           let run;

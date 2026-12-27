@@ -1402,6 +1402,8 @@ const SOURCE_TASK_RUNTIME_FIELDS = [
   "fixPreview", "fixPreviewRetry",
   "substrateRebasePublication", "dockerCommitsPublication",
   "dockerPlaywrightReview",
+  "dockerVisualReview", "reviewBrowserOffTaskId",
+  "substrateVisualVerification", "substrateVisualVerificationTrigger",
   "runnerSubstrateReview",
   "substrateWorkerWait",
   "projectCapacityWait",

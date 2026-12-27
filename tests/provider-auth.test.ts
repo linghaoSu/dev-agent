@@ -1435,6 +1435,8 @@ describe("provider selection and per-launch injection", () => {
       providerResolved: { agent: "claude" },
       providerPreResolved: { agent: "claude", resolvedAt: "2026-01-01T00:00:00.000Z" },
       runnerSandbox: { backend: "ax" },
+      dockerVisualReview: { status: "enabled" }, reviewBrowserOffTaskId: "old-task",
+      substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "all",
       axNativeResult: { receipt: "old-task" },
       axIssueDraftPublication: { taskId: "old-task" },
       runnerControlledBackend: { taskId: "old-task", state: "create-intent" },

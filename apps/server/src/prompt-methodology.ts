@@ -198,8 +198,8 @@ export function integrationValidationBlock(
       lines: [
         "Integration validation requirement:",
         "The reviewer explicitly disabled integration validation with `--no-integration`.",
-        "Do not use any integration or browser environment for this review, even if it is available, and do not require runtime artifacts.",
-        "Complete the review with static analysis and available non-integration tests only; mention this constraint if it affects confidence.",
+        "Do not use any integration environment for this review, even if it is available, and do not require runtime artifacts.",
+        "Complete the review with static analysis and available non-integration tests only. Mention this constraint if it affects confidence.",
       ],
     };
   }

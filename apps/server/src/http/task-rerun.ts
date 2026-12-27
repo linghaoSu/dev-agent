@@ -9,6 +9,7 @@ import { isAgentName } from "../default-agent.ts";
 import { reviewScopes } from "./slash-commands.ts";
 import { payloadWithoutProviderPreResolved, payloadWithoutProviderResolved } from "../provider-config.ts";
 import { taskPromptLanguage } from "../prompt-language.ts";
+import { reviewBrowserWasOff } from "../review-visual-verification.ts";
 import {
   buildRerunProviderRequest,
   providerPreResolvedFromTask,
@@ -106,10 +107,16 @@ export function sourceReviewScope(task: Task): ReviewScope {
   return task.command?.kind === "review" ? task.command.scope : "diff";
 }
 
-function retryLanguage(task: Task, generation?: number, headSha?: string) {
+function retryPreferences(task: Task, generation?: number, headSha?: string):
+  Pick<CreateTaskInput, "retryPromptLanguage" | "retryReviewBrowserOff"> {
   if ((generation !== undefined && task.generation !== undefined && generation !== task.generation) ||
-      (headSha && headSha !== task.headSha)) return undefined;
-  return taskPromptLanguage(task);
+      (headSha && headSha !== task.headSha)) return {};
+  return { retryPromptLanguage: taskPromptLanguage(task), retryReviewBrowserOff: reviewBrowserWasOff(task) };
+}
+
+function matchesRetryPreferences(task: Task, preferences: Pick<CreateTaskInput, "retryPromptLanguage" | "retryReviewBrowserOff">) {
+  return (preferences.retryPromptLanguage === undefined || taskPromptLanguage(task) === preferences.retryPromptLanguage) &&
+    (!preferences.retryReviewBrowserOff || reviewBrowserWasOff(task));
 }
 
 interface NativeReviewRerunDeps {
@@ -171,10 +178,10 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
   // active rerun only stands in for this one when its focus is the same.
   const instruction = reviewInstructionOf(sourceTask);
   const integration = options.integration ?? (sourceTask.command?.kind === "review" ? sourceTask.command.integration : undefined);
-  const language = retryLanguage(sourceTask, generation, headSha ?? lifecycle?.headSha);
+  const preferences = retryPreferences(sourceTask, generation, headSha ?? lifecycle?.headSha);
   const sameReview = (task: Task) => reviewInstructionOf(task) === instruction && sourceReviewScope(task) === scope &&
     (task.command?.kind === "review" ? task.command.integration : undefined) === integration &&
-    (language === undefined || taskPromptLanguage(task) === language);
+    matchesRetryPreferences(task, preferences);
   const matchingRerun = activeTasks.find((task) =>
     isMatchingManualReviewRerunTask(task, agent, generation, headSha) && sameReview(task)
   );
@@ -239,7 +246,7 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
     approvalActor: sourceTask.approvalActor,
     generation,
     ...(headSha ? { headSha } : {}),
-    retryPromptLanguage: language,
+    ...preferences,
     rerunReason: MANUAL_REVIEW_RERUN_REASON,
   });
   if (!reservation.created) {
@@ -562,7 +569,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   }
   const requested: CreateTaskInput = {
     ...createInput,
-    retryPromptLanguage: retryLanguage(sourceTask, createInput.generation, reviewHead ?? createInput.headSha),
+    ...retryPreferences(sourceTask, createInput.generation, reviewHead ?? createInput.headSha),
     ...(approvedPlan ? { dedupeSuffix: issueImplementationRetryDedupeSuffix(approvedPlan.artifactId, sourceTask.id) } : {}),
     payload,
     triggerActor: input.actor,
@@ -576,6 +583,9 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
       }, { artifactId: mrPlan.revision.id, planHash: mrPlan.revision.planHash })
     : await store.tryCreateTask(requested);
   if (!reservation) return { statusCode: 409, body: { error: "修订的计划版本已失效，请刷新当前计划" } };
+  if (!reservation.created && requested.trigger === "SLASH_REVIEW" && !matchesRetryPreferences(reservation.task, requested)) {
+    return { statusCode: 409, body: { error: "Merge request review with different preferences already active", taskId: reservation.task.id } };
+  }
   if (mrPlan.revision && !reservation.created && isTerminalTaskStatus(reservation.task.status)) {
     return { statusCode: 409, body: { error: "此修订已有重跑记录，请打开最新任务", taskId: reservation.task.id } };
   }

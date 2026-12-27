@@ -2241,22 +2241,23 @@ export function defineTaskStoreContract({
       });
     });
 
-    it("preserves the first language choice under a new lease, even for a stale claimant", async () => {
+    it("preserves the first language choice and browser opt-out under a stale claimant's new lease", async () => {
       await withStore(createStore, async store => {
         const task = await store.createTask(createReviewInput({ payload: {
           object_kind: "merge_request", taskPromptLanguage: { taskId: "another-task", value: "en" },
         } }));
         const claim = { taskId: task.id, workerPhase: "PREPARING", substrateReview: true } as const;
-        await store.claimProcessTask({ ...claim, runOwner: "worker-a", promptLanguage: "none",
+        await store.claimProcessTask({ ...claim, runOwner: "worker-a", promptLanguage: "none", reviewBrowserOff: true,
           claimUntil: expiredProcessClaimUntil, now: new Date(40_000).toISOString() });
-        const recovered = await store.claimProcessTask({ ...claim, runOwner: "worker-b", promptLanguage: "zh-CN",
+        const recovered = await store.claimProcessTask({ ...claim, runOwner: "worker-b", promptLanguage: "zh-CN", reviewBrowserOff: false,
           claimUntil: processClaimUntil, now: processClaimAt });
         expect(recovered?.payload).toMatchObject({
           object_kind: "merge_request", runnerSubstrateReview: true, taskPromptLanguage: { taskId: task.id, value: "none" },
+          reviewBrowserOffTaskId: task.id,
         });
-        const retry = await store.createTask(createReviewInput({ dedupeSuffix: "retry", retryPromptLanguage: "none" }));
+        const retry = await store.createTask(createReviewInput({ dedupeSuffix: "retry", retryPromptLanguage: "none", retryReviewBrowserOff: true }));
         expect(retry.id).not.toBe(task.id);
-        expect(retry.payload).toMatchObject({ taskPromptLanguage: { taskId: retry.id, value: "none" } });
+        expect(retry.payload).toMatchObject({ taskPromptLanguage: { taskId: retry.id, value: "none" }, reviewBrowserOffTaskId: retry.id });
       });
     });
 

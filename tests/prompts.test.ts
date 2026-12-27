@@ -268,8 +268,9 @@ describe("buildPrompt", () => {
     expect(forcedPrompt).toContain("You MUST use the provided integration environment");
     expect(forcedPrompt).toContain("never invent validation results");
     expect(disabledPrompt).toContain("The reviewer explicitly disabled integration validation with `--no-integration`");
-    expect(disabledPrompt).toContain("Do not use any integration or browser environment for this review");
+    expect(disabledPrompt).toContain("Do not use any integration environment for this review");
     expect(disabledPrompt).toContain("do not require runtime artifacts");
+    expect(disabledPrompt).not.toMatch(/browser|visualVerification|playwright|selenium/i);
   });
 
   it("injects the /review focus only when the reviewer wrote one", () => {

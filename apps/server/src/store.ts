@@ -143,8 +143,10 @@ export interface CreateTaskInput {
   lastReviewedSha?: string;
   processAfter?: string;
   rerunReason?: string;
-  /** Only an explicit retry may carry a validated first-run choice into a new row. */
+  /** Only a retry or a verified follow-up may carry a first-run choice into a new row. */
   retryPromptLanguage?: PromptLanguage;
+  /** A retry may retain a browser restriction, never a grant. */
+  retryReviewBrowserOff?: boolean;
   lifecycleEventTime?: string;
   /**
    * Whether this delivery may REOPEN a CLOSED lifecycle. Defaults to true when
@@ -281,6 +283,7 @@ export interface ClaimProcessTaskInput {
   /** Set only by the deployment's agent worker. Recovery never waits for its own slot. */
   projectCapacity?: { limit: number; excludedTriggers: TriggerType[]; retryAt: string; attempts: number };
   promptLanguage?: PromptLanguage;
+  reviewBrowserOff?: boolean;
   now: string;
 }
 
@@ -290,14 +293,16 @@ export function projectCapacityDelay(taskId: string, payload: unknown, capacity:
   return { processAfter: retryAt, payload: { ...record, [PROJECT_CAPACITY_WAIT_KEY]: { taskId, retryAt, attempts } } };
 }
 
-function withPromptLanguage(payload: unknown, taskId: string, value: PromptLanguage) {
+function withPromptPreferences(payload: unknown, taskId: string, value?: PromptLanguage, browserOff?: boolean) {
+  if (!value && !browserOff) return payload;
   const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { webhook: payload };
-  return { ...record, taskPromptLanguage: { taskId, value } };
+  return { ...record, ...(value && { taskPromptLanguage: { taskId, value } }),
+    ...(browserOff && { reviewBrowserOffTaskId: taskId }) };
 }
 
 export function newTaskIdentity(input: CreateTaskInput) {
   const id = randomUUID();
-  return { id, payload: input.retryPromptLanguage ? withPromptLanguage(input.payload, id, input.retryPromptLanguage) : input.payload };
+  return { id, payload: withPromptPreferences(input.payload, id, input.retryPromptLanguage, input.retryReviewBrowserOff) };
 }
 
 // Read the current payload under the same lock as the lease. A stale claimant
@@ -307,16 +312,16 @@ export function processClaimRoute(input: ClaimProcessTaskInput, status: string, 
   const pinned = isPinnedSubstrateReview({ payload });
   if (pinned !== input.substrateReview && (pinned || status !== "PENDING" || savedRunnerRoute({ payload }))) return undefined;
   const newRoute = input.substrateReview && status === "PENDING";
-  const newLanguage = !taskPromptLanguage({ id: input.taskId, payload }) && input.promptLanguage;
+  const newLanguage = taskPromptLanguage({ id: input.taskId, payload }) ? undefined : input.promptLanguage;
   const wasWaiting = payload && typeof payload === "object" && Object.hasOwn(payload, PROJECT_CAPACITY_WAIT_KEY);
-  if (!newRoute && !newLanguage && !wasWaiting) return {};
+  if (!newRoute && !newLanguage && !wasWaiting && !input.reviewBrowserOff) return {};
   const resumed = wasWaiting ? { processAfter: undefined } : {};
   if (wasWaiting) {
     const cleaned = { ...payload as Record<string, unknown> };
     delete cleaned[PROJECT_CAPACITY_WAIT_KEY];
     payload = cleaned;
   }
-  if (newLanguage) payload = withPromptLanguage(payload, input.taskId, newLanguage);
+  payload = withPromptPreferences(payload, input.taskId, newLanguage, input.reviewBrowserOff);
   if (!newRoute) return { payload, ...resumed };
   const nativePayload = payloadWithSubstrateReview(payload);
   delete nativePayload[SUBSTRATE_WORKER_WAIT_KEY];
