@@ -49,6 +49,16 @@ case "$*" in
   "inspect --format {{json .Mounts}} -- existing-server") cat "$NIGHTLY_FIXTURE/live-mounts" ;;
   compose*"ps --status running -q postgres")
     if [[ -n ${db_running:-} ]]; then echo postgres; fi ;;
+  compose*"ps --status running -q "*) echo "${!#}" ;;
+  "inspect --format {{.Config.Image}} -- "*)
+    if [[ ${!#} == server ]]; then echo private-fixture
+    elif [[ ${!#} == redis ]]; then echo docker.io/library/redis:7-alpine
+    else jq -r --arg role "${!#}" '.images[if $role == "docker-capture" then "server" else $role end]' "$NIGHTLY_FIXTURE/manifest"; fi ;;
+  "network inspect -- dev-agent_default") [[ -z ${deny_network:-} ]] ;;
+  compose*"run --rm --no-deps --pull never -T -w /app/apps/server server node --import tsx src/runtime/substrate/check-receiver.ts")
+    echo check >> "$NIGHTLY_FIXTURE/receiver-checks"
+    echo private-fixture >&2
+    [[ -z ${deny_receiver:-} ]] ;;
   "volume ls -q --filter name=^dev-agent_postgres-data$")
     if [[ -n ${existing_volume:-} ]]; then echo dev-agent_postgres-data; fi ;;
   compose*"ps --all -q postgres") if [[ -n ${stopped_postgres:-} ]]; then echo postgres; fi ;;
@@ -308,6 +318,44 @@ if db_running=1 db_counts='0|0|0|1' bash deploy/release.sh check "v0.0.0-nightly
 grep -Fq 'reconcile failed migrations' guide.log
 cmp configured deploy/.env
 test ! -e guide-events
+
+# A staged replacement checks the installed stack without pulling or migrating.
+cp deploy/docker-compose.yml original-compose
+sed -i "s|/opt/fe-agent|$PWD/receiver-data|g" deploy/docker-compose.yml
+"$docker_bin" compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml config --format json |
+  jq '{mounts:[.services.server.volumes[] | {Source:.source,Destination:.target,Type:.type}],redis:.services.redis.image}' > receiver-layout
+jq .mounts receiver-layout > live-mounts
+mkdir -p receiver-data
+while read -r source; do mkdir -p "$source"; done < <(jq -r --arg root "$PWD/receiver-data/" '.[] | .Source | select(startswith($root))' live-mounts)
+jq -er .redis receiver-layout >> pulled
+cp pulled prepared-images
+cp events before-receiver
+receiver() {
+  live_server=1 db_running=1 bash deploy/release.sh "$1" "v0.0.0-nightly.$day" --receiver > receiver.log 2>&1
+}
+receiver check
+grep -Fq 'Running server image reference differs' receiver.log
+grep -Fq 'MATCH [deployment operator] web' receiver.log
+test "$(wc -l < receiver-checks)" == 1
+if grep -Fq private-fixture receiver.log; then exit 1; fi
+if missing=$(jq -r .images.runner manifest) receiver up; then exit 1; fi
+grep -Fq 'MISSING [release operator]' receiver.log
+if deny_network=1 receiver up; then exit 1; fi
+grep -Fq 'MISSING [network operator]' receiver.log
+if deny_receiver=1 receiver up; then exit 1; fi
+if grep -Fq private-fixture receiver.log; then exit 1; fi
+if unreleased=1 receiver up; then exit 1; fi
+grep -Fq 'Keep the original Control address and Atespace' receiver.log
+if db_counts='0|0|0|1' receiver up; then exit 1; fi
+grep -Fq 'reconcile failed migrations' receiver.log
+cmp prepared-images pulled
+cmp before-receiver events
+cmp configured deploy/.env
+receiver up
+diff -u <(cat before-receiver; printf 'up\nmigrate\nup\n') events
+cmp prepared-images pulled
+mv original-compose deploy/docker-compose.yml
+
 if db_running=1 new_work=1 guide docker check up; then exit 1; fi
 grep -Fq '1 pending/running tasks' guide.log
 diff -u <(echo pull) guide-events

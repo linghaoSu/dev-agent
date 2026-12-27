@@ -58,6 +58,20 @@ Use a separate checkout outside the previous one. When a Server container exists
 
 Confirm the database and mount paths. Back up PostgreSQL, credentials and persistent directories, pause new work and drain tasks and sessions. From the new checkout run `bash deploy/release.sh up "$tag"`. Keep the previous checkout for rollback. Verify schema compatibility or restore the database backup before returning to the previous release. Manage external Substrate upgrades [separately](./substrate-external).
 
+### Compare an existing receiver before switching
+
+For a move, rehearse against an isolated receiver with its own database, volumes, credentials and callback. Leave the source deployment untouched. Use a tagged checkout with a matching Server that includes the receiver check. Prepare its local release, add-on and Redis images first. Pause incoming work and back up the receiver.
+
+```bash
+bash deploy/release.sh check "$tag" --receiver
+# After reviewing the differences, repeat the gate and activate on the receiver.
+bash deploy/release.sh up "$tag" --receiver
+```
+
+The first command reads release metadata, inspects local images, mounts and the Docker network, and runs a temporary Server check with image pulls disabled. It compares the bundled migration files to the installed history. It never applies migrations, creates an Actor or changes a project route. The second command repeats these checks before switching. Keep the original Control address and Atespace until all recorded runs have been reconciled. Missing required images or add-on receipts, unfinished work or migrations, missing migration files and failed Control, issuer or review callback checks stop activation. The report names the responsible operator.
+
+For configured review projects, compare the last ordinary Codex initial review's execution receipt with the route for new tasks. When permitted, the check reads the recorded Actor template to compare its images and callback. `CHANGE` can be expected during upgrades. A missing sample, retired template or restricted template access is `UNTESTED`. Control TLS, issuer keys and the anonymous callback are checked from Server only. The cluster operator still verifies worker caches, gateway egress and signed callbacks. Project maintainers confirm browser access and the next task's actual backend. [Inspect individual destinations or routes](./substrate-egress).
+
 ### Prepare core and add-on images together
 
 Append `--prepull` to both tagged commands to pull up to four images concurrently.

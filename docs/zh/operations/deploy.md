@@ -58,6 +58,20 @@ git clone --depth 1 --branch "${tag:?Set tag to the new release}" https://github
 
 核对数据库和挂载路径。备份 PostgreSQL、凭据和持久化目录，暂停接单，等任务与会话结束后在新目录执行 `bash deploy/release.sh up "$tag"`。保留旧目录供回退。切回旧版前确认数据库结构兼容，必要时恢复备份。外部 Substrate 由集群管理员[单独升级](./substrate-external)。
 
+### 切换前核对已部署的接收端
+
+迁移演练只在隔离接收端进行，使用独立数据库、卷、凭据和受限回调，保持源实例不变。检出目标标签，使用同版且包含接收端检查的 Server。预先准备发布、扩展和 Redis 镜像，暂停接单并备份接收端。
+
+```bash
+bash deploy/release.sh check "$tag" --receiver
+# 核对差异后，在接收端复查并切换。
+bash deploy/release.sh up "$tag" --receiver
+```
+
+第一条命令读取发布元数据，核对本机镜像、挂载和 Docker 网络，临时运行 Server 检查并比对随版本提供的迁移文件与已安装记录。检查禁止拉取镜像，不执行迁移、不创建 Actor，也不更改项目路由。第二条命令会在切换前重做检查。存在未结执行记录时，保留原 Control 地址和 Atespace，等待核销。必需镜像或扩展回执缺失、任务或迁移未完成、迁移文件缺失、必需的 Control、签发方或评审回调核验失败都会阻止切换。报告标明相应处理人。
+
+已配置评审的项目会对比最近一次普通 Codex 首评的执行回执与新任务路由。权限允许时，还会只读核对原 Actor 模板的镜像和回调。升级时出现 `CHANGE` 可能符合预期。没有样本、模板已回收或查阅受限时标为 `UNTESTED`。Control 的 TLS、签发方密钥和匿名回调只从 Server 核验。集群管理员仍需确认节点缓存、网关出口和签名回调，项目维护者需验证浏览器访问和下一次任务的实际执行端。可[单独查看目标或路由](./substrate-egress)。
+
 ### 整组预拉主镜像和扩展镜像
 
 在两条带标签的命令末尾加上 `--prepull`，一次最多并行拉取四个镜像。

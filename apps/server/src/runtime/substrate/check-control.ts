@@ -1,8 +1,7 @@
-import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { SubstrateControlClient, SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
 import { parseSubstrateConnection } from "./actor-reaper.ts";
-import { checkReviewEgress } from "./check-egress.ts";
+import { checkControlAccess, checkReviewEgress } from "./check-egress.ts";
 import { readSubstrateDeploymentConfig } from "./review-config.ts";
 
 async function discoverAtespace(file: string) {
@@ -23,9 +22,7 @@ async function checkControl(file: string) {
   const { cleanup: { atespace, ...connection }, review } = await readSubstrateDeploymentConfig(file);
   const control = new SubstrateControlClient({ ...connection, rpcTimeoutMs: 5_000 });
   try {
-    // A missing random Actor is an expected GetActor response. Never start the reaper.
-    await control.getActor({ atespace, name: "dev-agent-check-" + randomUUID() });
-    console.log("Substrate Control GetActor completed. Server reached Control over verified TLS gRPC.");
+    console.log(await checkControlAccess(control, atespace));
   } finally {
     control.close();
   }

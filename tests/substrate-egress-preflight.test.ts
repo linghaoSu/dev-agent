@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { checkReviewEgress } from "../apps/server/src/runtime/substrate/check-egress.ts";
 import { checkAddonUpstreams } from "../apps/server/src/runtime/substrate/check-addon-upstreams.ts";
+import type { ReceiverSample } from "../apps/server/src/runtime/substrate/check-receiver.ts";
 import { parseGlobalEgressAllowedRules } from "../apps/server/src/runtime/substrate/review-config.ts";
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -62,6 +63,70 @@ it("shows project choices without secrets, network activity or implicit changes 
   await writeFile(file, JSON.stringify(settings));
   await expect(checkReviewEgress(env, "routes")).rejects.toThrow(/configuration/);
   expect(request).not.toHaveBeenCalled();
+});
+
+it("compares both observed backends with the configured routes and probes each Server destination once", async () => {
+  const { receiverReport } = await import("../apps/server/src/runtime/substrate/check-receiver.ts");
+  const env = await fixture();
+  const before = await readFile(env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE, "utf8");
+  const { images } = JSON.parse(before).review;
+  const key = generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ format: "jwk" });
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ keys: [key] })).mockResolvedValueOnce(new Response(null, { status: 401 }));
+  vi.stubGlobal("fetch", request);
+  const name = "ci-review-" + "d".repeat(40);
+  const old = [{ name: "CI_AGENT_REVIEW_ORIGIN", value: "https://old.private.test" }];
+  const control = {
+    getActor: vi.fn(async () => undefined), close: vi.fn(),
+    getActorTemplate: vi.fn(async () => ({ metadata: { name, atespace: "demo", uid: "opaque-uid", version: "1" },
+      containers: [
+        { name: "coding-agent", image: "private-image" },
+        { name: "gitlab-checkout", image: images.checkout, env: old },
+        { name: "management", image: images.manager, env: old },
+      ] })),
+  };
+  const report = await receiverReport(env, async () => new Map<number, ReceiverSample>([
+    [12, { backend: "docker" as const }],
+    [13, { backend: "substrate" as const, templateName: name, templateSpace: "demo" }],
+  ]), () => control);
+  const text = report.lines.join("\n");
+  expect(report.blocked).toBe(false);
+  expect(text).toContain("project=12 latest initial review ran on docker, configured=substrate");
+  expect(text).toContain("project=13 historical template: coding-agent, callback");
+  expect(text).toContain("UNTESTED worker caches");
+  expect(text).not.toMatch(/private-image|opaque-uid|old\.private|ate-secret|fixture-token|group\/fixture/);
+  expect(control.getActor).toHaveBeenCalledTimes(1);
+  expect(control.getActorTemplate).toHaveBeenCalledTimes(1);
+  expect(control.getActorTemplate).toHaveBeenCalledWith({ name, atespace: "demo" });
+  expect(control.close).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls.map(call => String(call[0]))).toEqual([
+    "https://issuer.example.test/openid/v1/jwks", "https://callback.example.test:8443/internal/substrate/run/input",
+  ]);
+  expect(await readFile(env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE, "utf8")).toBe(before);
+});
+
+it("separates unavailable template evidence from required TLS checks", async () => {
+  const { receiverReport } = await import("../apps/server/src/runtime/substrate/check-receiver.ts");
+  const env = await fixture();
+  const key = generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ format: "jwk" });
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ keys: [key] })).mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ keys: [key] }))
+    .mockRejectedValueOnce(new TypeError("private host", { cause: { code: "ERR_TLS_CERT_ALTNAME_INVALID" } }));
+  vi.stubGlobal("fetch", request);
+  const name = "ci-review-" + "f".repeat(40);
+  const sample = { backend: "substrate" as const, templateName: name, templateSpace: "demo" };
+  const control = { getActor: vi.fn(async () => undefined), getActorTemplate: vi.fn(async () => { throw new Error("private access"); }), close: vi.fn() };
+  const report = await receiverReport(env, async () => new Map([[12, sample], [13, sample]]), () => control);
+  expect(report.blocked).toBe(false);
+  expect(report.lines.join("\n")).toContain("historical template is unavailable");
+  expect(control.getActorTemplate).toHaveBeenCalledTimes(1);
+  const failure = await receiverReport(env, async () => new Map(), () => control);
+  expect(failure.blocked).toBe(true);
+  expect(failure.lines.join("\n")).toContain("certificate name");
+  expect(failure.lines.join("\n")).toContain("no unambiguous execution receipt");
+  expect(JSON.stringify([report, failure])).not.toMatch(/private access|private host|fixture-token/);
+  const docker = await receiverReport({ GITLAB_URL: env.GITLAB_URL }, async () => new Map(), () => { throw new Error(); });
+  expect(docker.blocked).toBe(false);
+  expect(request).toHaveBeenCalledTimes(4);
 });
 
 it("lists Docker browser policy origins separately from review rules without contacting either network", async () => {
