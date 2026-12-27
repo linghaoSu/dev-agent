@@ -24,6 +24,11 @@ styles. Export the prototype or key screens for review under `docs/design/`
 before implementing the approved design. Use synthetic data in any exported
 prototype or screenshot.
 
+Prefer existing console components and installed UI libraries. For missing
+interactions such as onboarding steps and guided tours, use a maintained,
+compatible component where possible. Keep custom code focused on product
+rules, permissions, and server state.
+
 ## Review scope and defensive checks
 
 - Fix regressions in supported workflows and concrete paths to authorization

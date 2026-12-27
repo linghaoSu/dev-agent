@@ -10,6 +10,7 @@ const guides = [
 ]
 
 const userPages = [
+  { link: '/guide/onboarding', en: 'Try the first review', zh: '体验首次评审' },
   { link: '/guide/connect-repository', en: 'Connect a repository', zh: '接入仓库' },
   { link: '/guide/commands', en: 'Command reference', zh: '命令参考' },
   { link: '/guide/console', en: 'Web console', zh: 'Web 控制台' },

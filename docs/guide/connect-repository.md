@@ -1,5 +1,7 @@
 # Connect a repository (Users)
 
+If you need a maintainer to connect your project, [try the first review with a sample project](./onboarding.md) first.
+
 For the bot to receive a project's events, two things must hold: the bot is a **Developer** member of the project, and the project has a **webhook** pointing at Dev Agent. The console does both in one step; no changes to the project's CI configuration are needed.
 
 ## Prerequisites
