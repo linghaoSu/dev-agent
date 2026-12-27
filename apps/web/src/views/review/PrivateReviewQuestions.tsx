@@ -25,7 +25,9 @@ const latest: HistoryPosition = { query: "", offset: 0 };
 const suggestions = ["概括这次修改和影响范围", "哪些改动最容易引入回归？", "有哪些值得补充的测试？"];
 const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败，请稍后重试", CANCELLED: "已取消" };
 
-function questionStatus({ status, admissionFailed, failureReason }: PrivateRow) {
+function questionStatus({ status, admissionFailed, failureReason }: PrivateRow, archived: boolean) {
+  if (archived && (status === "RUNNING" || status === "PENDING")) return "旧版未完成";
+  if (archived && status === "FAILED") return "提问失败";
   if (status !== "FAILED") return labels[status];
   if (admissionFailed) return "未能启动，请检查权限和版本后重试";
   if (failureReason === "timeout") return "回答超时，请稍后重试";
@@ -33,13 +35,15 @@ function questionStatus({ status, admissionFailed, failureReason }: PrivateRow) 
   return labels.FAILED;
 }
 
-export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied, onAccessLost, items, onJump, onJumpFile, onRemove, onRestore, onSent, files, onOpen, onClose }: {
+export function PrivateReviewQuestions({ viewer, viewId, revision, archived, open, denied, onAccessLost, onReload, items, onJump, onJumpFile, onRemove, onRestore, onSent, files, onOpen, onClose }: {
   viewer?: string;
   viewId: string;
   revision: QuestionRevision | null;
+  archived: boolean;
   open: boolean;
   denied: boolean;
   onAccessLost: () => void;
+  onReload: () => void;
   items: QuestionReference[];
   onJump: (item: ChatTarget) => void;
   onJumpFile: (fileId: string) => void;
@@ -112,7 +116,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
   // Once a running turn offered live steering, a transient capability loss
   // must never turn Enter into cancellation. Stopping is still explicit.
   const awaitingControl = active && reply?.hadControl && !reply.canSteer && !items.length && !images.length;
-  const selection = items[0] ?? (replyId || canAskReview || images.length ? revision : null);
+  const selection = archived ? null : items[0] ?? (replyId || canAskReview || images.length ? revision : null);
   const selectionKey = JSON.stringify([items, replyId]);
   const references = items.map(item => {
     if (!("anchor" in item)) {
@@ -170,11 +174,11 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
     const load = async () => {
       try {
         const { questions: rows, canAskReview, hasMore } = await readQuestionHistory(viewId, revision, controller.signal, viewer, {
-          ...requested.current, stopped: stopped.current, through: [...checkpoint.current, ...requested.current.through],
+          ...requested.current, archived, stopped: stopped.current, through: [...checkpoint.current, ...requested.current.through],
         });
         if (controller.signal.aborted) return;
         for (const row of rows) if (row.status === "CANCELLED") stopped.current.add(row.id);
-        const inProgress = rows.filter(row => questionInProgress(row) && !stopped.current.has(row.id));
+        const inProgress = archived ? [] : rows.filter(row => questionInProgress(row) && !stopped.current.has(row.id));
         checkpoint.current = rows.length ? [rows[0].id, ...inProgress.map(row => row.id)] : [];
         setHasMore(hasMore);
         setLoaded(true);
@@ -203,6 +207,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
           setLoadError(failure.status === 409 ? "stale" : "stopped");
           return;
         }
+        if (archived) setLoaded(false);
         setLoadError("retrying");
         timer = window.setTimeout(load, retryDelay);
         retryDelay = Math.min(retryDelay * 2, 30_000);
@@ -210,7 +215,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
     };
     void load();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [open, viewer, viewId, revision, available, submitted, refresh, onAccessLost]);
+  }, [open, viewer, viewId, revision, archived, available, submitted, refresh, onAccessLost]);
 
   const focusReply = (id: string | null) => {
     setReplyId(id);
@@ -387,7 +392,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
         <div className="rv-dialog-head">
           <div className="rv-chat-heading">
             <MessagesSquare size={19} aria-hidden="true" />
-            <div><h2>智能问答</h2><small>本次审查 · {verified && active ? "正在回答" : "仅你可见"}</small></div>
+            <div><h2>智能问答</h2><small>{archived ? "旧版本 · 只读" : "本次审查"} · {verified && active ? "正在回答" : "仅你可见"}</small></div>
           </div>
           <button className="rv-icon-btn" onClick={() => setLeft(!left)} type="button"
             title={left ? "移至右侧" : "移至左侧"} aria-label={left ? "移至右侧" : "移至左侧"}>
@@ -397,6 +402,10 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
             <span aria-hidden="true">−</span>
           </button>
         </div>
+        {verified && archived && revision && <div className="rv-chat-privacy" role="status">
+          已有新提交，引用仍定位到原版本
+          <code title={revision.headSha}>{revision.headSha.slice(0, 8)}</code>
+        </div>}
         {verified && questions.length > 0 && <div className="rv-chat-history" role="group" aria-label="问答记录">
           <input type="search" className="rv-route-search" placeholder="搜索问题或回答" aria-label="搜索问题或回答"
             autoComplete="off" spellCheck={false} value={history.query}
@@ -417,10 +426,12 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
               </div>}
               {denied && <p role="status">无法读取私有提问。请确认登录账号和项目权限。草稿已清除，关闭后重新打开可重试。</p>}
               {available && !verified && !loadError && <p role="status">正在读取私有提问…</p>}
-              {verified && !selection && !loadError &&
+              {verified && archived && !questions.length && !loadError && <p>此版本没有保留的私有问答。</p>}
+              {verified && !archived && !selection && !loadError &&
                 <p>在差异中选择代码行，再点击「添加到对话」。</p>}
               {loadError === "retrying" && <p role="status">暂时无法读取私有提问，正在重试。</p>}
-              {loadError === "stale" && <p role="status">审查版本已变化。请打开最新审查，核对提交后重新选择代码行。</p>}
+              {loadError === "stale" && <p role="status">审查版本已变化。请打开最新审查，核对提交后重新选择代码行。
+                <button type="button" className="rv-btn" onClick={onReload}>重新载入本次审查</button></p>}
               {loadError === "stopped" && <p role="status">无法读取私有提问。关闭后重新打开可重试。</p>}
               {verified && !questions.length && selection && !loadError && !submitted &&
                 <div className="rv-chat-empty">
@@ -466,7 +477,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
                     <Sparkles size={15} aria-hidden="true" />
                     <strong>Agent 回答</strong>
                     <span className="rv-question-status" data-status={question.status}>
-                      {questionStatus(question)}
+                      {questionStatus(question, archived)}
                     </span>
                     {question.answer && <CopyPathButton text={question.answer} label="复制回答" ariaLabel="复制回答" />}
                     {(question.status === "FAILED" || question.status === "CANCELLED") && <CopyPathButton text={question.question} label="复制问题" ariaLabel="复制问题" />}
@@ -474,8 +485,8 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, denied,
                   {question.answer && <div className="rv-discussion-body">
                     <Markdown privateAnswer>{question.answer}</Markdown>
                   </div>}
-                  {(question.status === "FAILED" || question.status === "CANCELLED") && renderRecovery(question)}
-                  {question.canFollowUp === true && question.status !== "FAILED" && question.id !== replyId && <button type="button" disabled={busy}
+                  {!archived && (question.status === "FAILED" || question.status === "CANCELLED") && renderRecovery(question)}
+                  {!archived && question.canFollowUp === true && question.status !== "FAILED" && question.id !== replyId && <button type="button" disabled={busy}
                     className="rv-btn" onClick={() => focusReply(question.id)}>
                     {question.status === "PENDING" || question.status === "RUNNING" ? "引导或停止" : "追问"}
                   </button>}

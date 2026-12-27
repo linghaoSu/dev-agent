@@ -2884,6 +2884,15 @@ describePrisma("private review view questions", () => {
     await tasks.upsertMergeRequestLifecycle({ ...mr, headSha: "d".repeat(40), status: "OPEN", containerId: "", workspacePath: "" });
     expect(await reopened.listForOwner(scope)).toEqual([]);
     expect(await reopened.create(scope, randomUUID(), selected.selection, "Stale question", deadline)).toBeUndefined();
+    const history = { liveHeadForHistory: "d".repeat(40) };
+    expect(await reopened.listForOwner(scope, { ...history, id })).toMatchObject([{ id, answer: "Because…" }]);
+    await tasks.supersedeReviewViews({ ...mr, currentHeadSha: history.liveHeadForHistory, supersededAt: new Date().toISOString() });
+    expect(await reopened.listForOwner(scope, { ...history, id })).toMatchObject([{ id, answer: "Because…" }]);
+    expect(await reopened.listForOwner(peer, history)).toEqual([]);
+    expect(await reopened.listForOwner(scope, { liveHeadForHistory: "e".repeat(40) })).toEqual([]);
+    expect(await reopened.listForOwner(scope)).toEqual([]);
+    await db.$executeRawUnsafe(`UPDATE "ReviewViewQuestion" SET "expiresAt" = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 second' WHERE id = $1`, id);
+    expect(await reopened.listForOwner(scope, { ...history, id })).toEqual([]);
   });
   it("binds one hidden Docker task atomically and isolates owner, expiry and usage", async () => {
     const db = await freshPrismaClient();

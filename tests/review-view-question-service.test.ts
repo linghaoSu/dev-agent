@@ -344,6 +344,52 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
           expect.anything(), expect.anything(), expect.anything(),
         ]);
         expect((admitted.mock.calls.at(-1) as unknown[])[6]).not.toHaveProperty("promptLanguage");
+
+        // Use the selection admitted by this backend, including its original file and line.
+        const owner = { viewId: test.view.id, projectId: 3, gitlabUserId: 21 };
+        const until = new Date(Date.now() + 60_000);
+        const saved = (await test.questions.create(owner, randomUUID(), selection, "Original line?", until))!;
+        await test.questions.claim(owner, saved.id, "run", until);
+        expect(await test.questions.settle(owner, saved.id, "run", { answer: "Private explanation" })).toBe(true);
+        const readHistory = (user = 21) => test.app.inject({ method: "GET", url: url + "/questions?history=1",
+          headers: { ...headers, "test-user": String(user), "x-review-viewer": "viewer" } });
+        expect((await readHistory()).statusCode).toBe(409);
+        const nextHead = "d".repeat(40);
+        test.mr.sha = test.mr.diff_refs.head_sha = nextHead;
+        expect((await readHistory()).statusCode).toBe(409);
+        await test.store.upsertMergeRequestLifecycle({ ...test.lifecycle, headSha: nextHead });
+        const checkHistory = async () => {
+          const capabilities = (await test.app.inject({ method: "GET", url, headers })).json().capabilities;
+          expect(capabilities.privateQuestionHistory).toBe(true);
+          expect(capabilities.privateQuestions).toBeUndefined();
+          const page = await readHistory();
+          expect(page.headers["cache-control"]).toBe("private, no-store");
+          expect(page.json()).toMatchObject({ ok: true, questions: [{ id: saved.id, answer: "Private explanation",
+            fileIds: ["file"], anchor: test.input.anchor, position: { headSha: test.input.headSha }, viewTaskId: "producer" }] });
+          expect(page.json()).not.toHaveProperty("canAskReview");
+          expect(page.json().questions[0]).not.toHaveProperty("canFollowUp");
+          expect((await reply()).statusCode).toBe(409);
+          expect((await stop(21)).statusCode).toBe(409);
+          expect((await steer()).statusCode).toBe(409);
+        };
+        const scheduled = enqueue.mock.calls.length;
+        await checkHistory();
+        const { view: newer } = await test.store.createReviewView({ ...test.lifecycle, headSha: nextHead,
+          baseSha: test.view.baseSha, startSha: test.view.startSha, reviewTaskId: "new-review", status: "GENERATING" });
+        await test.store.updateReviewView(newer.id, { status: "READY", viewTaskId: "new-producer" });
+        await test.store.supersedeReviewViews({ ...test.lifecycle, currentHeadSha: nextHead, supersededAt: new Date().toISOString() });
+        await checkHistory();
+        const crossVersion = await test.app.inject({ method: "POST", url: "/api/review-views/" + newer.id + "/questions", headers,
+          payload: { requestId: randomUUID(), question: "Continue", replyToQuestionId: saved.id, headSha: nextHead,
+            baseSha: newer.baseSha, startSha: newer.startSha, viewTaskId: "new-producer" } });
+        expect(crossVersion.statusCode).toBe(422);
+        expect(enqueue).toHaveBeenCalledTimes(scheduled);
+        expect((await readHistory(22)).json().questions).toEqual([]);
+        expect((await readHistory(23)).statusCode).toBe(404);
+        test.getMergeRequest.mockRejectedValueOnce(new GitLabRequestError(403, "access revoked"));
+        expect((await readHistory()).statusCode).toBe(404);
+        await test.store.updateReviewView(test.view.id, { status: "EXPIRED" });
+        expect((await readHistory()).statusCode).toBe(404);
       }
     } finally {
       await test.app.close();

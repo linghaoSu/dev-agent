@@ -565,6 +565,7 @@ if (location.pathname === "/reviews/signed-out") {
   window.history.replaceState(null, "", "/reviews/regenerate-source");
   root.render(<BrowserRouter key="comparison"><Routes>
     <Route path="/reviews/regenerate-source" element={<ReviewViewPage id="regenerate-source" />} />
+    <Route path="/reviews/previous-review" element={<ReviewViewPage id="previous-review" />} />
     <Route path="/reviews/regenerate-source/compare" element={<ReviewViewPage id="regenerate-source" compare />} />
   </Routes></BrowserRouter>);
   const versions = () => document.querySelector(".rv-version-button");
@@ -572,6 +573,36 @@ if (location.pathname === "/reviews/signed-out") {
   versions().click();
   const compareLink = () => document.querySelector("a.rv-version-compare");
   await wait(compareLink, "version menu did not offer a comparison");
+  document.querySelector('.rv-version-menu a[href="/reviews/previous-review"]').click();
+  await wait(() => versions()?.textContent.includes("SUPERSEDED") && openQuestions(), "archived view missing");
+  openQuestions().click();
+  await wait(() => chat()?.textContent.includes("Archived explanation"), "no private history on the original view");
+  if (!chat().textContent.includes("旧版本 · 只读") || !chat().textContent.includes("已有新提交") ||
+      !chat().querySelector('code[title="0123456789abcdef0123456789abcdef01234567"]') ||
+      nativeInput() || historyButton("追问") || historyButton("重新编辑") || historyButton("停止"))
+    throw new Error("history lost its original version or allowed a write");
+  chat().querySelector('button[title="定位文件"]').click();
+  await wait(() => document.querySelector('code[data-question-file="question-file"][data-side="new"]')?.textContent.includes("removed later"),
+    "file reference did not open the old diff");
+  if (addFile()) throw new Error("archived file accepted new attachments");
+  chat().querySelector('button[title="定位代码"]').click();
+  await wait(() => [...(CSS.highlights?.get("rv-chat-reference") ?? [])].some(range => range.toString() === "removed later"),
+    "an archived citation moved to an unrelated line on the new head");
+  if (openQuestions()) openQuestions().click();
+  await wait(() => chat()?.textContent.includes("Archived explanation"), "archived conversation could not reopen");
+  window.fetch = (url, options) => url === "/api/review-views/previous-review/questions?history=1"
+    ? Promise.resolve(new Response("{}", { status: 403 })) : sendFetch(url, options);
+  window.dispatchEvent(new Event("online"));
+  await wait(() => chat()?.textContent.includes("无法读取私有提问"), "archived access was not rechecked");
+  if (chat().textContent.includes("Archived explanation") || chat().querySelector(".rv-chat-target"))
+    throw new Error("revoked history leaked a private answer or citation");
+  window.fetch = sendFetch;
+  versions().click();
+  await wait(() => document.querySelector('.rv-version-menu a[href="/reviews/regenerate-source"]'), "current view link missing");
+  document.querySelector('.rv-version-menu a[href="/reviews/regenerate-source"]').click();
+  await wait(() => versions()?.textContent.includes("READY"), "return to the current review failed");
+  versions().click();
+  await wait(compareLink, "comparison missing after archived questions");
   compareLink().click();
   const pair = () => [...document.querySelectorAll(".rv-compare-pickers code")].map(sha => sha.textContent);
   const patch = () => document.querySelector('section[aria-label="range-diff"] .rv-range-file');
@@ -723,6 +754,26 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     }
     if (req.url === "/api/review-views/regenerate-source/compare?from=previous-review") {
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(comparison));
+      return;
+    }
+    if (req.url === "/api/review-views/previous-review") {
+      const file = { ...renamed, hunks: renamed.hunks.map(hunk => ({ ...hunk,
+        lines: hunk.lines?.map(line => line.kind === "add" ? { ...line, text: "removed later" } : line) })) };
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ...selectionView,
+        capabilities: { ...base.capabilities, comment: false, privateQuestionHistory: true },
+        view: { ...selectionView.view, id: previous.id, status: previous.status, mergeRequestIid: 15, headSha: previous.headSha },
+        diff: { ...selectionView.diff, headSha: previous.headSha, files: [file] },
+        newer: { id: current.id, status: current.status },
+      }));
+      return;
+    }
+    if (req.url === "/api/review-views/previous-review/questions?history=1" && req.method === "GET" && req.headers["x-review-viewer"]) {
+      const pinned = { position: { ...position, headSha: previous.headSha }, viewTaskId: "pinned-view-task",
+        fileIds: ["question-file"], fileId: "question-file", anchor: { hunkId: "question-hunk", side: "new", line: 12 } };
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ questions: [
+        { ...pinned, id: "answered", question: "Why this line?", status: "COMPLETED", answer: "Archived explanation" },
+        { ...pinned, id: "stopped", question: "Was this removed?", status: "CANCELLED", answer: null },
+      ] }));
       return;
     }
     if (req.url === "/api/review-views/regenerate-source/questions/guided/steer" && req.method === "POST") {

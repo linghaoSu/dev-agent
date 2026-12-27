@@ -9,10 +9,14 @@ interface AskDb {
   $executeRaw(query: Prisma.Sql): Promise<number>;
 }
 const now = Prisma.sql`(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')`;
-export const currentReviewQuestionView = Prisma.sql`v.status = 'READY' AND EXISTS (
-  SELECT 1 FROM "MergeRequestLifecycle" lifecycle WHERE lifecycle."projectId" = v."projectId"
-    AND lifecycle."mergeRequestIid" = v."mergeRequestIid" AND lifecycle.generation = v.generation
-    AND lifecycle."headSha" = v."headSha" AND lifecycle.status = 'OPEN')`;
+function questionView(liveHeadForHistory?: string) {
+  const status = liveHeadForHistory ? Prisma.sql`v.status IN ('READY', 'SUPERSEDED')` : Prisma.sql`v.status = 'READY'`;
+  return Prisma.sql`${status} AND EXISTS (
+    SELECT 1 FROM "MergeRequestLifecycle" lifecycle WHERE lifecycle."projectId" = v."projectId"
+      AND lifecycle."mergeRequestIid" = v."mergeRequestIid" AND lifecycle.generation = v.generation
+      AND lifecycle."headSha" = ${liveHeadForHistory ?? Prisma.sql`v."headSha"`} AND lifecycle.status = 'OPEN')`;
+}
+export const currentReviewQuestionView = questionView();
 export const pinnedReviewQuestion = Prisma.sql`q."viewId" = v.id AND v."viewTaskId" = q."viewTaskId"
   AND v.generation = q.generation AND v."baseSha" = q."baseSha" AND v."startSha" = q."startSha"
   AND v."headSha" = q."headSha" AND q."expiresAt" > ${now}`;
@@ -53,7 +57,7 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
     },
 
     /** Call after authenticating the OAuth user and checking live project permission. */
-    async listForOwner(scope: AskScope, { before, peek, id }: AskWindow = {}) {
+    async listForOwner(scope: AskScope, { before, peek, id, liveHeadForHistory }: AskWindow = {}) {
       // Resolve the cursor under the same owner and version predicates as the page.
       // Use database timestamps directly so tied rows and concurrent inserts are stable.
       const boundary = !before ? Prisma.empty : Prisma.sql`
@@ -82,7 +86,7 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
         ${boundary}
         LEFT JOIN "Task" t ON t.id = q."taskId" AND t."privateReviewQuestion"
-        WHERE ${ownerScope(scope)} AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}
+        WHERE ${ownerScope(scope)} AND ${pinnedReviewQuestion} AND ${questionView(liveHeadForHistory)}
           ${id ? Prisma.sql`AND q.id = ${id}` : Prisma.empty}
         ORDER BY q."createdAt" DESC, q.id LIMIT ${questionPageSize + (peek ? 1 : 0)}`);
     },

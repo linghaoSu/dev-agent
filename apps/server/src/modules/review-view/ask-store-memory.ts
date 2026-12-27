@@ -13,11 +13,13 @@ interface StoredQuestion extends VisibleQuestion {
 
 export function memoryReviewViewQuestions(views: Pick<TaskStore, "getReviewView" | "getMergeRequestLifecycle">, clock = () => new Date()): ReviewViewQuestionStore {
   const rows = new Map<string, StoredQuestion>();
-  async function current(scope: AskScope) {
+  async function current(scope: AskScope, liveHeadForHistory?: string) {
     const view = await views.getReviewView(scope.viewId);
-    if (!view || view.projectId !== scope.projectId || view.status !== "READY") return;
+    if (!view || view.projectId !== scope.projectId ||
+        (view.status !== "READY" && !(liveHeadForHistory && view.status === "SUPERSEDED"))) return;
     const lifecycle = await views.getMergeRequestLifecycle(view.projectId, view.mergeRequestIid);
-    if (lifecycle?.status === "OPEN" && lifecycle.generation === view.generation && lifecycle.headSha === view.headSha) return view;
+    if (lifecycle?.status === "OPEN" && lifecycle.generation === view.generation &&
+        lifecycle.headSha === (liveHeadForHistory ?? view.headSha)) return view;
   }
   function matches(row: StoredQuestion, scope: AskScope, view: Awaited<ReturnType<typeof current>>) {
     const { selection, expiresAt } = row;
@@ -56,8 +58,8 @@ export function memoryReviewViewQuestions(views: Pick<TaskStore, "getReviewView"
       rows.set(row.id, structuredClone(row));
       return { id: row.id };
     },
-    async listForOwner(scope, { before, peek, id } = {}) {
-      const view = await current(scope);
+    async listForOwner(scope, { before, peek, id, liveHeadForHistory } = {}) {
+      const view = await current(scope, liveHeadForHistory);
       const ordered = [...rows.values()].filter(row => (!id || row.id === id) && matches(row, scope, view))
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || a.id.localeCompare(b.id));
       const start = before ? ordered.findIndex(row => row.id === before) + 1 : 0;
