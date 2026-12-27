@@ -29,7 +29,7 @@ import {
   resolveEmbeddingCredential,
   type EmbeddingCredential,
 } from "../embedding-client.ts";
-import { embeddingDisabledReason, projectBindingTargets, reviewCredentialOf, suspendedForEmbedding } from "../../../model-credentials.ts";
+import { embeddingDisabledReason, projectBindingTargets, reviewCredentialOf, suspendedForEmbedding, type ModelCredentialDeps } from "../../../model-credentials.ts";
 import { modelCredentialsOf } from "../../../module-port-access.ts";
 import {
   outputFilterResultOf,
@@ -70,6 +70,7 @@ export type OutputFilterStore = Pick<
 
 export interface OutputFilterRouteContext {
   store: OutputFilterStore;
+  gitlab?: ModelCredentialDeps["gitlab"];
   service?: ProfileOutputFilterService;
   /** Publishes a restored finding (the GitLab reporter). */
   reporter?: {
@@ -129,6 +130,7 @@ export async function embeddingCredentialOptions(
   store: OutputFilterStore,
   projectId: number,
   user: AuthenticatedGitLabUser | undefined,
+  gitlab?: ModelCredentialDeps["gitlab"],
 ): Promise<{ options: ProfileEmbeddingCredentialOption[]; rows: Map<string, AgentCredentialRecord> }> {
   const rows = new Map<string, AgentCredentialRecord>();
   const sources = new Map<string, ProfileEmbeddingCredentialOption["source"]>();
@@ -138,7 +140,7 @@ export async function embeddingCredentialOptions(
       sources.set(row.id, "own");
     }
   }
-  for (const binding of await store.listCredentialBindingsForTargets(await projectBindingTargets(store, projectId))) {
+  for (const binding of await store.listCredentialBindingsForTargets(await projectBindingTargets(projectId, gitlab))) {
     if (sources.has(binding.credentialId) || suspendedForEmbedding(binding)) continue;
     const row = await store.getCredential(binding.credentialId);
     if (!row) continue;
@@ -263,11 +265,12 @@ export function registerOutputFilterRoutes(fastify: FastifyInstance, context: Ou
       const id = Number(projectId);
       const query = request.query as { credentialId?: string };
       const settings = await store.getProfileSettings(projectProfileScope(id));
-      const { options, rows } = await embeddingCredentialOptions(store, id, caller.user);
+      const { options, rows } = await embeddingCredentialOptions(store, id, caller.user, context.gitlab);
       const service = context.service;
       let defaultCredential: EmbeddingCredential | undefined;
       if (service) {
-        defaultCredential = await resolveEmbeddingCredential(service.clientDeps, id, {}).catch(() => undefined);
+        const selected = await resolveEmbeddingCredential(service.clientDeps, id, {}).catch(() => undefined);
+        if (selected && rows.has(selected.credentialId)) defaultCredential = selected;
       }
       const wanted = typeof query.credentialId === "string" && query.credentialId ? query.credentialId : settings.embeddingCredentialId;
       let credential: EmbeddingCredential | undefined;
@@ -361,6 +364,7 @@ export async function assertEmbeddingCredentialVisible(
   user: AuthenticatedGitLabUser | undefined,
   credentialId: string,
   userAuthEnabled: boolean,
+  gitlab?: ModelCredentialDeps["gitlab"],
 ): Promise<void> {
   if (!userAuthEnabled) {
     const row = await store.getCredential(credentialId);
@@ -369,7 +373,7 @@ export async function assertEmbeddingCredentialVisible(
     if (reason) throw new ProfileValidationError(`该凭证不能用于 embedding：${reason}`);
     return;
   }
-  const { rows } = await embeddingCredentialOptions(store, projectId, user);
+  const { rows } = await embeddingCredentialOptions(store, projectId, user, gitlab);
   const row = rows.get(credentialId);
   if (!row) throw new ScopeGateError(403, "只能选择你自己的、或绑定到本项目 / 所在 group / 系统的凭证", "forbidden");
   const reason = embeddingDisabledReason(row);

@@ -242,7 +242,8 @@ describe("credential binding API", () => {
     });
     registerCredentialBindingRoutes(app, {
       store, config: { gitlabUrl: "https://gitlab.example", agentAuthManagerUsers: [] },
-      userAuth: { enabled: true, projectAccessLevel: async () => 40, groupAccessLevel: async () => 40 },
+      userAuth: { enabled: true, projectAccessLevel: async () => 40, groupAccessLevel: async () => 40,
+        projectAccessWithPath: async () => ({ level: 40, path: "fe/x" }) },
       gitlabUserClientFactory: () => ({ getProject: async () => ({ id: 7, path_with_namespace: "fe/x" }) }),
       resolveTargetCredential: gate.resolveTargetCredential,
     });
@@ -325,7 +326,8 @@ describe("credential binding API", () => {
     registerCredentialBindingRoutes(app, {
       store,
       config: { gitlabUrl: "https://gitlab.example", agentAuthManagerUsers: [] },
-      userAuth: { enabled: true, projectAccessLevel: async () => 40, groupAccessLevel: async () => 40 } as never,
+      userAuth: { enabled: true, projectAccessLevel: async () => 40, groupAccessLevel: async () => 40,
+        projectAccessWithPath: async () => ({ level: 40, path: "fe/x" }) } as never,
       gitlabUserClientFactory: () => ({ getProject: async () => ({ id: 7, path_with_namespace: "fe/x" }) }),
       resolveTargetCredential: gate.resolveTargetCredential,
     });
@@ -372,7 +374,8 @@ describe("credential binding API", () => {
     });
     registerCredentialBindingRoutes(app, {
       store, config: { gitlabUrl: "https://gitlab.example", agentAuthManagerUsers: [] },
-      userAuth: { enabled: true, projectAccessLevel: async () => 40, groupAccessLevel: async () => 40 },
+      userAuth: { enabled: true, projectAccessLevel: async () => 40, groupAccessLevel: async () => 40,
+        projectAccessWithPath: async () => ({ level: 40, path: "fe/x" }) },
       gitlabUserClientFactory: () => ({ getProject: async () => ({ id: 7, path_with_namespace: "fe/x" }) }),
       resolveTargetCredential: gate.resolveTargetCredential,
     });
@@ -424,7 +427,8 @@ describe("credential binding API", () => {
       store,
       config: { gitlabUrl: "https://gitlab.example", agentAuthManagerUsers: [] },
       // The caller is authorized; only the credential owner's lookup fails.
-      userAuth: { enabled: true, projectAccessLevel: async () => 40, groupAccessLevel: async () => 40 },
+      userAuth: { enabled: true, projectAccessLevel: async () => 40, groupAccessLevel: async () => 40,
+        projectAccessWithPath: async () => ({ level: 40, path: "fe/x" }) },
       gitlabUserClientFactory: () => ({ getProject: async () => ({ id: 7, path_with_namespace: "fe/x" }) }),
       resolveTargetCredential: gate.resolveTargetCredential,
     });
@@ -986,7 +990,8 @@ describe("credential binding API", () => {
     registerCredentialBindingRoutes(app, {
       store,
       config: { gitlabUrl: "https://gitlab.example", agentAuthManagerUsers: [] },
-      userAuth: { enabled: true, projectAccessLevel: async () => 40, groupAccessLevel: async () => 40 } as never,
+      userAuth: { enabled: true, projectAccessLevel: async () => 40, groupAccessLevel: async () => 40,
+        projectAccessWithPath: async () => ({ level: 40, path: "fe/x" }) } as never,
       gitlabUserClientFactory: () => ({ getProject: async () => ({ id: 7, path_with_namespace: "fe/x" }) }),
       onCredentialBindingRemoved,
     });
@@ -1118,6 +1123,39 @@ describe("credential binding API", () => {
       payload: { credentialId: casedCredential.id },
     });
     expect(casedBinding.json().targetRef).toBe("fe/Alpha");
+  });
+
+  it("keeps the same caller's group grants separate across a transfer and revocation", async () => {
+    const roles = new Map([["first", 40], ["second", 30]]);
+    let group = "first";
+    const { app, store, headers } = await bindingApp({
+      projectAccess: () => roles.get(group) ?? 0,
+      groupAccess: (_id, ref) => roles.get(String(ref)) ?? 0,
+      gitlab: { getProject: async () => ({ id: 7, path_with_namespace: `${group}/app` }) },
+    });
+    await store.createTask({ trigger: "MR_ASSIGNED_REVIEW", project: { id: 7, pathWithNamespace: "first/app" },
+      agent: "codex", payload: {} } as never);
+    for (const name of roles.keys()) {
+      const credential = await seedCredential(store, { label: `${name} private label` });
+      const response = await app.inject({ method: "POST", url: `/api/groups/${name}/credential-bindings`,
+        headers, payload: { credentialId: credential.id } });
+      expect(response.statusCode).toBe(201);
+    }
+    const changeDistribution = (name: string) => app.inject({ method: "PUT",
+      url: `/api/groups/${name}/credential-distribution`, headers,
+      payload: { runnerAgent: "codex", mode: "weighted_quota" } });
+    const list = () => app.inject({ method: "GET", url: "/api/projects/7/credential-bindings", headers });
+    expect((await changeDistribution("first")).statusCode).toBe(200);
+    expect((await changeDistribution("second")).statusCode).toBe(403);
+    expect((await list()).json().inheritedFallbacks.codex[0].layerRef).toBe("first");
+    group = "second";
+    const moved = await list();
+    expect(moved.json().inheritedFallbacks.codex).toEqual([expect.objectContaining({ layerRef: "second" })]);
+    expect(moved.body).not.toContain("first private label");
+    roles.delete("second");
+    expect((await list()).statusCode).toBe(403);
+    expect((await app.inject({ method: "GET", url: "/api/groups/second/credential-bindings", headers })).statusCode).toBe(403);
+    expect((await changeDistribution("first")).statusCode).toBe(200);
   });
 
   it("manages per-runner load distribution (Maintainer+ only) and surfaces inherited parent-group fallbacks", async () => {

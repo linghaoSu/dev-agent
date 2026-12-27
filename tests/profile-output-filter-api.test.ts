@@ -15,8 +15,10 @@ import { modelCredentialPort } from "../apps/server/src/model-credentials.ts";
 const MAINTAINER = 40;
 const REPORTER = 20;
 
-async function app(options: { store?: InMemoryStore; access?: number; embeddings?: InMemoryProfileEmbeddingStore; withService?: boolean; publish?: ReturnType<typeof vi.fn> } = {}) {
+async function app(options: { store?: InMemoryStore; access?: number; embeddings?: InMemoryProfileEmbeddingStore;
+  withService?: boolean; publish?: ReturnType<typeof vi.fn>; projectPath?: string } = {}) {
   const store = options.store ?? new InMemoryStore();
+  const gitlab = { getProject: async () => ({ id: 7, path_with_namespace: options.projectPath ?? "fe/app" }) };
   const embeddings = options.embeddings ?? new InMemoryProfileEmbeddingStore();
   const copilot = {
     createEmbeddings: vi.fn(async (input: { input: readonly string[] }) => ({ data: input.input.map(() => [1, 0]), promptTokens: 1, model: "m" })),
@@ -27,7 +29,7 @@ async function app(options: { store?: InMemoryStore; access?: number; embeddings
     embeddings,
     gitlabUrl: "https://gitlab.example",
     // The platform's model credential port (P2-2), holding the Copilot link the embedding calls use (1.6 C5b).
-    ports: () => ({ modelCredentials: modelCredentialPort({ store, copilot }) }),
+    ports: () => ({ modelCredentials: modelCredentialPort({ store, copilot, gitlab }) }),
   });
   const publish = options.publish ?? vi.fn(async () => ({ noteUrl: "https://gitlab.example/fe/app/-/merge_requests/482#note_9" }));
   const fastify: FastifyInstance = Fastify();
@@ -36,6 +38,7 @@ async function app(options: { store?: InMemoryStore; access?: number; embeddings
   });
   registerProjectProfileRoutes(fastify, {
     store,
+    gitlab,
     config: { gitlabUrl: "https://gitlab.example", agentAuthManagerUsers: [], defaultAgent: "codex" },
     userAuth: { enabled: true, projectAccessLevel: vi.fn(async () => options.access ?? MAINTAINER) } as never,
     ...(service ? { outputFilter: service } : {}),
@@ -134,6 +137,30 @@ describe("output filter settings", () => {
 });
 
 describe("GET embedding-options (1.6 C5b: models through the model credential port)", () => {
+  it("omits a former group's credential after transfer and rejects attempts to select it", async () => {
+    const store = new InMemoryStore();
+    const task = await reviewWithFiltered(store);
+    await store.updateTask(task.id, { payload: { providerResolved: { actual: "copilot", credentialId: "previous" } } });
+    for (const [id, targetRef] of [["previous", "fe"], ["current", "next"]] as const) {
+      await store.createCredential({ id, method: "copilot", label: id, ownerGitlabUserId: 99,
+        ownerUsername: "bob", encryptedMaterial: new Uint8Array([1]) });
+      await store.createCredentialBinding({ credentialId: id, targetKind: "group", targetRef, boundByUserId: 99 });
+    }
+    const { fastify, copilot } = await app({ store, projectPath: "next/app" });
+    const url = "/api/projects/7/profile/embedding-options";
+    const listed = await fastify.inject({ method: "GET", url });
+    expect(listed.json()).toMatchObject({ defaultCredentialId: "current", credentials: [{ id: "current", source: "group" }] });
+    expect(listed.body).not.toContain("previous");
+    const hidden = await fastify.inject({ method: "GET", url: `${url}?credentialId=previous` });
+    expect(hidden.json().modelsError).toBe("你看不到这个凭证");
+    expect(copilot.listEmbeddingModels).toHaveBeenCalledTimes(1);
+    expect(copilot.listEmbeddingModels).toHaveBeenCalledWith("current");
+    const select = (embeddingCredentialId: string) => fastify.inject({ method: "PUT",
+      url: "/api/projects/7/profile/settings", payload: { embeddingCredentialId } });
+    expect((await select("previous")).statusCode).toBe(403);
+    expect((await select("current")).statusCode).toBe(200);
+  });
+
   it("lists the models of a Maintainer's own Copilot credential through the port's Copilot link", async () => {
     const store = new InMemoryStore();
     await store.createCredential({ id: "alices", method: "copilot", label: "mine", ownerGitlabUserId: 42, ownerUsername: "alice", encryptedMaterial: new Uint8Array([1]) });

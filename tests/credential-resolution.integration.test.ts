@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createCredentialAttributionResolver, createCredentialScopeGateRunner } from "../apps/server/src/credential-gate.ts";
 
 import {
   BINDING_VALID_TTL_MS,
@@ -99,7 +100,8 @@ function gitlabStub(options: GitLabOptions = {}) {
   };
   const getProjectMemberAll = vi.fn(memberLookup);
   const getGroupMemberAll = vi.fn(memberLookup);
-  return { getUser, getProjectMemberAll, getGroupMemberAll };
+  const getProject = vi.fn(async (_id: number | string) => ({ id: PROJECT_ID, path_with_namespace: PROJECT_PATH }));
+  return { getUser, getProject, getProjectMemberAll, getGroupMemberAll };
 }
 
 interface Harness {
@@ -450,6 +452,57 @@ describe("credential resolution over the real store (I5/I6: the six denied reaso
 });
 
 describe("credential resolution over the real store (I7: pre-resolve then re-resolve)", () => {
+  it("does not carry a group's grant across a project transfer, even for the same queued task and owner", async () => {
+    const h = harness();
+    const intent = launchIntent();
+    const credentialId = await seedCredential(h.store, { id: "shared", agent: "codex", ownerGitlabUserId: 42, ownerUsername: "carol" });
+    await bind(h.store, { credentialId, targetKind: "group", targetRef: "a/b" });
+    const deps = { store: h.store, gitlab: h.gitlab, cache: h.cache, now: h.now,
+      config: { publicBaseUrl: "https://ci.example", agentAuthManagerUsers: [] } };
+    const gate = createTaskLaunchGate(deps);
+    const preflight = await gate.preflight(intent);
+    if (!preflight.admit) throw new Error("Expected the initial group grant");
+    expect(preflight.payload.providerPreResolved).toMatchObject({ source: "group", credentialId });
+    const task = await h.store.createTask({ ...intent, payload: preflight.payload });
+    const run = createCredentialScopeGateRunner(deps);
+    const recover = createCredentialAttributionResolver(deps);
+    h.gitlab.getProject.mockResolvedValue({ id: PROJECT_ID, path_with_namespace: "other/proj" });
+    expect(await run({ task, retryCount: 0 })).toMatchObject({ kind: "blocked", reason: "no_binding" });
+    expect(await recover(task)).toBeUndefined();
+    const explicit = { ...task, payload: { providerRequest: { credentialId } } };
+    expect(await run({ task: explicit, retryCount: 0 })).toMatchObject({ kind: "blocked", reason: "explicit_not_allowed" });
+    expect(h.gitlab.getGroupMemberAll).toHaveBeenCalledTimes(1);
+    expect(h.gitlab.getGroupMemberAll).toHaveBeenCalledWith("a/b", 42);
+    expect(h.gitlab.getProject).toHaveBeenCalledWith(PROJECT_ID);
+
+    // A new task may use a separate grant in the destination group.
+    const destination = await seedCredential(h.store, { id: "destination", agent: "codex", ownerGitlabUserId: 42, ownerUsername: "carol" });
+    await bind(h.store, { credentialId: destination, targetKind: "group", targetRef: "other" });
+    const movedIntent = { ...intent, project: { ...intent.project, pathWithNamespace: "other/proj" } };
+    const next = await gate.preflight(movedIntent);
+    if (!next.admit) throw new Error("Expected the new group grant");
+    expect(next.payload.providerPreResolved).toMatchObject({ credentialId: destination });
+    const moved = { ...task, project: movedIntent.project, payload: next.payload };
+    expect(await run({ task: moved, retryCount: 0 })).toMatchObject({ kind: "allowed", resolution: { layerRef: "other" } });
+    h.gitlab.getGroupMemberAll.mockResolvedValueOnce({ access_level: 20 });
+    expect(await run({ task: moved, retryCount: 0 })).toMatchObject({ kind: "blocked", reason: "owner_lost_access" });
+  });
+
+  it("rechecks a project binding owner's inherited membership after admission, without a stale fallback", async () => {
+    const h = harness();
+    const credentialId = await seedCredential(h.store, { id: "project", agent: "codex" });
+    await bind(h.store, { credentialId, targetKind: "project", targetRef: String(PROJECT_ID) });
+    expectOk(await h.resolve({ agent: "codex" }));
+    const task = await h.store.createTask({ ...launchIntent(), payload: {} });
+    const run = createCredentialScopeGateRunner({ store: h.store, gitlab: h.gitlab, cache: h.cache, now: h.now,
+      config: { publicBaseUrl: "https://ci.example" } });
+    h.gitlab.getProjectMemberAll.mockRejectedValueOnce(statusError(502));
+    expect(await run({ task, retryCount: 0 })).toMatchObject({ kind: "retry", reason: "access_check_unavailable" });
+    h.gitlab.getProjectMemberAll.mockResolvedValueOnce({ access_level: 0 });
+    expect(await run({ task, retryCount: 1 })).toMatchObject({ kind: "blocked", reason: "owner_lost_access" });
+    expect(h.gitlab.getProject).not.toHaveBeenCalled();
+  });
+
   it("admits a new launch at quota reset even inside the preflight memo window", async () => {
     const h = harness();
     const credentialId = await seedCredential(h.store, { id: "short", agent: "codex", method: "oauth" });

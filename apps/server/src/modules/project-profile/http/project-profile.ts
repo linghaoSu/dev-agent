@@ -352,7 +352,7 @@ export function registerProjectProfileRoutes(fastify: FastifyInstance, deps: Pro
       const patch = parseProfileSettingsPatch(request.body);
       const id = Number(projectId);
       if (typeof patch.embeddingCredentialId === "string") {
-        await assertEmbeddingCredentialVisible(store, id, caller.user, patch.embeddingCredentialId, userAuth.enabled);
+        await assertEmbeddingCredentialVisible(store, id, caller.user, patch.embeddingCredentialId, userAuth.enabled, deps.gitlab);
       }
       // §2.2.8 5: the filter turns on only with pgvector ready and an embedding credential that resolves.
       const current = await store.getProfileSettings(scope);
@@ -583,6 +583,7 @@ export function registerProjectProfileRoutes(fastify: FastifyInstance, deps: Pro
 
   registerOutputFilterRoutes(fastify, {
     store,
+    ...(deps.gitlab ? { gitlab: deps.gitlab } : {}),
     ...(deps.outputFilter ? { service: deps.outputFilter } : {}),
     ...(deps.reporter ? { reporter: deps.reporter } : {}),
     gitlabUrl: config.gitlabUrl,

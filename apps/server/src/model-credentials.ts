@@ -8,7 +8,7 @@
  */
 import type { Task } from "@ci-agent/shared";
 
-import { groupPathsOf } from "./credential-resolver.ts";
+import { currentProjectGroups, type CredentialResolverGitLab } from "./credential-resolver.ts";
 import { embedTexts, listEmbeddingModels, type EmbeddingCallDeps } from "./model-embeddings.ts";
 import type { ModelCredentialPort, ResolvedModelCredential } from "./ports/gitlab-access.ts";
 import type { AgentCredentialRecord, CredentialBindingWithCredential, CredentialBindingTarget, TaskQueueStore, TaskStore } from "./store.ts";
@@ -19,10 +19,11 @@ const REVIEW_TASKS_SCANNED = 5;
 
 const EMBEDDING_METHODS = new Set(["copilot", "openai_chat", "openai_responses"]);
 
-export type ModelCredentialStore = Pick<TaskStore, "getCredential" | "listProjectTasksByTrigger" | "listCredentialBindingsForTargets" | "getKnownProjectPath">;
+export type ModelCredentialStore = Pick<TaskStore, "getCredential" | "listProjectTasksByTrigger" | "listCredentialBindingsForTargets">;
 
 export interface ModelCredentialDeps {
   store: ModelCredentialStore;
+  gitlab?: Pick<CredentialResolverGitLab, "getProject">;
   /** 发起 embedding 调用用的 Copilot 连接（1.6 C5b）；没有时 Copilot 凭证报「部署没有配置 Copilot 连接」。 */
   copilot?: EmbeddingCallDeps["copilot"];
   /** 解密网关密钥用的加密密钥（1.6 C5b）。 */
@@ -87,15 +88,15 @@ function providerResolvedOf(task: Pick<Task, "payload">): { credentialId?: strin
   };
 }
 
-/** Bindings of this project, its groups (nearest first) and the system, in resolver order. */
+/** A task's old namespace never grants access to a group credential. */
 export async function projectBindingTargets(
-  store: Pick<TaskQueueStore, "getKnownProjectPath">,
   projectId: number,
+  gitlab?: ModelCredentialDeps["gitlab"],
 ): Promise<CredentialBindingTarget[]> {
-  const path = await store.getKnownProjectPath(projectId);
+  const groups = gitlab && await currentProjectGroups({ gitlab, projectId });
   return [
     { targetKind: "project", targetRef: String(projectId) },
-    ...(path ? groupPathsOf(path).map((ref): CredentialBindingTarget => ({ targetKind: "group", targetRef: ref })) : []),
+    ...(groups ?? []).map((ref): CredentialBindingTarget => ({ targetKind: "group", targetRef: ref })),
     { targetKind: "system" },
   ];
 }
@@ -125,10 +126,12 @@ export async function selectEmbeddingCredential(
     return credentialOf(row);
   }
   const review = await reviewCredentialOf(store, projectId);
-  const order = await projectBindingTargets(store, projectId);
+  const order = await projectBindingTargets(projectId, deps.gitlab);
   const bindings = await store.listCredentialBindingsForTargets(order);
-  if (review?.credentialId && !bindings.some(binding =>
-    binding.credentialId === review.credentialId && binding.suspendedFor?.length)) {
+  // History is a preference among current grants. A transfer or unbind
+  // must end automatic reuse even while the credential itself survives.
+  const reviewBindings = bindings.filter(binding => binding.credentialId === review?.credentialId);
+  if (review?.credentialId && reviewBindings.length > 0 && !reviewBindings.some(binding => binding.suspendedFor?.length)) {
     const row = await store.getCredential(review.credentialId);
     if (row && !embeddingDisabledReason(row)) return credentialOf(row);
   }

@@ -37,7 +37,7 @@ async function app(options: Options = {}) {
   const store = options.store ?? new InMemoryStore();
   const oauth = options.oauth ?? true;
   const projectAccessLevel = vi.fn(async () => options.access ?? DEVELOPER);
-  const projectAccessWithPath = vi.fn(async () => ({
+  const projectAccessWithPath = vi.fn(async (_user: unknown, _projectId: string) => ({
     level: options.access ?? DEVELOPER,
     path: options.projectPath ?? "org/team/app",
   }));
@@ -711,10 +711,11 @@ describe("review view usage (§14)", () => {
 // §18.2.5 ignore rules
 // ---------------------------------------------------------------------------
 
+const putRules = (fastify: FastifyInstance, url: string, rules: unknown) =>
+  fastify.inject({ method: "PUT", url, payload: { rules } });
+
 describe("ignore rule settings (§18.2.5)", () => {
   const glob = (pattern: string, action = "ignore", note?: string) => ({ match: { kind: "glob", pattern }, action, ...(note ? { note } : {}) });
-  const putRules = (fastify: FastifyInstance, url: string, rules: unknown) =>
-    fastify.inject({ method: "PUT", url, payload: { rules } });
   const ids = (rules: Array<{ id: string; source: { layer: string } }>) => rules.map((rule) => `${rule.id}@${rule.source.layer}`);
 
   it("system: empty until a manager saves rules; a manager saves, anyone signed in reads", async () => {
@@ -773,7 +774,7 @@ describe("ignore rule settings (§18.2.5)", () => {
     const store = new InMemoryStore();
     await store.updateGroupSettings("org", { reviewViewIgnoreRules: [glob("docs/api/**")] as never });
     await projectTask(store, 7, "org/app");
-    const { fastify } = await app({ store });
+    const { fastify } = await app({ store, projectPath: "org/app" });
     const saved = await putRules(fastify, "/api/projects/7/review-view/ignore-rules?path=org/app", [glob("mock/**")]);
     expect(saved.statusCode).toBe(200);
     expect(saved.json().scope).toEqual({ layer: "project", projectId: 7, path: "org/app" });
@@ -782,11 +783,12 @@ describe("ignore rule settings (§18.2.5)", () => {
     const [audit] = await store.listAuditEvents({ projectId: 7 });
     expect(audit).toMatchObject({ action: "project_setting_update", result: "reviewViewIgnoreRules=1" });
 
-    // The project's own tasks know its path, so the card needs none.
+    // The verified path is independent of the request's query string.
     const pathless = (await fastify.inject({ method: "GET", url: "/api/projects/7/review-view/ignore-rules" })).json();
     expect(pathless.scope).toEqual({ layer: "project", projectId: 7, path: "org/app" });
 
-    const unknown = (await fastify.inject({ method: "GET", url: "/api/projects/8/review-view/ignore-rules" })).json();
+    const open = await app({ store, oauth: false });
+    const unknown = (await open.fastify.inject({ method: "GET", url: "/api/projects/8/review-view/ignore-rules" })).json();
     expect(unknown.groupPathMissing).toBe(true);
     expect(unknown.inherited).toEqual([]);
   });
@@ -795,15 +797,15 @@ describe("ignore rule settings (§18.2.5)", () => {
     const store = new InMemoryStore();
     await store.updateGroupSettings("secret/team", { reviewViewIgnoreRules: [glob("internal/**", "ignore", "内部说明")] as never });
     await projectTask(store, 7, "org/app");
-    const { fastify } = await app({ store });
+    const { fastify } = await app({ store, projectPath: "org/app" });
     const spoofed = (await fastify.inject({ method: "GET", url: "/api/projects/7/review-view/ignore-rules?path=secret/team/app" })).json();
     expect(spoofed.scope.path).toBe("org/app");
     expect(JSON.stringify(spoofed)).not.toContain("内部说明");
-    // No task known: a member gets no group layer at all…
+    // A member still gets the verified group even with no recorded task.
     const unknown = (await fastify.inject({ method: "GET", url: "/api/projects/8/review-view/ignore-rules?path=secret/team/app" })).json();
-    expect(unknown.groupPathMissing).toBe(true);
+    expect(unknown.scope.path).toBe("org/app");
     expect(JSON.stringify(unknown)).not.toContain("内部说明");
-    // …while a system manager, who may read any group, gets the claimed path.
+    // A system manager who may read every group gets the claimed path.
     const { fastify: manager } = await app({ store, ...SYSTEM_MANAGER });
     const managed = (await manager.inject({ method: "GET", url: "/api/projects/8/review-view/ignore-rules?path=secret/team/app" })).json();
     expect(managed.inherited.map((rule: { id: string }) => rule.id)).toEqual(["glob:internal/**"]);
@@ -891,7 +893,7 @@ describe("ignore rule preview (§18.2.5)", () => {
 
   it("lists each scope's MRs by their newest view, newest first; the system scope is for managers only", async () => {
     const { store, viewId, other, outside } = await seed();
-    const { fastify } = await app({ store });
+    const { fastify } = await app({ store, projectPath: "org/app" });
     const list = async (query: string) => (await fastify.inject({ method: "GET", url: `/api/review-view/ignore-rules/preview-targets?${query}` }));
     expect((await list("layer=project&projectId=7")).json()).toEqual([
       expect.objectContaining({ viewId, projectId: 7, projectPath: "org/app", mergeRequestIid: 1, title: "MR 1", headSha: "h1" }),
@@ -906,7 +908,7 @@ describe("ignore rule preview (§18.2.5)", () => {
   it("matches the view's files against the unsaved rules of the layer being edited, merged with the saved others", async () => {
     const { store, viewId } = await seed();
     await store.updateGroupSettings("org", { reviewViewIgnoreRules: [glob("src/gen/**")] as never });
-    const { fastify } = await app({ store });
+    const { fastify } = await app({ store, projectPath: "org/app" });
     const preview = await fastify.inject({
       method: "POST",
       url: "/api/review-view/ignore-rules/preview",
@@ -925,6 +927,36 @@ describe("ignore rule preview (§18.2.5)", () => {
     ]);
     expect(body.counts).toEqual({ ignored: 2, generatedByV3: 1, reviewed: 1 });
     expect((await store.getProjectSettings(7)).reviewViewIgnoreRules).toEqual([]);
+  });
+
+  it("rechecks both list and direct preview after a transfer, including the project's inherited notes", async () => {
+    const { store, viewId, other } = await seed();
+    await store.updateGroupSettings("org", { reviewViewIgnoreRules: [
+      { match: { kind: "glob", pattern: "src/**" }, action: "ignore", note: "Old group note" },
+    ] });
+    const { fastify, projectAccessWithPath } = await app({ store });
+    let level = DEVELOPER;
+    projectAccessWithPath.mockImplementation(async (_user, id) => id === "7"
+      ? { level, path: "new/app" }
+      : { level: DEVELOPER, path: "org/team/web" });
+    const list = await fastify.inject({ method: "GET", url: "/api/review-view/ignore-rules/preview-targets?layer=group&groupPath=org" });
+    expect(list.json().map((row: { viewId: string }) => row.viewId)).toEqual([other]);
+    const preview = (scope: object) => fastify.inject({ method: "POST", url: "/api/review-view/ignore-rules/preview",
+      payload: { viewId, scope, rules: [] } });
+    const old = await preview({ layer: "group", groupPath: "org" });
+    expect(old.statusCode).toBe(404);
+    expect(old.body).not.toContain("src/b.ts");
+    const moved = await preview({ layer: "project", projectId: 7, path: "org/app" });
+    expect(moved.json().target.projectPath).toBe("new/app");
+    expect(moved.body).not.toContain("Old group note");
+    const url = "/api/projects/7/review-view/ignore-rules?path=org/app";
+    for (const response of [await fastify.inject({ method: "GET", url }), await putRules(fastify, url, [])]) {
+      expect(response.json().scope.path).toBe("new/app");
+      expect(response.body).not.toContain("Old group note");
+    }
+    level = 20;
+    expect((await preview({ layer: "project", projectId: 7 })).statusCode).toBe(403);
+    expect((await putRules(fastify, url, [])).statusCode).toBe(403);
   });
 
   it("previews a group's draft on a view of a project under it; refuses a view outside the scope", async () => {

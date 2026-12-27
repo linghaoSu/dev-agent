@@ -312,6 +312,7 @@ function memoKeyOf(intent: LaunchIntent): string {
   // admitted) is the same bug mirrored, so both directions key separately.
   return [
     intent.project.id,
+    intent.project.pathWithNamespace, // A transfer changes group inheritance without changing the ID.
     intent.agent,
     intent.explicit.agent ?? "-", // Explicit selection bypasses preference-agent resolution.
     intent.triggerActor?.gitlabUserId ?? "-",

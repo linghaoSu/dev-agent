@@ -166,9 +166,10 @@ describe("resolveEmbeddingCredential", () => {
     await expect(resolveEmbeddingCredential(deps(store), 7, { embeddingCredentialId: "gone" })).rejects.toThrow("已被删除");
   });
 
-  it("falls back to the credential the project's latest review ran with", async () => {
+  it("falls back to the still-bound credential the project's latest review ran with", async () => {
     const store = new InMemoryStore();
     await copilotCredential(store);
+    await store.createCredentialBinding({ credentialId: "cred-copilot", targetKind: "project", targetRef: "7", boundByUserId: 42 });
     await store.tryCreateTask({
       trigger: "MR_ASSIGNED_REVIEW",
       project: { id: 7, pathWithNamespace: "fe/app" },

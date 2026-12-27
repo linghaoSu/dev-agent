@@ -541,6 +541,7 @@ function resolverFor(deps: CredentialGateDependencies) {
       store: deps.store,
       gitlab: deps.gitlab,
       cache: deps.cache,
+      refreshMembership: true,
       ...(deps.now ? { now: deps.now } : {}),
       ...(deps.logger ? { logger: deps.logger } : {}),
     });

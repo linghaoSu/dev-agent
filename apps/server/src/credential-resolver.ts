@@ -88,6 +88,8 @@ export interface CredentialResolverStore {
 
 /** Bot client seam; both group/user methods are structural so no concrete client is imported. */
 export interface CredentialResolverGitLab {
+  /** Required when a project would inherit a group binding. */
+  getProject?(projectId: number | string): Promise<{ id: number; path_with_namespace: string }>;
   getUser(userId: number): Promise<{ id?: number; username?: string; state?: string } | undefined>;
   getProjectMemberAll(
     projectId: number | string,
@@ -233,6 +235,8 @@ export interface ResolveCredentialInput {
   store: CredentialResolverStore;
   gitlab: CredentialResolverGitLab;
   cache: CredentialResolverCache;
+  /** At execution, do not reuse a membership verdict from before the task was queued. */
+  refreshMembership?: boolean;
   /** Single clock for this resolution; shared with the cache. */
   now?: () => number;
   /** Optional RNG for weighted_quota distribution; defaults to Math.random. */
@@ -248,6 +252,7 @@ interface ResolveContext {
   now: () => number;
   managers?: readonly string[];
   exclusions: CredentialExclusion[];
+  currentGroups?: Promise<readonly string[] | undefined>;
 }
 
 function normalizeUsername(value: string): string {
@@ -300,7 +305,7 @@ async function bindingStillValid(
   const bucket = context.input.cache && bucketOf(context.input.cache, ownerGitlabUserId);
   const key = bindingKey(binding.targetKind, binding.targetRef);
   const now = context.now();
-  const cached = bucket?.bindings.get(key);
+  const cached = context.input.refreshMembership ? undefined : bucket?.bindings.get(key);
   if (cached && now - cached.at <= BINDING_VALID_TTL_MS) {
     return cached.value;
   }
@@ -362,13 +367,32 @@ function okOf(
 
 type CandidateVerdict = "ok" | "excluded" | "unavailable";
 
-/** Runs the three fail-closed checks for one candidate and records the exclusion it produced. */
+/** Resolve by immutable ID, once per resolution. A task can predate a transfer. */
+export async function currentProjectGroups({ gitlab, projectId }: {
+  gitlab: Pick<CredentialResolverGitLab, "getProject">;
+  projectId: number | string;
+}) {
+  const project = await gitlab.getProject?.(projectId).catch(() => undefined);
+  const path = project?.path_with_namespace;
+  if (String(project?.id) !== String(projectId) || typeof path !== "string" || !path.includes("/") ||
+      path.split("/").some(part => !part.trim())) return;
+  return groupPathsOf(path);
+}
+
+/** Runs the fail-closed checks for one candidate and records the exclusion it produced. */
 async function evaluateCandidate(
   context: ResolveContext,
   binding: CredentialBindingWithCredential,
 ): Promise<CandidateVerdict> {
   const ownerId = binding.credential.ownerGitlabUserId;
   try {
+    // A direct group settings lookup has no project. For inherited grants,
+    // the owner's role in an old group cannot prove the project is still there.
+    if (binding.targetKind === "group" && !context.input.onlyTarget && !context.input.groupScope) {
+      const groups = await (context.currentGroups ??= currentProjectGroups(context.input));
+      if (!groups) throw new AccessCheckUnavailable();
+      if (!groups.includes(binding.targetRef ?? "")) return "excluded";
+    }
     if (!(await ownerActive(context, ownerId))) {
       context.exclusions.push(exclusionOf(binding, "owner_inactive"));
       return "excluded";

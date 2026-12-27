@@ -697,18 +697,14 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
 
   const auditIgnoreRules = (rules: ReviewViewIgnoreRule[]) => `reviewViewIgnoreRules=${rules.length}`;
 
-  /**
-   * The path a project's ignore rules inherit through. Group rules can carry
-   * internal notes, so a Developer of one project must not read another
-   * group's by claiming its path: the path the project's own tasks recorded
-   * wins. The claimed one is used only when no task is known and the caller
-   * may read any group anyway (a system manager, or a deployment without
-   * OAuth); otherwise no group is read and the card says so.
-   */
-  const trustedProjectPath = async (projectId: number, claimed: string | undefined, caller: ScopeCaller): Promise<string | undefined> => {
-    const known = await store.getKnownProjectPath(projectId);
-    if (known) return known;
-    return caller.asSystemManager || !userAuth.enabled ? claimed : undefined;
+  // Only a caller who can already read every group may use a recorded or
+  // claimed path. Even an authentic task can predate a project transfer.
+  const authorizeProjectRules = async (request: FastifyRequest, projectId: string) => {
+    const { caller, verifiedPath } = await authorizeProjectInheritance(request, projectId);
+    const path = caller.asSystemManager || !userAuth.enabled
+      ? await store.getKnownProjectPath(Number(projectId)) ?? projectPathQuery(request)
+      : verifiedPath;
+    return { caller, path };
   };
 
   fastify.get("/api/system/review-view/ignore-rules", async (request, reply) =>
@@ -755,18 +751,16 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
   fastify.get("/api/projects/:projectId/review-view/ignore-rules", async (request, reply) =>
     guard(reply, async () => {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
-      const caller = await authorizeProject(request, projectId);
-      const path = await trustedProjectPath(Number(projectId), projectPathQuery(request), caller);
+      const { caller, path } = await authorizeProjectRules(request, projectId);
       return withCaller(await ignoreRuleSettings({ layer: "project", projectId: Number(projectId), ...(path ? { path } : {}) }, false), caller);
     }));
 
   fastify.put("/api/projects/:projectId/review-view/ignore-rules", async (request, reply) =>
     guard(reply, async () => {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
-      const caller = await authorizeProject(request, projectId);
+      const { caller, path } = await authorizeProjectRules(request, projectId);
       const rules = parseIgnoreRulesBody(request.body, true);
       await store.updateProjectSettings(Number(projectId), { reviewViewIgnoreRules: rules }, caller.user?.id);
-      const path = await trustedProjectPath(Number(projectId), projectPathQuery(request), caller);
       await audit(request, caller.user, "project_setting_update", Number(projectId), auditIgnoreRules(rules), caller.asSystemManager);
       return withCaller(await ignoreRuleSettings({ layer: "project", projectId: Number(projectId), ...(path ? { path } : {}) }, false), caller);
     }));
@@ -776,45 +770,61 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
    * for system managers only, though anyone signed in may read the system
    * table itself.
    */
-  const authorizePreview = async (request: FastifyRequest, scope: ReviewViewIgnoreRuleScope): Promise<ScopeCaller> => {
+  const authorizePreview = async (request: FastifyRequest, scope: ReviewViewIgnoreRuleScope) => {
     if (scope.layer === "system") {
       const user = signedIn(request);
       if (!isSystemManager(user)) throw new ScopeGateError(403, "需要凭证管理员权限", "forbidden");
-      return { ...(user ? { user } : {}), asSystemManager: Boolean(user) };
+    } else if (scope.layer === "project") {
+      const { verifiedPath } = await authorizeProjectInheritance(request, String(scope.projectId));
+      return async (id: number, recorded: string | null) => id === scope.projectId ? verifiedPath ?? recorded : undefined;
+    } else {
+      const { user, asSystemManager } = await authorizeGroup(request, scope.groupPath);
+      const prefix = `${scope.groupPath}/`;
+      // Both endpoints start from recorded targets. Check each distinct
+      // project once per request before returning even its MR title.
+      const checks = new Map<number, ReturnType<GitLabUserAuth["projectAccessWithPath"]>>();
+      return async (id: number, recorded: string | null) => {
+        if (!recorded?.startsWith(prefix)) return undefined;
+        if (!user || asSystemManager) return recorded;
+        const check = checks.get(id) ?? userAuth.projectAccessWithPath(user, String(id));
+        checks.set(id, check);
+        const { level, path } = await check;
+        if (level === "unavailable") requireLevel(level, "项目");
+        return typeof level === "number" && level >= SCOPE_SETTINGS_ACCESS && path?.startsWith(prefix) ? path : undefined;
+      };
     }
-    return scope.layer === "group"
-      ? authorizeGroup(request, scope.groupPath)
-      : authorizeProject(request, String(scope.projectId));
+    return async (_id: number, recorded: string | null) => recorded;
   };
 
   fastify.get("/api/review-view/ignore-rules/preview-targets", async (request, reply) =>
     guard(reply, async (): Promise<ReviewViewIgnoreRulePreviewTarget[]> => {
       const scope = parseScopeValue(request.query ?? {});
-      await authorizePreview(request, scope);
-      return store.listReviewViewPreviewTargets({
+      const previewPath = await authorizePreview(request, scope);
+      const targets = await store.listReviewViewPreviewTargets({
         ...(scope.layer === "project" ? { projectId: scope.projectId } : {}),
         ...(scope.layer === "group" ? { groupPath: scope.groupPath } : {}),
         limit: PREVIEW_TARGET_LIMIT,
       });
+      const visible = await Promise.all(targets.map(async target => {
+        const projectPath = await previewPath(target.projectId, target.projectPath);
+        return projectPath === undefined ? [] : [{ ...target, projectPath }];
+      }));
+      return visible.flat();
     }));
 
   fastify.post("/api/review-view/ignore-rules/preview", async (request, reply) =>
     guard(reply, async (): Promise<ReviewViewIgnoreRulePreview> => {
       const body = parsePreviewBody(request.body);
-      const caller = await authorizePreview(request, body.scope);
+      const previewPath = await authorizePreview(request, body.scope);
       const view = await store.getReviewView(body.viewId);
       const task = view ? (await store.listTasksByIds([view.reviewTaskId]))[0] : undefined;
-      const projectPath = task?.project.pathWithNamespace ?? null;
-      const inScope = view && (
-        body.scope.layer === "system" ||
-        (body.scope.layer === "project" && view.projectId === body.scope.projectId) ||
-        (body.scope.layer === "group" && projectPath?.startsWith(`${body.scope.groupPath}/`))
-      );
-      if (!view?.diff || !inScope) {
+      const projectPath = view && await previewPath(view.projectId, task?.project.pathWithNamespace ?? null);
+      if (!view?.diff || projectPath === undefined) {
         throw new ScopeGateError(404, "没有找到这个范围内可预览的审查视图", "review_view_not_found");
       }
       // The view's own project and groups, with the layer being edited swapped for the unsaved rules.
-      const path = projectPath ?? await trustedProjectPath(view.projectId, body.scope.layer === "project" ? body.scope.path : undefined, caller);
+      const path = projectPath ?? await store.getKnownProjectPath(view.projectId)
+        ?? (body.scope.layer === "project" ? body.scope.path : undefined);
       const layers = await readIgnoreRuleLayers(store, { projectId: view.projectId, groupPaths: path ? projectGroupChain(path) : [] });
       const rules = mergeIgnoreRules(withDraftRules(layers, body.scope, body.rules));
       const files = view.diff.files.map((file): ReviewViewIgnoreRulePreviewFile => {

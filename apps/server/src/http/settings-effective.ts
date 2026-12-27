@@ -1,6 +1,6 @@
 import { decideReviewVisualVerification } from "../review-visual-verification.ts";
 import { resolvePromptLanguage } from "../prompt-language.ts";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 
 import type { AgentName, ReviewViewDecisionSource } from "@ci-agent/shared";
 import type { AppConfig } from "../config.ts";
@@ -76,14 +76,13 @@ export interface SettingsEffectiveRoutesDeps {
   >;
   config: Pick<AppConfig, "defaultAgent" | "agentAuthManagerUsers" | "codingAgentAddons">;
   addonReviewBackend?(project: { id: number; pathWithNamespace: string }): "docker" | "substrate";
-  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel">;
+  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessWithPath">;
   moduleSettings?: readonly ModuleSettingsResolver[];
   /** The console's credential routing preview (`TaskLaunchGate`); absent when the deployment has no launch gate. */
   resolveScopeCredential?: TaskLaunchGate["resolveScopeCredential"];
   /**
-   * The project's `path_with_namespace` read from GitLab with the caller's own
-   * OAuth token, for a project no task has recorded a path for yet. A stopgap
-   * until the connected-projects table planned for phase four records it.
+   * A system manager can open a project without being a member. Try the
+   * manager's own OAuth token when no task has recorded the project path.
    */
   projectPath?: (user: AuthenticatedGitLabUser, projectId: string, signal: AbortSignal) => Promise<string>;
 }
@@ -279,13 +278,19 @@ async function projectResolvers(deps: SettingsEffectiveRoutesDeps, projectId: nu
   return resolvers;
 }
 
-/** The path a task recorded wins; else GitLab, within the timeout; else none. */
+/** A recorded path is useful to privileged readers, never proof of a member's current group. */
 async function lookUpProjectPath(
   deps: SettingsEffectiveRoutesDeps,
   projectId: number,
   user: AuthenticatedGitLabUser | undefined,
   log?: Logger,
 ): Promise<Pick<EffectiveSettingsResponse, "projectPath" | "projectPathSource">> {
+  if (user && !(hasWriteScope(user) && isAgentAuthManager(user.username, deps.config.agentAuthManagerUsers))) {
+    const { level, path } = await deps.userAuth.projectAccessWithPath(user, String(projectId));
+    if (level === "unavailable") throw new ScopeGateError(503, "暂时无法向 GitLab 确认你的权限，请稍后重试", "access_check_unavailable");
+    if (level < SCOPE_SETTINGS_ACCESS) throw new ScopeGateError(403, `需要该项目的 ${SCOPE_SETTINGS_ACCESS_LABEL} 及以上权限`, "forbidden");
+    return path ? { projectPath: path, projectPathSource: "gitlab" } : { projectPath: null, projectPathSource: null };
+  }
   const known = await deps.store.getKnownProjectPath(projectId);
   if (known) return { projectPath: known, projectPathSource: "task" };
   if (!user || !deps.projectPath) return { projectPath: null, projectPathSource: null };
@@ -339,24 +344,11 @@ export async function effectiveSettings(
 }
 
 export function registerSettingsEffectiveRoutes(fastify: FastifyInstance, deps: SettingsEffectiveRoutesDeps): void {
-  const { config, userAuth } = deps;
-
-  /** The signed-in caller, or undefined on a deployment without OAuth. */
-  const authorize = async (request: FastifyRequest, projectId: string): Promise<AuthenticatedGitLabUser | undefined> => {
-    if (!userAuth.enabled) return undefined;
-    const user: AuthenticatedGitLabUser | undefined = oauthUserFromRequest(request);
-    if (!user) throw new ScopeGateError(401, "需要 GitLab 登录", "unauthorized");
-    if (hasWriteScope(user) && isAgentAuthManager(user.username, config.agentAuthManagerUsers)) return user;
-    const level = await userAuth.projectAccessLevel(user, projectId);
-    if (level === "unavailable") throw new ScopeGateError(503, "暂时无法向 GitLab 确认你的权限，请稍后重试", "access_check_unavailable");
-    if (level < SCOPE_SETTINGS_ACCESS) throw new ScopeGateError(403, `需要该项目的 ${SCOPE_SETTINGS_ACCESS_LABEL} 及以上权限`, "forbidden");
-    return user;
-  };
-
   fastify.get<{ Params: { projectId: string } }>("/api/projects/:projectId/settings/effective", async (request, reply) => {
     try {
       const projectId = parseProjectId(request.params.projectId);
-      const user = await authorize(request, projectId);
+      const user = deps.userAuth.enabled ? oauthUserFromRequest(request) : undefined;
+      if (deps.userAuth.enabled && !user) throw new ScopeGateError(401, "需要 GitLab 登录", "unauthorized");
       return await effectiveSettings(deps, Number(projectId), request.log, user);
     } catch (error) {
       if (error instanceof ScopeGateError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
