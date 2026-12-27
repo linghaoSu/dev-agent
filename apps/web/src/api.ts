@@ -55,6 +55,9 @@ import type {
   ReviewViewIgnoreRuleScope,
   ReviewViewIgnoreRuleSettings,
   Task as SharedTask,
+  TaskAuthCredentialSource,
+  TaskExecutionEvidence,
+  TaskExecutionFailure,
   TaskGroupRow,
   TaskGroupSummary,
 } from "@ci-agent/shared";
@@ -179,6 +182,7 @@ export interface TaskDetail {
   task: Task;
   logs: AgentLog[];
   tokenUsage?: AgentTokenUsageSummary;
+  usageTaskRef?: string;
   /** Carry-over for a resumed Codex session; see `agentTokenUsageBaseline`. */
   tokenUsageBaseline?: AgentTokenUsageBaseline;
   subagentThreads?: CodexSubagentThread[];
@@ -332,6 +336,7 @@ export interface TokenUsagePercentiles {
 /** Per-task row for the "Top 消耗任务" table. */
 export type TokenUsageTaskRow = AgentTokenUsageSummary["total"] & {
   taskId: string;
+  taskRef?: string;
   projectPath: string;
   projectId?: number;
   /** "!123" for a merge request, "#123" for an issue. Absent when neither. */
@@ -345,6 +350,27 @@ export type TokenUsageTaskRow = AgentTokenUsageSummary["total"] & {
   unpricedTokens: number;
   durationMs?: number;
 };
+
+/** Only authenticated, retained Responses receipts. These are not ledger events. */
+export interface TokenUsageTaskEvidence {
+  taskRef: string;
+  status: Task["status"];
+  authorizationSource: TaskAuthCredentialSource | null;
+  sessionStatus: "OPEN" | "CLOSED" | null;
+  durationMs: number | null;
+  backend: TaskExecutionEvidence["backend"];
+  failureStage: TaskExecutionFailure["stage"] | null;
+  resources: { queueSlotHeld: boolean; runnerReceipt: "observed" | "unconfirmed" };
+  scope: "retained_codex_responses_receipts";
+  requestCount: number | null;
+  requests: Array<{
+    requestRef: string;
+    gateway: "task_token" | "substrate_actor";
+    outcome: "processed" | "rejected" | "usage_missing" | "unconfirmed";
+    durationMs: number;
+    totalTokens: number | null;
+  }>;
+}
 
 /** review-view-design §15.4: one of the review view's three costs within a period. */
 export interface TokenUsageReviewViewPart {
@@ -1427,9 +1453,17 @@ export async function fetchTaskDetail(taskId: string): Promise<TaskDetail> {
   return response.json() as Promise<TaskDetail>;
 }
 
+function tokenUsageUrl(projectId?: number, dates?: { from: string; to: string }, download = false) {
+  const query = [
+    dates && `from=${encodeURIComponent(dates.from)}&to=${encodeURIComponent(dates.to)}`,
+    projectId !== undefined && `projectId=${projectId}`,
+    download && "download=json",
+  ].filter(Boolean).join("&");
+  return query ? `/api/token-usage?${query}` : "/api/token-usage";
+}
+
 export async function fetchTokenUsageDashboard(projectId?: number): Promise<TokenUsageDashboard> {
-  const query = projectId === undefined ? "" : `?projectId=${projectId}`;
-  const response = await fetch(`/api/token-usage${query}`, { credentials: "same-origin" });
+  const response = await fetch(tokenUsageUrl(projectId), { credentials: "same-origin" });
   if (!response.ok) {
     throw new Error(await errorMessage(response, "Failed to load token usage"));
   }
@@ -1439,11 +1473,41 @@ export async function fetchTokenUsageDashboard(projectId?: number): Promise<Toke
 export async function fetchTokenUsageRange(
   from: string, to: string, projectId?: number, signal?: AbortSignal,
 ): Promise<TokenUsageRange> {
-  const dates = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
-  const query = projectId === undefined ? dates : `${dates}&projectId=${encodeURIComponent(String(projectId))}`;
-  const response = await fetch(`/api/token-usage?${query}`, { credentials: "same-origin", signal });
+  const response = await fetch(tokenUsageUrl(projectId, { from, to }), { credentials: "same-origin", signal });
   if (!response.ok) throw new Error(await errorMessage(response, "Failed to load token usage"));
   return response.json() as Promise<TokenUsageRange>;
+}
+
+export async function fetchTokenUsageExport(
+  displayed: TokenUsageRange | TokenUsageDashboard, signal: AbortSignal,
+  projectId?: number, dates?: { from: string; to: string },
+): Promise<Blob | null> {
+  // Re-authorize at download time. If access or the ledger changed, the user
+  // must see the new report before exporting it. Overview comparisons roll with the clock.
+  const response = await fetch(tokenUsageUrl(projectId, dates, true), { credentials: "same-origin", cache: "no-store", signal });
+  if (!response.ok) throw new ApiError(response.status, "无法导出用量");
+  const report = await response.json() as TokenUsageRange | TokenUsageDashboard;
+  const comparable = (value: typeof displayed) => {
+    if (!("periods" in value)) return JSON.stringify(value);
+    const previous = new Set(Object.values(value.periods).map(period => period.previous));
+    return JSON.stringify({ ...value, generatedAt: undefined }, function (key, field) {
+      return key === "endAt" && previous.has(this) ? undefined : field;
+    });
+  };
+  if (comparable(report) !== comparable(displayed)) return null;
+  return new Blob([JSON.stringify(report)], { type: "application/json" });
+}
+
+export async function fetchTokenUsageTask(taskId: string, taskRef: string, signal: AbortSignal): Promise<TokenUsageTaskEvidence> {
+  const response = await fetch(`/api/token-usage/tasks/${encodeURIComponent(taskRef)}?taskId=${encodeURIComponent(taskId)}`, {
+    credentials: "same-origin", cache: "no-store", signal,
+  });
+  if (!response.ok) throw new ApiError(response.status, "无法读取执行记录");
+  const result = await response.json() as TokenUsageTaskEvidence;
+  if (result.taskRef !== taskRef || result.scope !== "retained_codex_responses_receipts") {
+    throw new Error("无法核对执行记录");
+  }
+  return result;
 }
 
 /**

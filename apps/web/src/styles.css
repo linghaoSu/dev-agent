@@ -1886,6 +1886,47 @@ a:focus-visible {
   background: var(--surface-3);
 }
 
+.token-top-table td.token-task-details {
+  background: var(--surface-3);
+  white-space: normal;
+  font-family: inherit;
+}
+
+.token-task-details section {
+  display: grid;
+  gap: 12px;
+}
+
+.token-task-details p { margin: 0; }
+.token-task-details strong { color: var(--text); }
+
+.token-task-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+
+.token-task-requests {
+  max-height: 280px;
+  overflow: auto;
+}
+
+.token-task-requests table {
+  min-width: 0;
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.token-task-requests th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-3);
+}
+
+.token-task-requests .token-top-table :is(th, td) {
+  padding: 8px;
+}
+
 .token-top-table tbody tr:last-child td {
   border-bottom: none;
 }

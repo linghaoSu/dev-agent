@@ -23,6 +23,8 @@ import { App } from "./src/App.tsx";
 Object.defineProperty(navigator, "language", { configurable: true, value: "zh-CN" });
 const reads = [];
 const reviewReads = [];
+const usageTaskRef = "a".repeat(64);
+let allowUsageDetails = true;
 const repositoryRequests = [];
 const suggestions = new Map();
 const projectRules = id => [...suggestions.values()].filter(rule => rule.scopeRef === id);
@@ -248,6 +250,17 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/gitlab/connect-config") return Promise.resolve(Response.json({
     botUsername: "fixture-bot", reviewTrigger: "reviewer",
   }));
+  if (url.pathname === "/api/token-usage/tasks/" + usageTaskRef && url.searchParams.get("taskId") === "fixture-usage") {
+    if (!allowUsageDetails) return Promise.resolve(new Response("private-error", { status: 404 }));
+    const requests = ["processed", "rejected", "usage_missing", "unconfirmed"].map((outcome, index) => ({
+      requestRef: String(index).repeat(64), gateway: "substrate_actor", durationMs: index, outcome,
+      totalTokens: index === 0 ? 0 : null,
+    }));
+    return Promise.resolve(Response.json({
+      taskRef: usageTaskRef, authorizationSource: "group", sessionStatus: "CLOSED", backend: "substrate",
+      status: "COMPLETED", scope: "retained_codex_responses_receipts", requestCount: requests.length, requests,
+    }));
+  }
   if (url.pathname === "/api/token-usage") {
     const id = url.searchParams.get("projectId");
     const from = url.searchParams.get("from");
@@ -323,7 +336,11 @@ window.fetch = (input, options) => {
         period: { total, breakdowns, unpricedTokens: totalTokens },
         operations: { range: { ...outcomes, cancelled: 0, superseded: 0, active: 0, durationSamples: 0 } },
         byTrigger: totalTokens ? [{ key: "ISSUE_PLAN", ...total, unpricedTokens: totalTokens }] : [],
-        daily: totalTokens ? [day] : [], topTasks: [],
+        daily: totalTokens ? [day] : [],
+        topTasks: id === "123" && from === "2026-11-18" ? [{
+          taskId: "fixture-usage", taskRef: usageTaskRef, projectId: 123, projectPath: "sample/frontend/project-123",
+          ...total, unpricedTokens: totalTokens, status: "COMPLETED",
+        }] : [],
       }));
     }
     reads.push(["usage", id]);
@@ -688,6 +705,36 @@ try {
   const linkedDates = [...document.querySelectorAll('.token-custom-range input[type="date"]')].map((input) => input.value);
   const linkedReads = reads.slice(entriesBeforeProject).sort(([kindA], [kindB]) => kindA.localeCompare(kindB));
   await capture("dated-project-report");
+  const detailsButton = document.querySelector('.token-top-table button[aria-label="查看任务 fixture-usage 的执行记录"]');
+  detailsButton.click();
+  const evidence = () => document.querySelector('.token-task-details section[aria-label="任务执行记录"]');
+  const receiptRows = () => evidence()?.querySelectorAll(".token-task-requests tbody > tr");
+  await waitFor(() => detailsButton.getAttribute("aria-expanded") === "true", "Task row did not expand");
+  await waitFor(() => evidence() || document.querySelector(".token-task-details [role='alert']"),
+    "Task usage records did not load");
+  if (receiptRows()?.length !== 4) throw new Error("Missing task usage receipts");
+  const usageBody = evidence().textContent;
+  const taskLink = evidence().querySelector("a");
+  if (["启动授权来源 群组", "我的终端会话 已关闭", "未单独记录", "次数未记录", "用量未知 1"].some(text => !usageBody.includes(text)) ||
+      usageBody.includes("0".repeat(64)) || taskLink.target !== "_blank" || taskLink.search !== "?task=fixture-usage&project=123" ||
+      receiptRows()[0].querySelector("td:last-child").textContent !== "0") {
+    throw new Error("Missing scoped task evidence or unknown and zero values confused");
+  }
+  const outcome = evidence().querySelector("select");
+  outcome.value = "usage_missing";
+  outcome.dispatchEvent(new Event("change", { bubbles: true }));
+  await waitFor(() => receiptRows()?.length === 1 &&
+    evidence().querySelector("tbody").textContent.includes("用量未知"), "Receipt result filter was not applied");
+  if (location.search !== originalRange || document.querySelector(".token-custom-range-dimension select").value !== "trigger" ||
+      receiptRows()[0].querySelector("td:last-child").textContent !== "未知") {
+    throw new Error("Drilling into a task changed dates, project dimension or missing usage");
+  }
+  allowUsageDetails = false;
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => document.querySelector('.token-task-details [role="alert"]') && !evidence(),
+    "Revoked task receipts stayed in the DOM");
+  if (document.body.textContent.includes("private-error")) throw new Error("Raw provider error was exposed");
+  detailsButton.click();
   [...document.querySelectorAll('.token-range-result button')].find((item) => item.textContent === "返回周期概览").click();
   await waitFor(() => location.search === "" && document.body.textContent.includes("37") &&
     !document.querySelector('[aria-label="区间用量"]'), "Reset did not return the deep-linked project to the overview");

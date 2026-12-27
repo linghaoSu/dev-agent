@@ -497,6 +497,7 @@ interface PrismaAgentLogDelegate {
 }
 
 interface PrismaAuditEventDelegate {
+  createMany(args: Prisma.AuditEventCreateManyArgs): Promise<Prisma.BatchPayload>;
   create(args: Prisma.AuditEventCreateArgs): Promise<PrismaAuditEventRow>;
   findMany(args: Prisma.AuditEventFindManyArgs): Promise<PrismaAuditEventRow[]>;
 }
@@ -1019,6 +1020,14 @@ export class PrismaTaskStore implements TaskStore {
         detail: input.detail,
       },
     }));
+  }
+
+  async recordModelRequest(receipt: import("./model-request.ts").ModelRequestReceipt): Promise<void> {
+    const task = await this.prisma.task.findUnique({
+      where: { id: receipt.taskId }, select: { agent: true, privateReviewQuestion: true, projectId: true },
+    });
+    if (task?.agent !== "codex" || task.privateReviewQuestion) return;
+    await this.prisma.auditEvent.createMany({ data: { ...receipt, projectId: task.projectId }, skipDuplicates: true });
   }
 
   async listAuditEvents(filter: AuditEventFilter): Promise<AuditEvent[]> {

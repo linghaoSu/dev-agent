@@ -897,6 +897,16 @@ describe("task transcript rendering", () => {
     );
   });
 
+  it("offers on-demand task receipts even without a usage sample and prints no synthetic token total", () => {
+    const usageTaskRef = "a".repeat(64);
+    const html = renderToStaticMarkup(createElement(TokenUsagePanel, { taskId: "task-1", usageTaskRef }));
+    expect(html).toContain("模型请求回执");
+    expect(html).not.toContain(usageTaskRef);
+    expect(html).not.toContain("Token 用量合计");
+    expect(html).not.toContain("正在读取执行记录");
+    expect(renderToStaticMarkup(createElement(TokenUsagePanel, {}))).toBe("");
+  });
+
   it("keeps long token usage histories inside their own scroll region", () => {
     const css = readFileSync(new URL("../apps/web/src/styles.css", import.meta.url), "utf8");
     const samplesRule = css.match(/\.token-usage-samples\s*\{([^}]*)\}/)?.[1] ?? "";

@@ -69,6 +69,7 @@ describe("Substrate's server-held review model binding", () => {
     const { authorize, original, recordUsage, update } = await scope();
     const authorized = await authorize(token);
     expect(authorized?.recordUsage).toBeDefined();
+    expect(authorized?.taskId).toBe(original.taskId);
     update({ ...original, taskId: "other-task" });
     expect(await authorized?.isActive()).toBe(false);
     const usage = { responseId: "resp_fixture", inputTokens: 19, outputTokens: 4, cachedInputTokens: 2, totalTokens: 23 };

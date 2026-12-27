@@ -399,7 +399,8 @@ export function TaskDetail({
                   } : undefined}
                   sessionUsername={detail?.session?.gitlabUsername}
                   task={run}
-                  tokenUsage={detail?.tokenUsage}
+                  tokenUsage={selectedDetail?.tokenUsage}
+                  usageTaskRef={selectedDetail?.usageTaskRef}
                   viewTasks={selectedRow?.task.id === selectedTask.id ? selectedRow.viewTasks : undefined}
                 />
                 {/* §2.2.10: readable and restorable here too, for a review without a review view. */}

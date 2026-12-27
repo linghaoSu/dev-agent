@@ -1,8 +1,9 @@
 import { createRequire } from "node:module";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TokenUsageDashboardView } from "../apps/web/src/App.tsx";
+import { fetchTokenUsageExport, fetchTokenUsageTask } from "../apps/web/src/api.ts";
 import type { TokenUsageBreakdownRow, TokenUsageDashboard, TokenUsageOperations } from "../apps/web/src/api.ts";
 import { formatTokenCount } from "../apps/web/src/components/shared.ts";
 import { reviewViewGenerationLines } from "../apps/web/src/views/TokenUsageDashboardView.tsx";
@@ -16,6 +17,62 @@ const { renderToStaticMarkup } = require("../apps/web/node_modules/react-dom/ser
 };
 
 describe("token usage dashboard UI", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("links only retained tasks, keeps project identity and never renders receipt references", () => {
+    const data = dashboard({ totalTokens: 19, rows: [] });
+    const taskRef = "a".repeat(64);
+    data.periods.day.topTasks = [
+      { ...row("recent", 18), taskId: "task-1", projectPath: "sample/app", projectId: 7, taskRef },
+      { ...row("legacy", 1), taskId: "legacy", projectPath: "sample/app" },
+    ];
+    const html = renderToStaticMarkup(createElement(TokenUsageDashboardView, { dashboard: data }));
+    expect(html).toContain('href="/tasks?task=task-1&amp;project=7"');
+    expect(html).toContain("查看任务 task-1 的执行记录");
+    expect(html).toContain("仅汇总");
+    expect(html).not.toContain("/tasks?task=legacy");
+    expect(html).not.toContain(taskRef);
+    expect(html).toContain("导出 JSON");
+  });
+
+  it("only exports a freshly authorized report matching the displayed project, dates and values", async () => {
+    const shown = dashboard({ totalTokens: 19, rows: [] });
+    for (const period of Object.values(shown.periods)) {
+      period.previous = { startAt: "2026-07-21T16:00:00Z", endAt: "2026-07-21T16:30:00Z", total: period.total };
+    }
+    const fresh = structuredClone(shown);
+    fresh.generatedAt = "2026-07-22T16:30:01.000Z";
+    for (const period of Object.values(fresh.periods)) period.previous!.endAt = "2026-07-21T16:30:01Z";
+    const changed = structuredClone(fresh);
+    changed.periods.day.previous!.total = { ...shown.periods.day.total, totalTokens: 20 };
+    const { signal } = new AbortController();
+    const fetch = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json(fresh))
+      .mockResolvedValueOnce(Response.json(changed))
+      .mockResolvedValueOnce(Response.json(dashboard({ totalTokens: 0, rows: [] })))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    const file = await fetchTokenUsageExport(shown, signal, 7);
+    expect(fetch).toHaveBeenNthCalledWith(1, "/api/token-usage?projectId=7&download=json",
+      expect.objectContaining({ credentials: "same-origin", cache: "no-store", signal }));
+    expect(JSON.parse(await file!.text())).toEqual(fresh);
+    expect(await fetchTokenUsageExport(shown, signal, 7)).toBeNull();
+    const dates = { from: "2026-07-20", to: "2026-07-23" };
+    expect(await fetchTokenUsageExport(shown, signal, 7, dates)).toBeNull();
+    expect(fetch).toHaveBeenNthCalledWith(3, "/api/token-usage?from=2026-07-20&to=2026-07-23&projectId=7&download=json",
+      expect.objectContaining({ signal }));
+    await expect(fetchTokenUsageExport(shown, signal)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("rejects a mismatched task receipt and suppresses server error details", async () => {
+    const { signal } = new AbortController();
+    const taskRef = "f".repeat(64);
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ taskRef: "a".repeat(64), scope: "retained_codex_responses_receipts" }))
+      .mockResolvedValueOnce(new Response("private-error", { status: 404 }));
+    await expect(fetchTokenUsageTask("task-1", taskRef, signal)).rejects.toThrow("无法核对执行记录");
+    await expect(fetchTokenUsageTask("task-1", taskRef, signal)).rejects.toThrow("无法读取执行记录");
+  });
+
   it("renders KPI snapshot, Shanghai periods, compact totals, breakdown rows, and cost estimates", () => {
     const html = renderToStaticMarkup(createElement(TokenUsageDashboardView, {
       dashboard: dashboard({
