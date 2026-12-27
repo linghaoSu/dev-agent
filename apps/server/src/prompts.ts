@@ -536,16 +536,14 @@ function buildPromptInternal(
         ? "Prepare the rebase locally. The Worker publishes the verified source branch. Do not push or make GitLab API requests."
         : CI_REBASE_PUSH_PERMISSION
       : task.trigger === "CI_COMMITS"
-        ? options.axRebaseCandidate
-          ? "Rewrite the commits locally with git. The Worker verifies and publishes the resulting HEAD. Do not push or make GitLab API requests."
-          : commitsWithRebase(task) ? CI_REBASE_PUSH_PERMISSION : CI_COMMITS_PUSH_PERMISSION
+        ? CI_COMMITS_PUSH_PERMISSION
       : options.nativeDirectWrite
         ? "Modify files and run focused verification. Leave changes in the working tree. Do not commit, push, or use GitLab write APIs."
       : options.nativeApprovedPlanMarkdown
         ? "Implement the approved plan locally. Leave the changes in the working tree without committing, pushing, or using GitLab write APIs."
         : isFixWritingTask(task) ? FIX_WRITING_PUSH_PERMISSION
         : READ_ONLY_PUSH_BOUNDARY,
-    ...(triggerTraits(task.trigger).writesToRepo && !options.axRebaseCandidate && !options.nativeDirectWrite && !options.nativeApprovedPlanMarkdown ? [
+    ...(triggerTraits(task.trigger).writesToRepo && task.trigger !== "CI_COMMITS" && !options.axRebaseCandidate && !options.nativeDirectWrite && !options.nativeApprovedPlanMarkdown ? [
       "For GitLab REST API requests, use the existing `GITLAB_TOKEN` environment variable in the `Authorization: Bearer $GITLAB_TOKEN` header; Bearer supports both OAuth access tokens and personal access tokens. Do not use bot token aliases, HTTP Basic authentication, or `PRIVATE-TOKEN` guesses for API requests, and do not extract API credentials with `git credential fill`; Git transport authentication is already configured separately. Never print token values, dump credential files, or include authentication headers in logs or the final answer.",
     ] : []),
     // #60 T3.0: `header` is element 0 of every trigger's prompt array, so the
@@ -768,13 +766,9 @@ function buildPromptInternal(
     return result([
       ...preamble,
       statement(
-        options.axRebaseCandidate
-          ? withRebase
-            ? "Task: Use git directly in this workspace to reorganize the MR commits (between the merge-base with the frozen target commit and HEAD) into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, then rebase the reorganized commits onto the frozen target commit (resolving conflicts if any), and leave a clean working tree checked out at the new HEAD for publication. Do NOT run git push."
-            : "Task: Use git directly in this workspace to reorganize the MR commits (between the merge-base with the frozen target commit and HEAD) into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, verify the final tree is byte-identical to the original MR HEAD, and leave a clean working tree checked out at the new HEAD for publication. Do NOT run git push."
-          : withRebase
-            ? "Task: Reorganize the commits on the current MR source branch (between the merge-base with the target remote ref and HEAD) into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, rebase them onto the target remote ref (resolving conflicts if any), and force-push with `--force-with-lease`."
-            : "Task: Reorganize the commits on the current MR source branch (between the merge-base with the target remote ref and HEAD) into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, verify the final tree is byte-identical to the original HEAD, and force-push with `--force-with-lease`.",
+        withRebase
+          ? "Task: Use git directly in this workspace to reorganize the MR commits (between the merge-base with the frozen target commit and HEAD) into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, then rebase the reorganized commits onto the frozen target commit (resolving conflicts if any), and leave a clean working tree checked out at the new HEAD for publication. Do NOT run git push."
+          : "Task: Use git directly in this workspace to reorganize the MR commits (between the merge-base with the frozen target commit and HEAD) into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, verify the final tree is byte-identical to the original MR HEAD, and leave a clean working tree checked out at the new HEAD for publication. Do NOT run git push.",
         withRebase
           ? "Scope limit: reorganize commit boundaries, rewrite commit messages, and resolve any rebase conflicts required to rebase onto the target commit. Do NOT make unrelated feature, refactor, or formatting changes."
           : "Scope limit: only reorganize commit boundaries and rewrite commit messages. Do NOT change, add, delete, or reformat any file content. The final tree (`git rev-parse HEAD^{tree}`) MUST exactly equal the original MR HEAD tree (`git diff <old-head> HEAD` must be empty).",
@@ -789,16 +783,12 @@ function buildPromptInternal(
         withRebase
           ? "Before finishing, self-verify: `git status --porcelain` is empty, `git merge-base --is-ancestor <target> HEAD` succeeds, and `git rev-list --merges <target>..HEAD` is empty."
           : "Before finishing, self-verify: `git status --porcelain` is empty, `git diff <original-head> HEAD` is empty (`HEAD^{tree}` equals original HEAD tree), and `git rev-list --merges <merge-base>..HEAD` is empty.",
-        options.axRebaseCandidate
-          ? "Report refusal when the branch cannot be reorganized safely."
-          : "Refusal contract: report `无法安全整理提交:` if the branch cannot be reorganized safely, if the verification check fails, or if `--force-with-lease` is rejected. Do not report `已整理提交:` unless you verified and pushed.",
+        "Report refusal when the branch cannot be reorganized safely.",
       ),
       track("ci-commits-trigger-context", renderCiCommitsTriggerContext(task)),
       mergeRequestContext(),
       commitRules(),
-      resultContract(options.axRebaseCandidate
-        ? "Start the final response with `提交整理候选已准备:` when the commits are reorganized in git and ready for publication, or `无法安全整理提交:` when it cannot be done safely."
-        : CI_COMMITS_RESULT_CONTRACT),
+      resultContract(CI_COMMITS_RESULT_CONTRACT),
       contractPrecedence,
     ].join("\n\n"));
   }

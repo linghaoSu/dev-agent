@@ -1,9 +1,28 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createSecureServer } from "node:https";
 import { join } from "node:path";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
+
+/** Exercise the same HTTPS-only Git verification as production. Trust only this ephemeral loopback fixture. */
+async function commitsTls(root: string) {
+  const key = join(root, ".git/fixture-key.pem"), cert = join(root, ".git/fixture.pem");
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+    "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert],
+    { stdio: "ignore" });
+  const options = { key: await readFile(key), cert: await readFile(cert, "utf8") };
+  const previous = getCACertificates("default"), gitCa = process.env.GIT_SSL_CAINFO;
+  setDefaultCACertificates([...previous, options.cert]);
+  process.env.GIT_SSL_CAINFO = cert;
+  return { options, restore() {
+    setDefaultCACertificates(previous);
+    if (gitCa === undefined) delete process.env.GIT_SSL_CAINFO;
+    else process.env.GIT_SSL_CAINFO = gitCa;
+  } };
+}
 
 export async function startIssueGitLab(
   root: string,
@@ -66,7 +85,8 @@ export async function startIssueGitLab(
   let authorizedPushes = 0;
   let sourceMoved = false;
   let origin: string;
-  const server = createServer(async (request, reply) => {
+  let beforeReceive: (() => Promise<void>) | undefined;
+  const handle = async (request: IncomingMessage, reply: ServerResponse) => {
     try {
       const url = new URL(request.url!, origin);
       const project = { id: 1, name: "project", path_with_namespace: "synthetic/project",
@@ -151,7 +171,10 @@ export async function startIssueGitLab(
             git("--git-dir", sourceBare, "update-ref", "refs/heads/feature", concurrentHead, head);
             sourceMoved = true;
           }
-          if (request.method === "POST") authorizedPushes += 1;
+          if (request.method === "POST") {
+            await beforeReceive?.();
+            authorizedPushes += 1;
+          }
         }
         return gitHttp(request, reply, root, url);
       }
@@ -159,18 +182,24 @@ export async function startIssueGitLab(
     } catch {
       reply.writeHead(500).end();
     }
-  });
+  };
+  const tls = rebaseMode === "commits" ? await commitsTls(root) : undefined;
+  const server = tls ? createSecureServer(tls.options, handle) : createServer(handle);
   server.listen(0, bindHost);
   await once(server, "listening");
   const address = server.address();
   assert(address && typeof address === "object");
-  origin = `http://${bindHost}:${address.port}`;
+  origin = `${tls ? "https" : "http"}://${bindHost}:${address.port}`;
   return { origin, base, head, targetHead, sourceProjectId, sourceProjectPath, concurrentHead,
     get sourceMoved() { return sourceMoved; },
     revision, targetRevision, sourceParent: () => git("--git-dir", sourceBare, "rev-parse", "refs/heads/feature^"),
+    sourceTree: () => git("--git-dir", sourceBare, "rev-parse", "refs/heads/feature^{tree}"),
+    sourceCount: () => Number(git("--git-dir", sourceBare, "rev-list", "--count", base + "..refs/heads/feature")),
+    beforePush(check: () => Promise<void>) { beforeReceive = check; },
     get authorizedPushes() { return authorizedPushes; },
     drafts, notes, show: (branch: string, file: string) => git("--git-dir", branch === "feature" ? sourceBare : bare, "show", `${branch}:${file}`),
-    close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
+    close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+      .finally(() => tls?.restore()) };
 }
 
 async function readBody(request: IncomingMessage): Promise<Record<string, unknown>> {

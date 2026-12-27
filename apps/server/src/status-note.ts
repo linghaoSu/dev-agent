@@ -41,7 +41,7 @@ export type TerminalStatusReporter = Partial<Pick<GitLabReporter, "reportSuppres
  * webhook delivery. Omit it (background retries, worker) to keep the 45s budget.
  */
 export type StatusNoteWritebackOptions = { writebackTimeoutMs?: number };
-export type StatusReporter = Pick<GitLabReporter, "reportQueued"> & TerminalStatusReporter;
+export type StatusReporter = Pick<GitLabReporter, "reportQueued"> & Partial<Pick<GitLabReporter, "recoverCommitsStatusNote">> & TerminalStatusReporter;
 
 type StatusNoteDrain = {
   pending: Set<Promise<void>>;
@@ -160,10 +160,23 @@ export async function ensurePublicQuestionStatusNote(
   signal?: AbortSignal,
 ): Promise<Task> {
   if (!isBoundPublicQuestion(task) || task.statusNoteId) return task;
-  const unconfirmed = () => new Error(`${readDockerLiveQuestionPin(task) ? "Docker" : "Substrate"} question status note was not confirmed`);
+  return ensureSingleStatusNote(task, store, statusReporter, signal);
+}
+
+export async function ensureSingleStatusNote(
+  task: Task, store: TaskStore, statusReporter: StatusReporter, signal?: AbortSignal,
+): Promise<Task> {
+  if (task.statusNoteId || (!isBoundPublicQuestion(task) && task.trigger !== "CI_COMMITS")) return task;
+  const unconfirmed = () => new Error(task.trigger === "CI_COMMITS" ? "Commits status note was not confirmed"
+    : `${readDockerLiveQuestionPin(task) ? "Docker" : "Substrate"} question status note was not confirmed`);
   // FAILED includes legacy and ambiguous writes. Retrying those could create
   // a second note even if no response or note ID reached the server.
   if (task.statusNoteState !== undefined && task.statusNoteState !== "RETRYABLE") {
+    if (task.trigger === "CI_COMMITS" && task.statusNoteState !== "CREATING") {
+      const id = await statusReporter.recoverCommitsStatusNote?.(task);
+      signal?.throwIfAborted();
+      if (id) return store.updateTask(task.id, { statusNoteState: "CREATED", statusNoteId: id });
+    }
     throw unconfirmed();
   }
   signal?.throwIfAborted();
@@ -294,8 +307,9 @@ async function createClaimedQueuedStatusNote(
     const latestTask = await store.getTask(claimedTask.id);
     if (!latestTask || isRetiredTerminalTurnQuestion(latestTask) || latestTask.statusNoteState !== "CREATING" || latestTask.statusNoteId) return;
     const publicQuestion = isBoundPublicQuestion(latestTask);
+    const singleNote = publicQuestion || latestTask.trigger === "CI_COMMITS";
     const eligible = reportingPublicQuestion
-      ? publicQuestion && isReportableStatus(latestTask.status)
+      ? singleNote && isReportableStatus(latestTask.status)
       : publicQuestion && isReportSuccessStatus(latestTask.status) || latestTask.status === "PENDING" || latestTask.status === "RUNNING";
     if (!eligible) return;
     if (reportingPublicQuestion && (latestTask.reportStatus !== "SENDING" ||
@@ -308,7 +322,7 @@ async function createClaimedQueuedStatusNote(
     } catch (error) {
       // GitLab's explicit rate-limit rejection precedes the write. Timeouts,
       // connection failures and 5xx responses cannot prove that no note exists.
-      const retryable = publicQuestion && error instanceof GitLabRequestError && error.statusCode === 429;
+      const retryable = singleNote && error instanceof GitLabRequestError && error.statusCode === 429;
       await store.updateTask(claimedTask.id, { statusNoteState: retryable ? "RETRYABLE" : "FAILED" });
       await store.addLog(claimedTask.id, "gitlab", `Failed to create GitLab status note: ${messageFromError(error)}`);
       if (reportingPublicQuestion && retryable) throw error;
@@ -316,7 +330,7 @@ async function createClaimedQueuedStatusNote(
     }
     const updatedTask = await store.updateTask(claimedTask.id, {
       statusNoteId,
-      statusNoteState: publicQuestion && !statusNoteId ? "FAILED" : "CREATED",
+      statusNoteState: singleNote && !statusNoteId ? "FAILED" : "CREATED",
     });
     await store.addLog(
       claimedTask.id,

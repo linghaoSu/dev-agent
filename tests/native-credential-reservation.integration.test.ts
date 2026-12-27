@@ -12,8 +12,9 @@ import { registerSubstrateCodexGateway, SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from
 import { createProviderAssembly } from "../apps/server/src/http/provider-assembly.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
-import { createDockerCredentialProbeOwner, createDockerSessionCredentialOwner } from "../apps/server/src/runtime/docker/credential-reservation.ts";
-import { createDockerMrWorkspaceFence } from "../apps/server/src/runtime/docker/mr-workspace-fence.ts";
+import { reconcileRetainedDockerReportRetries } from "../apps/server/src/reconciliation.ts";
+import { createDockerCredentialProbeOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "../apps/server/src/runtime/docker/credential-reservation.ts";
+import { createDockerMrWorkspaceFence, lockDockerMrWorkspace } from "../apps/server/src/runtime/docker/mr-workspace-fence.ts";
 import { authorizeSubstrateCodexModel } from "../apps/server/src/runtime/substrate/review-model-binding.ts";
 import { enforceLaunchGate } from "./helpers/enforce-fixture.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
@@ -52,6 +53,123 @@ integration("Native credential ownership in PostgreSQL", () => {
       claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "EXECUTING" });
     return { store, task, owner };
   }
+
+  async function commitsWriter(iid: number, scenario: "confirmed" | "missing" | "attempt" | "actor" | "head" | "unconfirmed" = "confirmed",
+    backend: "docker" | "substrate" = "docker") {
+    const native = backend === "substrate";
+    const store = new PrismaTaskStore(first);
+    const project = { id: 1, pathWithNamespace: "test/docker" };
+    const sourceSha = "a".repeat(40), targetSha = "b".repeat(40), candidateSha = "c".repeat(40);
+    const runOwner = randomUUID(), containerName = `writer-${iid}`, workspacePath = path.join(root, containerName);
+    const task = await store.createTask({
+      trigger: "CI_COMMITS", project, agent: "codex", triggerActor: { gitlabUserId: 7, username: "alice" },
+      mergeRequest: { iid, sourceBranch: "feature", targetBranch: "main" }, headSha: sourceSha, generation: 1,
+      command: { kind: "ci-commits" }, payload: { ciCommits: { targetProjectId: project.id, targetHeadSha: targetSha },
+        ...(native ? { runnerSubstrateReview: true } : {}) },
+      ...(native ? {} : { containerId: containerName, workspacePath }),
+    });
+    await store.claimProcessTask({ taskId: task.id, runOwner, now: new Date().toISOString(),
+      claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "EXECUTING" });
+    const writer = scenario === "attempt" ? randomUUID() : runOwner;
+    if (!native) expect(await createDockerMrWorkspaceFence(first)(task, writer)).toBeDefined();
+    if (!native && scenario !== "missing") {
+      expect(await store.recordDockerRetainedExecution({ taskId: task.id, runOwner, containerName, workspacePath, headSha: sourceSha,
+        containerId: "d".repeat(64), imageId: `sha256:${"e".repeat(64)}` })).toBe(true);
+    }
+    expect(await store.setTaskPayloadKeyIfStatus({
+      id: task.id, status: "RUNNING", liveRunOwner: runOwner, key: native ? "substrateRebasePublication" : "dockerCommitsPublication", value: {
+        taskId: task.id, iid, actorId: scenario === "actor" ? 8 : 7, withRebase: false, generation: 1,
+        projectId: project.id, projectPath: project.pathWithNamespace, sourceProjectId: project.id, sourceProjectPath: project.pathWithNamespace,
+        sourceBranch: "feature", targetBranch: "main", sourceSha, targetSha, candidateSha,
+        candidateTree: "f".repeat(40), bundleSha256: "9".repeat(64), published: scenario !== "unconfirmed",
+      },
+    })).toBeDefined();
+    await store.updateTask(task.id, { status: "COMPLETED", completedAt: new Date().toISOString(), reportableGeneration: 1,
+      reportableHeadSha: scenario === "head" ? sourceSha : candidateSha });
+    return { store, task, key: "docker-mr-worker:" + writer };
+  }
+
+  it.each(["docker", "substrate"] as const)("recovers a lost %s commits report only after its claims lapse", async backend => {
+    const { store, task } = await commitsWriter(74, "confirmed", backend);
+    const queue = { enqueueReportRetry: vi.fn(async () => undefined) };
+    const sweep = async (due: boolean) => {
+      queue.enqueueReportRetry.mockClear();
+      await reconcileRetainedDockerReportRetries(second, queue);
+      expect(queue.enqueueReportRetry).toHaveBeenCalledTimes(due ? 1 : 0);
+      if (due) expect(queue.enqueueReportRetry).toHaveBeenCalledWith(task.id, 0, { recover: true });
+    };
+    await store.updateTask(task.id, { reportStatus: "PENDING" });
+    await sweep(false);
+    await store.updateTask(task.id, { runOwner: undefined, runClaimUntil: undefined });
+    await sweep(true);
+    await store.updateTask(task.id, { reportStatus: "SENDING", nextReportAt: new Date(Date.now() + 60_000).toISOString() });
+    await sweep(false);
+    await store.updateTask(task.id, { nextReportAt: new Date(0).toISOString() });
+    await sweep(true);
+    await store.updateTask(task.id, { reportStatus: "REPORTED" });
+    for (const [index, variant] of (["head", "unconfirmed"] as const).entries()) {
+      const other = await commitsWriter(75 + index, variant, backend);
+      await store.updateTask(other.task.id, { reportStatus: "PENDING", runClaimUntil: new Date(0).toISOString() });
+    }
+    await sweep(false);
+  });
+
+  it("only retires the published Docker commits writer and lets a terminal bind after recovery", async () => {
+    const { store, task, key } = await commitsWriter(72);
+    const worker = await claimed("other-worker", 73);
+    const other = await createDockerMrWorkspaceFence(second)(worker.task, worker.owner);
+    await reconcileDockerCredentialReservations(second);
+    expect(await first.axCredentialReservation.count()).toBe(2); // The claim is still live.
+    const { task: opening } = await claimed("terminal", 72);
+    const credential = await store.createCredential({ agent: "codex", method: "oauth", label: "fixture", ownerGitlabUserId: 7, ownerUsername: "alice" });
+    const session = await store.createSession(opening.id, "codex", "opening", new Date(Date.now() + 60_000).toISOString());
+    await store.bindSessionUser(opening.id, 7, "alice");
+    const terminal = await createDockerSessionCredentialOwner(second)({ taskId: opening.id, sessionId: session.id,
+      sessionCreatedAt: session.createdAt, credentialId: credential.id, attemptId: randomUUID(), engineId: "fixture-engine",
+      gitlabUserId: 7, workspaceOnly: true });
+    const identity = { containerId: "a".repeat(64), imageId: `sha256:${"b".repeat(64)}` };
+    await expect(terminal.bind(identity, true)).rejects.toThrow("Merge request is busy");
+    await store.updateTask(task.id, { runClaimUntil: new Date(0).toISOString() });
+    await Promise.all([reconcileDockerCredentialReservations(first), reconcileDockerCredentialReservations(second)]);
+    expect(await first.axCredentialReservation.findUnique({ where: { key } })).toBeNull();
+    expect(await terminal.bind(identity, true)).toBe(true);
+    await reconcileDockerCredentialReservations(first);
+    expect(await terminal.ownsBoundSession?.(identity)).toBe(true);
+    expect(await first.axCredentialReservation.count()).toBe(2);
+    expect(await terminal.retire(identity, async () => true)).toBe(true);
+    await other!();
+    expect(await first.axCredentialReservation.count()).toBe(0);
+  });
+
+  it("keeps unproven, mismatched and unconfirmed Docker writers even after all claims expire", async () => {
+    const scenarios = ["missing", "attempt", "actor", "head", "unconfirmed"] as const;
+    for (const [index, scenario] of scenarios.entries()) {
+      const { store, task } = await commitsWriter(80 + index, scenario);
+      await store.updateTask(task.id, { runOwner: undefined, runClaimUntil: undefined });
+    }
+    await reconcileDockerCredentialReservations(second);
+    expect(await first.axCredentialReservation.count()).toBe(scenarios.length);
+  });
+
+  it("rechecks the exact writer token after blocking behind another replica on the MR lock", async () => {
+    const { store, task, key } = await commitsWriter(91);
+    await store.updateTask(task.id, { runOwner: undefined, runClaimUntil: undefined });
+    const token = randomUUID();
+    let sweep!: Promise<void>;
+    await first.$transaction(async tx => {
+      await lockDockerMrWorkspace(tx, 1, 91);
+      sweep = reconcileDockerCredentialReservations(second);
+      await vi.waitFor(async () => {
+        const [row] = await tx.$queryRaw<Array<{ blocked: boolean }>>`
+          SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+            AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`;
+        expect(row?.blocked).toBe(true);
+      }, { timeout: 3_000 });
+      await tx.axCredentialReservation.update({ where: { key }, data: { token } });
+    });
+    await sweep;
+    expect(await first.axCredentialReservation.findUnique({ where: { key } })).toMatchObject({ token });
+  }, 15_000);
 
   it("assigns AX to rows written before and by clients unaware of the discriminator", async () => {
     const migration = await readFile(new URL(

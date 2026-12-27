@@ -172,6 +172,10 @@ interface ReviewResult {
   structured: boolean;
 }
 
+function commitsStatusMarker(task: Task) {
+  return `<!-- ci-agent:commits-task=${task.id} -->`;
+}
+
 export class GitLabReporter {
   constructor(
     private readonly client: GitLabNoteClient | GitLabClient,
@@ -179,29 +183,35 @@ export class GitLabReporter {
   ) {}
 
   async reportQueued(task: Task): Promise<string | undefined> {
+    const terminalCommits = task.trigger === "CI_COMMITS" && task.status !== "PENDING" && task.status !== "RUNNING";
     const body = formatGitLabTaskNote({
       task,
       status: task.status,
-      title: "CI Agent 任务已排队",
-      lines: ["任务已接收，正在等待 runner 执行。"],
+      title: terminalCommits ? "CI Agent 提交整理" : "CI Agent 任务已排队",
+      lines: [terminalCommits ? "正在回写提交整理结果。" : "任务已接收，正在等待 runner 执行。"],
       taskUrl: this.taskUrl(task.id),
     });
     const recoverable = task.mergeRequest && !task.statusNoteId && !sourceDiscussionId(task.payload) &&
-      (readDockerLiveQuestionPin(task) || (isPublicMergeRequestAsk(task) && publicMrQuestionFromTask(task)));
+      (task.trigger === "CI_COMMITS" || readDockerLiveQuestionPin(task) || (isPublicMergeRequestAsk(task) && publicMrQuestionFromTask(task)));
     try {
       const noteId = await this.writeTaskNote(task, body);
-      return noteId ?? (recoverable ? await this.findCreatedQuestionNote(task, body) : undefined);
+      return noteId ?? (recoverable ? await this.findCreatedStatusNote(task, body) : undefined);
     } catch (error) {
       const outcome = classifyGitLabReportError(error);
       if (recoverable && outcome.retryable && outcome.statusCode !== 429) {
-        const noteId = await this.findCreatedQuestionNote(task, body);
+        const noteId = await this.findCreatedStatusNote(task, body);
         if (noteId) return noteId;
       }
       throw error;
     }
   }
 
-  private async findCreatedQuestionNote(task: Task, body: string): Promise<string | undefined> {
+  async recoverCommitsStatusNote(task: Task): Promise<string | undefined> {
+    if (task.trigger !== "CI_COMMITS" || task.statusNoteId) return;
+    return this.findCreatedStatusNote(task, undefined);
+  }
+
+  private async findCreatedStatusNote(task: Task, body: string | undefined): Promise<string | undefined> {
     const iid = task.mergeRequest?.iid;
     if (!iid || !this.client.getCurrentUser || !this.client.listRecentMergeRequestNotes) return;
     const projectId = task.project.id;
@@ -212,12 +222,14 @@ export class GitLabReporter {
         this.client.listRecentMergeRequestNotes(projectId, iid, signal),
       ]);
       if (!bot.id) return;
-      // Compare the complete rendered body, which includes the original task URL.
-      const expected = body.replaceAll("\r", "").trimEnd();
+      // Only a server-authored commits status can survive a process restart without the original body.
+      const expected = body?.replaceAll("\r", "").trimEnd();
+      const prefix = `<!-- ci-agent:comment-kind=status trigger=CI_COMMITS -->\n${commitsStatusMarker(task)}\n`;
       const matching = notes.filter(note => note.author?.id === bot.id && note.project_id === projectId &&
         note.noteable_iid === iid && note.noteable_type === "MergeRequest" && note.system === false &&
         note.internal !== true && note.confidential !== true &&
-        (note.internal === false || note.confidential === false) && note.body === expected);
+        (note.internal === false || note.confidential === false) &&
+        (expected === undefined ? note.body?.startsWith(prefix) : note.body === expected));
       if (matching.length !== 1) return;
       const id = String(matching[0]?.id);
       return /^[1-9][0-9]*$/.test(id) ? id : undefined;
@@ -287,10 +299,10 @@ export class GitLabReporter {
       return undefined;
     }
     const taskUrl = this.taskUrl(task.id);
-    const rebaseHead = (task.trigger === "CI_REBASE" || task.trigger === "CI_COMMITS") && savedRunnerRoute(task) === "ax"
+    const rebaseHead = task.trigger === "CI_REBASE" && savedRunnerRoute(task) === "ax"
       ? task.reportableHeadSha : undefined;
     const footerLines = rebaseHead
-      ? [...(options.footerLines ?? []), task.trigger === "CI_COMMITS" ? `已发布整理后的提交 \`${rebaseHead}\`。` : `已发布变基提交 \`${rebaseHead}\`。`]
+      ? [...(options.footerLines ?? []), `已发布变基提交 \`${rebaseHead}\`。`]
       : options.footerLines;
 
     if (await this.writeAutoFixDiscussionReply(task, logs, taskUrl, "success")) {
@@ -316,8 +328,9 @@ export class GitLabReporter {
         ...(footerLines?.length ? { footerLines: [...footerLines] } : {}),
         zeroFindings: noFindings && status === "COMPLETED",
       }),
-      { confirmLostUpdateAck: task.trigger === "SLASH_REVIEW" && savedRunnerRoute(task) !== "ax" },
+      { confirmLostUpdateAck: task.trigger === "CI_COMMITS" || (task.trigger === "SLASH_REVIEW" && savedRunnerRoute(task) !== "ax") },
     );
+    if (task.trigger === "CI_COMMITS") return undefined;
     if (await this.writeReviewFollowupReply(task, logs, taskUrl, "success")) {
       return undefined;
     }
@@ -390,6 +403,7 @@ export class GitLabReporter {
    * can run before any GitLab write.
    */
   private willWriteReviewDiscussions(task: Task): boolean {
+    if (task.trigger === "CI_COMMITS") return false;
     if (!task.mergeRequest || !this.client.createMergeRequestDiscussion || isPublicMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
       return false;
     }
@@ -485,6 +499,7 @@ export class GitLabReporter {
         }
         return task.statusNoteId;
       }
+      if (task.trigger === "CI_COMMITS" && task.statusNoteId) throw new Error("Cannot update the original commits status note");
       if (!createIfMissing) {
         return undefined;
       }
@@ -1369,7 +1384,10 @@ export function formatGitLabTaskNote(input: {
     : input.task.issue
       ? `Issue #${input.task.issue.iid}`
       : "GitLab 对象";
-  const shaLine = input.task.headSha || input.task.lastReviewedSha
+  const published = input.task.trigger === "CI_COMMITS" && input.status === "COMPLETED" && input.task.reportableHeadSha;
+  const shaLine = published
+    ? `- 已发布整理后的提交 \`${published}\`` + (input.task.headSha ? `（原提交 \`${input.task.headSha}\`）` : "")
+    : input.task.headSha || input.task.lastReviewedSha
     ? `- 提交 SHA: \`${input.task.headSha ?? input.task.lastReviewedSha}\``
     : "";
   const logs = input.logs ?? linesToLogs(input.lines ?? []);
@@ -1402,6 +1420,7 @@ export function formatGitLabTaskNote(input: {
     triggerTraits(input.task.trigger).mrContext === "review", !askAnswer);
   const markers = [
     `<!-- ci-agent:comment-kind=status trigger=${input.task.trigger} -->`,
+    ...(input.task.trigger === "CI_COMMITS" ? [commitsStatusMarker(input.task)] : []),
     ...(input.zeroFindings && input.task.headSha ? [zeroFindingsStatusMarker(input.task)] : []),
   ].join("\n");
   const taskDetails = [

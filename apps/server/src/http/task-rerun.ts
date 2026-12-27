@@ -32,6 +32,7 @@ import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-
 import { isPinnedSubstrateReview, payloadWithRunnerRoute } from "../runner-route.ts";
 import { canReadFixPreview, fixPreviewCheck, previewFailureMessage, previewSummary, verifyFixPreview, type FixPreviewAttempt } from "../worker-support/fix-preview.ts";
 import { isRecoverableReportStatus } from "../worker-support/misc.ts";
+import { hasCommitsPublication } from "../runtime/substrate/rebase-publication.ts";
 
 export interface ReviewRerunOptions {
   agent?: AgentName;
@@ -394,6 +395,12 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   if (sourceTask.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && isRecord(sourceTask.payload)) {
     const marker = sourceTask.payload["fixPreviewRetry"] ?? sourceTask.payload["fixPreview"];
     if (marker !== undefined) return retryPublishedPreview(input, marker);
+  }
+  if (hasCommitsPublication(sourceTask)) {
+    return { statusCode: 409, body: {
+      error: "原任务已进入提交发布阶段，不会重复推送。如需整理当前版本，请在 MR 重新发送 /ci-commits。",
+      taskId: sourceTask.id,
+    } };
   }
   if (isAutomaticMergeRequestReviewTrigger(sourceTask.trigger)) {
     return rerunReviewTask({

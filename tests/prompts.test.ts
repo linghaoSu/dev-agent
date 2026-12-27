@@ -506,12 +506,14 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("start with `已完成 rebase:`");
   });
 
-  it("authorizes a scoped force-with-lease push and tree invariance for ci-commits", () => {
+  it("leaves a verified local candidate for the server publisher on ci-commits", () => {
     const prompt = buildPrompt(createCiCommitsTask(), [], createMergeRequestSnapshot());
 
-    expect(prompt).toContain("--force-with-lease=refs/heads/<source branch>:<fetched source SHA>");
+    expect(prompt).toContain("Do NOT run git push");
+    expect(prompt).not.toContain("--force-with-lease");
+    expect(prompt).not.toContain("Authorization: Bearer $GITLAB_TOKEN");
     expect(prompt).toContain("HEAD^{tree}");
-    expect(prompt).toContain("start with `已整理提交:`");
+    expect(prompt).toContain("`提交整理候选已准备:`");
     expect(prompt).toContain("无法安全整理提交:");
     expect(prompt).toContain("按组件和单测拆分");
   });
@@ -519,7 +521,8 @@ describe("buildPrompt", () => {
   it("does not require an identical source tree after an explicit rebase onto newer changes", () => {
     const task = { ...createCiCommitsTask(), command: { kind: "ci-commits", rebase: true } as const };
     const prompt = buildPrompt(task, [], createMergeRequestSnapshot());
-    expect(prompt).toContain("--force-with-lease=refs/heads/<source branch>:<fetched source SHA>");
+    expect(prompt).toContain("Do NOT run git push");
+    expect(prompt).not.toContain("--force-with-lease");
     expect(prompt).toContain("--rebase requested");
     expect(prompt).not.toContain("HEAD^{tree}");
     expect(prompt).not.toContain("matches the original HEAD tree");

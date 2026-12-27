@@ -27,6 +27,11 @@ export function runnerEnvForTask(
   // token, git identity or integration params: an MR description it reads cannot steer it into
   // acting as the bot.
   if (task.trigger === "PROFILE_CHANGE_NOTICE") return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
+  if (task.trigger === "CI_COMMITS") {
+    // Explicitly mask both aliases in the container's creation *and* exec environments.
+    // An existing container with a nonempty token must fail the retained environment comparison.
+    return { ...runnerEnvForMergeRequest(config, injection), GITLAB_TOKEN: "", GITLAB_FE_PR_TOKEN: "" };
+  }
   if (isAgyPatchTask(task, "plan")) {
     return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection), DEV_AGENT_AGY_PROPOSAL: "1" };
   }
