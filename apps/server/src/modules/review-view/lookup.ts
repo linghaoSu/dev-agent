@@ -32,6 +32,7 @@ export type LookupFile = { kind: "repo"; path: string } | { kind: "cache"; cache
 export interface LookupTarget {
   projectId: number;
   mergeRequestIid: number;
+  sourceTaskId?: string;
   sha: string;
   language: LookupLanguage;
   file: LookupFile;
@@ -42,6 +43,7 @@ export interface LookupTarget {
 
 /** What a session process needs: argv, mounts, env, and the checkout the files map into. */
 export interface SessionSpec {
+  image?: string;
   /** The checkout inside the container (and on the host: mounts keep paths). */
   checkout: string;
   /** The dependency cache root (`<REVIEW_VIEW_HOVER_ROOT>/cache`), for `cache` files. */
@@ -99,7 +101,7 @@ const STDERR_LOG_CHARS = 1_000;
 
 export interface LookupDeps {
   /** Prepares the checkout and the argv of a session; throws `LookupUnavailable` with a reader-facing reason. */
-  prepare(target: Pick<LookupTarget, "projectId" | "mergeRequestIid" | "sha" | "language" | "from">, scratch: string): Promise<SessionSpec>;
+  prepare(target: Omit<LookupTarget, "file">, scratch: string): Promise<SessionSpec>;
   /** Starts the process (docker in production). */
   start(spec: SessionSpec & { name: string; memoryMb: number }): SessionProcess;
   /** Where scratch directories live (`<REVIEW_VIEW_HOVER_ROOT>/ondemand`). */
@@ -228,8 +230,8 @@ class Session {
 }
 
 /** The session key of a target. */
-export function lookupSessionKey(target: Pick<LookupTarget, "projectId" | "sha" | "language">): string {
-  return `${target.projectId}:${target.sha}:${target.language}`;
+export function lookupSessionKey(target: Pick<LookupTarget, "projectId" | "sha" | "language" | "sourceTaskId">): string {
+  return [target.projectId, target.sha, target.language, target.sourceTaskId].filter(value => value !== undefined).join(":");
 }
 
 export class LookupService {

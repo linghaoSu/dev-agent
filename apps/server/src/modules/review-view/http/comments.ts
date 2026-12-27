@@ -876,7 +876,8 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     if (!col) return { kind: "skipped" };
     if (!lookup.allow(reader)) return { kind: "failed", status: "busy", reason: "按需查询繁忙，稍后再试" };
     const target: LookupTarget = { projectId: ctx.view.projectId, mergeRequestIid: ctx.view.mergeRequestIid, sha: ctx.view.headSha, language: isGoPath(def.path) ? "go" : "ts", file: { kind: "repo", path: def.path } };
-    const asked = lookup.lookup(target, "references", def.line, col, { maxPerSymbol: 100 });
+    const asked = lookup.lookup({ ...target, sourceTaskId: ctx.view.viewTaskId ?? ctx.view.reviewTaskId },
+      "references", def.line, col, { maxPerSymbol: 100 });
     const remember = (failure: { status: "busy" | "unavailable"; reason: string }) => {
       ondemandFailed.set(key, failure);
       while (ondemandFailed.size > 2_000) ondemandFailed.delete(ondemandFailed.keys().next().value!);
@@ -1161,6 +1162,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
       }
     }
     if (!target) return reply.code(404).send({ error: "lookup_unavailable", reason: "no_file" });
+    target = { ...target, sourceTaskId: ctx.view.viewTaskId ?? ctx.view.reviewTaskId };
 
     const native = nativeSymbols(ctx.view);
     if (native) {

@@ -109,13 +109,22 @@ describe("§18.8.19 LookupService", () => {
     const cache = new NodeModulesCache({ cacheRoot, maxBytes: 1e9, minFreePercent: 15, installTimeoutMs: 1000, image,
       freePercent: async () => 80, run: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false }) });
     await cache.ensure(7, checkout, (await findInstallRoot(checkout, ""))!);
-    const prepare = lookupPreparer({ image, exportTree, config: { ...defaultReviewViewHoverConfig(root), root },
+    const producer = target({ sourceTaskId: "view-claude" });
+    const prepare = lookupPreparer({ image: async taskId => taskId === producer.sourceTaskId ? image : "runner:default",
+      exportTree, config: { ...defaultReviewViewHoverConfig(root), root },
       store: { getMergeRequestLifecycle: async () => ({ workspacePath: checkout } as MergeRequestLifecycle) } });
-    const service = make({ prepare });
+    const images: Array<string | undefined> = [];
+    const service = make({ prepare, start: spec => {
+      images.push(spec.image);
+      return fakeProcess(() => ({ status: "ready", token: { line: 1, col: 1, len: 1, hover: "x" } }));
+    } });
     const peer = make({ prepare });
-    for (const reader of [service, peer]) await reader.lookup(target(), "quickinfo", 4, 9);
+    for (const reader of [service, peer]) await reader.lookup(producer, "quickinfo", 4, 9);
     await settle();
-    expect((await service.lookup(target(), "quickinfo", 4, 9)).status).toBe("ready");
+    expect((await service.lookup(producer, "quickinfo", 4, 9)).status).toBe("ready");
+    expect(images).toEqual([image]);
+    expect((await service.lookup(target({ sourceTaskId: "other" }), "quickinfo", 4, 9)).status).not.toBe("ready");
+    await settle();
     service.close();
     await evictHoverCache({ cacheRoot, maxBytes: 0, all: true });
     expect(await listCacheUnits(cacheRoot)).toMatchObject([{ busy: true }]);

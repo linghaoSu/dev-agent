@@ -18,7 +18,7 @@ import type { MergeRequestLifecycleStore } from "../../store.ts";
 
 export interface LookupPrepareDeps {
   config: ReviewViewHoverConfig;
-  image: string;
+  image: string | ((sourceTaskId: string | undefined) => Promise<string>);
   store: Pick<MergeRequestLifecycleStore, "getMergeRequestLifecycle">;
   /** Injectable for tests (`git archive` of one sha). */
   exportTree?: (workspacePath: string, sha: string, dir: string) => Promise<void>;
@@ -53,6 +53,7 @@ export function lookupPreparer(deps: LookupPrepareDeps): LookupDeps["prepare"] {
   return async (target, scratch): Promise<SessionSpec> => {
     const lifecycle = await deps.store.getMergeRequestLifecycle(target.projectId, target.mergeRequestIid);
     if (!lifecycle?.workspacePath) throw new LookupUnavailable("这个 MR 的工作区不存在，暂不能查询");
+    const image = typeof deps.image === "string" ? deps.image : await deps.image(target.sourceTaskId);
     const checkout = path.join(scratch, "repo");
     await (deps.exportTree ?? gitArchive)(lifecycle.workspacePath, target.sha, checkout);
     const mounts: ContainerMount[] = [{ source: scratch, destination: scratch, readOnly: true }];
@@ -62,7 +63,7 @@ export function lookupPreparer(deps: LookupPrepareDeps): LookupDeps["prepare"] {
         maxBytes: deps.config.cacheMaxBytes,
         minFreePercent: deps.config.minFreePercent,
         installTimeoutMs: deps.config.installTimeoutMs,
-        image: deps.image,
+        image,
         // Never used: `peek` does not install.
         run: () => Promise.reject(new Error("no install on lookup")),
       });
@@ -88,6 +89,7 @@ export function lookupPreparer(deps: LookupPrepareDeps): LookupDeps["prepare"] {
         if (roots.length > 0) mounts.push({ source: path.join(cacheRoot, "node"), destination: path.join(cacheRoot, "node"), readOnly: true });
         const init = await writeSessionInit(scratch, { dir: checkout, fallbackTypescript: HOVER_FALLBACK_TYPESCRIPT_DIR, cacheRoot });
         return {
+          image,
           checkout,
           cacheRoot,
           scratch,
@@ -105,6 +107,7 @@ export function lookupPreparer(deps: LookupPrepareDeps): LookupDeps["prepare"] {
     mounts.push({ source: cacheDir, destination: cacheDir, readOnly: false });
     const init = await writeSessionInit(scratch, { dir: checkout, cacheRoot });
     return {
+      image,
       checkout,
       cacheRoot,
       scratch,
