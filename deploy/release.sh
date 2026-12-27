@@ -16,7 +16,8 @@ case "$action:$#" in
     elif [[ $action == up && $3 == --prepull ]]; then prepull=true
     else fail "Expected --receiver for an existing receiver or --prepull with up."; fi ;;
   upgrade:3|upgrade:4)
-    previous=$(realpath -e -- "$3")
+    previous=$(realpath -e -- "$3" 2>/dev/null) && [[ -f $previous && -r $previous ]] ||
+      fail "Check that the previous settings file exists and is readable."
     if [[ $# == 4 ]]; then [[ $4 == --prepull ]] || fail "Expected --prepull."; prepull=true; fi ;;
   nightly:1|nightly:3)
     if [[ $# == 3 ]]; then
@@ -120,6 +121,12 @@ if [[ $action == guide ]]; then
         grep -Ev '^COMPOSE_FILE=docker-compose[.]yml(:examples/substrate-external[.]compose[.]yml)?$' >/dev/null; then
       fail "Review custom Compose files using the manual upgrade path."
     fi
+    if grep -Fxq 'COMPOSE_FILE=docker-compose.yml:examples/substrate-external.compose.yml' "$1"; then
+      grep -Eq '^[[:space:]]*(export[[:space:]]+)?SUBSTRATE_CONFIG_DIR[[:space:]]*=.+' "$1" ||
+        fail "Restore the original SUBSTRATE_CONFIG_DIR in the private settings before checking this connection."
+    elif grep -Eq '^[[:space:]]*(export[[:space:]]+)?SUBSTRATE_CONFIG_DIR[[:space:]]*=' "$1"; then
+      fail "SUBSTRATE_CONFIG_DIR has no external Compose override. Verify the saved config.json privately and complete the manual connection in docs/operations/substrate-external.md."
+    fi
     # Once Compose resolves a relative source against the new checkout it looks absolute.
     if ! (unset COMPOSE_FILE SUBSTRATE_CONFIG_DIR
       docker compose --project-name dev-agent --env-file "$1" config --no-path-resolution --format json 2>/dev/null |
@@ -205,10 +212,18 @@ if [[ $action == nightly ]]; then
   previous=$tmp/original
 fi
 if [[ $action != connect && $action != targets && ( $# -ge 2 || $action == nightly ) ]]; then
-  [[ $tag =~ ^v[0-9][a-zA-Z0-9._-]*$ ]] || fail "Expected a release tag."
+  [[ $tag =~ ^v[0-9][a-zA-Z0-9._-]*$ ]] || fail "Expected a release tag. Copy the tag from a published release containing deployment-manifest.json."
   if [[ $action != nightly ]]; then commit=$(git rev-parse HEAD); fi
   manifest=$tmp/manifest
-  curl -qfsSL --proto '=https' --max-time 60 "https://github.com/$repo/releases/download/$tag/deployment-manifest.json" -o "$manifest"
+  status=$(curl -qfsSL --proto '=https' --max-time 60 "https://github.com/$repo/releases/download/$tag/deployment-manifest.json" \
+    -o "$manifest" -w '%{http_code}' 2>/dev/null) || {
+    case $status in
+      404) fail "Release manifest not found (HTTP 404). Copy the tag from a published release containing deployment-manifest.json and use its matching checkout." ;;
+      401|403) fail "Release download denied (HTTP $status). Restore anonymous access to the public GitHub release assets from this host." ;;
+      000|'') fail "Cannot reach the release assets. Check DNS, the proxy and TLS trust for GitHub on this host, then retry the same command." ;;
+      *) fail "Release download failed (HTTP $status). Check GitHub release asset availability before retrying." ;;
+    esac
+  }
   if [[ $action == nightly ]]; then
     [[ "sha256:$(sha256sum < "$manifest" | cut -d' ' -f1)" == "$digest" ]] || fail "Nightly manifest digest mismatch."
   fi
@@ -254,13 +269,18 @@ elif [[ $action == upgrade || $action == nightly ]]; then
   done
 fi
 
-prepare_connection() {
-  dir=$3
-  [[ -f .env && ! -L .env && $dir =~ ^/[a-zA-Z0-9._/-]+$ && -d $dir ]] ||
-    fail "Use a regular deploy/.env and an absolute private credential directory."
-  if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(COMPOSE_FILE|SUBSTRATE_CONFIG_DIR)[[:space:]]*=' .env ||
-    [[ -e $dir/config.json || -L $dir/config.json ]]; then
-    fail "Keeping the existing Compose or Substrate configuration. Use the manual setup guide."
+connection_credentials() {
+  dir=$1
+  [[ -f .env && ! -L .env ]] || fail "Use a regular deploy/.env."
+  if [[ ! $dir =~ ^/[a-zA-Z0-9._/-]+$ || ! -d $dir ]]; then
+    echo "Use an existing absolute private credential directory." >&2
+    return 1
+  fi
+  if [[ -e $dir/config.json || -L $dir/config.json ]]; then
+    fail "Keeping the existing config.json. Verify it privately and finish the manual connection in docs/operations/substrate-external.md before running bash deploy/release.sh check."
+  fi
+  if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(COMPOSE_FILE|SUBSTRATE_CONFIG_DIR)[[:space:]]*=' .env; then
+    fail "Keeping the existing Compose or Substrate configuration. Follow the manual setup in docs/operations/substrate-external.md."
   fi
   mount=/run/secrets/substrate
   if [[ -f $dir/token && ! -e $dir/client.crt && ! -e $dir/client.key ]]; then
@@ -268,26 +288,32 @@ prepare_connection() {
   elif [[ -f $dir/client.crt && -f $dir/client.key && ! -e $dir/token ]]; then
     auth='{"certFile":"/run/secrets/substrate/client.crt","keyFile":"/run/secrets/substrate/client.key"}'
   else
-    fail "Provide either token or both client.crt and client.key in the private directory."
+    echo "Provide either token or both client.crt and client.key in the private directory." >&2
+    return 1
   fi
   ca=
   if [[ -f $dir/ca.crt ]]; then ca=$mount/ca.crt; fi
-  pending=$(mktemp "$dir/.config.XXXXXXXX")
-  jq -n --arg address "$1" --arg atespace "$2" --arg authority "$4" --arg caFile "$ca" --argjson auth "$auth" \
+}
+prepare_connection() {
+  pending=$(mktemp "$dir/.config.XXXXXXXX" 2>/dev/null) || fail "Check write access to the private credential directory."
+  jq -n --arg address "$1" --arg atespace "$2" --arg authority "$3" --arg caFile "$ca" --argjson auth "$auth" \
     '{ $address, $atespace, $authority, $caFile } + $auth | map_values(select(. != ""))' > "$pending"
+  cp "$env_file" "$tmp/original"
   env_file=$tmp/.env
-  cp .env "$tmp/original"
   cat "$tmp/original" > "$env_file"
   printf '\nCOMPOSE_FILE=docker-compose.yml:examples/substrate-external.compose.yml\nSUBSTRATE_CONFIG_DIR=%s\n' "$dir" >> "$env_file"
 }
-if [[ $action == connect ]]; then prepare_connection "$2" "$3" "$4" "${5:-}"; fi
+if [[ $action == connect ]]; then
+  connection_credentials "$4"
+  prepare_connection "$2" "$3" "${5:-}"
+fi
 
 compose() { docker compose --project-name dev-agent --env-file "$env_file" "$@"; }
 
 resolve_settings() {
   if grep -q '^SUBSTRATE_CONFIG_DIR=' "$env_file"; then unset SUBSTRATE_CONFIG_DIR; fi
   # Compose can quote a malformed secret line in a parse error.
-  if [[ $action == guide || $receiver == true ]]; then
+  if [[ $action == guide || $action == upgrade || $receiver == true ]]; then
     compose config --format json 2>/dev/null || fail "Deployment operator: check deploy/.env syntax, required settings and Compose mounts."
   else
     compose config --format json
@@ -319,17 +345,29 @@ resolve_settings() {
 check_existing_mounts() {
   local server source
   server=$(compose ps --all -q server)
-  [[ -n $server ]] || return 0
-  # Read mount metadata only. Compose run can otherwise recreate a missing source as an empty directory.
-  docker inspect --format '{{json .Mounts}}' -- "$server" 2>/dev/null |
-    jq -e --slurpfile settings "$tmp/settings.json" '
-      . as $old | $settings[0].CREDENTIAL_MOUNTS as $new |
-      all($new[]; . as $mount |
-        any($old[]; .Type == "bind" and .Destination == $mount.target and .Source == $mount.source) or
-        ($mount.target == "/run/secrets/substrate" and all($old[]; .Destination != $mount.target))) and
-      all($old[] | select(.Destination | startswith("/run/secrets/")); . as $mount |
-        any($new[]; .target == $mount.Destination and .source == $mount.Source))
-    ' >/dev/null || fail "Credential or workspace mounts changed. Keep the old services running and review the mounts manually."
+  rm -f "$tmp/compared-mounts.json"
+  if [[ -n $server ]]; then
+    # Compare metadata only. Keep aggregate counts for the upgrade preview.
+    docker inspect --format '{{json .Mounts}}' -- "$server" 2>/dev/null |
+      jq -e --slurpfile settings "$tmp/settings.json" '
+        . as $old | $settings[0].CREDENTIAL_MOUNTS as $new |
+        [$new[] | . as $mount | select(any($old[];
+          .Type == "bind" and .Destination == $mount.target and .Source == $mount.source) | not)] as $added |
+        if all($added[]; .target == "/run/secrets/substrate" and all($old[]; .Destination != "/run/secrets/substrate")) and
+          all($old[] | select(.Destination | startswith("/run/secrets/")); . as $mount |
+            any($new[]; .target == $mount.Destination and .source == $mount.Source))
+        then {previous: (($new | length) - ($added | length)), current: ($new | length), added: ($added | length)}
+        else false end
+      ' > "$tmp/compared-mounts.json" || fail "Credential or workspace mounts changed. Keep the old services running and review the mounts manually."
+  elif [[ $action == upgrade || $receiver == true || ( $action == guide && ${settings_file:-} != .env ) ||
+    ( $action == nightly && -f .nightly/current ) ]]; then
+    echo "No Server container to compare. Check original mount locations privately against the proposed directories."
+  else
+    # A fresh install can legitimately have no host directories or container yet.
+    return 0
+  fi
+  # After compose down there is no Server to inspect. Check the directories
+  # before any one-off Compose probe can recreate a missing bind as empty.
   jq -j '.CREDENTIAL_MOUNTS[].source + "\u0000"' "$tmp/settings.json" |
     while IFS= read -r -d '' source; do
       [[ -d $source ]] || fail "Missing credential or workspace directory. Restore the original mount before upgrading."
@@ -338,6 +376,33 @@ check_existing_mounts() {
 targets() {
   [[ $1 == --targets || $1 == --routes || -n $substrate ]] || fail "Configure external Substrate first."
   compose run --rm --no-deps --pull never -w /app/apps/server server node --import tsx src/runtime/substrate/check-egress.ts "$@"
+}
+upgrade_inspection() {
+  local mounts=/dev/null
+  if [[ -f $tmp/compared-mounts.json ]]; then mounts=$tmp/compared-mounts.json; fi
+  # Compare the two files in memory. Never print a setting, path, repository or raw diff.
+  echo "Upgrade preview: previous settings file -> new checkout deploy/.env and Compose defaults."
+  jq -ner --rawfile before "$previous" --rawfile after "$env_file" \
+      --slurpfile settings "$tmp/settings.json" --slurpfile mounts "$mounts" '
+    def pin($role):
+      [split("\n")[] | select(startswith($role + "_IMAGE=")) |
+        split("@")[-1] | select(test("^sha256:[0-9a-f]{64}$"))] |
+      if length == 1 then .[0] else "unknown" end;
+    def other_lines: split("\n") | map(select(test("^(SERVER|WEB|RUNNER|POSTGRES)_IMAGE=") | not));
+    "File comparison outside the four pins: " +
+      (if ($before | other_lines) == ($after | other_lines) then "unchanged." else "changed. Review edits privately." end),
+    "Configured image digests: previous file -> verified release",
+    (("SERVER", "WEB", "RUNNER", "POSTGRES") as $role |
+      "  \($role) \($before | pin($role)) -> \($after | pin($role))"),
+    "Credential and workspace binds: existing Server -> candidate Compose",
+    (if $mounts[0] then ($mounts[0] | "  \(.previous) -> \(.current), added=\(.added).")
+     else "  unknown -> \($settings[0].CREDENTIAL_MOUNTS | length). Verify prior mounts manually." end)
+  ' 2>/dev/null || echo "Comparison unavailable. Check both files and mounts privately before switching."
+  echo "Required recovery point before switching: pause new work, drain tasks and sessions, then verify a PostgreSQL backup."
+  echo "Record its time and SHA-256. Retain previous images, settings, keys and persistent directories. Backup creation and verification are manual."
+  echo "Service rollback: use the previous images, settings and mounts only with a compatible database."
+  echo "After migration: preserve a second snapshot. Database rollback requires restoring the pre-upgrade backup in isolation."
+  echo "Switching images does not undo migrations. Reconcile later writes and revoked access, then verify health and task receipts before reopening traffic."
 }
 upgrade_check() {
   local database user db
@@ -411,6 +476,68 @@ probe_control() {
   compose run --rm --no-deps -w /app/apps/server -e "SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE=$mount/${pending##*/}" \
     server node --import tsx src/runtime/substrate/check-control.ts "$@"
 }
+retry_connection() {
+  local answer
+  printf 'Type retry to recheck the same inputs, edit to enter new connection details, or press Enter to stop. ' >&2
+  IFS= read -r answer <&8 || answer=
+  case $answer in
+    retry) ;;
+    edit) control= credentials= atespace= ;;
+    *) fail "Connection not saved. Rerun the guide when ready. Existing settings are unchanged." ;;
+  esac
+  if [[ -n $pending ]]; then
+    rm -- "$pending"
+    pending=
+    cat "$tmp/original" > "$env_file"
+  fi
+}
+guide_connection() {
+  local endpoint control= authority extra credentials= host atespace= discovered answer
+  echo "Use a private directory outside the checkout and task workspaces (0700, mounted read-only)."
+  echo "Provide token or both client.crt and client.key there. Add ca.crt for a private CA."
+  echo "The guide will request a read-only Atespace lookup using this identity."
+  while true; do
+    if [[ -z $control ]]; then
+      ask "Control TLS address (host:port, optionally followed by a space and an approved certificate DNS name)" endpoint
+      read -r control authority extra <<< "$endpoint"
+      [[ -n $control && -z $extra ]] || fail "Expected host:port and at most one approved certificate DNS name."
+      ask "Absolute credential directory path" credentials
+      if [[ -z $authority ]]; then
+        host=${control%:*}
+        if [[ $host == \[* || $host =~ ^[0-9.]+$ ]]; then
+          ask "No certificate DNS name follows from an IP. Enter the approved DNS name, or press Enter to verify the IP itself." authority
+        else
+          # Never trust a name offered by an unverified peer.
+          authority=${host,,}
+        fi
+      fi
+    fi
+    cmp -s "$env_file" .env || fail "deploy/.env changed. Restart the guide before connecting."
+    if ! connection_credentials "$credentials"; then retry_connection; continue; fi
+    prepare_connection "$control" "" "$authority"
+    resolve_settings
+    if ! discovered=$(probe_control --discover-atespace); then
+      echo "Control discovery failed. If the TLS name differs, provide the approved certificate DNS name after host:port." >&2
+      retry_connection
+      continue
+    fi
+    echo "Verified TLS for ${authority:-${control%:*}}."
+    if [[ -n $discovered ]]; then
+      atespace=$discovered
+      echo "Control returned one Atespace ($atespace)."
+    elif [[ -z $atespace ]]; then
+      ask "No unique Atespace visible. Enter the authorized Atespace without adding list permissions." atespace
+      [[ -n $atespace ]] || fail "An authorized Atespace is required."
+    fi
+    jq --arg atespace "$atespace" '.atespace = $atespace' "$pending" > "$tmp/config.json"
+    cat "$tmp/config.json" > "$pending"
+    echo "A read-only GetActor check must pass before saving config.json and enabling the Compose override."
+    ask "Type connect to save the connection without enabling any projects." answer
+    [[ $answer == connect ]] || exit 0
+    if probe_control --guide; then return; fi
+    retry_connection
+  done
+}
 pull_images() {
   docker pull -- "$runner"
   compose pull
@@ -425,48 +552,18 @@ if [[ $action == targets ]]; then
   exit 0
 fi
 if [[ $action == guide ]]; then
+  if [[ $settings_file != .env ]]; then upgrade_inspection; fi
   upgrade_check
   if [[ $backend == Docker ]]; then
     [[ -z $substrate ]] || fail "Keeping the existing Substrate connection. Choose Substrate to review it. Drain and reconcile Actors before removing it."
     echo "Verify that RUNNER_DOCKER_NETWORK matches the Compose network (default dev-agent_default)."
   else
     echo "Confirm Control compatibility with Substrate v1.1.0. This guide does not install or upgrade the cluster."
+    echo "Credential directory SUBSTRATE_CONFIG_DIR -> /run/secrets/substrate (read-only, private host path hidden)."
     if [[ -n $substrate ]]; then
       echo "Keeping the existing connection and routes. Keep Control and Atespace unchanged while run records remain."
     else
-      echo "Use a private directory outside the checkout and task workspaces (0700, mounted read-only)."
-      echo "Provide token or both client.crt and client.key there. Add ca.crt for a private CA."
-      echo "The guide will request a read-only Atespace lookup using this identity."
-      ask "Control TLS address (host:port, optionally followed by a space and an approved certificate DNS name)" endpoint
-      read -r control authority extra <<< "$endpoint"
-      [[ -n $control && -z $extra ]] || fail "Expected host:port and at most one approved certificate DNS name."
-      ask "Absolute credential directory path" credentials
-      if [[ -z $authority ]]; then
-        host=${control%:*}
-        if [[ $host == \[* || $host =~ ^[0-9.]+$ ]]; then
-          ask "No certificate DNS name follows from an IP. Enter the approved DNS name, or press Enter to verify the IP itself." authority
-        else
-          # Only the operator's destination identifies Control. Never trust a name offered by an unverified peer.
-          authority=${host,,}
-        fi
-      fi
-      cmp -s "$env_file" .env || fail "deploy/.env changed. Restart the guide before connecting."
-      prepare_connection "$control" "" "$credentials" "$authority"
-      resolve_settings
-      atespace=$(probe_control --discover-atespace) ||
-        fail "Control discovery failed. Check the address and credentials. If the TLS name differs, provide the approved certificate DNS name after host:port."
-      echo "Verified TLS for ${authority:-${control%:*}}."
-      if [[ -n $atespace ]]; then
-        echo "Control returned one Atespace ($atespace)."
-      else
-        ask "No unique Atespace visible. Enter the authorized Atespace without adding list permissions." atespace
-        [[ -n $atespace ]] || fail "An authorized Atespace is required."
-      fi
-      jq --arg atespace "$atespace" '.atespace = $atespace' "$pending" > "$tmp/config.json"
-      cat "$tmp/config.json" > "$pending"
-      echo "A read-only GetActor check must pass before saving config.json and enabling the Compose override."
-      ask "Type connect to save the connection without enabling any projects." answer
-      [[ $answer == connect ]] || exit 0
+      guide_connection
     fi
   fi
 fi
@@ -482,9 +579,9 @@ elif [[ $action == up ]]; then
   pull_images
 fi
 if [[ -n $pending ]]; then
-  probe_control
+  if [[ $action == connect ]]; then probe_control; fi
   cmp -s "$tmp/original" .env || fail "deploy/.env changed during the Control check. Retry with the current settings."
-  ln -T "$pending" "$dir/config.json"
+  ln -T "$pending" "$dir/config.json" 2>/dev/null || fail "Cannot save config.json. Check the private credential directory for an existing connection before retrying."
   if ! mv -T "$env_file" .env; then
     rm -- "$dir/config.json"
     fail "Could not enable Substrate in deploy/.env."
@@ -492,11 +589,17 @@ if [[ -n $pending ]]; then
   echo "Connected external Substrate. No project routes enabled."
   if [[ $action == connect ]]; then exit 0; fi
   cat .env > "$env_file"
-fi
-if [[ -n "$substrate" && $receiver == false ]]; then
+elif [[ -n $substrate && $action == guide ]]; then
+  while ! compose run --rm --no-deps -w /app/apps/server server node --import tsx src/runtime/substrate/check-control.ts --with-egress --guide; do
+    printf 'Type retry to recheck the saved connection after addressing the error, or press Enter to stop. ' >&2
+    IFS= read -r answer <&8 && [[ $answer == retry ]] || fail "Saved connection unchanged. Rerun the guide when ready."
+    cmp -s "$env_file" .env || fail "deploy/.env changed. Restart the guide before checking."
+  done
+elif [[ -n "$substrate" && $receiver == false ]]; then
   compose run --rm --no-deps "${pull_policy[@]}" -w /app/apps/server server node --import tsx src/runtime/substrate/check-control.ts --with-egress
 fi
 if [[ $action == upgrade ]]; then
+  upgrade_inspection
   upgrade_check || echo "Staging settings only. Resolve the blockers before running up."
   ln -T "$env_file" .env
   echo "Prepared deploy/.env. Review mounts and drain the running stack before bash deploy/release.sh up $tag."

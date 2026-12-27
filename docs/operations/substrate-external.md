@@ -22,6 +22,10 @@ In `bash deploy/release.sh guide "$tag"`, choose **existing Substrate**. For a D
 
 For a new connection the guide asks [ListAtespaces](https://github.com/agent-substrate/substrate/blob/16a64bfcacc70d0c151d3a4be810fe87632f34a5/api/ateapi/v1/ateapi.proto#L2095-L2107) for up to two entries. It suggests a name only for one valid result with no next page. If the RPC is denied, unavailable on that version or ambiguous, supply the authorized Atespace. No additional listing grant is needed. Confirm with `connect` to check GetActor and save the connection. Existing connections skip discovery.
 
+The guide shows the Control address, Atespace and read-only mount at `/run/secrets/substrate`. Check the private host path locally in `SUBSTRATE_CONFIG_DIR`. If a probe fails, correct the reported problem and type `retry` to reuse the inputs in this session. For a new connection, `edit` replaces the inputs. Confirm again with `connect` before saving. Retrying a saved connection only repeats the checks. If you change `deploy/.env`, restart the guide.
+
+If setup stopped after saving `config.json`, keep that file. Privately verify the original Control, Atespace and credential references. Restore the matching `SUBSTRATE_CONFIG_DIR` and `COMPOSE_FILE` entries in `deploy/.env` as described below, then run `bash deploy/release.sh check "$tag"`. Skip the sample file installation. If the overlay is present but the file is missing, restore the original private file from backup.
+
 For the non-interactive flow, fill in the GitLab fields after `init`, then supply the TLS address, authorized Atespace and directory from the checkout root.
 
 ```bash

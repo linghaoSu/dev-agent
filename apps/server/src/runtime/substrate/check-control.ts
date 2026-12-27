@@ -20,6 +20,9 @@ async function discoverAtespace(file: string) {
 
 async function checkControl(file: string) {
   const { cleanup: { atespace, ...connection }, review } = await readSubstrateDeploymentConfig(file);
+  if (process.argv.includes("--guide")) {
+    console.log(`Control ${connection.address} · Atespace ${atespace}`);
+  }
   const control = new SubstrateControlClient({ ...connection, rpcTimeoutMs: 5_000 });
   try {
     console.log(await checkControlAccess(control, atespace));
@@ -49,6 +52,8 @@ try {
       16: "Check the mounted bearer token or client certificate and its expiry.",
     };
     console.error(error.message + ". " + (hints[error.code] ?? "Check DNS, the gateway port, TLS name, CA and HTTP/2 forwarding."));
+  } else if (process.argv.includes("--guide")) {
+    console.error("Verify config.json and its referenced files privately in SUBSTRATE_CONFIG_DIR before retrying.");
   } else {
     console.error("Check the Substrate configuration and credential files.");
   }
