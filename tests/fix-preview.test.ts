@@ -172,6 +172,17 @@ it("waits through stale MR metadata and running jobs, then ties the result to th
   expect(previewSummary("one", { fixPreview })).toContain(sha);
 });
 
+it("keeps the published commit retryable when GitLab replaces its pipeline", async () => {
+  const client = fixture(), attempts: FixPreviewAttempt[] = [];
+  const replaced = { ...mr, head_pipeline: { id: 43, sha } };
+  client.getMergeRequest.mockResolvedValueOnce(mr).mockResolvedValue(replaced);
+  await expect(verifyFixPreview(client, { ...input, onAttempt: attempt => attempts.push(attempt) }, client.controller.signal))
+    .rejects.toThrow("流水线已变更");
+  expect(attempts[0]?.evidence.reason).toBe("evidence_missing");
+  await expect(verifyFixPreview(client, { ...input, previous: attempts[0], singleAttempt: true }, client.controller.signal))
+    .resolves.toEqual({ taskId: input.taskId, sha, pipelineId: 43, count: 1 });
+});
+
 it("does not promote a positive test count over a failed preview comparison", () => {
   const evidence = { v: 1, source: "playwright", retry: true, versionMatch: true, apiRef: 1, apiAvailable: true };
   for (const failure of [{ versionMatch: false }, { failedStage: "api" }, { fieldsMatch: false, totalMatches: true }]) {
