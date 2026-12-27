@@ -366,7 +366,8 @@ async function waitFor(check, description) {
           return metrics;
         };
         if (scenario === "skills-binding-destination-desktop") window.bindingEntry = await checkLanding("initial");
-        const scopeSwitch = () => byText(".pp-page a.scope-switch", "切换范围");
+        const scopeSwitch = () => byText('.pp-page a.scope-switch[href="/projects/manage"]',
+          document.documentElement.lang === "en" ? "Switch scope" : "切换范围");
         await waitFor(scopeSwitch, "Project scope switch did not render");
         scopeSwitch().click();
         await waitFor(() => location.pathname === "/projects/manage" && find(".target-picker .target-filter"),

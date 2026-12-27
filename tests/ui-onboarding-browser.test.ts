@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -153,9 +153,20 @@ window.fetch = async (input, options) => {
 };
 
 // Driver.js intercepts a guide click on window before it reaches document.
-let steps = 0;
-const count = () => { steps++; };
-if (direct) window.addEventListener("click", count, true);
+let clicks = 0, previousClicks = 0, started = performance.now(), visit = direct ? "first" : "setup";
+const stages = [];
+window.addEventListener("click", () => { clicks++; }, true);
+function begin(name) {
+  visit = name;
+  previousClicks = clicks;
+  started = performance.now();
+}
+function mark(stage, outcome = "ready") {
+  const end = performance.now();
+  stages.push({ visit, stage, outcome, clicks: clicks - previousClicks, durationMs: Math.round(end - started) });
+  previousClicks = clicks;
+  started = end;
+}
 createRoot(document.getElementById("fixture")).render(<BrowserRouter><App /></BrowserRouter>);
 const get = selector => document.querySelector(selector);
 const find = (selector, label) => [...document.querySelectorAll(selector)].find(item => item.textContent.includes(label));
@@ -180,35 +191,55 @@ function choose(selector, value) {
   field.value = value;
   field.dispatchEvent(new Event("change", { bubbles: true }));
 }
-async function reviewExistingProject() {
-  let copied;
-  Object.defineProperty(navigator, "clipboard", { value: { writeText: async value => { copied = value; } } });
+async function followProject(returning = false) {
+  const before = clicks;
+  if (returning) {
+    begin("return");
+    get(".topbar .guide-button").click();
+  }
   await step("先找到你的项目");
+  mark("open-guide");
   next();
   await step("选择一个 GitLab 项目");
+  await wait(() => get(".project-tree a[href='/profile/71']"), "Connected project missing");
+  mark("projects");
   get(".project-tree a[href='/profile/71']").click();
   if (role === "admin") {
     await step("检查这个项目");
+    mark("project-access", "maintainer");
     next();
     await step("四项已确认");
+    mark("connection");
     next();
   } else {
     await step("核对项目权限");
+    mark("project-access", "reporter");
     find(".guide-links button", "核对已有审查").click();
   }
   await step("首评回执已核对");
-  window.removeEventListener("click", count, true);
+  mark("existing-receipt", "matched");
   const summary = get(".console-guide .driver-popover-description").textContent;
-  const knownFacts = ["审查代次 2", "GitLab 回执 #91", backend === "docker" ? "Docker" : "Substrate",
-    "镜像版本未知", "凭证来源 项目"].every(label => summary.includes(label)) && !summary.includes("fixture-private");
+  if (!["审查代次 2", "GitLab 回执 #91", backend === "docker" ? "Docker" : "Substrate",
+    "镜像版本未知", "凭证来源 项目"].every(label => summary.includes(label)) || summary.includes("fixture-private")) {
+    throw Error("Incorrect receipt facts");
+  }
+  return clicks - before;
+}
+async function reviewExistingProject() {
+  let copied;
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: async value => { copied = value; } } });
+  const steps = await followProject();
+  begin("receipt-recovery");
   find(".guide-links button", "复制回执路径").click();
   await wait(() => find(".guide-links button", "已复制"), "Cannot copy receipt path");
   // Let the lifecycle change between the initial read and the finish action.
   next();
   await step("尚未确认审查结果");
   const expired = progress() !== "complete" && !find(".guide-links button", "复制回执路径");
+  mark("receipt", "expired");
   next();
   await step("首评回执已核对");
+  mark("receipt", "matched");
   next();
   // Finishing writes storage before React commits the new navigation controls.
   const finished = () => progress() === "complete" && !get(title) && get(".topbar .guide-button")?.textContent === "接入引导";
@@ -217,13 +248,22 @@ async function reviewExistingProject() {
     history.pushState(null, "", path);
     window.dispatchEvent(new PopStateEvent("popstate"));
   }
+  go("/tasks?scope=all");
+  await wait(() => finished() && get(".queue-empty"), "Guide reopened on its own");
+  const returnSteps = await followProject(true);
+  next();
+  await wait(finished, "Could not complete the second visit");
+  begin("access-recheck");
   go(copied);
   await wait(() => find(".tasks-view > .inline-notice.success", "GitLab 回执 #91"), "Linked receipt unavailable");
+  mark("copied-link", "matched");
   go(copied.replace("receipt=review-71.", "receipt=expired-71."));
   await wait(() => find(".tasks-view > .inline-notice.warning", "尚未读到原任务"), "Another row verified a stale receipt");
+  mark("copied-link", "wrong-task");
   revoked = true;
   go(copied);
   await wait(() => find(".tasks-view > .inline-notice.warning", "回执可能已过期"), "Copied link bypassed current access");
+  mark("copied-link", "revoked");
   go("/tasks?scope=all");
   await wait(() => get(".queue-empty") && !get(".tasks-view > .inline-notice"), "Cannot return to the queue");
   await wait(finished, "Opening a receipt reset the completed guide");
@@ -233,13 +273,15 @@ async function reviewExistingProject() {
   await step("先找到你的项目");
   next();
   await step("选择一个 GitLab 项目");
+  await wait(() => get(".project-tree a[href='/profile/71']"), "Project row unavailable after revocation");
   get(".project-tree a[href='/profile/71']").click();
   await step("核对项目权限");
   find(".guide-links button", "查看接入申请").click();
   await step("向维护者申请");
   const request = get(".driver-popover-description").textContent;
+  mark("project-access", "request-available");
   await network("/receipt", { method: "POST", body: JSON.stringify({
-    steps, knownFacts, copied, expired, reads, writes, completed, request,
+    stages, steps, returnSteps, copied, expired, reads, writes, completed, request,
   }) });
 }
 async function setupProject() {
@@ -248,6 +290,7 @@ async function setupProject() {
   await step("选择一个 GitLab 项目");
   get(".project-connect-button").click();
   await step("搜索要接入的项目");
+  mark("project-search");
   const focused = document.activeElement === get("#repo-pattern");
   type("#repo-pattern", "absent/first");
   await step("没有找到");
@@ -261,6 +304,7 @@ async function setupProject() {
   find(".guide-links button", "查看接入申请").click();
   await step("向维护者申请");
   const firstRequest = get(".driver-popover-description").textContent;
+  mark("project-access", "missing-project");
   type("#repo-pattern", "absent/second");
   await wait(() => find(title, "没有找到") && find(".guide-links button", "查看接入申请"), "changed project");
   find(".guide-links button", "查看接入申请").click();
@@ -286,6 +330,7 @@ async function setupProject() {
   const noEarlyConnect = writes.length === 0;
   get(".repo-confirm .auth-confirm-foot .btn-primary").click();
   await step("逐项查看接入结果");
+  mark("project-access", "connected");
   get(".repo-other-results a").click();
   await step("检查 addon-agy 凭证");
   get(".project-readiness-items a").click();
@@ -309,21 +354,26 @@ async function setupProject() {
   await step("Gemini API Key");
   const privateDraft = !get(".console-guide").textContent.includes("fixture-material") && !progress().includes("fixture-material");
   const noEarlyCreate = writes.length === 1;
+  mark("credential-form", "draft-resumed");
   get(".cred-dialog .auth-confirm-foot .btn-primary").click();
   await wait(() => rejected && get('.cred-dialog [role="alert"]'), "server rejection");
   const clearedAfterFailure = get(".cred-dialog input[type='password']").value === "";
+  mark("credential-create", "storage-refused");
   type(".cred-dialog input[type='password']", "fixture-retry");
   await wait(() => !get(".cred-dialog .auth-confirm-foot .btn-primary").disabled, "retry ready");
   get(".cred-dialog .auth-confirm-foot .btn-primary").click();
   await step("确认这份授权可用");
+  mark("credential-create", "created");
   const verify = '[data-testid="cred-verify-owned"]';
   get(verify).click();
   await wait(() => find('[data-testid="cred-row-owned"] .cred-note', "请重试") &&
     find(title, "确认这份授权可用") && get(verify)?.disabled === false, "failed verify");
+  mark("credential-check", "failed");
   get(verify).click();
   await step("已验证，可以绑定项目");
   await wait(() => !JSON.parse(progress()).verify, "verified checkpoint");
   const persisted = JSON.parse(progress());
+  mark("credential-check", "verified");
   next();
   await step("选中后立即保存");
   const noEarlyBinding = writes.length === 5;
@@ -331,12 +381,15 @@ async function setupProject() {
   await step("检查「当前生效」");
   next();
   await step("四项已确认");
+  mark("bind-project");
+  begin("check-recovery");
   distribution = "weighted_quota";
   hookMissing = true;
   get(".project-recheck").click();
   await wait(() => checkedModes.has(distribution) && find(".project-review-readiness", "上次验证通过"), "weighted credential");
   await step("接入尚未完成");
   const transfer = get('[data-testid="setup-handoff"]').textContent;
+  mark("connection", "missing-webhook-event");
   const recheckOnly = async expected => {
     const before = {...probes};
     get('[data-testid="retry-setup-item"]').click();
@@ -344,25 +397,31 @@ async function setupProject() {
     for(const key of Object.keys(probes)){
       if(probes[key] !== before[key] + Number(key===expected)) throw Error("Unexpected probe after "+expected+": "+key);
     }
+    mark(expected, "rechecked-only-this-source");
   };
   hookMissing = false;
   await recheckOnly("connection");
   bindingDenied = true;
   get(".project-recheck").click();
   await wait(() => find('[data-testid="retry-setup-item"]',"凭证"),"binding retry unavailable");
+  mark("binding", "forbidden");
   bindingDenied = false;
   await recheckOnly("binding");
   siteUnavailable = true;
   get(".project-recheck").click();
   await wait(() => find('[data-testid="retry-setup-item"]',"站点"),"site retry unavailable");
+  mark("site", "unavailable");
   siteUnavailable = false;
   await recheckOnly("site");
   const firstReview = get(".project-first-review a").href;
   next();
   await step("找到对应的审查任务");
-  const awaitingReview = JSON.parse(progress()).page === "review" && location.search.includes("project=71");
+  await wait(() => get(".queue-empty"), "Expected an empty project queue");
+  const awaitingReview = JSON.parse(progress()).page === "review" && location.search.includes("project=71")
+    && Boolean(find(".console-guide", "避免重复发送指令") && find(".guide-links button", "重新检查项目"));
+  mark("review-queue", "no-task");
   await network("/receipt", { method: "POST", body: JSON.stringify({
-    focused, independentSample, noEarlyConnect, noEarlyCreate, retained, privateDraft, persisted, noEarlyBinding, firstReview, awaitingReview, writes,
+    stages, focused, independentSample, noEarlyConnect, noEarlyCreate, retained, privateDraft, persisted, noEarlyBinding, firstReview, awaitingReview, writes,
     checkedModes: [...checkedModes], firstRequest, secondRequest, clearedAfterFailure, transfer,
   }) });
 }
@@ -372,6 +431,8 @@ try {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: error.message, writes }) });
 }
 `;
+
+type Stage = { visit: string; stage: string; outcome: string; clicks: number; durationMs: number };
 
 it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substrate", "member-substrate"])(
   "guides the real console without submitting changes on behalf of the operator (%s)", async scenario => {
@@ -408,20 +469,19 @@ it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substr
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const result = await Promise.race([
+    const { stages, ...result } = await Promise.race([
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No onboarding receipt")), 25_000); }),
-    ]);
+    ]) as Record<string, unknown> & { stages: Stage[] };
     if (scenario !== "setup") {
+      const first = scenario.startsWith("admin-") ? 4 : 3;
       expect(result).toEqual({
-        steps: scenario.startsWith("admin-") ? 4 : 3, knownFacts: true,
+        steps: first, returnSteps: first + 1,
         copied: "/tasks?project=71&task=review-71&receipt=review-71.2." + "a".repeat(40) + ".91",
-        expired: true, reads: 6, writes: [], completed: true, request: "请授予项目 #71 的 Reporter 权限，以便查看审查结果。",
+        expired: true, reads: 8, writes: [], completed: true, request: "请授予项目 #71 的 Reporter 权限，以便查看审查结果。",
       });
-      console.info("Existing project to first review", scenario, (result as { steps: number }).steps, "clicks");
-      return;
-    }
-    expect(result).toEqual({
+      console.info("Existing project to confirmed receipt", scenario, first, "clicks on first visit,", first + 1, "on return");
+    } else expect(result).toEqual({
       focused: true, independentSample: true,
       noEarlyConnect: true, noEarlyCreate: true, retained: true, privateDraft: true, noEarlyBinding: true,
       persisted: { page: "credentials", projectId: "71", agent: "addon-agy" },
@@ -433,6 +493,26 @@ it.skipIf(!chrome).each(["setup", "admin-docker", "member-docker", "admin-substr
       clearedAfterFailure: true,
       writes: [[71], "rejected", "create", "verify", "verify", { credentialId: "owned", runnerAgent: "addon-agy" }],
     });
+    const root = process.env.CONSOLE_VISUAL_ARTIFACTS;
+    if (!root) return;
+    const visits = [...new Set(stages.map(row => row.visit))].map(visit => {
+      const observations = stages.filter(row => row.visit === visit);
+      return {
+        visit, clicks: observations.reduce((n, row) => n + row.clicks, 0),
+        durationMs: observations.reduce((n, row) => n + row.durationMs, 0),
+        ...(visit === "first" || visit === "return" ? {
+          slowestAutomaticSteps: [...observations].sort((a, b) => b.durationMs - a.durationMs).slice(0, 2).map(row => row.stage),
+        } : {}),
+        observations,
+      };
+    });
+    await mkdir(path.join(root, "onboarding"), { recursive: true });
+    await writeFile(path.join(root, "onboarding", scenario + ".json"), JSON.stringify({
+      scenario, source: "automated Chromium with synthetic API responses", manualMs: null, newReviewMs: null,
+      scope: scenario === "setup" ? "Console mount to an empty review queue with injected failures"
+        : "First visit from console mount and return from reopening the guide, each to an existing verified receipt",
+      visits,
+    }, null, 2));
   } finally {
     clearTimeout(timer);
     child.kill();
