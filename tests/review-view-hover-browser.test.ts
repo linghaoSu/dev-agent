@@ -597,6 +597,10 @@ if (location.pathname === "/reviews/signed-out") {
   if (chat().textContent.includes("Archived explanation") || chat().querySelector(".rv-chat-target"))
     throw new Error("revoked history leaked a private answer or citation");
   window.fetch = sendFetch;
+  // The file citation selected the Files tab. The version picker lives on the overview.
+  document.querySelector('[aria-label="关闭私有提问"]').click();
+  document.querySelector(".rv-sidebar-tabs a").click();
+  await wait(versions, "version menu missing after returning from the archived file");
   versions().click();
   await wait(() => document.querySelector('.rv-version-menu a[href="/reviews/regenerate-source"]'), "current view link missing");
   document.querySelector('.rv-version-menu a[href="/reviews/regenerate-source"]').click();
@@ -613,7 +617,7 @@ if (location.pathname === "/reviews/signed-out") {
     file: patch().querySelector(".rv-range-path").textContent, added, reverted };
   await fetch("/receipt", {method: "POST", body: JSON.stringify({signedOutDesktop, signedOutMobile, absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast, oldPathVisible, answerVisible, fullHead, distinctThemes, staleDraftRetained, regenerated, comparison})});
 } catch (error) {
-  await fetch("/receipt", {method: "POST", body: JSON.stringify({error: String(error)})});
+  await fetch("/receipt", {method: "POST", body: JSON.stringify({error: String(error), location: location.pathname + location.search, stack: error.stack?.split("\n").slice(0, 3)})});
 }
 `;
 
