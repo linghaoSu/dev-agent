@@ -46,9 +46,12 @@ try {
   const args = process.argv.slice(2);
   if (!args.length) checkRegistry();
   else if (args.length === 1 && args[0] === "--previous-stdin") checkRegistry(readFileSync(0, "utf8"));
-  else if (args[0] === "--example" && (args.length === 2 || (args.length === 3 && args[2] === "--substrate"))) {
+  else if (args.length === 1 && args[0] === "--upstreams") {
+    const { checkAddonUpstreams } = await import("./runtime/substrate/check-addon-upstreams.ts");
+    console.log(await checkAddonUpstreams(process.env));
+  } else if (args[0] === "--example" && (args.length === 2 || (args.length === 3 && args[2] === "--substrate"))) {
     example(args[1], args[2] === "--substrate");
-  } else throw new AddonConfigError("Usage: check-coding-agent-addons.ts [--previous-stdin | --example interactive|apikey [--substrate]]");
+  } else throw new AddonConfigError("Usage: check-coding-agent-addons.ts [--previous-stdin | --example interactive|apikey [--substrate] | --upstreams]");
 } catch (error) {
   console.error(error instanceof AddonConfigError ? error.message : "Could not validate CODING_AGENT_ADDONS");
   process.exitCode = 1;
