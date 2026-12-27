@@ -378,7 +378,7 @@ describe("task execution evidence", () => {
 describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
   it.each([
     "review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker",
-    "agy_proposal", "retry_preview", "retry_git_readback", "agy_retry_preview", "agy_retry_git_readback",
+    "agy_proposal", "retry_preview", "concurrent_push_retry_preview", "retry_git_readback", "agy_retry_preview", "agy_retry_git_readback",
   ])("binds the first %s to a plan, then publishes only after approval", async scenario => {
     const agy = scenario.startsWith("agy_");
     const retained = scenario === "slash_fix_after_docker";
@@ -477,9 +477,12 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     if (browser) delivery.merge_request!.last_commit = { id: base };
     await git(root, "branch", source);
     await git(root, "switch", "-c", "work");
+    // GitLab may already serve B on the branch and MR while the diff still names A.
+    let laggingDiff = scenario === "retry_preview";
     const getMergeRequest = vi.fn(async () => ({
       state: "opened", iid: 45, project_id: 123, source_project_id: 123, target_project_id: 123, author: { username: "labmate" },
-      source_branch: source, target_branch: "main", diff_refs: { head_sha: await head(), base_sha: base },
+      source_branch: source, target_branch: "main", diff_refs: { head_sha: laggingDiff ? base : await head(), base_sha: base },
+      ...(laggingDiff && { sha: await head() }),
       head_pipeline: { id: 1234, sha: await head() },
     }));
     const retryPipeline = vi.fn(async () => undefined);
@@ -708,6 +711,15 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       }
       const retry = (payload = {}) => app.inject({ method: "POST", url: `/api/tasks/${approved.taskId}/rerun`, payload });
       if (retryPreview) {
+        const concurrentHead = scenario === "concurrent_push_retry_preview" ? "c".repeat(40) : undefined;
+        if (concurrentHead) {
+          // A newer webhook wins between reading the lifecycle and recording B.
+          const save = store.upsertMergeRequestLifecycle.bind(store);
+          vi.spyOn(store, "upsertMergeRequestLifecycle").mockImplementation(async input => {
+            if (input.headSha && input.headSha !== base) await save({ ...input, headSha: concurrentHead });
+            return save(input);
+          });
+        }
         const compare = scenario.endsWith("retry_git_readback")
           ? vi.spyOn(gitlabClient, "compareRefs").mockRejectedValueOnce(new Error("private GitLab outage")) : undefined;
         await worker.processTask(approved.taskId);
@@ -716,12 +728,27 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         const failed = (await store.getTask(approved.taskId))!;
         expect(failed.status, failed.errorMessage).toBe("FAILED");
         expect(failed.errorMessage).not.toContain("private");
+        if (laggingDiff) {
+          expect((await store.getMergeRequestLifecycle(123, 45))?.headSha).toBe(published);
+          expect((await retry()).statusCode).toBe(409);
+          expect(requests).toHaveLength(1);
+          laggingDiff = false;
+        }
+        if (concurrentHead) {
+          expect((await store.getMergeRequestLifecycle(123, 45))?.headSha).toBe(concurrentHead);
+          expect(failed.payload).toMatchObject({ fixPreviewRetry: { sha: published, taskId: failed.id } });
+          expect((await retry()).statusCode).toBe(409);
+          expect(requests).toHaveLength(1);
+          expect(await head()).toBe(published);
+          return;
+        }
         if (compare) {
           expect(compare.mock.calls[0]).toEqual([123, base, published, expect.any(AbortSignal)]);
           expect(requests).toHaveLength(0);
           if (!native && !agy) {
             expect(failed.payload).not.toHaveProperty("fixPreviewRetry");
             expect(await effect(failed.id)).toBeUndefined();
+            expect((await store.getMergeRequestLifecycle(123, 45))?.headSha).toBe(base);
             return;
           }
           expect(failed.payload).toMatchObject({

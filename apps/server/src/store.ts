@@ -142,6 +142,8 @@ export interface CreateTaskInput {
   /** Reuse a retained task with the same key even after it reaches a terminal state. */
   dedupeAcrossStatuses?: boolean;
   headSha?: string;
+  /** A replacement review after a push must not preempt a newer webhook. */
+  onlyIfHeadSha?: string;
   lastReviewedSha?: string;
   processAfter?: string;
   rerunReason?: string;
@@ -3149,6 +3151,7 @@ export class InMemoryStore implements TaskStore {
     const headSha = requireHeadShaForLatestHead(input);
     return this.withMergeRequestLock(input.project.id, mergeRequest.iid, async () => {
       const currentLifecycle = await this.getMergeRequestLifecycle(input.project.id, mergeRequest.iid);
+      if (input.onlyIfHeadSha !== undefined && currentLifecycle?.headSha !== input.onlyIfHeadSha) return { status: "ignored" };
       const lifecycle = lifecycleForReservation(currentLifecycle, input);
       if (currentLifecycle?.status === "CLOSED" && !lifecycle) {
         return { status: "ignored", reason: "merge_request_closed" };

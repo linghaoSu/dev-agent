@@ -1156,6 +1156,7 @@ export class PrismaTaskStore implements TaskStore {
     return this.withSerializableRetry(() => this.projectReservationLocks.run(String(input.project.id), () =>
       this.prisma.$transaction(async (tx) => {
         const currentLifecycle = await tx.mergeRequestLifecycle.findUnique({ where });
+        if (input.onlyIfHeadSha !== undefined && currentLifecycle?.headSha !== input.onlyIfHeadSha) return { status: "ignored" };
         const lifecycle = lifecycleRowForReservation(currentLifecycle, input);
         if (currentLifecycle?.status === "CLOSED" && !lifecycle) {
           return { status: "ignored", reason: "merge_request_closed" };

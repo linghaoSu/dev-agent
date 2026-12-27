@@ -2908,11 +2908,13 @@ export class Worker {
 
     await this.ensureTaskRunnableForCompletion(runnableTask, runOwner);
     const check = fixPreviewCheck(this.config.mrFixPreviewChecks, runnableTask.project.id, runnableTask.mergeRequest?.iid);
+    let confirmedPreviewHead: string | undefined;
     if (check && isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
       const gitlab = this.preparation.gitlabClient;
       const mr = runnableTask.mergeRequest;
       const latest = await this.store.getTask(task.id);
-      const sha = latest && (isPinnedSubstrateReview(latest) || isAgyPatchTask(latest, "publish")) ? readPublishedSubstrateApprovedMr(latest)?.headSha
+      const publisher = latest && (isPinnedSubstrateReview(latest) || isAgyPatchTask(latest, "publish")) ? latest : undefined;
+      const sha = publisher ? readPublishedSubstrateApprovedMr(publisher)?.headSha
         : runnableTask.workspacePath && await this.preparation.workspaceProvider?.readDockerHead?.(runnableTask.workspacePath);
       if (!mr || !sha || !runnableTask.headSha || !canReadFixPreview(gitlab)) {
         throw new Error("无法核对修复提交或读取预览证据。");
@@ -2924,22 +2926,24 @@ export class Worker {
       const stop = admitted.substrateReview ? undefined
         : this.startRunnerCancellationWatcher(task.id, runOwner, wait, () => undefined);
       const signal = AbortSignal.any([runnerAbortController.signal, wait.signal]);
-      let confirmed = false;
       let attempt: FixPreviewAttempt | undefined;
       const proof = await verifyFixPreview(gitlab, {
         projectId: runnableTask.project.id, iid: mr.iid, sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch,
         taskId: task.id, before: runnableTask.headSha, sha, check,
-        onConfirmedPush: () => { confirmed = true; },
+        // The verifier checked the MR, the remote branch and a nonempty diff.
+        // Docker's checkout alone cannot authorize a lifecycle change.
+        onConfirmedPush: () => { confirmedPreviewHead = sha; },
         onAttempt: result => { attempt = result; },
       }, signal).catch(async error => {
-        // The branch may already have advanced even though preview tests failed.
-        if (!signal.aborted) await this.advanceLifecycleHeadAfterPush(latest ?? runnableTask);
+        if (!signal.aborted && (publisher || (confirmedPreviewHead && attempt?.evidence.reason !== "binding_changed"))) {
+          await this.advanceLifecycleHeadAfterPush(latest ?? runnableTask, confirmedPreviewHead);
+        }
         // For native Codex and AGY the publisher already read this SHA back from GitLab.
         // If GitLab drops out before the diff check, resume verification only.
         const retryReadback = latest && attempt?.evidence.reason === "evidence_missing" &&
           (isAgyPatchTask(latest, "publish") ||
             (latest.agent === "codex" && isPinnedSubstrateReview(latest) && !savedRunnerRoute(latest)));
-        if ((confirmed || retryReadback) && !signal.aborted && await this.store.setTaskPayloadKeyIfStatus({
+        if ((confirmedPreviewHead || retryReadback) && !signal.aborted && await this.store.setTaskPayloadKeyIfStatus({
           id: task.id, status: "RUNNING", liveRunOwner: runOwner, key: "fixPreviewRetry", value: { taskId: task.id, sha, ...attempt },
         })) {
           throw new Error(`修复已推送至 ${sha}。点击重跑仅复验该提交，不会再次推送。\n${previewFailureMessage(error)}`);
@@ -2999,7 +3003,7 @@ export class Worker {
       return;
     }
     await this.store.addLog(task.id, "system", "Task completed");
-    await this.advanceLifecycleHeadAfterPush(reportableTask);
+    await this.advanceLifecycleHeadAfterPush(reportableTask, confirmedPreviewHead);
     reportableTask = await this.annotateStaleIssueContext(reportableTask, runOwner);
     if (!completedTask.shouldReport) {
       await this.scheduleSuppressedStatusNoteUpdate(reportableTask, "Report skipped because task was superseded before reporting");
@@ -3524,10 +3528,10 @@ export class Worker {
    * as GitLab now reports it becomes the lifecycle head, and views of older
    * heads give way.
    */
-  private async advanceLifecycleHeadAfterPush(task: Task): Promise<void> {
+  private async advanceLifecycleHeadAfterPush(task: Task, confirmedPreviewHead?: string): Promise<void> {
     if (!task.mergeRequest || !isMergeRequestWritingTask(task)) return;
     const publishedHead = isPinnedSubstrateReview(task) || isAgyPatchTask(task, "publish") || task.trigger === "CI_COMMITS"
-      ? readPublishedSubstrateApprovedMr(task)?.headSha ?? readPublishedRebase(task)?.candidateSha : undefined;
+      ? readPublishedSubstrateApprovedMr(task)?.headSha ?? readPublishedRebase(task)?.candidateSha : confirmedPreviewHead;
     const getMergeRequest = this.preparation.gitlabClient?.getMergeRequest;
     if (!publishedHead && !getMergeRequest) return;
     try {
@@ -3548,16 +3552,20 @@ export class Worker {
       // pre-push head gives its slot to a review of the pushed head.
       await this.replaceAutomaticReviewAfterPush(task, lifecycle, pushedHead);
       const current = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
-      if (current && current.headSha !== pushedHead) {
-        await this.store.upsertMergeRequestLifecycle({
+      if (!current || current.status !== "OPEN" || current.generation !== lifecycle.generation) return;
+      if (current.headSha !== pushedHead) {
+        const updated = await this.store.upsertMergeRequestLifecycle({
           projectId: task.project.id,
           mergeRequestIid: task.mergeRequest.iid,
           generation: current.generation,
           containerId: current.containerId,
           workspacePath: current.workspacePath,
+          // A webhook may have advanced the same generation during verification.
+          onlyIfHeadSha: lifecycle.headSha,
           headSha: pushedHead,
           status: "OPEN",
         });
+        if (updated.status !== "OPEN" || updated.generation !== lifecycle.generation || updated.headSha !== pushedHead) return;
       }
       if (lifecycle.headSha !== pushedHead) {
         await this.store.addLog(
@@ -3626,6 +3634,7 @@ export class Worker {
       payload: withoutReviewViewLink(payloadWithoutCredentialScopeRetryCount(active.payload)),
       ...(active.triggerActor ? { triggerActor: active.triggerActor } : {}),
       headSha: pushedHead,
+      onlyIfHeadSha: lifecycle.headSha,
       lastReviewedSha: lifecycle.lastReviewedSha,
       rerunReason: "head_sha_changed",
       generation: lifecycle.generation,

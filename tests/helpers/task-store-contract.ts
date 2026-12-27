@@ -3136,6 +3136,23 @@ export function defineTaskStoreContract({
       });
     });
 
+    it("keeps the webhook's newer review when an older push tries to replace the same slot", async () => {
+      await withStore(createStore, async store => {
+        await store.reserveMergeRequestReviewTask(createReviewInput({ headSha: "sha-a" }));
+        const newer = await store.reserveMergeRequestReviewTask(createReviewInput({
+          trigger: "MR_UPDATED_REVIEW", headSha: "sha-c",
+        }));
+        const late = await store.reserveMergeRequestReviewTask(createReviewInput({
+          trigger: "MR_UPDATED_REVIEW", headSha: "sha-b", onlyIfHeadSha: "sha-a",
+        }));
+        expect(late.status).toBe("ignored");
+        expect(await requireMergeRequestLifecycle(store, 123, 45)).toMatchObject({
+          headSha: "sha-c", activeTaskId: newer.task?.id,
+        });
+        expect((await store.getTask(newer.task!.id))?.status).toBe("PENDING");
+      });
+    });
+
     it("turns an interrupted MR_ASSIGNED_REVIEW successor into MR_UPDATED_REVIEW", async () => {
       await withStore(createStore, async (store) => {
         const latestStore: LatestHeadTaskStore = store;
