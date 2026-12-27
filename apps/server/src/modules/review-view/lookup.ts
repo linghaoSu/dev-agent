@@ -32,6 +32,7 @@ export type LookupFile = { kind: "repo"; path: string } | { kind: "cache"; cache
 export interface LookupTarget {
   projectId: number;
   mergeRequestIid: number;
+  sourceTaskId?: string;
   sha: string;
   language: LookupLanguage;
   file: LookupFile;
@@ -42,6 +43,7 @@ export interface LookupTarget {
 
 /** What a session process needs: argv, mounts, env, and the checkout the files map into. */
 export interface SessionSpec {
+  image?: string;
   /** The checkout inside the container (and on the host: mounts keep paths). */
   checkout: string;
   /** The dependency cache root (`<REVIEW_VIEW_HOVER_ROOT>/cache`), for `cache` files. */
@@ -51,6 +53,8 @@ export interface SessionSpec {
   env?: Record<string, string>;
   /** Removed when the session closes. */
   scratch: string;
+  /** Release mounted dependencies after process exit or a failed launch. */
+  releaseCache?: () => void;
 }
 
 // 读者查询会话的配置形状与默认值已下沉到内核 review-view-config.ts（阶段一零散退出项第 1 项），config.ts 不再引用本模块；这里按原名再导出。
@@ -97,7 +101,7 @@ const STDERR_LOG_CHARS = 1_000;
 
 export interface LookupDeps {
   /** Prepares the checkout and the argv of a session; throws `LookupUnavailable` with a reader-facing reason. */
-  prepare(target: Pick<LookupTarget, "projectId" | "mergeRequestIid" | "sha" | "language" | "from">, scratch: string): Promise<SessionSpec>;
+  prepare(target: Omit<LookupTarget, "file">, scratch: string): Promise<SessionSpec>;
   /** Starts the process (docker in production). */
   start(spec: SessionSpec & { name: string; memoryMb: number }): SessionProcess;
   /** Where scratch directories live (`<REVIEW_VIEW_HOVER_ROOT>/ondemand`). */
@@ -226,8 +230,8 @@ class Session {
 }
 
 /** The session key of a target. */
-export function lookupSessionKey(target: Pick<LookupTarget, "projectId" | "sha" | "language">): string {
-  return `${target.projectId}:${target.sha}:${target.language}`;
+export function lookupSessionKey(target: Pick<LookupTarget, "projectId" | "sha" | "language" | "sourceTaskId">): string {
+  return [target.projectId, target.sha, target.language, target.sourceTaskId].filter(value => value !== undefined).join(":");
 }
 
 export class LookupService {
@@ -319,6 +323,7 @@ export class LookupService {
         await mkdir(scratch, { recursive: true });
         const spec = await this.deps.prepare(target, scratch);
         if (session.state === "closed") {
+          spec.releaseCache?.();
           await rm(scratch, { recursive: true, force: true });
           return;
         }
@@ -333,11 +338,13 @@ export class LookupService {
             session.reason = reason ? `语言服务启动失败：${reason.slice(0, 200)}` : "语言服务启动失败";
           }
         }, (cause, exit) => {
+          spec.releaseCache?.();
           this.deps.log?.(`按需查询：会话 ${key} 进程退出（${describeExit(cause, exit)}）`);
           // Killed from outside: gone from the map now (its scratch too), so the next lookup starts anew.
           if (cause === "killed" && this.sessions.get(key) === session) this.closeSession(session);
         }, this.config.memoryMb);
       } catch (error) {
+        session.spec?.releaseCache?.();
         session.state = "failed";
         session.reason = error instanceof LookupUnavailable ? error.message : `语言服务启动失败：${String((error as Error)?.message ?? error).slice(0, 200)}`;
         await rm(scratch, { recursive: true, force: true }).catch(() => undefined);

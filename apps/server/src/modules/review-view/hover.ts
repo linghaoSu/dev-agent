@@ -12,6 +12,7 @@ import { pnpmStoreDir, runnerImageForAgent } from "../../runner-options.ts";
 import {
   findInstallRoot,
   HoverUnavailableError,
+  leaseHoverCacheUnit,
   linkNodeModules,
   NodeModulesCache,
   type InstallRoot,
@@ -543,13 +544,14 @@ async function runHoverWork(
   const headDir = path.join(workDir, "head");
   const baseDir = path.join(workDir, "base");
   const needsBase = targets.some((target) => target.oldPath);
+  const cacheLeases: Array<() => void> = [];
   try {
     const exportTree = deps.exportTree ?? gitArchive;
     await exportTree(input.workspacePath, input.diff.headSha, headDir);
     if (needsBase) await exportTree(input.workspacePath, input.diff.baseSha, baseDir);
 
     state.stage = "install";
-    const sides = { workDir, headDir, ...(needsBase ? { baseDir } : {}) };
+    const sides = { workDir, headDir, cacheLeases, ...(needsBase ? { baseDir } : {}) };
     // §18.8.11: the TS / Vue part and the Go part run side by side, each in its own containers.
     type PartRun = (onProgress?: (partial: ExtractorResult) => void) => Promise<{ result: ExtractorResult; partialReasons: string[] }>;
     const parts: Array<{ targets: HoverTarget[]; run: PartRun }> = [];
@@ -633,6 +635,7 @@ async function runHoverWork(
     });
     return { result: mergeExtractorResults(results), partialReasons };
   } finally {
+    for (const release of cacheLeases) release();
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
@@ -642,7 +645,7 @@ async function runTypescriptPart(
   input: ReviewViewHoverInput,
   deps: ReviewViewHoverDeps,
   targets: HoverTarget[],
-  sides: { workDir: string; headDir: string; baseDir?: string },
+  sides: { workDir: string; headDir: string; baseDir?: string; cacheLeases: Array<() => void> },
   deadlines: { budget: number; cap: number },
   state: { stage: Stage; expired: boolean },
   onProgress?: (partial: ExtractorResult) => void,
@@ -675,6 +678,7 @@ async function runTypescriptPart(
     for (const root of roots.roots) {
       // A miss installs (possibly past the budget, to warm the cache); the
       // race in computeAndStore decides whether this view still waits for it.
+      sides.cacheLeases.push(leaseHoverCacheUnit(cache.entryDir(input.projectId, root)));
       const ensured = await cache.ensure(input.projectId, side.dir, root);
       if (state.expired) throw new HoverUnavailableError("超时");
       await linkNodeModules(ensured.dir, path.join(side.dir, root.dir));

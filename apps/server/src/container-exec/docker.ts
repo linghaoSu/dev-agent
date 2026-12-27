@@ -192,7 +192,7 @@ export function sweepSessionContainers(owner: string, log?: (message: string) =>
  * 容器执行端口的 docker 实现，由 module-ports.ts 的 createModulePorts 交给模块。
  * M7c 起审查视图的按需查询经它启动与清理会话容器；1.2 M8b 起悬停通道经它的 cancellable()（即 killableContainerRunner(dockerContainerRunner)，与原来相同）；画像符号扫描（P2）仍直接用上面的函数，行为相同。
  */
-export function dockerContainerExecution(options: { runnerImage: () => string; log?: (message: string) => void }): ContainerExecutionPort {
+export function dockerContainerExecution(options: { runnerImage: ContainerExecutionPort["runnerImage"]; log?: (message: string) => void }): ContainerExecutionPort {
   return {
     runOnce: dockerContainerRunner,
     cancellable: () => killableContainerRunner(dockerContainerRunner),
