@@ -108,6 +108,44 @@ describe("first unsigned native slash review", () => {
   });
 });
 
+describe("verified review attribution", () => {
+  it.each(["docker", "substrate"])("traces each %s requester on the joined task and keeps a new head independent", async backend => {
+    const store = new InMemoryStore();
+    const app = await createServerApp({
+      config: ownCredentialSetup({ ...createConfig(), webhookSecret: "test-token" }),
+      store, queue: createQueue(), runner: {} as DockerAgentRunner,
+      launchGate: { preflight: async () => ({ admit: true, payload: {} }), resolvePreferredAgent: async () => undefined },
+      nativeReviewScope: () => backend === "substrate",
+    });
+    const post = async (id: number, user: number, head: string) => {
+      const payload = reviewNotePayload("/review --agent codex");
+      payload.object_attributes!.id = id;
+      payload.merge_request!.last_commit = { id: head };
+      payload.user = { id: user, username: "requester-" + user };
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload });
+      expect(response.statusCode).toBe(200);
+      return response.json<{ taskId: string; deduped?: boolean }>();
+    };
+    try {
+      const a = "a".repeat(40), b = "b".repeat(40);
+      const first = await post(741, 7, a);
+      expect((await post(742, 8, a))).toMatchObject({ taskId: first.taskId, deduped: true });
+      const second = await post(743, 9, b);
+      expect(second.taskId).not.toBe(first.taskId);
+      expect((await post(742, 8, b)).taskId).toBe(first.taskId);
+      expect(await store.listTasks()).toHaveLength(2);
+      expect((await store.getTask(first.taskId))?.triggerActor?.gitlabUserId).toBe(7);
+      for (const [note, gitlabUserId, taskId] of [[741, 7, first.taskId], [742, 8, first.taskId], [743, 9, second.taskId]] as const) {
+        const trace = await app.inject({ method: "GET", url: `/api/projects/123/gitlab-notes/${note}` });
+        expect(trace.json().events).toContainEqual(expect.objectContaining({ gitlabUserId, taskId }));
+      }
+      const audit = JSON.stringify(await store.listAuditEvents({ actions: ["gitlab_note"] }));
+      expect(audit).not.toContain("requester-");
+      expect(audit).not.toContain("/review");
+    } finally { await app.close(); }
+  });
+});
+
 describe("authenticated native MR review", () => {
   it.each(["/review", "/review --agent codex", "assignment"])("pins the delivered HEAD for %s and reaches the native Worker without opening a Docker workspace", async command => {
     const store = new InMemoryStore();
