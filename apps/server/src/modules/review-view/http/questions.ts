@@ -29,6 +29,7 @@ interface CredentialQuestionAdmission {
 
 export interface ReviewViewQuestionRoutesDeps {
   views: CurrentViewStore;
+  blobMaxBytes?: number;
   questions: Pick<ReviewViewQuestionStore, "listForOwner" | "setShared">;
   docker?: CredentialQuestionAdmission & { cancel?: ReviewViewQuestionStore["cancel"] };
   native?: {
@@ -38,7 +39,8 @@ export interface ReviewViewQuestionRoutesDeps {
   };
   gitlab: Pick<GitLabAccessPort, "projectAccess"> & {
     asUser: (user: Parameters<GitLabAccessPort["asUser"]>[0]) =>
-      Pick<ReturnType<GitLabAccessPort["asUser"]>, "getMergeRequest" | "getProject">;
+      Pick<ReturnType<GitLabAccessPort["asUser"]>, "getMergeRequest" | "getProject"> &
+      Partial<Pick<ReturnType<GitLabAccessPort["asUser"]>, "downloadProjectFileRaw">>;
   };
   tasks: Pick<TaskEnqueuePort, "enqueue">;
   expiresAt(): Date;
@@ -177,6 +179,7 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
         source.project.pathWithNamespace === native.deployment.project.pathWithNamespace &&
         savedRunnerRoute(source) === undefined);
     },
+    blobMaxBytes: deps.blobMaxBytes,
     gitlabForUser: user => deps.gitlab.asUser(user),
     projectAccess: (user, projectId) => deps.gitlab.projectAccess(user, projectId),
     expiresAt: deps.expiresAt,
@@ -208,6 +211,17 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
     schema: { querystring: { type: "object", properties: { before: { type: "string", format: "uuid" }, history: { const: "1" } } } },
   }, async (request, reply) => respond(reply, 200,
     await service.list(request, request.params.viewId, request.query.before, request.query.history === "1")));
+  const line = { type: "integer", minimum: 1, maximum: 100_000_000 };
+  app.get<{ Params: Params & { questionId: string }; Querystring: Parameters<typeof service.source>[3] }>(
+    "/api/review-views/:viewId/questions/:questionId/source", {
+      schema: {
+        params: { type: "object", properties: { questionId: { type: "string", format: "uuid" } } },
+        querystring: { type: "object", required: ["index"], properties: {
+          index: { type: "integer", minimum: 0, maximum: 39 }, start: line, end: line,
+        } },
+      },
+    }, async (request, reply) => respond(reply, 200,
+      await service.source(request, request.params.viewId, request.params.questionId, request.query)));
   app.post<{ Params: Params; Body: Body }>("/api/review-views/:viewId/questions", {
     bodyLimit: 3 * 1024 * 1024, schema: { body: requestSchema },
   }, async (request, reply) => respond(reply, 202, await service.submit(request, request.params.viewId, request.body)));

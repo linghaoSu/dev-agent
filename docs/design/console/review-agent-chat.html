@@ -174,8 +174,13 @@ dialog{position:fixed;padding:12px;color:var(--t1);max-width:85vw;max-height:85v
 .source::highlight(anchor){background:var(--ac);color:var(--bg-side)}
 .suggest{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;border-radius:10px}.suggest span{color:var(--ac)}.suggest:hover{background:var(--ac-bg);border-color:var(--ac)}
 .empty strong{font-size:18px}.empty p{margin:8px 0 18px}.empty{margin:15% 0 22px}.mine{line-height:1.6}#history>.bar{color:var(--ac);font-size:12px;margin-bottom:12px}
+.sourceLink{border:0;background:none;color:var(--t1);padding:0 3px;border-radius:2px;text-decoration:underline dotted var(--t3);text-underline-offset:4px}
+.sourceLink:hover{color:var(--ac)}
+#sourcePeek{position:fixed;z-index:500;width:480px;max-height:65vh;overflow:auto;padding:13px;box-shadow:0 8px 34px #0002;background:var(--bg-side);border:1px solid var(--t3);border-radius:10px}
+#sourcePeek small{color:var(--ok)}#sourcePeek pre{padding:12px 4px;background:color-mix(in srgb,var(--ok) 9%,transparent);font:12px/22px var(--mono);overflow:auto}
 </style>
 <body class="open">
+<aside id="sourcePeek" hidden><strong id="sourceTitle"></strong><p><code id="sourcePath"></code>　<small id="verified"></small></p><pre id="sourceCode"></pre><div class="bar"><button id="prevCode">← 上一处</button><button id="nextCode">下一处 →</button><span class="space"></span><button id="backAnswer">返回回答</button></div></aside>
 <header><span class="mark" data-icon="code"></span><strong>CI Agent</strong><code>demo / storefront</code> / <span data-icon="branch"></span><code>fix/refund-replay</code><button id="commit" class="solid" title="将这个提交添加至私聊">c84e9d1 ＋</button><span class="space"></span> MR !18 ↗　<button id="theme">切换浅色</button></header>
 <nav>变更概览<h3>避免重复退款</h3><div class="seg"><button class="on">单元 1</button><button>文件 2</button></div><p>审阅进度　　0 / 1</p><hr>阅读顺序<div class="box"><strong>1　校验退款状态</strong><br><small>核心 · 1 个 hunk</small></div><code>　 ↳ src/refund.ts<br>　 ↳ src/payment.ts</code><footer><label for="scene">桌面原型 · 合成场景</label><select id="scene" class="solid"><option value="chat">连续追问</option><option value="folded">折叠入口</option><option value="empty">首次连接</option><option value="selection">拖选 · 添加到对话</option><option value="reverse">反向选择</option><option value="context">跨文件 · 图片与多段</option><option value="left">左侧浮层</option><option value="pinned">收起后固定选区</option><option value="streaming">流式回答</option><option value="stopped">已打断</option><option value="expired">连接失效</option><option value="stale">提交已更新</option><option value="legacy">旧版只读</option><option value="denied">权限已撤销</option></select></footer></nav>
 <main><div class="review"><section class="summary box"><div class="bar"><h2>避免重复退款</h2><span class="space"></span><small>1 个单元 · 2 个文件</small></div><p>订单已退款时直接返回，避免用户再次提交。</p><small>阅读顺序　　 ①　校验退款状态</small></section>
@@ -425,7 +430,32 @@ function setup(state){
  for(const t of ['概括这次修改和影响范围','哪些改动最容易引入回归？','有哪些值得补充的测试？']){const b=button(t,()=>{$('draft').value=t;$('draft').oninput();$('draft').focus()});b.className='suggest';b.append(el('span','↗'));$('history').append(b)}return}
  msg('现在还会重复退款吗？','mine').append(el('br'),el('small','src/refund.ts:26–28 · 新侧'));
  msg('Codex　·　已查看 src/refund.ts 和 src/payment.ts','status');
- msg('能挡住已完成的退款。第 26 行在调用支付接口前检查了 refunded，重复提交同一笔已完成的订单时，会直接返回。');
+ const line=msg('能挡住已完成的退款。');
+ const sourcesForAnswer=[
+ ['检查退款状态','src/refund.ts:26–28','diff 内',' 26  if (order.refunded) return;\n 27  await refund(order);'],
+ ['生成幂等键','src/payment.ts:53','diff 内',' 53  const key = keyFor(order.id);'],
+ ['键生成函数','src/keys.ts:9–10','diff 外 · head','  9  export function keyFor(id: string) {\n 10    return "refund-" + id; }']
+ ];
+ let selected=0,origin;
+ const box=$('sourcePeek');
+ function showSource(i){
+   selected=i;
+   const [label,path,tag,code]=sourcesForAnswer[i];
+   $('sourceTitle').textContent='‹/›  '+label;$('sourcePath').textContent=path;
+   $('sourceCode').textContent=code;$('verified').textContent='✓ 服务端已核实   '+tag;
+   const r=origin.getBoundingClientRect();
+   box.style.left=(r.left>500?r.left-490:r.right+12)+'px';box.style.top=Math.min(r.top,innerHeight-245)+'px';box.hidden=false;
+ }
+ sourcesForAnswer.forEach(([label],i)=>{
+   line.append(['先','，再','，具体规则见'][i]);
+   const link=button(label+' ‹/›',()=>{origin=link;showSource(i);$('backAnswer').focus()});
+   link.className='sourceLink';link.onmouseenter=()=>{origin=link;showSource(i)};
+   line.append(link)
+ });
+ $('prevCode').onclick=()=>showSource((selected+2)%3);
+ $('nextCode').onclick=()=>showSource((selected+1)%3);
+ $('backAnswer').onclick=()=>{box.hidden=true;origin.focus()};
+ box.onkeydown=e=>{if(e.key==='Escape')$('backAnswer').click();if(e.key==='ArrowRight')$('nextCode').click();if(e.key==='ArrowLeft')$('prevCode').click()};
  const feedback=el('div','','bar');
  const copy=button('复制回答',()=>{copy.textContent='已复制（演示）'});
  feedback.append(copy,button('追问',()=>{$('draft').focus()}));$('history').append(feedback);

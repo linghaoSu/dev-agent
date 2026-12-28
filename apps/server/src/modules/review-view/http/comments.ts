@@ -1,3 +1,4 @@
+import { DEFAULT_BLOB_MAX_BYTES, MAX_LINES_PER_READ, evidenceSourceWindow, readReviewFile, readUpTo } from "../review-file.ts";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
@@ -103,9 +104,7 @@ const BLOB_IMAGE_TYPES: Record<string, string> = {
   ".bmp": "image/bmp",
   ".ico": "image/x-icon",
 };
-const DEFAULT_BLOB_MAX_BYTES = 5 * 1024 * 1024;
-/** §18.9.3: one expand click reads 20 lines; "展开全部" at most 60. */
-const MAX_LINES_PER_READ = 200;
+
 
 /**
  * §18.8.18 why a list falls back to an on-demand references request:
@@ -118,11 +117,7 @@ const ONDEMAND_REASONS = new Set<NonNullable<ReviewViewReferences["reason"]>>(["
 /** How long the references route waits for an on-demand answer before saying「按需计算中」(a cached one is instant). */
 const ONDEMAND_WAIT_MS = 300;
 
-/** §18.14.9 the lines first read for a source evidence: its range with 8 lines either side, within one read. */
-export function evidenceSourceWindow(startLine: number, endLine: number): { start: number; end: number } {
-  const start = Math.max(1, startLine - 8);
-  return { start, end: Math.min(endLine + 8, start + MAX_LINES_PER_READ - 1) };
-}
+export { evidenceSourceWindow };
 const LINE_NUMBER = /^-?\d{1,9}$/;
 const TOKEN_INDEX = /^\d{1,9}$/;
 /** §18.8.14 lines around the declaration in the default peek window. */
@@ -265,29 +260,8 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     return { view, user, gitlab: deps.gitlabForUser(user), botUsername: deps.botUsername };
   };
 
-  /**
-   * A text file at `ref` as lines, read with the reader's token: `too_large`
-   * past `REVIEW_VIEW_BLOB_MAX_BYTES`, `binary` when it has a NUL byte (git's
-   * own test). GitLab's refusals are thrown for `gitlabFailure`.
-   */
-  const readTextLines = async (
-    ctx: Context,
-    path: string,
-    ref: string,
-  ): Promise<{ kind: "lines"; lines: string[] } | { kind: "too_large"; maxBytes: number } | { kind: "binary" }> => {
-    const maxBytes = deps.blobMaxBytes ?? DEFAULT_BLOB_MAX_BYTES;
-    const blob = await ctx.gitlab.downloadProjectFileRaw(ctx.view.projectId, path, ref);
-    const declared = blob.contentLength ? Number(blob.contentLength) : Number.NaN;
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      await blob.body?.cancel();
-      return { kind: "too_large", maxBytes };
-    }
-    const content = await readUpTo(blob.body, maxBytes);
-    if (!content) return { kind: "too_large", maxBytes };
-    // The diff (or the index) called it text, but the bytes at this sha may not be.
-    if (content.includes(0)) return { kind: "binary" };
-    return { kind: "lines", lines: splitLines(content.toString("utf8")) };
-  };
+  const readTextLines = (ctx: Context, path: string, ref: string) =>
+    readReviewFile(ctx.gitlab, ctx.view.projectId, path, ref, deps.blobMaxBytes);
 
   fastify.get("/api/review-views/:id/discussions", async (request, reply) => {
     const ctx = await contextFor(request, reply, "read");
@@ -1658,32 +1632,6 @@ export function defaultDefinitionWindow(declStart: number, declEnd: number, name
 /** A query value as an integer line number; out-of-file numbers are clamped by the caller. */
 function lineNumberOf(value: unknown): number | undefined {
   return typeof value === "string" && LINE_NUMBER.test(value) ? Number(value) : undefined;
-}
-
-/** A file's lines as the diff counts them (`countLines`): a final newline does not start another line. */
-function splitLines(text: string): string[] {
-  if (text === "") return [];
-  const lines = text.split("\n");
-  if (text.endsWith("\n")) lines.pop();
-  return lines;
-}
-
-/** The whole body when it fits in `maxBytes`; otherwise undefined, with the download cancelled. */
-async function readUpTo(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Buffer | undefined> {
-  if (!body) return Buffer.alloc(0);
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return Buffer.concat(chunks);
-    size += value.byteLength;
-    if (size > maxBytes) {
-      await reader.cancel();
-      return undefined;
-    }
-    chunks.push(value);
-  }
 }
 
 /**

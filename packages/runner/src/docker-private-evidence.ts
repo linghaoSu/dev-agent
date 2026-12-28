@@ -46,6 +46,7 @@ type EvidenceDockerRuntime = {
 } & (
   | { nativeOAuth: {
       socketPath: string;
+      readSocketPath?: string;
       authorize(identity: Readonly<DockerPrivateEvidenceIdentity>, signal: AbortSignal):
         Promise<(DockerCodexAccessSnapshot & { revoke(): Promise<void> }) | null>;
     }; stateless?: never; authorizeResponses?: never }
@@ -123,10 +124,10 @@ export async function inspectPrivateDockerQuestionImage(image: string, nativeOAu
     if (!(await lstat("/var/run/docker.sock")).isSocket() ||
         await docker(["context", "show"], { stage: "local context", timeout: 3000 }) !== "default") return;
     const format = '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "io.dev-agent.private-question.responses"}}' +
-      (nativeOAuth ? ' {{index .Config.Labels "io.dev-agent.native-codex-peer"}} {{index .Config.Labels "io.dev-agent.codex-cli.version"}}' : "");
+      (nativeOAuth ? ' {{index .Config.Labels "io.dev-agent.native-codex-peer"}} {{index .Config.Labels "io.dev-agent.codex-cli.version"}} {{index .Config.Labels "io.dev-agent.private-question.reads"}}' : "");
     const value = await docker(["image", "inspect", "--format", format, "--", image], { host, stage: "local image", timeout: 3000 });
     const supported = nativeOAuth
-      ? /^(sha256:[0-9a-f]{64}) linux\/(?:arm64|amd64) 1 2 0\.174\.0$/
+      ? /^(sha256:[0-9a-f]{64}) linux\/(?:arm64|amd64) 1 2 0\.174\.0 1$/
       : /^(sha256:[0-9a-f]{64}) linux\/(?:arm64|amd64) 1$/;
     return supported.exec(value)?.[1];
   } catch {
@@ -185,11 +186,17 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   const images = input.images ?? [];
   if (images.length && !runtime.nativeOAuth) throw new Error("Only native OAuth accepts local image files");
   if (runtime.nativeOAuth) {
-    const { socketPath } = runtime.nativeOAuth;
+    const { socketPath, readSocketPath } = runtime.nativeOAuth;
     if (!runtime.dockerHost || !/^\/[A-Za-z0-9_./-]+$/.test(socketPath) || !await lstat(socketPath).then(info => info.isSocket(), () => false)) {
       throw new Error("Invalid native Docker evidence socket");
     }
     transportArgs = ["--network", "none", "--mount", `type=bind,source=${socketPath},target=/run/ci-agent-codex-oauth.sock,readonly`];
+    if (readSocketPath) {
+      if (!/^\/[A-Za-z0-9_./-]+$/.test(readSocketPath) || !await lstat(readSocketPath).then(info => info.isSocket(), () => false)) {
+        throw new Error("Invalid native question read socket");
+      }
+      transportArgs.push("--mount", `type=bind,source=${readSocketPath},target=/run/private-reads.sock,readonly`);
+    }
     const [cli, ...args] = buildCodexEvidenceCommand({ executable: "/usr/local/bin/codex", workspace });
     // The host has checked the image hashes. Only fixed paths reach argv, with bytes on stdin into tmpfs.
     const paths = images.map((image, index) => "/tmp/evidence/image-" + index +
@@ -199,7 +206,8 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
       'IFS= read -r auth', 'printf "%s\\n" "$auth" > "$CODEX_HOME/auth.json"', "unset auth",
       ...paths.map(file => `IFS= read -r image; printf '%s' "$image" | base64 -d > "${file}"; unset image`),
       'exec "$@"'].join("\n"),
-      "native-evidence", "/usr/local/bin/node", "/opt/ci-agent/codex-responses-loopback.mjs", "--oauth-connect", cli!,
+      "native-evidence", "/usr/local/bin/node", "/opt/ci-agent/codex-responses-loopback.mjs", "--oauth-connect",
+      ...(readSocketPath ? ["/usr/local/bin/node", "/opt/ci-agent/private-question-native.mjs"] : []), cli!,
       "-c", "cli_auth_credentials_store=file", "-c", "tools.update_plan.enabled=false", "-c", "features.code_mode=false",
       "-c", "include_environment_context=false", ...args];
   } else if (runtime.stateless) {

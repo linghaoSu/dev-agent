@@ -9,6 +9,7 @@ import type { PrivateReviewQuestionPromptInput, PrivateReviewQuestionTask, Revie
 
 export interface PrivateQuestionEvidenceAccess {
   integrationParamPrefixes?: string[];
+  blobMaxBytes?: number;
   activitySnapshot?: (taskId: string, gitlabUserId: number, read: () => Promise<ChatActivity>) => Promise<ChatActivity>;
   userAuth: Pick<GitLabUserAuth, "authenticateUserId">;
   gitlabForUser: (user: AuthenticatedGitLabUser) => GitLabAskReader;
@@ -38,6 +39,7 @@ export function createPrivateQuestionEvidenceReader(deps: PrivateQuestionEvidenc
 export async function readAuthorizedPrivateQuestionEvidence(deps: PrivateQuestionEvidenceAccess, input: {
   task: Task;
   prompt?: PrivateReviewQuestionPromptInput;
+  read?: NonNullable<Parameters<typeof loadReviewQuestionContext>[0]["chat"]>["read"];
   gitlabUserId: number;
   selection: ReviewViewAskSelection;
   stillCurrent: () => Promise<boolean>;
@@ -52,11 +54,11 @@ export async function readAuthorizedPrivateQuestionEvidence(deps: PrivateQuestio
     task: input.task, gitlab: deps.gitlabForUser(user), selection: input.selection,
     signal: input.signal, stillCurrent: input.stillCurrent,
     chat: {
-      validateOnly: !input.prompt,
+      validateOnly: !input.prompt, read: input.read,
       integrationParamPrefixes: deps.integrationParamPrefixes,
       snapshot: deps.activitySnapshot && (read => deps.activitySnapshot!(input.task.id, input.gitlabUserId, read)),
-      // Both executors sign the entire prompt, including instructions, history and image digests.
-      maxBytes: 128 * 1024 - (input.prompt ? Buffer.byteLength(buildPrivateReviewQuestionPrompt(input.prompt, "")) : 0),
+      // Leave 56 KiB for the latest batch of four reads, even on a large MR.
+      maxBytes: 72 * 1024 - (input.prompt ? Buffer.byteLength(buildPrivateReviewQuestionPrompt(input.prompt, "")) : 0),
     },
   });
 }

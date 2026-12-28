@@ -33,7 +33,7 @@ import { composePrivateReviewQuestions } from "../apps/server/src/modules/review
 import { parseReviewQuestionImages, readReviewQuestionImages, sealReviewQuestionImages } from "../apps/server/src/review-question-images.ts";
 import { postgresSubstrateQuestions } from "../apps/server/src/modules/review-view/substrate-question-postgres.ts";
 import { privateQuestionCancellation, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
-import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
+import { buildPrivateReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
@@ -3463,7 +3463,7 @@ describePrisma("private review view questions", () => {
     expect(buildPrivateReviewQuestionPrompt(latest!, "{}")).toContain(changedPrompt);
     const afterClear = await privateTasks.readClaimedDockerQuestion({ ...scope, ...cleared });
     expect(afterClear).toMatchObject({ projectPromptSnapshot: null });
-    expect(buildPrivateReviewQuestionPrompt(afterClear!, "{}")).toBe(buildReviewQuestionPrompt(afterClear!.question, "{}"));
+    expect(buildPrivateReviewQuestionPrompt(afterClear!, "{}")).toBe(buildPrivateReviewQuestionPrompt({ question: afterClear!.question }, "{}"));
   });
 
 });

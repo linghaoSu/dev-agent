@@ -1,4 +1,6 @@
 import { GitLabRequestError, isGitLabNotFoundError, type GitLabClient, type GitLabMergeRequestDetails } from "@ci-agent/gitlab";
+import { questionCitationTarget, questionCitations, type ReviewViewDefinitionSource } from "@ci-agent/shared";
+import { evidenceSourceWindow, MAX_LINES_PER_READ, readReviewFile } from "./review-file.ts";
 import type { FastifyRequest } from "fastify";
 
 import { hasReadScope, oauthUserFromRequest, type AuthenticatedGitLabUser } from "../../http/gitlab-user-auth.ts";
@@ -18,7 +20,8 @@ interface ReviewViewQuestionServiceDeps {
     questionId: string, requestId: string, text: string): Promise<boolean>;
   canAskReview?(view: ReviewViewRecord): Promise<boolean>;
   questions: Pick<ReviewViewQuestionStore, "listForOwner" | "setShared"> & Partial<Pick<ReviewViewQuestionStore, "create">>;
-  gitlabForUser: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getMergeRequest"> & Partial<Pick<GitLabClient, "getProject" | "getProjectAccessLevel">>;
+  blobMaxBytes?: number;
+  gitlabForUser: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getMergeRequest"> & Partial<Pick<GitLabClient, "getProject" | "getProjectAccessLevel" | "downloadProjectFileRaw">>;
   projectAccess?: GitLabAccessPort["projectAccess"];
   expiresAt: () => Date;
   acceptsRoute?: (route: PrivateQuestionRoute, scope: Parameters<ReviewViewQuestionStore["create"]>[0], view: ReviewViewRecord) =>
@@ -127,7 +130,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         targetBranch: mr.target_branch, sourceProject } };
     }
 
-    return { ok: true, view, readRoute, liveHeadForHistory: history ? mr.sha : undefined,
+    return { ok: true, view, gitlab, readRoute, liveHeadForHistory: history ? mr.sha : undefined,
       scope: { viewId: view.id, projectId: view.projectId, gitlabUserId: user.id } } as const;
   }
 
@@ -226,6 +229,41 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       } catch (error) {
         if (error instanceof ReviewQuestionGitLabUnavailable) return { ok: false, error: "gitlab_unavailable" } as const;
         if (error instanceof ReviewViewQuestionConflictError) return { ok: false, error: "review_view_question_changed" } as const;
+        throw error;
+      }
+    },
+    async source(request: FastifyRequest, viewId: string, id: string, { index, start, end }: {
+      index: number; start?: number; end?: number;
+    }) {
+      const owner = await authorize(request, viewId, "availability");
+      if (!owner.ok) return owner;
+      const { view, gitlab } = owner;
+      const missing = { ok: false, error: "review_view_not_found" } as const;
+      const row = (await deps.questions.listForOwner(owner.scope, { id, includeShared: true, liveHeadForHistory: owner.liveHeadForHistory }))
+        .find(item => item.id === id);
+      if (!row?.answer || row.status !== "COMPLETED" || !belongsToView(row.selection, view) || !gitlab.downloadProjectFileRaw) return missing;
+      const citation = questionCitations(id, row.answer)[index];
+      if (!citation) return missing;
+      if (start !== undefined || end !== undefined) {
+        if (!start || !end || start > end || end - start >= MAX_LINES_PER_READ) return { ok: false, error: "invalid_range" } as const;
+      }
+      const { side, path, startLine, endLine } = citation;
+      const sha = side === "new" ? view.headSha : view.baseSha;
+      const reader = { downloadProjectFileRaw: gitlab.downloadProjectFileRaw.bind(gitlab) };
+      const fileId = questionCitationTarget(citation, view.diff?.files ?? [])?.fileId;
+      try {
+        const file = await readAuthorizedResource(() => readReviewFile(reader, view.projectId, path, sha, deps.blobMaxBytes));
+        if (file?.kind !== "lines" || endLine > file.lines.length) return missing;
+        const window = evidenceSourceWindow(startLine, endLine);
+        const from = start ?? window.start;
+        const to = Math.min(end ?? window.end, file.lines.length);
+        const source: ReviewViewDefinitionSource = {
+          origin: fileId ? "diff" : "repo", path, side, sha, fileId, declStart: startLine, declEnd: endLine,
+          nameLine: startLine, start: from, end: to, totalLines: file.lines.length, lines: file.lines.slice(from - 1, to),
+        };
+        return { ok: true, source } as const;
+      } catch (error) {
+        if (error instanceof ReviewQuestionGitLabUnavailable) return { ok: false, error: "gitlab_unavailable" } as const;
         throw error;
       }
     },

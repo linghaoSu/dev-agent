@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createServer } from "node:http";
+import type { NextQuestionPrompt } from "./question-reads.ts";
 import { chmod } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import type { PrismaClient } from "@prisma/client";
@@ -45,7 +47,7 @@ export function createDockerPrivateQuestionOAuth(deps: PrivateQuestionApiKeyDeps
     const auth = snapshot;
 
     return async (root: string, image: string, input: Runner[1], hasClaim: (identity: DockerPrivateEvidenceIdentity) => Promise<boolean>,
-      verifyEvidence: (identity: DockerPrivateEvidenceIdentity, signal: AbortSignal) => Promise<boolean>) => {
+      verifyEvidence: (identity: DockerPrivateEvidenceIdentity, signal: AbortSignal) => Promise<boolean>, reads: NextQuestionPrompt) => {
       let bound: Readonly<DockerPrivateEvidenceIdentity> | undefined;
       const authorized = async (bounded: AbortSignal) => {
         if (!bound || !await verifyEvidence(bound, bounded)) return false;
@@ -62,10 +64,34 @@ export function createDockerPrivateQuestionOAuth(deps: PrivateQuestionApiKeyDeps
           try { await once(socket, "connect", { signal: bounded }); return socket; }
           catch (error) { socket.destroy(); throw error; }
         } });
+      // The native CLI owns its TLS connection. Only this attempt can reach the read socket.
+      const readSocketPath = root + "/r";
+      const lifetime = new AbortController();
+      const server = createServer(async (request, response) => {
+        const bounded = AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(30_000)]);
+        try {
+          if (request.method !== "POST" || request.url !== "/read") throw new Error();
+          const parts: Buffer[] = [];
+          let size = 0;
+          for await (const chunk of request) {
+            if ((size += chunk.length) > 16 * 1024) throw new Error();
+            parts.push(chunk);
+          }
+          if (!await authorized(bounded)) throw new Error();
+          const prompt = await reads(Buffer.concat(parts).toString("utf8"), bounded);
+          if (!prompt || !await authorized(bounded)) throw new Error();
+          response.writeHead(200, { "Cache-Control": "no-store", Connection: "close" }).end(prompt);
+        } catch {
+          response.writeHead(403, { Connection: "close" }).end();
+        }
+      });
+      server.maxConnections = 1;
       try {
+        await once(server.listen(readSocketPath), "listening");
+        await chmod(readSocketPath, 0o666);
         await chmod(relay.socketPath, 0o666);
         const result = await runDockerPrivateEvidence({
-          image, dockerHost: "unix:///var/run/docker.sock", nativeOAuth: { socketPath: relay.socketPath,
+          image, dockerHost: "unix:///var/run/docker.sock", nativeOAuth: { socketPath: relay.socketPath, readSocketPath,
             async authorize(identity, bounded) {
               if (identity !== bound || !await authorized(bounded)) return null;
               return { ...auth, revoke: relay.close };
@@ -77,6 +103,9 @@ export function createDockerPrivateQuestionOAuth(deps: PrivateQuestionApiKeyDeps
         } });
         return await authorized(signal) ? result : undefined;
       } finally {
+        lifetime.abort();
+        server.close();
+        server.closeAllConnections();
         await relay.close();
       }
     };

@@ -232,6 +232,18 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => dialog.querySelector('.rv-discussion-body p :is(strong,[data-streamdown="strong"])')?.textContent === "Summary", "private markdown did not render");
   if (dialog.querySelector(".rv-discussion-body :is(img,iframe,a)") || !dialog.querySelector('[aria-label="复制回答"]'))
     throw new Error("private answer exposed active content or lacks a copy button");
+  const citation = () => document.querySelector(questionDialog + ' .rv-claim[data-evidence-id="chat-private-answer-0"]');
+  await wait(citation, "answer citations missing");
+  const detail = () => document.querySelector(".rv-ev-dialog[open]");
+  citation().focus();
+  citation().click();
+  await wait(() => detail()?.textContent.includes("new line"), "changed source did not open");
+  detail().querySelector('[aria-label="下一条证据"]').click();
+  await wait(() => detail()?.textContent.includes("unchanged caller") && detail().textContent.includes("diff 外"), "unchanged source missing");
+  detail().querySelector('[aria-label="上一条证据"]').click();
+  await wait(() => detail()?.textContent.includes("new line"), "first source not restored");
+  detail().querySelector('[aria-label="关闭证据详情"]').click();
+  await wait(() => !detail() && document.activeElement === citation(), "code dialog did not return focus to the answer");
   const answerVisible = dialog.open;
   if (editor.value || dialog.querySelectorAll(".rv-chat-ref details").length !== 2 ||
       !dialog.querySelector(".rv-chat-ref:last-of-type pre")?.textContent.includes("w line") ||
@@ -349,6 +361,15 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => CSS.highlights?.has("rv-chat-reference"), "missing jump highlight");
   if ([...CSS.highlights.get("rv-chat-reference")].map(range => range.toString()).join("") !== "ew line")
     throw new Error("jump did not restore the exact selected text");
+  if (!citation()) openQuestions().click();
+  await wait(citation, "source disappeared before diff jump");
+  citation().click();
+  await wait(() => detail()?.textContent.includes("new line"), "code preview did not reopen");
+  [...detail().querySelectorAll("button")].find(button => button.textContent === "在 diff 中打开").click();
+  await wait(() => !document.querySelector(questionDialog) && location.search.includes("hunk=question-hunk") &&
+    document.querySelector(".rv-jump-back-button")?.textContent.includes("回答"), "no way back from answer diff");
+  document.querySelector(".rv-jump-back-button").click();
+  await wait(() => citation() && document.activeElement === citation(), "did not return to the answer link");
   root.render(<BrowserRouter><ReviewViewPage key="regenerate-source" id="regenerate-source" /></BrowserRouter>);
   const missingSource = () => document.querySelector(".rv-fatal-card");
   await wait(() => missingSource()?.textContent.includes("评审沙箱已不可用"), "source-loss reason did not render");
@@ -857,6 +878,16 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(selectionView));
       return;
     }
+    if (req.url?.startsWith("/api/review-views/private-selection/questions/private-answer/source?")) {
+      const changed = req.url.endsWith("index=0");
+      const line = changed ? 12 : 2;
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true, source: {
+        ...(changed ? { origin: "diff", fileId: renamed.fileId, path: renamed.newPath } : { origin: "repo", path: "lib/caller.ts" }),
+        side: "new", sha: position.headSha, declStart: line, declEnd: line, nameLine: line,
+        start: line, end: line, totalLines: line, lines: [changed ? "new line" : "unchanged caller"],
+      } }));
+      return;
+    }
     if (req.url === "/api/review-views/private-selection/questions") {
       if (req.method === "POST") {
         let body = "";
@@ -870,7 +901,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       }
       const first = submitted[0] && { ...submitted[0], ...(submitted[0].selections as Array<Record<string, unknown>>)[0] };
       const questions = first ? [
-        { ...first, id: "private-answer", status: "COMPLETED", canFollowUp: true, answer: "**Summary** · Synthetic answer for the old lines. ![remote](https://invalid.example/pixel.png) [external](https://invalid.example)" },
+        { ...first, id: "private-answer", status: "COMPLETED", canFollowUp: true, answer: "**Summary** · Synthetic answer for the old lines. [Change](#code/head/src/review-after.ts:12) [Caller](#code/head/lib/caller.ts:2) ![remote](https://invalid.example/pixel.png) [external](https://invalid.example)" },
         { ...first, id: "private-failure", status: "FAILED", admissionFailed: true, canFollowUp: true, attachmentCount: 1, question: "旧版本的回退条件是什么？", answer: null },
         { ...first, id: "timeout", status: "FAILED", failureReason: "timeout", question: "Explain both sides", answer: null },
         { ...first, id: "model-error", status: "FAILED", failureReason: "model_http", replyToQuestionId: "private-answer", question: "What about the new line?", answer: null },

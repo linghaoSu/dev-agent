@@ -30,6 +30,7 @@ export type MarkdownProps = {
   isStreaming?: boolean;
   /** Keep private answers passive, even when repository text contains markup or tracking pixels. */
   privateAnswer?: boolean;
+  privateLink?: (href: string, label: ReactNode) => ReactNode;
 } & Omit<ComponentProps<"div">, "children">;
 
 /**
@@ -126,17 +127,18 @@ export function MarkdownCode({ children, className, ...props }: ComponentProps<"
 const COMPONENTS = { code: MarkdownCode };
 const PRIVATE_PROSE = {
   skipHtml: true, unwrapDisallowed: true,
-  allowedElements: ["p", "strong", "em", "s", "del", "code", "pre", "ul", "ol", "li", "blockquote",
+  allowedElements: ["a", "p", "strong", "em", "s", "del", "code", "pre", "ul", "ol", "li", "blockquote",
     "h1", "h2", "h3", "h4", "h5", "h6", "hr", "br", "table", "thead", "tbody", "tr", "th", "td"],
 };
 
-export function Markdown({ children, className, isStreaming = false, privateAnswer, ...props }: MarkdownProps) {
+export function Markdown({ children, className, isStreaming = false, privateAnswer, privateLink, ...props }: MarkdownProps) {
   return (
     <div className={cn(PROSE, className)} {...props}>
       <Suspense fallback={<PlainText>{children}</PlainText>}>
         <Streamdown
           {...(privateAnswer ? PRIVATE_PROSE : {})}
-          components={COMPONENTS}
+          components={privateAnswer ? { ...COMPONENTS, a: ({ href, children }: ComponentProps<"a">) =>
+            <>{href && privateLink ? privateLink(href, children) : children}</> } : COMPONENTS}
           // Streamdown's code header/copy/download chrome is replaced wholesale
           // by CodeBlock's own copy button, so its controls must be off or both
           // would render.

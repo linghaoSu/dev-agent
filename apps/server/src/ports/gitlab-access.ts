@@ -56,6 +56,7 @@ export type ModuleGitLabClient = Pick<
   | "getFileBlame"
   | "compareRefs"
   | "getProjectFileRaw"
+  | "searchReviewCode"
   | "listRepositoryTree"
   | "listRepositoryDirectory"
   | "getBranchHeadSha"

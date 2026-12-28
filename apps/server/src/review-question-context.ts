@@ -7,11 +7,13 @@ import { inspectIntegrationDescription } from "./gitlab-context.ts";
 import { parseUnifiedDiff } from "./gitlab-unified-diff.ts";
 
 export type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">
-  & Partial<Pick<GitLabClient, "listMergeRequestContextPages" | "listMergeRequestCommits">>;
+  & Partial<Pick<GitLabClient, "listMergeRequestContextPages" | "listMergeRequestCommits" | "listMergeRequestDiffs" |
+    "downloadProjectFileRaw" | "searchReviewCode">>;
 interface ChatOptions {
   maxBytes?: number;
   integrationParamPrefixes?: string[];
   validateOnly?: boolean;
+  read?: (gitlab: GitLabAskReader, files: GitLabFileDiff[], incomplete: boolean, signal: AbortSignal) => Promise<void>;
   snapshot?: (read: () => Promise<ChatActivity>) => Promise<ChatActivity>;
 }
 
@@ -75,13 +77,20 @@ export async function loadReviewQuestionContext(input: {
   }
   const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
     baseSha: refs.base_sha, startSha: refs.start_sha };
-  const filesInVersion = response.omittedAll ? [] : response.detail.diffs!;
+  let filesInVersion = response.omittedAll ? [] : response.detail.diffs!;
+  let incomplete = response.omittedAll || response.detail.state === "overflow";
+  if (input.chat && incomplete && gitlab.listMergeRequestDiffs) {
+    const page = await gitlab.listMergeRequestDiffs(projectId, iid, { signal });
+    filesInVersion = page.items;
+    incomplete = page.truncated;
+  }
   let chat: string | undefined;
   if (input.chat && selection) {
     const focus = chatFocus(selection, filesInVersion, binding);
     const options = input.chat;
+    await options.read?.(gitlab, filesInVersion, incomplete, signal);
     chat = options.validateOnly ? "" : await chatEvidence(filesInVersion, selection, binding, focus, options,
-      response.omittedAll || response.detail.state === "overflow",
+      incomplete,
       () => chatActivity(gitlab, projectId, iid, mr, signal, options.integrationParamPrefixes));
   }
   const current = await gitlab.getMergeRequest(projectId, iid, signal);

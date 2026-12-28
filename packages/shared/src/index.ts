@@ -7,6 +7,7 @@ export * from "./review-model-failure.ts";
 export * from "./review-payload.ts";
 export * from "./review-screenshots.ts";
 export * from "./review-view.ts";
+export * from "./review-question-citations.ts";
 export * from "./review-view-ignore-rules.ts";
 export * from "./secret-redaction.ts";
 export * from "./skill-content.ts";

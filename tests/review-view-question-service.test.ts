@@ -45,7 +45,10 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   const getProject = vi.fn(async (id: number | string) => ({
     id: Number(id), path_with_namespace: id === projectId ? "sample/review" : "sample/fork",
   }));
-  const gitlabForUser = vi.fn((_user: AuthenticatedGitLabUser) => ({ getMergeRequest, getProjectAccessLevel, getProject }));
+  const download = vi.fn(async (viewer: number, project: number | string, file: string, ref: string) =>
+    ({ body: new Response([viewer, project, file, ref].join(" ")).body, contentType: "text/plain" }));
+  const gitlabForUser = vi.fn((user: AuthenticatedGitLabUser) => ({ getMergeRequest, getProjectAccessLevel, getProject,
+    downloadProjectFileRaw: (id: number | string, file: string, ref: string) => download(user.id, id, file, ref) }));
   const service = reviewViewQuestionService({ views: store, questions, gitlabForUser, enqueue, expiresAt: () => new Date(Date.now() + 60_000) });
   const input = { fileId: "file", headSha, baseSha, requestId: randomUUID(), question: "Why this change?",
     anchor: { hunkId: "hunk", side: "old", line: 1 } } as const;
@@ -82,7 +85,7 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   app.get("/", request => service.list(request, view.id));
   const use = (userId: number, payload?: typeof input) =>
     app.inject({ method: payload ? "POST" : "GET", url: "/", headers: { "test-user": String(userId) }, payload });
-  return { app, store, view, lifecycle, input, use, mr, questions, getMergeRequest, getProjectAccessLevel, projectAccess, gitlabForUser, getProject };
+  return { app, store, view, lifecycle, download, input, use, mr, questions, getMergeRequest, getProjectAccessLevel, projectAccess, gitlabForUser, getProject };
 }
 
 it("takes the owner from the read-only OAuth session and prevents another authorized viewer from reading the question", async () => {
@@ -118,13 +121,20 @@ it("shares one conversation with authorized readers and restricts visibility cha
     const { id } = (await test.use(21, input)).json();
     const deadline = new Date(Date.now() + 60_000);
     const claimed = await test.questions.claim(owner, id, "worker", deadline);
-    expect(await test.questions.settle(owner, id, "worker", { answer: "Shared explanation" })).toBe(true);
+    const answer = "Shared explanation [old](#code/base/a.ts:1) [caller](#code/head/lib/caller.ts:1) [unsafe](#code/head/%2e%2e/x:1)";
+    expect(await test.questions.settle(owner, id, "worker", { answer })).toBe(true);
+    const source = (index: number, extra = "") => test.app.inject({ method: "GET", headers: headers(22),
+      url: url + "/" + id + "/source?index=" + index + extra });
+    expect((await source(0)).json().source).toMatchObject({ side: "old", fileId: "file", sha: input.baseSha });
+    expect((await source(1)).json().source).toMatchObject({ side: "new", origin: "repo", lines: ["22 3 lib/caller.ts " + input.headSha] });
+    expect((await source(2)).statusCode).toBe(404);
+    expect((await source(1, "&start=1&end=201")).statusCode).toBe(400);
     const selection = { ...claimed!.selection, shareOnCreate: undefined };
     const child = await test.questions.create(owner, randomUUID(), { ...selection, replyToQuestionId: id }, "Follow up?", deadline);
     await test.questions.create(owner, randomUUID(), selection, "Separate private question", deadline);
     const peer = await list(22);
     expect(peer).toHaveLength(2);
-    expect(peer).toContainEqual(expect.objectContaining({ id, visibility: "review", readOnly: true, answer: "Shared explanation" }));
+    expect(peer).toContainEqual(expect.objectContaining({ id, visibility: "review", readOnly: true, answer }));
     expect(peer.every((row: { conversationId: string }) => row.conversationId === id)).toBe(true);
     expect((await test.app.inject({ method: "GET", url: base, headers: headers(22) })).json().capabilities.reviewQuestionsReadOnly).toBe(true);
     expect((await change(22, id, "private")).statusCode).toBe(409);
@@ -133,6 +143,8 @@ it("shares one conversation with authorized readers and restricts visibility cha
     expect((await change(21, child!.id, "private")).statusCode).toBe(200);
     expect((await test.use(21, input)).json().id).toBe(id);
     expect(await list(22)).toEqual([]);
+    expect((await source(1)).statusCode).toBe(404);
+    expect(test.download).toHaveBeenCalledTimes(2);
     expect((await change(21, id, "review")).statusCode).toBe(200);
     expect(await list(22)).toHaveLength(2);
     expect(await list(21)).toHaveLength(3);

@@ -1,4 +1,4 @@
-import { hunkLines, type DiffFile, type ReviewViewCommentAnchor, type ReviewViewResponse } from "@ci-agent/shared";
+import { hunkLines, type QuestionCitation, type ReviewViewDefinitionSource, type DiffFile, type ReviewViewCommentAnchor, type ReviewViewResponse } from "@ci-agent/shared";
 import { ApiError } from "../../api.ts";
 import { anchorLabel, anchorRows } from "./comments.ts";
 import { filePath } from "./model.ts";
@@ -143,6 +143,18 @@ function path(viewId: string): string {
 // Bind requests from a still-open view to the account that loaded it.
 function viewerHeaders(viewer?: string): Record<string, string> {
   return viewer ? { "x-review-viewer": encodeURIComponent(viewer) } : {};
+}
+
+export async function readQuestionSource(viewId: string, citation: QuestionCitation, viewer?: string, range?: { start: number; end: number }) {
+  const query = new URLSearchParams({ index: String(citation.index) });
+  if (range) {
+    query.set("start", String(range.start));
+    query.set("end", String(range.end));
+  }
+  const url = path(viewId) + "/" + encodeURIComponent(citation.questionId) + "/source?" + query;
+  const response = await fetch(url, { credentials: "same-origin", cache: "no-store", headers: viewerHeaders(viewer) });
+  if (!response.ok) throw new ApiError(response.status, "无法读取引用的代码");
+  return (await response.json() as { source: ReviewViewDefinitionSource }).source;
 }
 
 export async function listPrivateQuestions(viewId: string, signal?: AbortSignal, viewer?: string, before?: string, archived = false) {

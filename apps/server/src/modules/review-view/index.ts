@@ -82,7 +82,7 @@ export function createReviewViewModule(deps: ReviewViewModuleDeps): CapabilityMo
         : undefined;
       const privateQuestionsAvailable = deps.privateQuestions
         ? registerReviewViewQuestionRoutes(fastify, {
-          ...deps.privateQuestions, views: store, gitlab: ports.gitlab, tasks: ports.tasks,
+          ...deps.privateQuestions, blobMaxBytes: reviewViewConfig(config).blobMaxBytes, views: store, gitlab: ports.gitlab, tasks: ports.tasks,
         })
         : undefined;
       registerReviewViewSettingsRoutes(fastify, { store, config, userAuth: deps.userAuth });

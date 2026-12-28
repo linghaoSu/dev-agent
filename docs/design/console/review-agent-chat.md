@@ -2,11 +2,15 @@
 
 2026-12-28 · 设计待评审 · [桌面交互原型](review-agent-chat.html)
 
-在桌面浏览器打开下载后的 HTML，右上角切换颜色，左下角切换合成场景。原型来自 Open Design 的 Dev Agent 项目，源文件为 `Review-Agent-QA-Visibility.html`。没有网络请求、模型连接、真实仓库内容或持久化。发送、回答、停止和重连都是演示，原有评审及评论按钮仅作为位置对照。
+在桌面浏览器打开下载后的 HTML，右上角切换颜色，左下角切换合成场景。原型来自 Open Design 的 Dev Agent 项目，源文件为 `Review-Agent-QA-Sources.html`。没有网络请求、模型连接、真实仓库内容或持久化。发送、回答、停止和重连都是演示，原有评审及评论按钮仅作为位置对照。
 
 ## 桌面问答
 
 对照 [GitHub Copilot 的 PR 问答](https://docs.github.com/en/copilot/tutorials/explore-pull-requests) 和 [GitLab Duo 上下文](https://docs.gitlab.com/user/gitlab_duo/context/)，入口固定在审查视图内，默认范围是本次审查。选行后引用优先。三条建议分别帮助了解范围、定位回归和补充测试。参考 [AI Elements Conversation](https://elements.ai-sdk.dev/components/conversation) 处理长对话滚动与返回最新回答。回答提供复制和追问。原型中连接状态、图片和引导均为合成演示，实际可用功能以服务器返回的能力为准。
+
+## 回答中的代码引用
+
+在默认场景悬停「检查退款状态」可查看带行号的片段。点击后用左右方向键在当前回答的引用之间切换，包含未改动的函数定义。按 Esc 回到回答。在产品中，打开 diff 内的引用还能从页头返回原回答。只有服务器确认路径、版本和行号后才显示核实标识。
 
 ## 评审路径
 

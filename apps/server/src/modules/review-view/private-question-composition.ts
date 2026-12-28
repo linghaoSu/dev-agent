@@ -10,7 +10,7 @@ import { createSubstrateQuestionAccess } from "./substrate-question-access.ts";
 import { createSubstrateQuestionDispatch } from "./substrate-question-dispatch.ts";
 import { registerPrivateQuestionIntake } from "./substrate-question-intake.ts";
 import { postgresSubstrateQuestions } from "./substrate-question-postgres.ts";
-import type { AppConfig } from "../../config.ts";
+import { reviewViewConfig, type AppConfig } from "../../config.ts";
 import { resolveCredential, type CredentialResolverGitLab } from "../../credential-resolver.ts";
 import type { GitLabUserAuth } from "../../http/gitlab-user-auth.ts";
 import type { ModelUpstream } from "../../outbound-http.ts";
@@ -42,6 +42,7 @@ export async function composePrivateReviewQuestions(input: {
   const privateTasks = postgresPrivateQuestionTasks(input.db, imageKey);
   const cancel = privateQuestionCancellation(input.db);
   const access = {
+    blobMaxBytes: input.docker && reviewViewConfig(input.docker.config).blobMaxBytes,
     activitySnapshot: postgresQuestionActivity(input.db), integrationParamPrefixes: input.docker?.config.integrationParamPrefixes,
     userAuth: input.userAuth, gitlabForUser: input.gitlab.asUser, projectAccess: input.gitlab.projectAccess,
   };

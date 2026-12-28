@@ -139,6 +139,32 @@ it("binds Docker and Substrate to the same compact private follow-up without los
 });
 
 describe("private Substrate evidence-only Responses authority", () => {
+  it("reads past the initial prompt on OAuth without accepting an actor continuation", async () => {
+    const f = await fixture("oauth");
+    f.version.diffs[1]!.diff += "\n" + "+padding\n".repeat(22_000) + "+late implementation";
+    f.binding.inputSha256 = null;
+    const next = (await f.resolver.prompt(f.binding, f.current, f.controller.signal))!;
+    f.binding.inputSha256 = next.inputSha256;
+    expect(next.prompt.includes("late implementation")).toBe(false);
+    const text = JSON.stringify({ review_read: [{ tool: "read_diff", path: "other.ts", start: 22004 }] });
+    f.fetch.mockResolvedValueOnce(new Response(responseStream(text, f.binding.model), { headers: { "content-type": "text/event-stream" } }));
+    const result = await f.send({ ...f.payload, input: next.prompt });
+    expect(await new Response(result?.stream).text()).toBe("synthetic output");
+    expect(f.consume).toHaveBeenCalledOnce();
+    expect(String(f.fetch.mock.calls[1]?.[1]?.body).includes("22004: +late implementation")).toBe(true);
+  });
+
+  it("stops a read batch when the owner's project access expires", async () => {
+    const f = await fixture("oauth");
+    f.fetch.mockImplementationOnce(async () => {
+      f.membership.mockResolvedValue(10);
+      const text = JSON.stringify({ review_read: [{ tool: "list_changed_files" }] });
+      return new Response(responseStream(text, f.binding.model), { headers: { "content-type": "text/event-stream" } });
+    });
+    await expect(f.send()).rejects.toThrow("Review access revoked");
+    expect(f.fetch).toHaveBeenCalledOnce();
+  });
+
   it.each(["oauth", "apikey"] as const)("binds %s to the selection and complete PR snapshot at the frozen destination", async method => {
     const f = await fixture(method);
     const { prompt, inputSha256 } = f.input;

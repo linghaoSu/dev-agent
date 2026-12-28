@@ -1,3 +1,4 @@
+import { questionReads, reviewResponse } from "./question-reads.ts";
 import type { createLiveAnswerBridge, LiveAnswerBinding } from "../../runtime/substrate/live-answer-bridge.ts";
 import { createHash } from "node:crypto";
 import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
@@ -13,7 +14,7 @@ import { createPrivateQuestionApiKeyAccess, type PrivateQuestionApiKeyDeps } fro
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
 
 export interface PrivateQuestionAccessDeps extends PrivateQuestionApiKeyDeps,
-  Pick<PrivateQuestionEvidenceAccess, "projectAccess" | "activitySnapshot" | "integrationParamPrefixes"> {
+  Pick<PrivateQuestionEvidenceAccess, "projectAccess" | "activitySnapshot" | "integrationParamPrefixes" | "blobMaxBytes"> {
   store: PrivateQuestionApiKeyDeps["store"] & Pick<TaskStore, "getTask">;
   getAuthorization(credential: AgentCredentialRecord): Promise<NativeCodexModelAuthorization | undefined>;
   modelUpstream: Pick<ModelUpstream, "fetch">;
@@ -122,45 +123,58 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     if (!consumed) return;
     const directions = Array.isArray(consumed) ? consumed : [];
     const images = "kind" in binding ? [] : binding.images ?? [];
-    const messages = [questionMessage(input.prompt, images), ...directions.map(text => questionMessage(text))];
-    const payload = oauth ? {
+    const reads = "kind" in binding ? undefined : questionReads(access, binding,
+      () => deps.store.getTask(binding.taskId), current, input.prompt);
+    function payload(prompt: string) {
+      const messages = [questionMessage(prompt, images), ...directions.map(text => questionMessage(text))];
+      return oauth ? {
       model: binding.model, store: false, stream: true, tools: [],
       instructions: "kind" in binding
         ? "Answer the public question using only the approved evidence. Never quote terminal contents. Return only the answer."
-        : "Answer the private review question using only the supplied evidence. Return only the answer.",
+        : "Use the private review read protocol in the prompt. Return only a read request or the final answer.",
       input: messages,
-    } : { model: binding.model, input: images.length || directions.length ? messages : input.prompt, store: false };
+      } : { model: binding.model, input: images.length || directions.length ? messages : prompt, store: false };
+    }
     // A consumed OAuth grant can be diagnosed at most once. Never log a request,
     // an upstream field, an exception or an identifier, even on parse failure.
     let failure: PrivateResponseFailure | undefined = "transport";
     let rejected = false;
     try {
       if (!live(binding, signal)) return;
-      const response = await deps.modelUpstream.fetch(oauth ? "https://chatgpt.com/backend-api/codex/responses"
-        : "https://api.openai.com/v1/responses", {
-        method: "POST", redirect: "error", signal, headers, body: JSON.stringify(payload),
-      });
-      const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-      if (oauth && response.ok && !response.redirected && response.body && live(binding, signal) &&
-          ["", "text/plain", "application/octet-stream"].includes(media)) {
-        const stream = await normalizePrivateQuestionStream(response.body, signal, headers, reason => { failure = reason; });
-        if (!stream || !live(binding, signal)) return;
-        failure = undefined;
-        return { contentType, stream };
+      let prompt = input.prompt;
+      for (;;) {
+        const response = await deps.modelUpstream.fetch(oauth ? "https://chatgpt.com/backend-api/codex/responses"
+          : "https://api.openai.com/v1/responses", {
+          method: "POST", redirect: "error", signal, headers, body: JSON.stringify(payload(prompt)),
+        });
+        const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+        let stream = response.body;
+        if (oauth && response.ok && !response.redirected && response.body && live(binding, signal) &&
+            ["", "text/plain", "application/octet-stream"].includes(media)) {
+          stream = await normalizePrivateQuestionStream(response.body, signal, headers, reason => { failure = reason; }) ?? null;
+          if (!stream || !live(binding, signal)) return;
+        } else if (!response.ok || response.redirected || !response.body || !live(binding, signal) || media !== contentType) {
+          if (response.redirected || (response.status >= 300 && response.status < 400)) failure = "redirect";
+          else if (response.status === 401 || response.status === 403) failure = "upstream_auth";
+          else if (response.status === 429) failure = "upstream_limit";
+          else if (response.status >= 500) failure = "upstream_server";
+          else if (!response.ok) failure = "upstream_request";
+          else failure = !response.body ? "body_missing" : "mime";
+          rejected = !response.redirected && response.status >= 400 && response.status < 600;
+          await response.body?.cancel().catch(() => undefined);
+          return;
+        }
+        if (!stream) return;
+        const result = reads ? await reviewResponse(stream, oauth, reads, signal) : { stream };
+        if (result.stream) {
+          failure = undefined;
+          return { contentType, stream: result.stream };
+        }
+        // A fresh authorization is required before forwarding each service-built continuation.
+        const fresh = await authorize(binding, current, signal);
+        if (!fresh || fresh.inputSha256 !== input.inputSha256 || fresh.credential.storageDir !== input.credential.storageDir) return;
+        prompt = result.prompt!;
       }
-      if (!response.ok || response.redirected || !response.body || !live(binding, signal) || media !== contentType) {
-        if (response.redirected || (response.status >= 300 && response.status < 400)) failure = "redirect";
-        else if (response.status === 401 || response.status === 403) failure = "upstream_auth";
-        else if (response.status === 429) failure = "upstream_limit";
-        else if (response.status >= 500) failure = "upstream_server";
-        else if (!response.ok) failure = "upstream_request";
-        else failure = !response.body ? "body_missing" : "mime";
-        rejected = !response.redirected && response.status >= 400 && response.status < 600;
-        await response.body?.cancel().catch(() => undefined);
-        return;
-      }
-      failure = undefined;
-      return { contentType, stream: response.body };
     } finally {
       if (oauth && failure) {
         const reason = signal.aborted ? "cancelled" : !live(binding, signal) ? "expired" : failure;
