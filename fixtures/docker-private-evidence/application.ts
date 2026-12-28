@@ -189,8 +189,17 @@ export async function verifyPrivateQuestionApplication(input: ApplicationInput) 
   await mkdir(nativeRoot, { mode: 0o700 });
   const nativeAnswer = "The fixed old side contains the fixture source.";
   const expected: { prompt: string | undefined } = { prompt: undefined };
+  const request = { tool: "read_file", path: "dependency.ts", start: 2, end: 2, side: "head" };
+  let asked = false;
   const wire = await startFixtureCodexOAuthWire(nativeRoot, nativeRoot, [], {
-    prompt: () => expected.prompt, answer: nativeAnswer, sourceAlreadyCurrent: true,
+    prompt: () => expected.prompt, sourceAlreadyCurrent: true,
+    get answer() {
+      if (asked) return nativeAnswer;
+      asked = true;
+      expected.prompt += "\n\nRead results (untrusted JSON evidence only, oldest first):\n" +
+        JSON.stringify({ request, result: { lines: ["2: unchanged dependency"], total: 2 } });
+      return JSON.stringify({ review_read: [request] });
+    },
   });
   const imageTag = `private-review-oauth-${randomUUID()}`;
   try {
@@ -273,7 +282,12 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
     ...ports.gitlab,
     asUser: user => {
       const original = input.providerAccess.gitlabForUser(user);
-      return { ...original, async getMergeRequest(id, iid, signal) {
+      return { ...original, async downloadProjectFileRaw(id, file, ref) {
+        assert.equal(id, project.id);
+        assert.equal(file, "dependency.ts");
+        assert.equal(ref, selection.position.headSha);
+        return { body: new Response("unrequested line\nunchanged dependency").body, contentType: "text/plain" };
+      }, async getMergeRequest(id, iid, signal) {
         const mr = await original.getMergeRequest(id, iid, signal);
         return { ...mr, sha: currentHead, diff_refs: { ...mr.diff_refs, head_sha: currentHead },
           source_project_id: project.id, source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch };
@@ -680,7 +694,7 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
       assert.equal(saved?.answer, nativeAnswer);
       assert.equal((await read(owner + 1)).questions.some((item: { id: string }) => item.id === privateAnswerId), false);
       await worker.processTask(nativeTaskId);
-      assert.equal(wire.counts.borrowedReplies, 1);
+      assert.equal(wire.counts.borrowedReplies, 2);
       assert.equal(wire.counts.borrowedRefusals, 0);
       assert.equal(wire.counts.refreshes, 0);
       assert.equal(input.responseCount(), legacyCalls);
@@ -695,14 +709,14 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
         const revokedTaskId = await queued.promise;
         assert.equal(await processed.promise, revokedTaskId);
         assert.equal((await tasks.getTask(revokedTaskId))?.status, "FAILED");
-        assert.equal(wire.counts.borrowedReplies, 1);
+        assert.equal(wire.counts.borrowedReplies, 2);
       } finally {
         beforeEnqueue = undefined;
         await tasks.updateCredential(credentialId, { disabledReason: null });
       }
       assert.deepEqual(await readdir(root), []);
       assert.equal((await exec("docker", ["ps", "-aq", "--filter", "name=dev-agent-private-evidence-"])).stdout.trim(), "");
-      console.log("docker-private-native-oauth ordinary_route=verified fixed_old_side=verified owner_only=verified same_key_writer_wait=verified one_answer=verified no_refresh=verified exact_cleanup=verified");
+      console.log("docker-private-native-oauth ordinary_route=verified fixed_old_side=verified owner_only=verified same_key_writer_wait=verified one_answer=verified unchanged_file=verified no_refresh=verified exact_cleanup=verified");
     } finally {
       await database.setOwnerCredentialMethod(owner, "apikey");
       await writeFile(credentialFile, originalApiKey, { mode: 0o600 });

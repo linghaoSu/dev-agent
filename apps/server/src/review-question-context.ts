@@ -8,7 +8,7 @@ import { parseUnifiedDiff } from "./gitlab-unified-diff.ts";
 
 export type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">
   & Partial<Pick<GitLabClient, "listMergeRequestContextPages" | "listMergeRequestCommits" | "listMergeRequestDiffs" |
-    "downloadProjectFileRaw" | "searchReviewCode">>;
+    "downloadProjectFileRaw" | "downloadMergeRequestRawDiff" | "searchReviewCode">>;
 interface ChatOptions {
   maxBytes?: number;
   integrationParamPrefixes?: string[];

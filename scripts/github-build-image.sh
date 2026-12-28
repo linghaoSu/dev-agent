@@ -65,8 +65,8 @@ case "$component" in
     docker run --rm --add-host server:127.0.0.1 "$image" nginx -t
     ;;
   runner)
-    codex_labels='{{ index .Config.Labels "io.dev-agent.private-question.responses" }} {{ index .Config.Labels "io.dev-agent.native-codex-peer" }} {{ index .Config.Labels "io.dev-agent.codex-cli.version" }}'
-    [[ "$(docker image inspect --format "$codex_labels" "$image")" == "1 2 $codex_version" ]]
+    codex_labels='{{ index .Config.Labels "io.dev-agent.private-question.responses" }} {{ index .Config.Labels "io.dev-agent.native-codex-peer" }} {{ index .Config.Labels "io.dev-agent.codex-cli.version" }} {{ index .Config.Labels "io.dev-agent.private-question.reads" }}'
+    [[ "$(docker image inspect --format "$codex_labels" "$image")" == "1 2 $codex_version 1" ]]
     [[ "$(docker run --rm --entrypoint /usr/local/bin/codex "$image" --version)" == "codex-cli $codex_version" ]]
     [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.opencode-cli.version" }}' "$image")" == "$opencode_version" ]]
     docker run --rm -e CI_AGENT_RUNNER_AGENT=codex "$image" sh -ec 'command -v script; rtk --version; codex --version; opencode --version; command -v ci-agent-playwright; if command -v claude || command -v ci-agent-selenium; then exit 1; fi; codegraph version; git --version; glab --version; python3 --version; ci-agent-goindex version; /usr/local/go/bin/go version'

@@ -13,26 +13,58 @@ const range = { path: z.string().refine(repositoryPath), start: positive.default
 const request = z.object({
   review_read: z.array(z.discriminatedUnion("tool", [
     z.object({ tool: z.literal("list_changed_files"), page }).strict(),
-    z.object({ tool: z.literal("read_diff"), ...range }).strict(),
+    z.object({ tool: z.literal("read_diff"), ...range, path: range.path.optional() }).strict(),
     z.object({ tool: z.literal("read_file"), ...range, side }).strict(),
     z.object({ tool: z.literal("search_code"), query: z.string().trim().min(1).max(128), page, side }).strict(),
   ])).min(1).max(4),
 }).strict();
 type Read = z.output<typeof request>["review_read"][number];
 
-function rows(lines: string[], start: number, end = start + 79) {
-  if (end < start || start > lines.length + 1) return { error: "invalid range", total: lines.length };
+const pageBytes = 12 * 1024;
+
+// Stop the raw GitLab download as soon as the requested page has been read.
+async function* rawPatch(body: ReadableStream<Uint8Array>, file?: GitLabFileDiff) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  let selected = !file;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      const lines = (pending + decoder.decode(value, { stream: !done })).split("\n");
+      if (done && !lines.at(-1)) lines.pop();
+      pending = done ? "" : lines.pop()!.slice(0, pageBytes + 1);
+      for (const line of lines) {
+        if (file && line.startsWith("diff --git ")) {
+          if (selected) return;
+          selected = line === `diff --git a/${file.old_path} b/${file.new_path}`;
+        }
+        if (selected) yield line;
+      }
+      if (done) return;
+    }
+  } finally {
+    await reader.cancel();
+  }
+}
+
+async function rows(lines: string[] | AsyncIterable<string>, start: number, end = start + 79) {
+  if (end < start) return { error: "invalid range" };
   const output: string[] = [];
   let bytes = 0;
-  for (let i = start; i <= Math.min(end, start + 199, lines.length); i++) {
-    const text = i + ": " + lines[i - 1]!;
+  const total = Array.isArray(lines) ? lines.length : undefined;
+  let number = Array.isArray(lines) ? start - 1 : 0;
+  const last = Math.min(end, start + 199);
+  for await (const line of Array.isArray(lines) ? lines.slice(start - 1, last + 1) : lines) {
+    if (++number < start) continue;
+    const text = number + ": " + line;
     bytes += Buffer.byteLength(JSON.stringify(text)) + 1;
-    if (bytes > 12 * 1024) break;
+    if (number > last || bytes > pageBytes) return output.length ? { lines: output, total, next: number }
+      : { error: "line too large", next: number + 1 };
     output.push(text);
   }
-  const next = start + output.length;
-  return { lines: output, total: lines.length, ...(next <= lines.length && { next: output.length ? next : next + 1 }),
-    ...(!output.length && start <= lines.length && { error: "line too large" }) };
+  if (!output.length) return { error: "no lines in this range; try read_file on base and head", total };
+  return { lines: output, total: total ?? number };
 }
 
 async function execute(read: Read, gitlab: GitLabAskReader, files: GitLabFileDiff[], incomplete: boolean,
@@ -46,11 +78,14 @@ async function execute(read: Read, gitlab: GitLabAskReader, files: GitLabFileDif
   }
   if (read.tool === "read_diff") {
     const file = files.find(f => f.new_path === read.path) ?? files.find(f => f.old_path === read.path);
-    if (!file) return { error: "path outside the available diff; use read_file" };
-    const location = { oldPath: file.old_path, newPath: file.new_path };
-    if (file.collapsed || file.too_large || !file.diff) return { ...location,
-      error: "GitLab omitted this patch; use read_file on base and head" };
-    return { ...location, ...rows(file.diff.split("\n"), read.start, read.end) };
+    if (read.path && !file) return { error: "path outside the available diff; omit path for the raw diff or use read_file" };
+    const location = file && { oldPath: file.old_path, newPath: file.new_path };
+    if (file?.diff && !file.collapsed && !file.too_large) {
+      return { ...location, ...await rows(file.diff.split("\n"), read.start, read.end) };
+    }
+    const body = await gitlab.downloadMergeRequestRawDiff?.(projectId, selection.iid, signal);
+    if (!body) return { error: "GitLab omitted this patch; use read_file on base and head" };
+    return { ...location, raw: true, ...await rows(rawPatch(body, file), read.start, read.end) };
   }
   const sha = read.side === "head" ? position.headSha : position.baseSha;
   if (read.tool === "search_code") {
@@ -64,7 +99,7 @@ async function execute(read: Read, gitlab: GitLabAskReader, files: GitLabFileDif
   if (!gitlab.downloadProjectFileRaw) return { error: "file access unavailable" };
   const source = await readReviewFile({ downloadProjectFileRaw: gitlab.downloadProjectFileRaw.bind(gitlab) },
     projectId, read.path, sha, limit, signal);
-  return source.kind === "lines" ? rows(source.lines, read.start, read.end) : { error: source.kind };
+  return source.kind === "lines" ? await rows(source.lines, read.start, read.end) : { error: source.kind };
 }
 
 export type NextQuestionPrompt = (text: string, signal: AbortSignal) => Promise<string | undefined>;
@@ -114,7 +149,7 @@ export function questionReads(deps: PrivateQuestionEvidenceAccess, binding: {
 // Keep the public workflow and the runner's single-use grant unchanged. The host
 // can continue a private response only on a complete, standalone read request.
 export async function reviewResponse(stream: ReadableStream<Uint8Array>, sse: boolean, next: NextQuestionPrompt, signal: AbortSignal) {
-  const wire = await readUpTo(stream, 1024 * 1024);
+  const wire = await readUpTo(stream, 1024 * 1024, signal);
   if (!wire) throw new Error("Review response too large");
   signal.throwIfAborted();
   const raw = wire.toString("utf8");

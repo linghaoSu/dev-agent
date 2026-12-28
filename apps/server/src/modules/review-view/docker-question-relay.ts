@@ -165,14 +165,14 @@ export function createDockerQuestionResponsesRelay(options: {
         return reject(response, 400);
       }
       if (!body) return reject(response, 400);
-      forwarding = new Promise<void>(resolve => { finishForwarding = resolve; });
       for (;;) {
         if (!await authorized() || signal.aborted) return reject(response, 401);
         const authorization = typeof upstreamAuthorization === "string"
           ? upstreamAuthorization : await upstreamAuthorization(signal);
         if (!authorization || !validAuthorization(authorization) || signal.aborted) return reject(response, 401);
+        forwarding = new Promise<void>(resolve => { finishForwarding = resolve; });
         modelHttpError = false;
-        const upstream = await fetchUpstream(upstreamUrl, {
+        const upstream: Response = await fetchUpstream(upstreamUrl, {
           method: "POST", redirect: "error", signal, body,
           headers: {
             "Content-Type": "application/json",
@@ -189,9 +189,11 @@ export function createDockerQuestionResponsesRelay(options: {
         }
         const reads = options.stateless?.reads;
         const result = reads ? await reviewResponse(upstream.body, false, reads, signal) : { stream: upstream.body };
-        if (result.prompt) {
+        if ("prompt" in result && result.prompt) {
           const images = options.stateless?.images;
           const input = images?.length ? [questionMessage(result.prompt, images)] : result.prompt;
+          finishForwarding?.();
+          forwarding = undefined;
           body = JSON.stringify({ model: statelessModel, input, store: false });
           continue;
         }

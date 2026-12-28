@@ -19,7 +19,7 @@ export async function readReviewFile(gitlab: Pick<GitLabClient, "downloadProject
     await blob.body?.cancel();
     return { kind: "too_large", maxBytes };
   }
-  const content = await readUpTo(blob.body, maxBytes);
+  const content = await readUpTo(blob.body, maxBytes, signal);
   if (!content) return { kind: "too_large", maxBytes };
   // The diff (or the index) called it text, but the bytes at this sha may not be.
   if (content.includes(0)) return { kind: "binary" };
@@ -35,19 +35,28 @@ function splitLines(text: string): string[] {
 }
 
 /** The whole body when it fits in `maxBytes`; otherwise undefined, with the download cancelled. */
-export async function readUpTo(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Buffer | undefined> {
+export async function readUpTo(body: ReadableStream<Uint8Array> | null, maxBytes: number, signal?: AbortSignal): Promise<Buffer | undefined> {
   if (!body) return Buffer.alloc(0);
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return Buffer.concat(chunks);
-    size += value.byteLength;
-    if (size > maxBytes) {
-      await reader.cancel();
-      return undefined;
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    signal?.throwIfAborted();
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) return Buffer.concat(chunks);
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        return undefined;
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    reader.releaseLock();
   }
 }

@@ -357,6 +357,7 @@ esac
     expect(substrate).toContain(`ARG CODEX_CLI_VERSION=${version}\n`);
     for (const recipe of [runner, substrate]) expect(recipe).toContain('io.dev-agent.codex-cli.version="${CODEX_CLI_VERSION}"');
     expect(runner).toContain('io.dev-agent.private-question.responses="1"');
+    expect(runner).toContain('io.dev-agent.private-question.reads="1"');
     expect(runner).toContain('io.dev-agent.native-codex-peer="2"');
     expect(substrate).toContain('io.dev-agent.substrate.private-question="v1"');
     const dir = mkdtempSync(join(tmpdir(), "runner-build-"));
@@ -381,7 +382,7 @@ esac
         "scripts/github-build-image.sh", "runner", "fixture:test",
       ], { encoding: "utf8", env: {
         PATH: `${dir}:${process.env.PATH}`, ARGS: args, GITHUB_SHA: "a".repeat(40), GITHUB_REPOSITORY: "sample/runner",
-        NPM_REGISTRY: "https://registry.example.test", LABELS: `1 2 ${version}`, BINARY: version, ...overrides,
+        NPM_REGISTRY: "https://registry.example.test", LABELS: `1 2 ${version} 1`, BINARY: version, ...overrides,
       } });
       expect(build({ CODEX_CLI_VERSION: "0.180.0" }).status).toBe(2);
       expect(existsSync(args)).toBe(false);
@@ -390,8 +391,9 @@ esac
       const passed = readFileSync(args, "utf8").split("\n");
       expect(passed).toContain(`CODEX_CLI_VERSION=${version}`);
       expect(passed).toContain("OPENCODE_CLI_VERSION=9.8.7");
-      expect(build({ LABELS: `1 1 ${version}` }).status).not.toBe(0);
-      expect(build({ LABELS: "1 2 0.180.0" }).status).not.toBe(0);
+      expect(build({ LABELS: `1 1 ${version} 1` }).status).not.toBe(0);
+      expect(build({ LABELS: `1 2 ${version}` }).status).not.toBe(0);
+      expect(build({ LABELS: "1 2 0.180.0 1" }).status).not.toBe(0);
       expect(build({ BINARY: "0.180.0" }).status).not.toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });

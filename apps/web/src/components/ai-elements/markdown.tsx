@@ -137,7 +137,7 @@ export function Markdown({ children, className, isStreaming = false, privateAnsw
       <Suspense fallback={<PlainText>{children}</PlainText>}>
         <Streamdown
           {...(privateAnswer ? PRIVATE_PROSE : {})}
-          components={privateAnswer ? { ...COMPONENTS, a: ({ href, children }: ComponentProps<"a">) =>
+          components={privateAnswer ? { ...COMPONENTS, a: ({ href, children }: ComponentProps<"a"> & { node?: unknown }) =>
             <>{href && privateLink ? privateLink(href, children) : children}</> } : COMPONENTS}
           // Streamdown's code header/copy/download chrome is replaced wholesale
           // by CodeBlock's own copy button, so its controls must be off or both

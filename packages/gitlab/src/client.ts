@@ -898,6 +898,10 @@ export class GitLabClient {
     };
   }
 
+  async downloadMergeRequestRawDiff(projectId: number, iid: number, signal: AbortSignal) {
+    return (await this.request(`${mergeRequestPath(projectId, iid)}/raw_diffs`, { signal })).body;
+  }
+
   /** Search results are locators only. Callers read the actual text at the requested commit. */
   async searchReviewCode(projectId: number, ref: string, search: string, page: number, signal: AbortSignal) {
     const params = new URLSearchParams({ scope: "blobs", search, ref, per_page: "10", page: String(page) });
