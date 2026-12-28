@@ -144,7 +144,7 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
         scope: { projectId: String(route.project.id), groupPath: groupPathFromProjectPath(route.project.pathWithNamespace) },
       });
       if (!model || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model)) return;
-      return { admission, model, ...credential };
+      return { admission, model, ...credential, oauth: false };
     } catch {
       return undefined;
     }
