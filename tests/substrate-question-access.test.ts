@@ -61,7 +61,8 @@ async function fixture(method: "apikey" | "oauth", turns?: ReturnType<typeof cre
       getMergeRequest: async () => ({ id: 306, iid: 46, project_id: 1001, state: "opened", sha: headSha,
         diff_refs: { base_sha: baseSha, start_sha: startSha, head_sha: headSha } }),
       listMergeRequestDiffVersions: async () => [version], getMergeRequestDiffVersion: async () => version,
-      downloadMergeRequestRawDiff: async () => new Response("diff --git a/other.ts b/other.ts\n@@ -1 +1 @@\n-old\n+raw line\n").body,
+      downloadMergeRequestRawDiff: async () => new Response("diff --git a/other.ts b/other.ts\n@@ -1 +1 @@\n-old\n+raw line\n" +
+        'diff --git "a/docs/\\346\\226\\207.md" "b/docs/\\346\\226\\207.md"\n@@ -1 +1 @@\n-old\n+quoted path\n').body,
     }),
     projectAccess: membership,
   };
@@ -143,13 +144,14 @@ describe("private Substrate evidence-only Responses authority", () => {
   it("reads past the initial prompt on OAuth without accepting an actor continuation", async () => {
     const f = await fixture("oauth");
     f.version.diffs[1]!.diff += "\n" + "+padding\n".repeat(22_000) + "+late implementation";
+    f.version.diffs.push({ old_path: "docs/文.md", new_path: "docs/文.md", diff: "" });
     f.binding.inputSha256 = null;
     const next = (await f.resolver.prompt(f.binding, f.current, f.controller.signal))!;
     f.binding.inputSha256 = next.inputSha256;
     expect(Buffer.byteLength(next.prompt)).toBeGreaterThan(100 * 1024);
     expect(next.prompt.includes("late implementation")).toBe(false);
     const text = JSON.stringify({ review_read: [{ tool: "read_diff", path: "other.ts", start: 22004 },
-      { tool: "read_diff", start: 4, end: 4 }] });
+      { tool: "read_diff", start: 4, end: 4 }, { tool: "read_diff", path: "docs/文.md", start: 4 }] });
     f.fetch.mockResolvedValueOnce(new Response(responseStream(text, f.binding.model), { headers: { "content-type": "text/event-stream" } }));
     const result = await f.send({ ...f.payload, input: next.prompt });
     expect(await new Response(result?.stream).text()).toBe("synthetic output");
@@ -158,6 +160,7 @@ describe("private Substrate evidence-only Responses authority", () => {
     expect(Buffer.byteLength(JSON.parse(continuation).input[0].content[0].text)).toBeLessThanOrEqual(128 * 1024);
     expect(continuation.includes("22004: +late implementation")).toBe(true);
     expect(continuation.includes("4: +raw line")).toBe(true);
+    expect(continuation.includes("4: +quoted path")).toBe(true);
   });
 
   it("stops a read batch when the owner's project access expires", async () => {

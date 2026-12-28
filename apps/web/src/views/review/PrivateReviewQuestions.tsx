@@ -98,10 +98,13 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
   const page = useMemo(() => missingAnchor ? [] : matches.slice(offset, offset + pageSize).reverse(), [matches, missingAnchor, offset]);
   const citations = useMemo(() => new Map(page.flatMap(row => row.answer ? questionCitations(row.id, row.answer) : [])
     .map(item => [item.id, item])), [page]);
+  // History polling replaces the map. Keep the open source window and its expanded lines.
+  const currentCitations = useRef(citations);
+  currentCitations.current = citations;
   const sources = useMemo<EvidenceSourceBackend | undefined>(() => backend && {
     ...backend, question: true,
-    evidenceSource: (id, range) => readQuestionSource(viewId, citations.get(id)!, viewer, range),
-  }, [backend, viewId, viewer, citations]);
+    evidenceSource: (id, range) => readQuestionSource(viewId, currentCitations.current.get(id)!, viewer, range),
+  }, [backend, viewId, viewer]);
   const [sourceId, setSourceId] = useState("");
   const source = citations.get(sourceId);
   const origin = useRef("");

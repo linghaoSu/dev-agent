@@ -15,6 +15,7 @@ import {
   matchesPathGlob,
   parseGitattributesGenerated,
   parseUnifiedDiff,
+  splitGitLinePaths,
   unquotePath,
 } from "../apps/server/src/modules/review-view/diff.ts";
 
@@ -178,6 +179,7 @@ index 1111111..2222222 100644
 +b
 `;
     expect(parseUnifiedDiff(diff, refs).files[0]).toMatchObject({ oldPath: "docs/文.md", newPath: "docs/文.md" });
+    expect(splitGitLinePaths('a/docs/old.md "b/docs/\\346\\226\\207.md"')).toEqual(["docs/old.md", "docs/文.md"]);
     expect(unquotePath("\"a\\tb\\\"c\"")).toBe("a\tb\"c");
   });
 

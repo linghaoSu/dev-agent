@@ -234,6 +234,12 @@ if (location.pathname === "/reviews/signed-out") {
     throw new Error("private answer exposed active content or lacks a copy button");
   const citation = () => document.querySelector(questionDialog + ' .rv-claim[data-evidence-id="chat-private-answer-0"]');
   await wait(citation, "answer citations missing");
+  const chat = () => document.querySelector(questionDialog);
+  const searchHistory = value => {
+    const input = chat().querySelector('input[type="search"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
   const detail = () => document.querySelector(".rv-ev-dialog[open]");
   const captureChat = async name => {
     if (!${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) return;
@@ -252,6 +258,13 @@ if (location.pathname === "/reviews/signed-out") {
   detail().querySelector('[aria-label="下一条证据"]').click();
   await wait(() => detail()?.textContent.includes("unchanged caller") && detail().textContent.includes("diff 外"), "unchanged source missing");
   await captureChat("source");
+  detail().querySelector(".rv-ev-expand").click();
+  await wait(() => detail().textContent.includes("expanded context"), "source did not expand");
+  searchHistory("Synthetic answer");
+  await wait(() => !chat().querySelector('[data-status="FAILED"]'), "history did not refresh");
+  searchHistory("");
+  await wait(() => chat().querySelector('[data-status="FAILED"]'), "history did not restore");
+  if (!detail()?.textContent.includes("expanded context")) throw new Error("history refresh reset the open source");
   pressKey(detail().querySelector(".rv-ev-frame"), "ArrowLeft");
   await wait(() => detail()?.textContent.includes("new line"), "first source not restored");
   detail().querySelector('[aria-label="关闭证据详情"]').click();
@@ -490,14 +503,8 @@ if (location.pathname === "/reviews/signed-out") {
     return Promise.resolve(Response.json({ canAskReview: true, questions: [...archive.slice(49),
       { ...prior[0], status: "RUNNING", answer: "Late result" }, prior[1]] }));
   };
-  const chat = () => document.querySelector(questionDialog);
   const historyButton = name => [...chat().querySelectorAll("button")].find(node => node.textContent.includes(name));
   const turnsShown = () => [...chat().querySelectorAll(".rv-chat-mine p")].map(node => node.textContent);
-  const searchHistory = value => {
-    const input = chat().querySelector('input[type="search"]');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  };
   window.dispatchEvent(new Event("online"));
   await wait(() => dropped && chat().textContent.includes("正在重试"), "a gap did not pause the conversation");
   if (turnsShown().length) throw new Error("incomplete resume exposed a partial history");
@@ -891,14 +898,16 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       if (url.pathname.endsWith("/files/question-file")) return send({ hunks: renamed.hunks });
     }
     if (req.url?.startsWith("/api/review-views/private-selection/questions/private-answer/source?")) {
-      const changed = req.url.endsWith("index=0");
+      const params = new URL(req.url, "http://localhost").searchParams;
+      const changed = params.get("index") === "0";
       const line = changed ? 12 : 2;
-      const start = changed ? line : 1;
-      const lines = changed ? ["new line"] : ["export function formatLabel(text: string) {", "  // unchanged caller", "  return text.trim();", "}"];
+      const start = changed ? line : Number(params.get("start") ?? 1);
+      const lines = changed ? ["new line"] : ["export function formatLabel(text: string) {", "  // unchanged caller",
+        "  return text.trim();", "}", "// expanded context"].slice(start - 1, Number(params.get("end") ?? 4));
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true, source: {
         ...(changed ? { origin: "diff", fileId: renamed.fileId, path: renamed.newPath } : { origin: "repo", path: "lib/caller.ts" }),
         side: "new", sha: position.headSha, declStart: line, declEnd: line, nameLine: line,
-        start, end: start + lines.length - 1, totalLines: start + lines.length - 1, lines,
+        start, end: start + lines.length - 1, totalLines: changed ? line : 5, lines,
       } }));
       return;
     }

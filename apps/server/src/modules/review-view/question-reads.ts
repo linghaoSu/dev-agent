@@ -5,6 +5,7 @@ import type { GitLabAskReader } from "../../review-question-context.ts";
 import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import type { PrivateReviewQuestionPromptInput, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
+import { splitGitLinePaths } from "./diff.ts";
 import { readReviewFile, readUpTo } from "./review-file.ts";
 
 const positive = z.number().int().positive().max(10_000_000);
@@ -38,7 +39,8 @@ async function* rawPatch(body: ReadableStream<Uint8Array>, file?: GitLabFileDiff
       for (const line of lines) {
         if (file && line.startsWith("diff --git ")) {
           if (selected) return;
-          selected = line === `diff --git a/${file.old_path} b/${file.new_path}`;
+          const [oldPath, newPath] = splitGitLinePaths(line.slice("diff --git ".length));
+          selected = oldPath === file.old_path && newPath === file.new_path;
         }
         if (selected) yield line;
       }

@@ -485,12 +485,11 @@ function headerPath(value: string, prefix: string): string | null {
 }
 
 /**
- * The two paths on a `diff --git a/x b/y` line. Only needed for binary and
- * mode-only changes, which have no `---`/`+++` lines. Unquoted paths with
+ * The two paths on a `diff --git a/x b/y` line. Unquoted paths with
  * spaces are ambiguous; those files are almost always the same path on both
  * sides, so the symmetric split is tried first.
  */
-function splitGitLinePaths(rest: string): [string, string] {
+export function splitGitLinePaths(rest: string): [string, string] {
   if (rest.startsWith("\"")) {
     const end = quotedEnd(rest);
     const first = unquotePath(rest.slice(0, end + 1));
@@ -504,7 +503,8 @@ function splitGitLinePaths(rest: string): [string, string] {
       return [candidate, candidate];
     }
   }
-  const split = rest.indexOf(" b/");
+  const quoted = rest.indexOf(' "b/');
+  const split = quoted < 0 ? rest.indexOf(" b/") : quoted;
   if (split < 0) {
     return [stripPrefix(rest, "a/"), stripPrefix(rest, "a/")];
   }
