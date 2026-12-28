@@ -7217,8 +7217,8 @@ export function isMergeRequestPlanOrWritingTask(task: Pick<Task, "trigger" | "co
 }
 
 export function isMergeRequestWritingTask(task: Pick<Task, "trigger" | "command">): boolean {
-  // Commit reorganization still owns the MR write slot when the server publishes its candidate.
-  return task.trigger === "CI_COMMITS" || triggerTraits(task.trigger).pushesFromContainer;
+  // Server publication still owns the MR write slot and advances the lifecycle.
+  return task.trigger === "CI_COMMITS" || task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || triggerTraits(task.trigger).pushesFromContainer;
 }
 
 function isIssueContextReuseTask(task: Pick<Task, "trigger">): boolean {

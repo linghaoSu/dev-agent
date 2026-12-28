@@ -98,7 +98,12 @@ export async function interruptOldHeadTasks(input: InterruptOldHeadTasksInput): 
     if (input.generation !== undefined && task.generation !== undefined && task.generation !== input.generation) {
       continue;
     }
-    if (task.status === "RUNNING" && triggerTraits(task.trigger).pushesFromContainer && input.isOwnPush) {
+    if (task.status === "RUNNING" && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
+      const intent = (task.payload as { mrPublication?: { headSha?: string }; substrateApprovedMrPublication?: { headSha?: string } });
+      if (intent?.mrPublication?.headSha === input.headSha || intent?.substrateApprovedMrPublication?.headSha === input.headSha) continue;
+    }
+    if (task.status === "RUNNING" && (triggerTraits(task.trigger).pushesFromContainer ||
+        task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") && input.isOwnPush) {
       const own = await input.isOwnPush(task, input.headSha).catch(() => true);
       if (own) {
         await input.store.addLog(
