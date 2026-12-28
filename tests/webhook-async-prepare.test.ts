@@ -391,7 +391,8 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     const browser = kind === "slash_fix";
     const sandbox = await mkdtemp(join(tmpdir(), "automatic-mr-"));
     // Native's synthetic remote is outside the local checkout sweep.
-    const root = scenario === "slash_fix" ? join(sandbox, native ? "remote" : "checkouts/123-mr-45") : sandbox;
+    const root = restart ? join(sandbox, "checkout")
+      : scenario === "slash_fix" ? join(sandbox, native ? "remote" : "checkouts/123-mr-45") : sandbox;
     if (root !== sandbox) await mkdir(root, { recursive: true });
     const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
       "-c", "user.name=Approver", "-c", "user.email=approver@example.test", "-c", "core.hooksPath=/dev/null", ...args,
@@ -404,7 +405,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     });
     delivery.user = { id: 7, username: "alice" };
     const source = delivery.merge_request!.source_branch;
-    const playwrightSocket = join(root, "preview.sock");
+    const playwrightSocket = join(sandbox, "preview.sock");
     const config: AppConfig = { ...createReviewFollowupConfig(), mrAutoFixEnabled: pipeline, providerAuthDir: root,
       mrFixPreviewChecks: browser ? { 123: { sourceBranches: [source], previewUrl: "https://preview.example/project-{iid}/", playwrightSocket } }
         : pipeline ? { 123: { deployJob: "deploy", playwrightJob: "browser" } } : undefined,
@@ -423,7 +424,10 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       await writeCredentialMaterial(join(config.credentialsRoot, credential.id), agent, "apiKey", "synthetic-model-key");
       await store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { perAgent: { [agent]: { model: "gemini-3.8-flash" } } });
     }
-    if (restart) config.workspaceRoot = join(sandbox, "recovery");
+    if (restart) {
+      config.workspaceRoot = join(sandbox, "recovery");
+      config.providerAuthDir = config.plannotatorArtifactDir = sandbox;
+    }
     const ref = "refs/heads/" + source;
     const file = join(root, "sum.js");
     const proposal = JSON.parse(await readFile("fixtures/agy-addon/proposal.json", "utf8"));

@@ -173,7 +173,8 @@ describe("operator review rerun API", () => {
       const details = { state: "opened", iid: 45, project_id: 123, source_project_id: 123, source_branch: "feature",
         target_branch: "main", sha: headSha, diff_refs: { head_sha: headSha, base_sha: "b".repeat(40) } };
       const getMergeRequest = vi.fn(async () => details);
-      const app = await createEnforceServerApp({ config: createConfig(), store, queue,
+      let nativeAvailable = native;
+      const app = await createEnforceServerApp({ config: createConfig(), store, queue, nativeReviewScope: () => nativeAvailable,
         runner: createRunner() as unknown as DockerAgentRunner, gitlabClient: { getMergeRequest } });
       try {
         const projectId = 123, mergeRequestIid = 45, generation = 1;
@@ -204,6 +205,12 @@ describe("operator review rerun API", () => {
           await store.updateTask(source.id, { payload: route({ ...pinned, providerRequest: { provider: "copilot" } }) });
           expect((await submit()).statusCode).toBe(409);
           await store.updateTask(source.id, { payload: route(pinned) });
+          if (approved) {
+            nativeAvailable = false;
+            expect((await submit()).statusCode).toBe(409);
+            expect((await store.getMergeRequestPlanArtifact(artifactId))?.implementationTaskId).toBe(source.id);
+            nativeAvailable = true;
+          }
         } else {
           await store.updateTask(source.id, { status: "CANCELLED" });
           const invalid = await app.inject({ method: "POST", url: '/api/tasks/' + source.id + '/rerun', payload: { workspaceMode: "drop" } });
@@ -232,6 +239,7 @@ describe("operator review rerun API", () => {
         dispatcher.assertPlanPrerequisites(task, false);
         expect(dispatcher.supports(task)).toBe(true);
         if (approved) {
+          expect(task.payload).toMatchObject({ runnerSubstrateReview: true });
           expect(task.approvalActor).toMatchObject(approvalActor);
           expect(await store.getMergeRequestPlanArtifact(artifactId)).toMatchObject({ implementationTaskId: taskId, approvalActor, approvalNoteId });
           const stale = await submit();

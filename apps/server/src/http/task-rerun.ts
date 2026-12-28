@@ -33,7 +33,7 @@ import type { ActorIdentity, AgentName, ReviewScope, SlashCommand, Task, Trigger
 
 import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-plan.ts";
 
-import { isPinnedSubstrateReview, payloadWithRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
+import { isPinnedSubstrateReview, payloadWithRunnerRoute, payloadWithSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
 import { readDockerMrPublication } from "../runtime/docker/approved-mr.ts";
 import { readPublishedSubstrateApprovedMr } from "../runtime/substrate/approved-mr-publication.ts";
 import { readPlanArchive } from "../runtime/substrate/approved-implementation.ts";
@@ -581,7 +581,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     for (const key of ["taskBranchReadback", "mrImplementation", "mrRecovery", "mrRestartRequest", "mrStopped", "mrPublication", "nativeResume", "substratePublicationReconciliationAttempts"]) {
       delete (payload as Record<string, unknown>)[key];
     }
-    createInput.payload = isPinnedSubstrateReview(sourceTask) ? payload : payloadWithRunnerRoute(payload, "docker");
+    createInput.payload = isPinnedSubstrateReview(sourceTask) ? payloadWithSubstrateReview(payload) : payloadWithRunnerRoute(payload, "docker");
   }
   const priorContext = approvedPlan ? runnerContextReuseFromPayload(createInput.payload)?.previous : undefined;
   const nativeSource = isPinnedSubstrateReview(sourceTask);
@@ -644,6 +644,9 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
       return { statusCode: 409, body: { error: "原生计划与实施重跑需要原 Codex 和有效的 OAuth 授权，不支持更换提供方" } };
     }
     delete payload["providerRequest"];
+    if (mrPlan.approved && !input.nativeReviewScope?.({ ...sourceTask, payload })) {
+      return { statusCode: 409, body: { error: "当前项目的原生实施环境不可用，未创建重跑任务。" } };
+    }
   }
   if (legacyPlan) {
     // Defer reopening a cancelled lifecycle until both the live pin and OAuth pass.

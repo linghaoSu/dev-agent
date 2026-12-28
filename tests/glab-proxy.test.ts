@@ -154,13 +154,14 @@ describe("glab proxy HTTP route", () => {
   } as unknown as Task;
 
   it("proxies cross-project GET and current-project POST while blocking cross-project POST", async () => {
+    let active = runningTask;
     const forwarded: Array<{ url: string; method: string; headers: Headers; body?: string }> = [];
     const app = Fastify();
     registerGlabProxyRoutes(app, {
       gitlabUrl: "https://gitlab.example.com",
       gitlabToken: "bot-secret-token",
       key,
-      getTask: async (id) => (id === "task-1" ? runningTask : undefined),
+      getTask: async (id) => (id === "task-1" ? active : undefined),
       authenticateUserId: async (uid): Promise<ActorWriteAuthUser | undefined> =>
         uid === 1001 ? { id: 1001, username: "alice", accessToken: "actor-oauth-token", scopes: ["api"] } : undefined,
       fetcher: (async (url: string | URL | Request, init?: RequestInit) => {
@@ -219,6 +220,11 @@ describe("glab proxy HTTP route", () => {
     });
     expect(writeCurrent.statusCode).toBe(200);
     expect(forwarded[1]?.url).toBe("https://gitlab.example.com/api/v4/projects/org%2Fcurrent-repo/merge_requests/7/notes");
+    active = { ...runningTask, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" };
+    const implementation = await app.inject({ method: "POST", url: "/api/v4/projects/42/repository/commits",
+      headers: { "private-token": token }, payload: { branch: "topic" } });
+    expect(implementation.statusCode).toBe(403);
+    expect(forwarded).toHaveLength(2);
 
     await app.close();
   });
