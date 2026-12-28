@@ -1910,8 +1910,8 @@ export type MergeRequestLifecycleInput =
   Omit<MergeRequestLifecycle, "key" | "updatedAt" | "generation" | "generationStartedAt" | "credentialId"> &
   Partial<Pick<MergeRequestLifecycle, "generation" | "generationStartedAt">> & {
     onlyIfMissing?: boolean;
-    /** Write only while an existing row still records this HEAD; otherwise return it unchanged. */
-    onlyIfHeadSha?: string;
+    /** Compare with the observed HEAD (null for an existing row without a HEAD). */
+    onlyIfHeadSha?: string | null;
     /** Require a still-closed generation and matching HEAD, or reject the stale reopen. */
     reopenFromGeneration?: number;
     /**
@@ -5734,7 +5734,7 @@ export class InMemoryStore implements TaskStore {
     if (reopenFromGeneration !== undefined && (current?.status !== "CLOSED" ||
       current.generation !== reopenFromGeneration || current.headSha !== input.headSha)) throw new StaleReopenError();
     if (current && onlyIfMissing) return current;
-    if (current && onlyIfHeadSha !== undefined && current.headSha !== onlyIfHeadSha) return current;
+    if (current && onlyIfHeadSha !== undefined && (current.headSha ?? null) !== onlyIfHeadSha) return current;
     if (
       current?.status === "CLOSED" &&
       input.status === "OPEN" &&

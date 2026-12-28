@@ -60,6 +60,7 @@ interface ReviewDispatchDependencies {
 
 type ViewRoundReceipt = Extract<SubstrateReviewResult, { status: "view-round-completed" | "failed" }>;
 type ObserveReceipt = (runId: string, actorUid: string) => void;
+type ReviewPrompt = (verifiedSourceBranch?: string) => Promise<string>;
 const RETRYABLE_CONTROL_ERRORS = new Set([4, 8, 10, 14]);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
@@ -410,7 +411,7 @@ export class SubstrateReviewDispatcher {
     return { targetBranch, targetSha };
   }
 
-  async dispatch(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: (phase?: "review-browser-start") => Promise<unknown>,
+  async dispatch(task: Task, runOwner: string, prompt: ReviewPrompt, assertClaim: (phase?: "review-browser-start") => Promise<unknown>,
     cancellation: AbortSignal, projectInput?: ProjectReferenceInput,
     readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>,
     gitIdentity?: SubstrateReviewInput["gitIdentity"],
@@ -458,7 +459,7 @@ export class SubstrateReviewDispatcher {
     }
   }
 
-  private async dispatchRun(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: (phase?: "review-browser-start") => Promise<unknown>,
+  private async dispatchRun(task: Task, runOwner: string, prompt: ReviewPrompt, assertClaim: (phase?: "review-browser-start") => Promise<unknown>,
     signal: AbortSignal, progress: (phase: string, detail?: string, suppressHeartbeat?: boolean) => Promise<void>,
     projectInput?: ProjectReferenceInput,
     readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>,
@@ -498,16 +499,18 @@ export class SubstrateReviewDispatcher {
     if (!staged) {
       const rebaseTarget = rebase ? await this.verifyRebase(task, signal) : undefined;
       const issueTarget = issuePlan ? await this.verifyIssueTarget(task, signal) : undefined;
-      const { baseSha: gitlabBase, targetBranch } = profileProject ? { baseSha: task.headSha, targetBranch: profileProject.default_branch! }
+      const target: { baseSha: string; targetBranch: string; sourceBranch?: string } = profileProject
+        ? { baseSha: task.headSha, targetBranch: profileProject.default_branch! }
         : explanation ? { targetBranch: task.mergeRequest!.targetBranch, baseSha: task.headSha }
         : issueTarget ?? rebaseTarget ?? await this.verifyMergeRequest(task, signal);
+      const { baseSha: gitlabBase, targetBranch } = target;
       const project = profileProject ?? issueTarget?.project ?? await this.verifyProject(task, signal);
       const repo = project.path_with_namespace.split("/").map(encodeURIComponent).join("/");
       const repositoryUrl = `${this.deps.gitlabOrigin.replace(/\/$/, "")}/${repo}.git`;
       const projectEnvironmentRevision = task.agent === "codex" &&
         (this.requiresInitialReview(task) || this.requiresUpdatedReview(task))
         ? await this.deps.projectEnvironmentRevision?.(task.project.id) : undefined;
-      const promptText = await prompt();
+      const promptText = task.trigger === "SLASH_REVIEW" ? await prompt(target.sourceBranch) : await prompt();
       const skillPackages = await readSkills?.();
       staged = { baseSha: approvedMr ? task.headSha : gitlabBase, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: promptText,
         ...(projectEnvironmentRevision && { projectEnvironmentRevision }),
@@ -739,6 +742,6 @@ export class SubstrateReviewDispatcher {
         || await this.deps.gitlab.getBranchHeadSha(task.project.id, details.source_branch) !== task.headSha)) {
       throw new Error("GitLab source branch no longer matches the approved Substrate MR plan");
     }
-    return { baseSha, startSha: details.diff_refs?.start_sha ?? baseSha, targetBranch };
+    return { baseSha, startSha: details.diff_refs?.start_sha ?? baseSha, targetBranch, sourceBranch: details.source_branch };
   }
 }

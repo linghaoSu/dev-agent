@@ -527,7 +527,7 @@ interface PreparedRun {
   agyProposal?: ReturnType<typeof parseAgyPatch>;
   /** The prepared, runnable task (after an agent task handler's prepare, the task it handed back). */
   runnableTask: Task;
-  startReviewAfterLifecycle?: true;
+  startReviewAfterLifecycle?: { prior?: MergeRequestLifecycle };
   gitLabContextSnapshot: GitLabContextSnapshot | undefined;
   runnerContextPreparation: RunnerContextPreparation;
   /** The task the runner starts with; the execution reassigns its own copy and writes it back here (Worker.executeRun). */
@@ -1252,12 +1252,14 @@ export class Worker {
     }
     // §18.8.5 pre-warm: the hover types' dependencies install beside the review, not after it. After
     // prepare: a /review is queued without a head and only gets one when its workspace is checked out.
-    // A first native /review has no workspace step. Its prewarm claim needs
-    // the lifecycle row established after the dispatcher verifies GitLab.
-    // A reclaimed, already staged review skips prompt construction.
-    const startReviewAfterLifecycle = admitted.substrateReview && runnableTask.trigger === "SLASH_REVIEW"
-      && runnableTask.generation === 1 && runnableTask.mergeRequest
-      && !await this.store.getMergeRequestLifecycle(runnableTask.project.id, runnableTask.mergeRequest.iid);
+    // Native /review skips checkout. A push without an automatic review can
+    // leave an open lifecycle on the previous head. Snapshot it before GitLab
+    // verification. Already staged runs on a matching head skip prompt creation.
+    let startReviewAfterLifecycle: PreparedRun["startReviewAfterLifecycle"];
+    if (admitted.substrateReview && runnableTask.trigger === "SLASH_REVIEW" && runnableTask.mergeRequest) {
+      const prior = await this.store.getMergeRequestLifecycle(runnableTask.project.id, runnableTask.mergeRequest.iid);
+      if (prior?.headSha !== runnableTask.headSha) startReviewAfterLifecycle = { prior };
+    }
     if (!startReviewAfterLifecycle && (claimCategory === "automaticReview" || claimCategory === "review")) {
       this.reviewHooksStarted(runnableTask);
     }
@@ -1313,7 +1315,7 @@ export class Worker {
     });
     return {
       runnableTask, gitLabContextSnapshot, runnerContextPreparation, executionTask,
-      ...(startReviewAfterLifecycle ? { startReviewAfterLifecycle: true } : {}),
+      startReviewAfterLifecycle,
       ...(agentHandler ? { moduleState } : {}),
       ...(projectInputPath ? { projectInputPath } : {}),
       ...(viewExplanation ? { viewExplanation: viewExplanation.read() } : {}),
@@ -1410,22 +1412,19 @@ export class Worker {
     // Snapshot it before the dispatcher verifies this new command's GitLab refs.
     const prior = task.trigger === "CI_COMMITS" && task.mergeRequest
       ? await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid) : undefined;
-    const result = await substrateReview!.dispatch(task, runOwner, async () => {
+    const result = await substrateReview!.dispatch(task, runOwner, async verifiedSourceBranch => {
       if (publicAnswerPrompt !== undefined) return publicAnswerPrompt;
-      // A slash command can be the first event for an MR. The dispatcher has now
-      // verified the GitLab head. Native tasks skip the retained workspace step
-      // that normally establishes this row for approval and publication.
-      if (task.mergeRequest && task.headSha && task.generation === 1 &&
-          (task.trigger === "SLASH_REVIEW" || isMergeRequestPlanTask(task) || taskWritesToRepo(task))) {
-        const lifecycle = await this.store.upsertMergeRequestLifecycle({
+      // The dispatcher has verified the pinned MR and project. Only now can
+      // the native review establish the head its prewarm will claim.
+      if (prepared.startReviewAfterLifecycle) {
+        await this.startVerifiedNativeReview(task, runOwner, prepared.startReviewAfterLifecycle.prior, verifiedSourceBranch, signal);
+      } else if (task.mergeRequest && task.headSha && task.generation === 1 &&
+          (isMergeRequestPlanTask(task) || taskWritesToRepo(task))) {
+        await this.store.upsertMergeRequestLifecycle({
           projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid,
           generation: task.generation, headSha: task.headSha, status: "OPEN",
           containerId: "", workspacePath: "", onlyIfMissing: true,
         });
-        if (prepared.startReviewAfterLifecycle && lifecycle.status === "OPEN"
-          && lifecycle.generation === task.generation && lifecycle.headSha === task.headSha) {
-          this.reviewHooksStarted(task);
-        }
       }
       if (task.trigger === "CI_REBASE") return "Rebase the frozen source onto the frozen target using Git.";
       if (task.trigger === "CI_COMMITS") {
@@ -5245,6 +5244,34 @@ export class Worker {
   /** A system log line on `task` for the review hook dispatch; never throws. */
   private reviewHookLog(task: Task): (message: string) => Promise<unknown> {
     return (message) => this.store.addLog(task.id, "system", message).catch(() => undefined);
+  }
+
+  private async startVerifiedNativeReview(
+    task: Task, runOwner: string, prior: MergeRequestLifecycle | undefined, sourceBranch: string | undefined, signal: AbortSignal,
+  ): Promise<void> {
+    const { mergeRequest, generation, headSha } = task;
+    if (!mergeRequest || !headSha || !generation || (!prior && generation !== 1)) return;
+    if (prior) {
+      if (!sourceBranch || sourceBranch !== mergeRequest.sourceBranch || prior.status !== "OPEN" || prior.generation !== generation ||
+          (prior.activeHeadSha && prior.activeHeadSha !== headSha) ||
+          (prior.pendingHeadSha && prior.pendingHeadSha !== headSha)) return;
+      // Diff metadata can lag a push. A delayed /review must not roll a
+      // confirmed publication back, even if the stale MR diff still matches.
+      const remote = await this.preparation.gitlabClient?.getBranchHeadSha?.(
+        task.project.id, sourceBranch, signal,
+      ).catch(() => undefined);
+      if (remote !== headSha) return;
+      signal.throwIfAborted();
+      await this.ensureTaskRunnableForRunner(task, runOwner);
+    }
+    const lifecycle = await this.store.upsertMergeRequestLifecycle({
+      projectId: task.project.id, mergeRequestIid: mergeRequest.iid, generation, headSha, status: "OPEN",
+      containerId: prior?.containerId ?? "", workspacePath: prior?.workspacePath ?? "",
+      ...(prior ? { onlyIfHeadSha: prior.headSha ?? null } : { onlyIfMissing: true }),
+    });
+    if (lifecycle.status === "OPEN" && lifecycle.generation === generation && lifecycle.headSha === headSha) {
+      this.reviewHooksStarted(task);
+    }
   }
 
   /**

@@ -909,21 +909,30 @@ describe("review view through the worker", () => {
     }
   });
 
-  it("§18.8.5 queues one dependency pre-warm per head when a review starts, and runs it without extracting", async () => {
+  it.each(["assigned", "manual after push"])("§18.8.5 runs one Docker dependency pre-warm per head without extracting (%s)", async review => {
     const root = mkdtempSync(path.join(tmpdir(), "review-view-hover-root-"));
     const warm = vi.fn(async (input: { diff: { files: Array<{ newPath: string | null }> }; workspacePath: string }) => {
       expect(existsSync(input.workspacePath)).toBe(true);
       return { targets: input.diff.files.length };
     });
     const hover = vi.fn(async () => undefined);
-    const { store, worker, reviewTaskId, enqueued, head, base } = await setup(0, { reviewViewHover: defaultReviewViewHoverConfig(root) }, {
+    const { store, worker, reviewTaskId: assigned, enqueued, head, base } = await setup(0, { reviewViewHover: defaultReviewViewHoverConfig(root) }, {
       reviewViewHover: hover,
       reviewViewHoverPrewarm: warm as never,
     });
-
+    let reviewTaskId = assigned;
+    if (review === "manual after push") {
+      const { project, mergeRequest, agent } = (await store.getTask(assigned))!;
+      await store.cancelMergeRequestReviewTask({ taskId: assigned, completedAt: new Date().toISOString() });
+      await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest!.iid,
+        generation: 1, status: "OPEN", headSha: base, lastReviewedSha: base, containerId: "", workspacePath: "" });
+      reviewTaskId = (await store.createTask({ trigger: "SLASH_REVIEW", project, mergeRequest, agent,
+        command: { kind: "review", scope: "diff" }, headSha: head, generation: 1, payload: {} })).id;
+    }
     await worker.processTask(reviewTaskId);
     await new Promise((resolve) => setTimeout(resolve, 50));
 
+    expect((await store.getMergeRequestLifecycle(123, 7))?.headSha).toBe(head);
     const tasks = await Promise.all(enqueued.map((id) => store.getTask(id)));
     const prewarms = tasks.filter((task) => task && reviewViewHoverPrewarmOf(task.payload));
     expect(prewarms).toHaveLength(1);
