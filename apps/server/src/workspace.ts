@@ -566,9 +566,10 @@ export class WorkspaceProvider {
     const networkAuth = { ...this.preparationGitAuth(true), isolateConfig: true };
     for (const ref of refs) await runGit(["check-ref-format", ref], workspacePath, auth);
     await runGit(["remote", "add", "origin", origin], workspacePath, auth);
-    const fetchRefs = (remote: string, ...specs: string[]) => runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
-      "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60",
-      "fetch", "--no-tags", "--recurse-submodules=no", remote, ...specs], workspacePath, networkAuth);
+    const fetchRefs = (remote: string, ...specs: string[]) => withWorkspaceGitRetry(`fetch ${remote}`, () =>
+      runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+        "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60",
+        "fetch", "--no-tags", "--recurse-submodules=no", remote, ...specs], workspacePath, networkAuth));
     const source = `${refs[0]}:refs/ci-agent/original-source`, target = `${refs[1]}:refs/ci-agent/original-target`;
     if (fork) {
       await runGit(["remote", "add", "source", repoUrl(this.config.gitlabUrl, input.sourceProject.pathWithNamespace)], workspacePath, auth);

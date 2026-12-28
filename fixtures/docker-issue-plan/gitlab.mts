@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 
 /** Exercise the same HTTPS-only Git verification as production. Trust only this ephemeral loopback fixture. */
-async function commitsTls(root: string) {
+export async function commitsTls(root: string) {
   const key = join(root, ".git/fixture-key.pem"), cert = join(root, ".git/fixture.pem");
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
     "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert],
