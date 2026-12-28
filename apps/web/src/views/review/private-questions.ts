@@ -151,7 +151,7 @@ export async function listPrivateQuestions(viewId: string, signal?: AbortSignal,
   if (archived) params.set("history", "1");
   const url = path(viewId) + (params.size ? "?" + params : "");
   const response = await fetch(url, { credentials: "same-origin", cache: "no-store", signal, ...(viewer && { headers: viewerHeaders(viewer) }) });
-  if (!response.ok) throw new ApiError(response.status, "无法读取私有提问");
+  if (!response.ok) throw new ApiError(response.status, "无法读取智能问答");
   const { questions, canAskReview, nextBefore } = await response.json() as {
     questions: ReviewQuestion[]; canAskReview?: boolean; nextBefore?: string;
   };
@@ -191,7 +191,7 @@ export async function readQuestionHistory(viewId: string, revision: QuestionRevi
     }
     nextBefore = page.nextBefore;
     if (!nextBefore) break;
-    if (cursors.has(nextBefore)) throw new ApiError(502, "暂时无法续读私有提问");
+    if (cursors.has(nextBefore)) throw new ApiError(502, "暂时无法续读智能问答");
     cursors.add(nextBefore);
   } while (pending.size || matching < options.minimum);
   return { questions: [...rows.values()], canAskReview, hasMore: Boolean(nextBefore) };
@@ -273,7 +273,7 @@ export async function postPrivateQuestion(viewId: string, input: QuestionReferen
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
-    throw new ApiError(response.status, "无法提交私有提问", body?.error);
+    throw new ApiError(response.status, "无法提交智能问答", body?.error);
   }
   return ((await response.json()) as { id: string }).id;
 }

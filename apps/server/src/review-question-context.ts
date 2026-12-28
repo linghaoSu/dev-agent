@@ -8,6 +8,13 @@ import { parseUnifiedDiff } from "./gitlab-unified-diff.ts";
 
 export type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">
   & Partial<Pick<GitLabClient, "listMergeRequestContextPages" | "listMergeRequestCommits">>;
+interface ChatOptions {
+  maxBytes?: number;
+  integrationParamPrefixes?: string[];
+  validateOnly?: boolean;
+  snapshot?: (read: () => Promise<ChatActivity>) => Promise<ChatActivity>;
+}
+
 const maxFileBytes = 64 * 1024;
 const maxContextBytes = 256 * 1024;
 const selectedContextLines = 3;
@@ -19,7 +26,7 @@ export async function loadReviewQuestionContext(input: {
   gitlab: GitLabAskReader;
   stillCurrent: () => Promise<boolean>;
   selection?: ReviewViewAskSelection;
-  chat?: { maxBytes?: number; integrationParamPrefixes?: string[] };
+  chat?: ChatOptions;
   signal?: AbortSignal;
 }): Promise<string> {
   const { task, gitlab } = input;
@@ -66,7 +73,17 @@ export async function loadReviewQuestionContext(input: {
       !["collected", "overflow"].includes(response.detail.state) || !Array.isArray(response.detail.diffs))) {
     throw new Error("AX /ask diff response does not match the pinned merge request version");
   }
-  const extra = input.chat && await chatActivity(gitlab, projectId, iid, mergeRequestId, signal);
+  const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
+    baseSha: refs.base_sha, startSha: refs.start_sha };
+  const filesInVersion = response.omittedAll ? [] : response.detail.diffs!;
+  let chat: string | undefined;
+  if (input.chat && selection) {
+    const focus = chatFocus(selection, filesInVersion, binding);
+    const options = input.chat;
+    chat = options.validateOnly ? "" : await chatEvidence(filesInVersion, selection, binding, focus, options,
+      response.omittedAll || response.detail.state === "overflow",
+      () => chatActivity(gitlab, projectId, iid, mr, signal, options.integrationParamPrefixes));
+  }
   const current = await gitlab.getMergeRequest(projectId, iid, signal);
   if (!sameOpenMr(current) || current.id !== mergeRequestId || current.diff_refs?.base_sha !== refs.base_sha ||
       current.diff_refs?.start_sha !== refs.start_sha) {
@@ -74,19 +91,7 @@ export async function loadReviewQuestionContext(input: {
   }
   await assertCurrent();
 
-  const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
-    baseSha: refs.base_sha, startSha: refs.start_sha };
-  const filesInVersion = response.omittedAll ? [] : response.detail.diffs!;
-  if (input.chat && selection && extra) {
-    const focus = chatFocus(selection, filesInVersion, binding);
-    const { title, description, source_branch, target_branch, labels } = current;
-    const redacted = inspectIntegrationDescription(description, input.chat.integrationParamPrefixes ?? []).redacted;
-    return chatEvidence(filesInVersion, selection, {
-      mergeRequest: { ...binding, title, sourceBranch: source_branch, targetBranch: target_branch, labels },
-      review: selection.review, ...focus,
-    }, createPatternRedactor().redact(redacted), extra,
-    response.omittedAll || response.detail.state === "overflow", input.chat.maxBytes ?? 128 * 1024);
-  }
+  if (chat !== undefined) return chat;
   if (selection?.fileReferences) throw new Error("The selected files require a private question");
   if (selection?.scope === "review" || selection?.selections) throw new Error("Review overview requires a private question");
   const selected = selection ? evidenceForSelection(selection, filesInVersion) : undefined;
@@ -174,7 +179,8 @@ function chatFocus(selection: ReviewViewAskSelection, files: GitLabFileDiff[], b
   return focus;
 }
 
-async function chatActivity(gitlab: GitLabAskReader, projectId: number, iid: number, mrId: number, signal: AbortSignal) {
+async function chatActivity(gitlab: GitLabAskReader, projectId: number, iid: number, mr: GitLabMergeRequestDetails,
+  signal: AbortSignal, integrationParamPrefixes: string[] = []) {
   const [pages, commits] = await Promise.all([
     gitlab.listMergeRequestContextPages?.(projectId, iid, signal),
     gitlab.listMergeRequestCommits?.(projectId, iid, { signal }),
@@ -182,14 +188,18 @@ async function chatActivity(gitlab: GitLabAskReader, projectId: number, iid: num
   const notes = new Map<string, { body: string; path?: string; line?: number; resolved?: boolean }>();
   for (const note of [...(pages?.notes ?? []), ...(pages?.discussions.flatMap(d => d.notes ?? []) ?? [])]) {
     // A shared answer must never draw on internal notes, drafts or another MR.
-    if (note.project_id !== projectId || note.noteable_id !== mrId || note.noteable_iid !== iid ||
+    if (note.project_id !== projectId || note.noteable_id !== mr.id || note.noteable_iid !== iid ||
         note.noteable_type !== "MergeRequest" || note.system !== false || !note.body ||
         note.internal === true || note.confidential === true || !(note.internal === false || note.confidential === false)) continue;
     const pos = note.position;
     notes.set(String(note.id), { body: note.body, path: pos?.new_path ?? pos?.old_path,
       line: pos?.new_line ?? pos?.old_line, resolved: note.resolved });
   }
+  const { title, description, source_branch, target_branch, labels } = mr;
+  const redacted = inspectIntegrationDescription(description, integrationParamPrefixes).redacted;
   return {
+    metadata: { title, sourceBranch: source_branch, targetBranch: target_branch, labels },
+    description: createPatternRedactor().redact(redacted),
     notes: [...notes.values()],
     commits: commits?.map(({ id, message, title }) => ({ id, message: message ?? title })) ?? [],
     incomplete: Boolean(pages?.pagesTruncated || (commits && commits.length >= 1000)),
@@ -198,84 +208,90 @@ async function chatActivity(gitlab: GitLabAskReader, projectId: number, iid: num
 
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
-function chatEvidence(files: GitLabFileDiff[], selection: ReviewViewAskSelection, header: object, description: string,
-  activity: Awaited<ReturnType<typeof chatActivity>>, incomplete: boolean, maxBytes: number) {
-  const result = { ...header, description: "", commits: [] as typeof activity.commits, notes: [] as typeof activity.notes,
-    incomplete: false, files: [] as { oldPath: string; newPath: string; diff?: string; truncated?: boolean }[] };
-  let remaining = maxBytes - jsonBytes(result) - 1;
-  if (remaining < 0) throw new Error("The selected evidence exceeds the review chat budget");
-  result.incomplete = incomplete || activity.incomplete;
-  // Spend the entire spare budget on activity when the complete diff fits.
-  const codeBytes = files.reduce((sum, file) => sum + jsonBytes({
-    oldPath: file?.old_path, newPath: file?.new_path, diff: file?.diff,
-  }) + 1, 0);
-  let extra = Math.max(remaining - codeBytes, Math.floor(remaining / 4));
-  const descriptionSize = jsonBytes(description) - 2;
-  if (descriptionSize <= extra) {
-    result.description = description;
-    remaining -= descriptionSize;
-    extra -= descriptionSize;
-  } else result.incomplete = true;
-  function include<T>(values: T[], target: T[]) {
-    for (const value of values) {
-      const size = jsonBytes(value) + 1;
-      if (size > extra) { result.incomplete = true; continue; }
-      extra -= size;
-      remaining -= size;
-      target.push(value);
-    }
-  }
-  include(activity.notes, result.notes);
-  include(activity.commits, result.commits);
+export type ChatActivity = Awaited<ReturnType<typeof chatActivity>>;
 
+async function chatEvidence(files: GitLabFileDiff[], selection: ReviewViewAskSelection, binding: object,
+  focus: ReturnType<typeof chatFocus>, options: ChatOptions, incomplete: boolean, read: () => Promise<ChatActivity>) {
+  const maxBytes = options.maxBytes ?? 128 * 1024;
+  const header = { review: selection.review, ...focus, description: "", commits: [], notes: [], incomplete: false, files: [] };
   const paths = new Set(selection.fileReferences?.map(file => file.newPath));
   if (selection.scope !== "review") paths.add(selection.position.newPath);
   for (const part of selection.selections ?? []) paths.add(part.position.newPath);
-  const ordered = files.filter(file => file?.old_path && file.new_path)
-    .sort((a, b) => Number(paths.has(b.new_path)) - Number(paths.has(a.new_path)));
-  if (ordered.length !== files.length) result.incomplete = true;
-  const fits = codeBytes <= remaining;
-  let focused = paths.size;
-  for (const file of ordered) {
-    const entry = { oldPath: file.old_path, newPath: file.new_path, diff: file.diff };
-    const reserve = !fits && paths.has(file.new_path) ? Math.max(1, focused--) : 1;
-    const budget = Math.floor(remaining / reserve);
-    if (file.collapsed || file.too_large || typeof file.diff !== "string") entry.diff = undefined;
-    if (entry.diff === undefined || jsonBytes(entry) + 1 > budget) {
-      result.incomplete = true;
-      const clipped = { ...entry, diff: "", truncated: true };
-      const room = budget - jsonBytes(clipped) - 1;
-      if (room < 0) {
-        if (reserve > 1 || paths.has(file.new_path)) throw new Error("The selected files exceed the review chat budget");
-        continue;
-      }
-      if (entry.diff) {
-        // Keep the surrounding implementation even for a selection near the end of a large patch.
-        const part = selection.selections?.find(item => item.position.newPath === file.new_path)
-          ?? (selection.scope !== "review" && selection.position.newPath === file.new_path ? selection : undefined);
-        const at = part ? lineOffset(entry.diff, part.anchor) : 0;
-        clipped.diff = clipDiff(entry.diff, room, at);
-      }
-      result.files.push(clipped);
-      remaining -= jsonBytes(clipped) + 1;
-    } else {
-      result.files.push(entry);
-      remaining -= jsonBytes(entry) + 1;
+  const patches = files.filter(file => file?.old_path && file.new_path).map(file => {
+    const entry = { oldPath: file.old_path, newPath: file.new_path,
+      diff: file.collapsed || file.too_large || typeof file.diff !== "string" ? undefined : file.diff };
+    return { entry, focused: paths.has(entry.newPath), size: jsonBytes(entry) + 1 };
+  });
+  const codeBytes = patches.reduce((sum, patch) => sum + patch.size, 0);
+  // Snapshot only bounded, public activity. The pinned code and access checks stay live.
+  async function prepare() {
+    const activity = await read();
+    const available = maxBytes - jsonBytes({ ...header, mergeRequest: { ...binding, ...activity.metadata } }) - 1;
+    let extra = Math.max(available - codeBytes, Math.floor(available / 4));
+    const description = clipText(activity.description, extra, 0);
+    extra -= jsonBytes(description) - 2;
+    let omitted = activity.incomplete || description !== activity.description;
+    function include(value: unknown) {
+      const size = jsonBytes(value) + 1;
+      if (size > extra) { omitted = true; return false; }
+      extra -= size;
+      return true;
     }
+    const notes = activity.notes.filter(include);
+    const commits = activity.commits.filter(include);
+    return { metadata: activity.metadata, description, notes, commits, incomplete: omitted };
+  }
+  const activity = await (options.snapshot ? options.snapshot(prepare) : prepare());
+  const result = { mergeRequest: { ...binding, ...activity.metadata }, ...header,
+    description: activity.description, commits: activity.commits, notes: activity.notes,
+    incomplete: incomplete || activity.incomplete || patches.length !== files.length,
+    files: [] as { oldPath: string; newPath: string; diff?: string; truncated?: boolean }[] };
+  let remaining = maxBytes - jsonBytes(result) - 1;
+  if (remaining < 0) throw new Error("The selected evidence exceeds the review chat budget");
+
+  // When a patch is too large, split the available bytes across files. Small complete
+  // patches leave their unused allowance for larger ones. Always leave room for callers.
+  const fits = codeBytes <= remaining;
+  patches.sort((a, b) => Number(b.focused) - Number(a.focused) || (fits ? 0 : a.size - b.size));
+  let focusedCount = patches.filter(patch => patch.focused).length;
+  const otherBytes = patches.reduce((sum, patch) => sum + (patch.focused ? 0 : patch.size), 0);
+  const reserve = Math.min(otherBytes, Math.floor(remaining / 3));
+  for (const [index, { entry, focused, size }] of patches.entries()) {
+    const budget = fits ? remaining : Math.floor(focused
+      ? (remaining - reserve) / focusedCount-- : remaining / (patches.length - index));
+    if (entry.diff !== undefined && size <= budget) {
+      result.files.push(entry);
+      remaining -= size;
+      continue;
+    }
+    result.incomplete = true;
+    const clipped = { ...entry, diff: "", truncated: true };
+    const room = budget - jsonBytes(clipped) - 1;
+    if (room < 0) {
+      if (focused) throw new Error("The selected files exceed the review chat budget");
+      continue;
+    }
+    if (entry.diff) {
+      const part = selection.selections?.find(item => item.position.newPath === entry.newPath)
+        ?? (selection.scope !== "review" && selection.position.newPath === entry.newPath ? selection : undefined);
+      clipped.diff = clipText(entry.diff, room, part ? lineOffset(entry.diff, part.anchor) : 0);
+    }
+    result.files.push(clipped);
+    remaining -= jsonBytes(clipped) + 1;
   }
   return JSON.stringify(result) + "\n";
 }
 
 function lineOffset(diff: string, anchor: SelectedCode["anchor"]) {
   const key = anchor.side === "old" ? "oldLine" : "newLine";
-  for (const hunk of parseUnifiedDiff(diff)) {
-    const line = hunk.lines.find(row => row[key] === anchor.line);
-    if (line) return Math.max(0, diff.indexOf(line.kind + line.text));
-  }
-  return 0;
+  let offset = 0;
+  parseUnifiedDiff(diff, (row, start) => {
+    if (row[key] === anchor.line) offset = start;
+  });
+  return offset;
 }
 
-function clipDiff(diff: string, bytes: number, at: number) {
+function clipText(diff: string, bytes: number, at: number) {
   let length = Math.min(diff.length, bytes);
   while (length > 0) {
     const start = Math.max(0, Math.min(at - Math.floor(length / 3), diff.length - length));

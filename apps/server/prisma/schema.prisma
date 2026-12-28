@@ -1133,6 +1133,7 @@ model ReviewViewQuestionShare {
 
 model ReviewViewQuestion {
   conversationId String?
+  activitySnapshot String?
   taskId       String? @unique
   task         Task? @relation(fields: [taskId], references: [id], onDelete: SetNull)
   stagedAnswer String?

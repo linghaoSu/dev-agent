@@ -74,12 +74,17 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       { old_path: "other.ts", new_path: "other.ts", diff: "@@ -1 +1 @@\n-old\n+unrelated" },
     ] };
   let access = 20;
+  let discussionVersion = 0;
   const gitlab: Composition["gitlab"] = {
     asUser: () => ({
       getProject: async () => ({ id: 7, path_with_namespace: project.pathWithNamespace }),
       getMergeRequest: async () => ({ id: 306, iid: 3, project_id: 7, source_project_id: 7, state: "opened",
         sha: headSha, source_branch: "feature", target_branch: "main",
         diff_refs: { base_sha: baseSha, start_sha: startSha, head_sha: headSha } }),
+      listMergeRequestContextPages: async () => ({ discussions: [], notes: [{
+        id: 1, project_id: 7, noteable_id: 306, noteable_iid: 3, noteable_type: "MergeRequest",
+        system: false, internal: false, body: "Discussion revision " + ++discussionVersion,
+      }] }),
       listMergeRequestDiffVersions: async () => [version], getMergeRequestDiffVersion: async () => version,
     }) as unknown as ReturnType<Composition["gitlab"]["asUser"]>,
     projectAccess: async () => access,
@@ -243,6 +248,8 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
           const body = JSON.parse(String(fetch.mock.calls.at(-1)![1]?.body));
           const prompt = String(body.input);
           expect(prompt.includes("other.ts")).toBe(true);
+          expect(discussionVersion).toBe(tasks.length);
+          expect(prompt.includes("Discussion revision " + tasks.length)).toBe(true);
           expect(prompt.includes('"fileReferences"')).toBe(!replyToQuestionId);
           expect(prompt.includes('"selection"')).toBe(!replyToQuestionId);
           const count = (pattern: RegExp) => prompt.match(pattern)?.length ?? 0;
@@ -277,7 +284,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         expect(rows.map((row: { id: string }) => row.id).sort()).toEqual([initial, next, latest].sort());
         for (const row of rows) {
           expect(row).toMatchObject({ visibility: "review", conversationId: initial, readOnly: true, status: "COMPLETED" });
-          for (const key of ["canFollowUp", "canSteer", "gitlabUserId", "images", "taskId"]) expect(row).not.toHaveProperty(key);
+          for (const key of ["canFollowUp", "canSteer", "gitlabUserId", "images", "taskId", "activitySnapshot"]) expect(row).not.toHaveProperty(key);
           if (row.id !== initial) {
             expect(row.scope).toBe("review");
             expect(row).not.toHaveProperty("fileIds");

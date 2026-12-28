@@ -12,8 +12,8 @@ import { normalizePrivateQuestionStream, type ProjectionFailure } from "./substr
 import { createPrivateQuestionApiKeyAccess, type PrivateQuestionApiKeyDeps } from "./question-api-key.ts";
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
 
-export interface PrivateQuestionAccessDeps extends PrivateQuestionApiKeyDeps {
-  projectAccess: PrivateQuestionEvidenceAccess["projectAccess"];
+export interface PrivateQuestionAccessDeps extends PrivateQuestionApiKeyDeps,
+  Pick<PrivateQuestionEvidenceAccess, "projectAccess" | "activitySnapshot" | "integrationParamPrefixes"> {
   store: PrivateQuestionApiKeyDeps["store"] & Pick<TaskStore, "getTask">;
   getAuthorization(credential: AgentCredentialRecord): Promise<NativeCodexModelAuthorization | undefined>;
   modelUpstream: Pick<ModelUpstream, "fetch">;

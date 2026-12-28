@@ -137,7 +137,7 @@ describe("AX MR /ask diff context", () => {
   });
 
   it("uses the whole PR for a single declaration, excluding internal and foreign notes", async () => {
-    const result = reviewViewAskSelections(view, { ...range, selections: [{ ...range, startColumn: 1, endColumn: 3 }] });
+    const result = reviewViewAskSelections(view, { baseSha, headSha, selections: [{ ...range, startColumn: 1, endColumn: 3 }] });
     if (!result.ok) throw new Error(result.error);
     const note = { id: 1, project_id: 1001, noteable_iid: 46, noteable_id: 306, noteable_type: "MergeRequest",
       system: false, internal: false, body: "Check retries", position: { new_path: "service.ts", new_line: 5 } };
@@ -167,13 +167,16 @@ describe("AX MR /ask diff context", () => {
     const input = fixture();
     input.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({ ...version, diffs: [
       { old_path: "big", new_path: "big", diff: "x".repeat(9000) },
-      { old_path: "src/run.ts", new_path: "src/run.ts", diff: "字".repeat(5000) + "\n@@ -1 +1 @@\n-old\n+fallback()" },
+      { old_path: "src/run.ts", new_path: "src/run.ts", diff: "@@ -1,2 +1 @@\n-old\n+early()\n " + "字".repeat(5000) + "\n@@ -7 +6 @@\n-old\n+fallback()" },
     ] });
-    const evidence = await loadReviewQuestionContext({ ...input, selection: selected.selection, chat: { maxBytes: 2048 } });
+    const selection = { ...selected.selection, anchor: { ...range.anchor, line: 7 },
+      position: { ...selected.selection.position, oldLine: 7 } };
+    const evidence = await loadReviewQuestionContext({ ...input, selection, chat: { maxBytes: 2048 } });
     expect(Buffer.byteLength(evidence)).toBeLessThanOrEqual(2048);
     const body = JSON.parse(evidence);
     expect(body.incomplete).toBe(true);
     expect(body.files[0].diff).toContain("fallback()");
+    expect(body.files[1]).toMatchObject({ newPath: "big", truncated: true });
   });
 
   it("rejects invalid later ranges, split surrogate pairs and combined oversize selections", () => {

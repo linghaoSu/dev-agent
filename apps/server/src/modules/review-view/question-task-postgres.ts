@@ -1,3 +1,4 @@
+import type { ChatActivity } from "../../review-question-context.ts";
 import { privateQuestionContext } from "./question-history.ts";
 import { sealReviewQuestionImages, type ReviewQuestionImage } from "../../review-question-images.ts";
 import { randomUUID } from "node:crypto";
@@ -60,6 +61,22 @@ function lockedTask(taskId: string) {
 
 function validDockerLaunch(launch: DockerPrivateQuestionLaunch) {
   return /^[A-Za-z0-9_-]{1,128}$/.test(launch.credentialId) && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(launch.model);
+}
+
+export function postgresQuestionActivity(db: PrismaClient) {
+  return async (taskId: string, gitlabUserId: number, read: () => Promise<ChatActivity>): Promise<ChatActivity> => {
+    const where = { taskId, gitlabUserId, status: "PENDING" };
+    const load = () => db.reviewViewQuestion.findUniqueOrThrow({ where, select: { activitySnapshot: true } });
+    let { activitySnapshot } = await load();
+    if (activitySnapshot === null) {
+      const data = { activitySnapshot: JSON.stringify(await read()) };
+      // Only the first reader sets the snapshot, even across competing workers.
+      const updated = await db.reviewViewQuestion.updateMany({ where: { ...where, activitySnapshot: null }, data });
+      activitySnapshot = updated.count ? data.activitySnapshot : (await load()).activitySnapshot;
+    }
+    if (!activitySnapshot) throw new Error("Missing private question activity snapshot");
+    return JSON.parse(activitySnapshot);
+  };
 }
 
 export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, native?: { id: number; pathWithNamespace: string }, imageKey?: Buffer) {

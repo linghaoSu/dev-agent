@@ -84,6 +84,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
   const [submitted, setSubmitted] = useState<string | null>(null);
   const attempt = useRef<QuestionAttempt | null>(null);
   const [replyId, setReplyId] = useState<string | null>(null);
+  const [quoted, setQuoted] = useState(false);
   const [queuedFor, setQueuedFor] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const stopped = useRef(new Set<string>());
@@ -119,7 +120,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
   // Once a running turn offered live steering, a transient capability loss
   // must never turn Enter into cancellation. Stopping is still explicit.
   const awaitingControl = active && reply?.hadControl && !reply.canSteer && !items.length && !images.length;
-  const explicitReply = replyId && replyId !== submitted;
+  const explicitReply = Boolean(replyId && quoted);
   const visibility = replyId ? reply?.visibility ?? "private" : draftVisibility;
   const selection = archived || readOnly ? null : items[0] ?? (replyId || canAskReview || images.length ? revision : null);
   const selectionKey = JSON.stringify([items, replyId, visibility]);
@@ -148,7 +149,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
     setError("");
   }, [selectionKey, images]);
 
-  // A settled thread has no active poll. Recheck the viewer after switching tabs.
+  // Recheck the viewer after switching tabs, even when no answer is running.
   useEffect(() => {
     if (!open) return;
     const update = () => setHidden(document.hidden);
@@ -254,6 +255,8 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
   );
 
   const focusReply = (id: string | null) => {
+    if (id) setDraftVisibility("private");
+    setQuoted(Boolean(id));
     setReplyId(id);
     requestAnimationFrame(() => panel.current?.querySelector("textarea")?.focus());
   };
@@ -261,7 +264,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
   useEffect(() => {
     if (open) {
       opened.current = true;
-      const target = panel.current?.querySelector<HTMLElement>("[aria-label='关闭私有提问']");
+      const target = panel.current?.querySelector<HTMLElement>("[aria-label='关闭智能问答']");
       (panel.current?.querySelector("textarea") ?? target)?.focus({ preventScroll: true });
     } else if (opened.current) {
       launcher.current?.focus({ preventScroll: true });
@@ -292,7 +295,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
         setError("");
         if (restored.length) onRestore(restored);
         setText(row.question);
-        setDraftVisibility(row.visibility ?? "private");
+        if (!parentId) setDraftVisibility(row.visibility ?? "private");
         focusReply(parentId);
       }}>重新编辑</button>
       {occupied && <small className="rv-muted"> 请先处理当前草稿或引用。</small>}
@@ -346,6 +349,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
         try {
           await steerPrivateQuestion(viewId, reply.id, selection, question, id, viewer);
           setQueuedFor(reply.id);
+          setQuoted(false);
           if (attempt.current?.id === id) {
             setText("");
             attempt.current = null;
@@ -368,6 +372,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
         setPreview(null);
         setImages([]);
         setDraftVisibility("private");
+        setQuoted(false);
         setReplyId(canAskReview || reply ? next : null);
       }
     } catch (failure) {
@@ -422,7 +427,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
   );
 
   return (
-    <dialog open aria-label="私有提问" className="rv-question-dialog" ref={panel} data-left={left}
+    <dialog open aria-label="智能问答" className="rv-question-dialog" ref={panel} data-left={left}
       onKeyDown={event => {
         if (event.key === "Escape" && !event.nativeEvent.isComposing) {
           event.stopPropagation();
@@ -442,7 +447,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
             title={left ? "移至右侧" : "移至左侧"} aria-label={left ? "移至右侧" : "移至左侧"}>
             {left ? <PanelRight size={16} /> : <PanelLeft size={16} />}
           </button>
-          <button aria-label="关闭私有提问" className="rv-icon-btn" onClick={onClose} type="button">
+          <button aria-label="关闭智能问答" className="rv-icon-btn" onClick={onClose} type="button">
             <span aria-hidden="true">−</span>
           </button>
         </div>
@@ -468,17 +473,17 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
                 <p>请确认这是最新的审查版本，并检查个人 Codex 凭证是否已绑定此项目。仍不可用时，请管理员检查问答执行器。</p>
                 <a className="rv-btn" href="/settings/credentials" target="_blank" rel="noreferrer">查看我的凭证 ↗</a>
               </div>}
-              {denied && <p role="status">无法读取私有提问。请确认登录账号和项目权限。草稿已清除，关闭后重新打开可重试。</p>}
-              {available && !verified && !loadError && <p role="status">正在读取私有提问…</p>}
-              {verified && archived && !questions.length && !loadError && <p>此版本没有保留的私有问答。</p>}
+              {denied && <p role="status">无法读取智能问答。请确认登录账号和项目权限。草稿已清除，关闭后重新打开可重试。</p>}
+              {available && !verified && !loadError && <p role="status">正在读取智能问答…</p>}
+              {verified && archived && !questions.length && !loadError && <p>此版本没有保留的问答。</p>}
               {verified && readOnly && !questions.length && !loadError &&
                 <p>暂无可查看的会话。绑定个人 Codex 凭证后可在已启用问答的项目中提问。</p>}
               {verified && !archived && !readOnly && !selection && !loadError &&
                 <p>在差异中选择代码行，再点击「添加到对话」。</p>}
-              {loadError === "retrying" && <p role="status">暂时无法读取私有提问，正在重试。</p>}
+              {loadError === "retrying" && <p role="status">暂时无法读取智能问答，正在重试。</p>}
               {loadError === "stale" && <p role="status">审查版本已变化。请打开最新审查，核对提交后重新选择代码行。
                 <button type="button" className="rv-btn" onClick={onReload}>重新载入本次审查</button></p>}
-              {loadError === "stopped" && <p role="status">无法读取私有提问。关闭后重新打开可重试。</p>}
+              {loadError === "stopped" && <p role="status">无法读取智能问答。关闭后重新打开可重试。</p>}
               {verified && !questions.length && selection && !loadError && !submitted &&
                 <div className="rv-chat-empty">
                   <Sparkles size={25} aria-hidden="true" />
@@ -564,7 +569,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
                 {(explicitReply || items.length > 0) && <AttachmentGroup aria-label="对话引用" className="rv-chat-context">
                   {explicitReply && <Attachment size="xs" className="rv-chat-ref">
                     <AttachmentTitle>{reply ? (active ? "引导 · " : "追问 · ") + reply.question.slice(0, 70) : questions.some(row => row.id === replyId) ? "本轮不可追问，请取消关联。" : "正在确认本轮状态…"}</AttachmentTitle>
-                    <AttachmentAction type="button" className="rv-icon-btn" disabled={busy} onClick={() => setReplyId(null)} aria-label="取消追问"><X size={14} /></AttachmentAction>
+                    <AttachmentAction type="button" className="rv-icon-btn" disabled={busy} onClick={() => focusReply(null)} aria-label="取消追问"><X size={14} /></AttachmentAction>
                   </Attachment>}
                   {items.map((item, i) => <Attachment size="xs" className="rv-chat-ref" key={JSON.stringify(item)}>
                     <details><summary><AttachmentTitle>{item.label} · {"anchor" in item

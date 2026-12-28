@@ -1,4 +1,4 @@
-ALTER TABLE "ReviewViewQuestion" ADD COLUMN "conversationId" TEXT;
+ALTER TABLE "ReviewViewQuestion" ADD COLUMN "conversationId" TEXT, ADD COLUMN "activitySnapshot" TEXT;
 
 -- Existing conversations stay private. Bind retained replies to their oldest available parent.
 WITH RECURSIVE thread AS (
