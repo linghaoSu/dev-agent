@@ -62,7 +62,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       fileId: "f", oldPath: "a.ts", newPath: "a.ts", change: "modified", binary: false, generated: false,
       additions: 1, deletions: 1, truncated: false, oldLineCount: 1, newLineCount: 1, hunks: [{
         hunkId: "h", oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, header: "",
-        lines: [{ kind: "del", oldLine: 1, text: "old" }, { kind: "add", newLine: 1, text: "selected" }],
+        lines: [{ kind: "del", oldLine: 1, text: "old" }, { kind: "add", newLine: 1, text: "selected(item);" }],
       }],
     }],
   } });
@@ -70,8 +70,8 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
   const version = { id: 9, merge_request_id: 306, state: "collected", head_commit_sha: headSha,
     base_commit_sha: baseSha, start_commit_sha: startSha, diffs: [
-      { old_path: "a.ts", new_path: "a.ts", diff: "@@ -1 +1 @@\n-old\n+selected" },
-      { old_path: "other.ts", new_path: "other.ts", diff: "@@ -1 +1 @@\n-old\n+unrelated" },
+      { old_path: "a.ts", new_path: "a.ts", diff: "@@ -1 +1 @@\n-old\n+selected(item);" },
+      { old_path: "other.ts", new_path: "other.ts", diff: "@@ -1 +1,2 @@\n-old\n+unrelated();\n+function selected(item) { return { query: { name: item.name } }; }" },
     ] };
   let access = 20;
   let discussionVersion = 0;
@@ -79,7 +79,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     asUser: () => ({
       downloadProjectFileRaw: async (id: number, file: string, sha: string) => {
         if (id !== project.id || file !== "unchanged.ts" || sha !== headSha) throw new Error("Wrong revision");
-        return { body: new Response("omitted before\nexport const symbol = 42;\nomitted after").body };
+        return { body: new Response("omitted before\nexport const symbol = route.query.name;\nomitted after").body };
       },
       searchReviewCode: async () => [{ path: "unchanged.ts", startLine: 2 }],
       getProject: async () => ({ id: 7, path_with_namespace: project.pathWithNamespace }),
@@ -263,9 +263,12 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
           const body = JSON.parse(String(fetch.mock.calls.at(-1)![1]?.body));
           const prompt = String(body.input);
           expect(prompt.includes("other.ts")).toBe(true);
-          expect(prompt.includes("2: export const symbol = 42;")).toBe(tasks.length === 1);
+          expect(prompt.includes("2: export const symbol = route.query.name;")).toBe(tasks.length === 1);
           if (tasks.length === 1) {
-            expect(prompt.includes("3: +unrelated")).toBe(true);
+            expect(prompt.includes("selected(item);")).toBe(true);
+            expect(prompt.includes("3: +unrelated();")).toBe(true);
+            expect(prompt.includes("4: +function selected(item) { return { query: { name: item.name }")).toBe(true);
+            expect(prompt.includes("Distinguish a caller passing data")).toBe(true);
             expect(prompt.includes('"matches":[{"path":"unchanged.ts"')).toBe(true);
             expect(prompt.includes("omitted before") || prompt.includes("omitted after")).toBe(false);
           }

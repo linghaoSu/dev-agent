@@ -12136,7 +12136,7 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view .rv-ev-preview[data-question] .rv-ev-preview-code{cursor:text;user-select:text}
 .review-view .rv-ev-preview[data-question] button.rv-ev-preview-foot{display:block;width:100%;min-height:30px;background:var(--surface-2);color:var(--accent-strong);cursor:pointer}
 .review-view .rv-ev-preview[data-question] button.rv-ev-preview-foot:hover{background:var(--accent-soft)}
-.review-view .rv-code-cell:has(code[data-cited]),.review-view .rv-ev-table .rv-ev-row.rv-ev-cited>td.rv-def-peek-text{box-shadow:inset 3px 0 var(--accent),inset 0 0 0 100vmax var(--accent-soft)}
+.review-view .rv-diff-table td.rv-code-cell:has(code[data-cited]),.review-view [data-question] .rv-ev-table .rv-ev-row.rv-ev-cited>td.rv-def-peek-text{box-shadow:inset 3px 0 var(--accent);background-image:linear-gradient(var(--accent-soft),var(--accent-soft))}
 .review-view .rv-ev-preview-head{padding:8px 12px 7px;border-bottom:1px solid var(--border)}
 .review-view .rv-ev-preview-title{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;line-height:1.5}
 .review-view .rv-ev-preview-title svg{width:13px;height:13px;flex:none}

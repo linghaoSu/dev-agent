@@ -1524,7 +1524,7 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
       ? {
           load: loadReferences,
           loadSource: loadReferenceSource,
-          ...(!lastChain && level.def?.module && defPeek.side === "new" && context.rebuildTypes && { rebuildTypes: context.rebuildTypes }),
+          ...(chain.length === 0 && level.def?.module && defPeek.side === "new" && context.rebuildTypes ? { rebuildTypes: context.rebuildTypes } : {}),
           ...(peekToken && { here: { path: peekPath, line: peekToken.line } }),
           placeTarget: (path: string, place: ReviewViewReferencePlace) => {
             const fileId = defPeek.side === "old"

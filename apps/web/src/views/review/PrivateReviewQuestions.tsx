@@ -74,11 +74,11 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
   const [loaded, setLoaded] = useState(false);
   const [hidden, setHidden] = useState(false);
   const available = Boolean(revision) && !denied && !hidden;
-  const verified = available && loaded;
   const [canAskReview, setCanAskReview] = useState(false);
   const [images, setImages] = useState<PrivateImage[]>([]);
   const [reading, setReading] = useState(false);
   const [loadError, setLoadError] = useState<"retrying" | "stopped" | "stale" | null>(null);
+  const verified = available && loaded && (!loadError || !questions.some(row => row.readOnly));
   const [error, setError] = useState("");
   const [staleRevision, setStaleRevision] = useState<QuestionRevision | null>(null);
   const [draftVisibility, setDraftVisibility] = useState<QuestionVisibility>("private");
@@ -102,6 +102,7 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
   // History polling replaces the map. Keep the open source window and its expanded lines.
   const currentCitations = useRef(citations);
   currentCitations.current = citations;
+  const [sourceId, setSourceId] = useState("");
   const sources = useMemo<EvidenceSourceBackend | undefined>(() => backend && {
     ...backend, question: new Map(),
     evidenceSource: async (id, range) => {
@@ -110,7 +111,11 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
       try {
         return await readQuestionSource(viewId, citation, viewer, range);
       } catch (error) {
-        if (questionAccessLost(error)) setRefresh(value => value + 1);
+        if (questionAccessLost(error)) {
+          setSourceId("");
+          setLoaded(false);
+          setRefresh(value => value + 1);
+        }
         throw error;
       }
     },
@@ -121,7 +126,6 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
     if (!open || !verified) cache.clear();
     else for (const id of cache.keys()) if (!citations.has(id)) cache.delete(id);
   }, [sources, open, verified, citations]);
-  const [sourceId, setSourceId] = useState("");
   const source = citations.get(sourceId);
   const origin = useRef("");
   const returnToAnswer = useRef("");

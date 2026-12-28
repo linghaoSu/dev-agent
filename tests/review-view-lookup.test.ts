@@ -102,14 +102,17 @@ describe("§18.8.19 LookupService", () => {
     const checkout = path.join(root, "source");
     const exportTree = async (_repo: string, _sha: string, dir: string) => {
       await mkdir(dir, { recursive: true });
-      await writeFile(path.join(dir, "pnpm-lock.yaml"), "synthetic");
+      // Only the nested project has cached dependencies.
+      await writeFile(path.join(dir, "pnpm-lock.yaml"), "root");
+      await mkdir(path.join(dir, "frontend"), { recursive: true });
+      await writeFile(path.join(dir, "frontend", "pnpm-lock.yaml"), "synthetic");
     };
     await exportTree("", "", checkout);
     const image = "runner:fixture";
     const cache = new NodeModulesCache({ cacheRoot, maxBytes: 1e9, minFreePercent: 15, installTimeoutMs: 1000, image,
       freePercent: async () => 80, run: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false }) });
-    await cache.ensure(7, checkout, (await findInstallRoot(checkout, ""))!);
-    const producer = target({ sourceTaskId: "view-claude" });
+    await cache.ensure(7, checkout, (await findInstallRoot(checkout, "frontend"))!);
+    const producer = target({ sourceTaskId: "view-claude", from: "frontend/src/a.ts", file: { kind: "repo", path: "frontend/src/a.ts" } });
     const prepare = lookupPreparer({ image: async taskId => taskId === producer.sourceTaskId ? image : "runner:default",
       exportTree, config: { ...defaultReviewViewHoverConfig(root), root },
       store: { getMergeRequestLifecycle: async () => ({ workspacePath: checkout } as MergeRequestLifecycle) } });

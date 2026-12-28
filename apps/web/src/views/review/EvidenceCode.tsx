@@ -242,6 +242,7 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById, onOpen }: {
     };
     const show = (next: PreviewTarget, delay: number) => {
       window.clearTimeout(closeTimer);
+      closeTimer = undefined;
       window.clearTimeout(openTimer);
       if (targetRef.current?.anchor === next.anchor) return;
       if (backend.question) setTarget(null);
@@ -262,7 +263,17 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById, onOpen }: {
       else if (event.target instanceof Element && boxRef.current?.contains(event.target)) {
         window.clearTimeout(openTimer);
         window.clearTimeout(closeTimer);
+        closeTimer = undefined;
       }
+    };
+    // Keep the preview open while crossing the space between the link and the card.
+    const moveToCard = (event: PointerEvent) => {
+      if (!closeTimer || !boxRef.current || !targetRef.current) return;
+      const box = boxRef.current.getBoundingClientRect();
+      const link = targetRef.current.anchor.getBoundingClientRect();
+      if (event.clientY < Math.min(link.top, box.top) || event.clientY > Math.max(link.bottom, box.bottom)) return;
+      if (event.movementX < 0 && box.right <= event.clientX && event.clientX <= link.right ||
+          event.movementX > 0 && link.left <= event.clientX && event.clientX <= box.left) hideSoon();
     };
     const pointerout = (event: PointerEvent) => {
       const from = event.target instanceof Element ? event.target.closest("[data-evidence-id],.rv-ev-preview") : null;
@@ -290,6 +301,7 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById, onOpen }: {
     };
     document.addEventListener("pointerover", pointerover);
     document.addEventListener("pointerout", pointerout);
+    if (backend.question) document.addEventListener("pointermove", moveToCard);
     document.addEventListener("focusin", focusin);
     document.addEventListener("pointerdown", pointerdown);
     document.addEventListener("keydown", keydown, true);
@@ -298,6 +310,7 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById, onOpen }: {
       hide();
       document.removeEventListener("pointerover", pointerover);
       document.removeEventListener("pointerout", pointerout);
+      document.removeEventListener("pointermove", moveToCard);
       document.removeEventListener("focusin", focusin);
       document.removeEventListener("pointerdown", pointerdown);
       document.removeEventListener("keydown", keydown, true);
@@ -429,7 +442,7 @@ export function EvidenceCodeDialog(props: EvidenceCodeDialogProps) {
   const { evidence, onClose } = props;
   const ref = useModalDialog(evidence !== null, onClose);
   return (
-    <dialog aria-labelledby="rv-ev-title" className="rv-ev-dialog" ref={ref}>
+    <dialog aria-labelledby="rv-ev-title" className="rv-ev-dialog" data-question={props.backend.question ? "" : undefined} ref={ref}>
       {evidence ? <EvidenceCodeBody {...props} dialogRef={ref} evidence={evidence} key={evidence.id} /> : null}
     </dialog>
   );
