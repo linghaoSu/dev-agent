@@ -124,7 +124,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     const directions = Array.isArray(consumed) ? consumed : [];
     const images = "kind" in binding ? [] : binding.images ?? [];
     const reads = "kind" in binding ? undefined : questionReads(access, binding,
-      () => deps.store.getTask(binding.taskId), current, input.prompt);
+      () => deps.store.getTask(binding.taskId), current, binding);
     function payload(prompt: string) {
       const messages = [questionMessage(prompt, images), ...directions.map(text => questionMessage(text))];
       return oauth ? {

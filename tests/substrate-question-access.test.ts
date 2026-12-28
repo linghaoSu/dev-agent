@@ -146,6 +146,7 @@ describe("private Substrate evidence-only Responses authority", () => {
     f.binding.inputSha256 = null;
     const next = (await f.resolver.prompt(f.binding, f.current, f.controller.signal))!;
     f.binding.inputSha256 = next.inputSha256;
+    expect(Buffer.byteLength(next.prompt)).toBeGreaterThan(100 * 1024);
     expect(next.prompt.includes("late implementation")).toBe(false);
     const text = JSON.stringify({ review_read: [{ tool: "read_diff", path: "other.ts", start: 22004 },
       { tool: "read_diff", start: 4, end: 4 }] });
@@ -154,6 +155,7 @@ describe("private Substrate evidence-only Responses authority", () => {
     expect(await new Response(result?.stream).text()).toBe("synthetic output");
     expect(f.consume).toHaveBeenCalledOnce();
     const continuation = String(f.fetch.mock.calls[1]?.[1]?.body);
+    expect(Buffer.byteLength(JSON.parse(continuation).input[0].content[0].text)).toBeLessThanOrEqual(128 * 1024);
     expect(continuation.includes("22004: +late implementation")).toBe(true);
     expect(continuation.includes("4: +raw line")).toBe(true);
   });

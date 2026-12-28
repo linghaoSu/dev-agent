@@ -84,7 +84,7 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
           const prompt = buildPrivateReviewQuestionPrompt(question, evidence);
           let bound: DockerPrivateEvidenceIdentity | undefined;
           const reads = questionReads(deps, scope, () => deps.store.getTask(scope.taskId),
-            async () => !!bound && deps.grants.hasClaim(scope, bound), prompt);
+            async () => !!bound && deps.grants.hasClaim(scope, bound), question);
           const relay = await createRelay?.(scope, deps.grants, signal, question.images, reads);
           if (!native && !relay) return "retained" as const;
           const socketPath = path.join(directory, "s");

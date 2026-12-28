@@ -51,6 +51,7 @@ export async function readAuthorizedPrivateQuestionEvidence(deps: PrivateQuestio
   if (level === "unavailable") throw new Error("Private question GitLab project access is unavailable");
   if (level < REPORTER_ACCESS) return;
   const overhead = input.prompt ? Buffer.byteLength(buildPrivateReviewQuestionPrompt(input.prompt, "")) : 0;
+  const limit = 128 * 1024 - overhead;
   return loadReviewQuestionContext({
     task: input.task, gitlab: deps.gitlabForUser(user), selection: input.selection,
     signal: input.signal, stillCurrent: input.stillCurrent,
@@ -58,8 +59,8 @@ export async function readAuthorizedPrivateQuestionEvidence(deps: PrivateQuestio
       validateOnly: !input.prompt, read: input.read,
       integrationParamPrefixes: deps.integrationParamPrefixes,
       snapshot: deps.activitySnapshot && (read => deps.activitySnapshot!(input.task.id, input.gitlabUserId, read)),
-      // Usually reserve 56 KiB for reads. A long project prompt and history must still leave room for selections.
-      maxBytes: Math.min(128 * 1024 - overhead, Math.max(72 * 1024 - overhead, 40 * 1024)),
+      // Only continuations need room for reads. Keep the full signed input on the first request.
+      maxBytes: input.read ? Math.min(limit, Math.max(limit - 56 * 1024, 40 * 1024)) : limit,
     },
   });
 }

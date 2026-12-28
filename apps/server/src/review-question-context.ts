@@ -233,8 +233,8 @@ async function chatEvidence(files: GitLabFileDiff[], selection: ReviewViewAskSel
   });
   const codeBytes = patches.reduce((sum, patch) => sum + patch.size, 0);
   // Snapshot only bounded, public activity. The pinned code and access checks stay live.
-  async function prepare() {
-    const activity = await read();
+  async function prepare(snapshot?: ChatActivity) {
+    const activity = snapshot ?? await read();
     const available = maxBytes - jsonBytes({ ...header, mergeRequest: { ...binding, ...activity.metadata } }) - 1;
     let extra = Math.max(available - codeBytes, Math.floor(available / 4));
     const description = clipText(activity.description, extra, 0);
@@ -250,7 +250,9 @@ async function chatEvidence(files: GitLabFileDiff[], selection: ReviewViewAskSel
     const commits = activity.commits.filter(include);
     return { metadata: activity.metadata, description, notes, commits, incomplete: omitted };
   }
-  const activity = await (options.snapshot ? options.snapshot(prepare) : prepare());
+  const saved = await (options.snapshot ? options.snapshot(prepare) : prepare());
+  // Refit the same public activity for a read continuation without picking up later edits.
+  const activity = options.read && options.snapshot ? await prepare(saved) : saved;
   const result = { mergeRequest: { ...binding, ...activity.metadata }, ...header,
     description: activity.description, commits: activity.commits, notes: activity.notes,
     incomplete: incomplete || activity.incomplete || patches.length !== files.length,
