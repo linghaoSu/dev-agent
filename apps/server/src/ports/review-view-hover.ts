@@ -63,8 +63,6 @@ export function isVueDependencyFailure(value: unknown, phase: "prewarm" | "hover
 }
 
 export interface SubstrateViewPrewarmResult {
-  /** Local aggregation only. A review store is independent of the hover cache. */
-  reviewStoreFailure?: "unconfirmed" | "failed" | VueDependencyFailure;
   vueFailure?: VueDependencyFailure;
   status: "prewarmed" | "partial" | "failed";
   preparedRoots: number;

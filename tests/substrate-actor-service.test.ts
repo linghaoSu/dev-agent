@@ -164,6 +164,27 @@ describe("Substrate Actor service", () => {
     expect(control.getActorEgressPolicy.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
+  it("defers new Worker allocation but reconciles an assigned prewarm when another review is waiting", async () => {
+    const { control, service, simulateAssigned } = fixture();
+    const waiting = vi.fn().mockResolvedValue(true);
+    const start = () => service.start(plan, undefined, undefined, waiting);
+    await expect(start()).resolves.toMatchObject({ capacityWait: true, progress: { state: "starting" } });
+    expect(control.resumeActor).not.toHaveBeenCalled();
+    waiting.mockResolvedValueOnce(false);
+    control.resumeActor.mockImplementationOnce(async () => {
+      simulateAssigned();
+      return { actor: (await control.getActor())!, resumed: true };
+    });
+    await expect(start()).resolves.toMatchObject({ progress: { state: "starting" } });
+    await expect(start()).resolves.toMatchObject({ progress: { state: "starting" } });
+    const assigned = (await control.getActor())!;
+    control.getActor.mockResolvedValue({ ...assigned, status: { ...assigned.status, state: 2 } });
+    await expect(start()).resolves.toMatchObject({ progress: { state: "running" } });
+    expect(waiting).toHaveBeenCalledTimes(2);
+    expect(control.resumeActor).toHaveBeenCalledOnce();
+    expect(control.createActor).toHaveBeenCalledOnce();
+  });
+
   it("resumes the opening's exact suspended Actor after checking its saved policy", async () => {
     const { control, service, simulateSuspend } = fixture();
     const sessionPlan = { ...plan, sessionId: "session-1" };

@@ -486,6 +486,10 @@ export async function loadSubstrateRuntime(input: {
       }) : undefined;
     let nativeViewHover: NativeViewHoverPort | undefined;
     if (viewHover && viewHoverReceipts && input.hoverProtocol) {
+      // Only selectors with no conflicting labels can share a Worker.
+      const reviewProjects = [review, ...additionalReviews].flatMap(route => route &&
+        Object.entries(route.workerSelector).every(([key, value]) =>
+          viewHover.workerSelector[key] === undefined || viewHover.workerSelector[key] === value) ? [route.project.id] : []);
       const dispatch = (options: SubstrateViewHoverOptions, partition?: HoverReceiptPartition) => {
         const { plan, identity } = viewHoverActorPlan(control, atespace, options, input.gitlabBaseUrl, input.goHoverNetwork, input.globalEgressAllowedHosts);
         const cacheOptions = options.durableGoCache ?? options.durableVueCache;
@@ -495,6 +499,7 @@ export async function loadSubstrateRuntime(input: {
         return new SubstrateViewHoverDispatcher({
           project: options.project, language: options.language, partition, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
           receipts: viewHoverReceipts, prewarmReceipts: viewPrewarmReceipts, runs, actors, plan,
+          reviewWaiting: viewPrewarmReceipts && (() => viewPrewarmReceipts.hasWaitingReview(reviewProjects)),
           ...(cacheNetwork && cacheOptions && { preparedCache: {
             publisher: new SubstrateHoverCachePublisher(cacheStore, control), store: cacheStore, templateUid: identity,
             imageDigest: options.image.split("@sha256:")[1]!, preparerDigest: cacheOptions.preparerDigest,

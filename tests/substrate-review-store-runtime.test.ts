@@ -49,30 +49,24 @@ it("joins the exact hover parent only, keeps the ordinary lane separate, and res
   const ordinary = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 2 });
   const lane = withReviewStore({ supports: () => true, run: vi.fn(), runPrewarm: ordinary },
     { getTask }, build, () => producer);
-  const prepare = lane.runPrewarm!;
+  const prepare = lane.runReviewStorePrewarm!;
   const signal = new AbortController();
   const ctx = { task: { ...task, trigger: "MR_REVIEW_VIEW_HOVER", payload: {
     reviewViewHover: { reviewTaskId: task.id } } }, signal: signal.signal } as unknown as Parameters<NonNullable<NativeViewHoverPort["runPrewarm"]>>[0];
   const input = { baseSha: "b".repeat(40), startSha: "c".repeat(40), budgetMs: 30_000 };
+  await expect(lane.runPrewarm!(ctx, input)).resolves.toEqual({ status: "prewarmed", preparedRoots: 2 });
+  expect(getTask).not.toHaveBeenCalled();
   getTask.mockResolvedValueOnce({ ...task, headSha: "d".repeat(40) });
-  await prepare(ctx, input);
+  await expect(prepare(ctx, input)).resolves.toMatchObject({ preparedRoots: 0 });
   expect(producer).not.toHaveBeenCalled();
-  await expect(prepare(ctx, input)).resolves.toEqual({ status: "prewarmed", preparedRoots: 2 });
+  await expect(prepare(ctx, input)).resolves.toMatchObject({ cachePublished: true });
   expect(producer).toHaveBeenCalledOnce();
-  producer.mockRejectedValueOnce(new Error("unavailable"));
-  await expect(prepare(ctx, input)).resolves.toEqual({ status: "partial", preparedRoots: 2, reviewStoreFailure: "unconfirmed" });
-  producer.mockResolvedValueOnce({ status: "failed", preparedRoots: 0, vueFailure: "head-timeout" });
-  ordinary.mockResolvedValueOnce({ status: "partial", preparedRoots: 1, vueFailure: "base-lockfile" });
-  await expect(prepare(ctx, input)).resolves.toEqual({ status: "partial", preparedRoots: 1,
-    vueFailure: "base-lockfile", reviewStoreFailure: "head-timeout" });
-  expect(ordinary).toHaveBeenCalledTimes(4);
-  await expect(lane.runReviewStorePrewarm!(ctx, input)).resolves.toMatchObject({ cachePublished: true });
   getTask.mockResolvedValueOnce({ ...task, generation: 2 });
-  await expect(lane.runReviewStorePrewarm!(ctx, input)).resolves.toMatchObject({ preparedRoots: 0 });
-  expect(ordinary).toHaveBeenCalledTimes(4);
+  await expect(prepare(ctx, input)).resolves.toMatchObject({ preparedRoots: 0 });
+  expect(ordinary).toHaveBeenCalledOnce();
   signal.abort();
   await expect(prepare(ctx, input)).rejects.toThrow();
-  expect(producer).toHaveBeenCalledTimes(4);
+  expect(producer).toHaveBeenCalledOnce();
 });
 
 const claim = { runOwner: "review-1", baseSha: "b".repeat(40), startSha: "c".repeat(40) };

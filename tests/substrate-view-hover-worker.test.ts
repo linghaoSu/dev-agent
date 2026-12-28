@@ -96,11 +96,24 @@ it.each([false, true])("publishes an authenticated checkpoint with reviewStoreOn
     actorTemplate: { atespace: "ci", name: "go-cache" }, templateVersion: "fixture", planHash: "fixture",
     revision: 4, progress: { state: "running" as const, actorUid: "87654321-1234-1234-1234-123456789012" } };
   const publish = vi.fn().mockResolvedValue({ atespace: "ci", uid: "tag", name: "tag", cacheKey: "cache" });
-  const actors = { start: vi.fn() };
+  const reviewWaiting = vi.fn().mockResolvedValue(false);
+  const admissions: boolean[] = [];
+  const actors = { start: vi.fn().mockImplementation(async (
+    _plan: unknown, _signal: unknown, _owner: unknown, deferResume: () => Promise<boolean>,
+  ) => {
+    admissions.push(!(await deferResume()));
+  }) };
+  const get = vi.fn().mockResolvedValue(prior);
+  const read = vi.fn();
+  if (!reviewStoreOnly) {
+    // A digest arrives after allocation but before the first RUNNING poll.
+    get.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ ...prior, progress: { state: "starting" } });
+    read.mockResolvedValueOnce({ result: null }).mockResolvedValueOnce({ result: null });
+  }
   const result = { status: "prewarmed" as const, preparedRoots: 1, dependencyDigest };
   const stage = vi.fn().mockResolvedValue({ runId, headSha, baseSha, startSha });
   const dispatcher = new SubstrateViewHoverDispatcher({
-    project, reviewStoreOnly, language: reviewStoreOnly ? "vue" : "go", gitlabBaseUrl: "https://gitlab.example.test", actors,
+    project, reviewStoreOnly, reviewWaiting, language: reviewStoreOnly ? "vue" : "go", gitlabBaseUrl: "https://gitlab.example.test", actors,
     gitlab: {
       getProject: vi.fn().mockResolvedValue({ id: project.id, path_with_namespace: project.pathWithNamespace }),
       getMergeRequest: vi.fn().mockResolvedValue({ iid: mergeRequest.iid, project_id: project.id, source_project_id: project.id,
@@ -109,9 +122,9 @@ it.each([false, true])("publishes an authenticated checkpoint with reviewStoreOn
     receipts: { stage: vi.fn(), read: vi.fn() },
     prewarmReceipts: {
       stage,
-      read: vi.fn().mockResolvedValue({ result }),
+      read: read.mockResolvedValue({ result }),
     },
-    plan: vi.fn(), runs: { get: vi.fn().mockResolvedValue(prior) },
+    plan: vi.fn().mockResolvedValue({ rules: [] }), runs: { get },
     preparedCache: { publisher: { publish }, templateUid: async () => templateUid, imageDigest: "e".repeat(64),
       preparerDigest: "f".repeat(64), networkDigest: "0".repeat(64) },
   });
@@ -130,7 +143,8 @@ it.each([false, true])("publishes an authenticated checkpoint with reviewStoreOn
   expect(publish).toHaveBeenCalledWith(expect.objectContaining({ producer: prior, runOwner: ctx.runOwner, templateUid,
     scope: expect.objectContaining({ projectId: project.id, headSha, baseSha, startSha, dependencyDigest }) }), expect.any(AbortSignal));
   expect(publish.mock.calls[0]![0].scope.reviewTaskId).toBe(reviewStoreOnly ? undefined : "review");
-  expect(actors.start).not.toHaveBeenCalled();
+  expect(admissions).toEqual(reviewStoreOnly ? [] : [true, false]);
+  expect(reviewWaiting).toHaveBeenCalledTimes(reviewStoreOnly ? 0 : 1);
   expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
 });
 
@@ -247,7 +261,12 @@ it("warm-prepares both languages under the same mixed task without requesting a 
   const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
   const task = await store.createTask({ project, mergeRequest, generation: 1, headSha, agent: "codex", trigger: "MR_REVIEW_VIEW_HOVER",
     payload: { reviewViewHover: { reviewTaskId: "before-view", prewarm: { baseSha, startSha } } } });
-  const go = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 2, cachePublished: true });
+  let releaseGo!: () => void;
+  const firstGo = new Promise<void>(resolve => { releaseGo = resolve; });
+  const go = vi.fn(async () => {
+    await firstGo;
+    return { status: "prewarmed" as const, preparedRoots: 2, cachePublished: true as const };
+  });
   const vue = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 1, cachePublished: true });
   const lane = { run: vi.fn(), supports: () => true };
   const nativeViewHover = new SubstrateMixedViewHover({
@@ -257,7 +276,13 @@ it("warm-prepares both languages under the same mixed task without requesting a 
   const handler = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined, nativeViewHover });
   const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
   const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
-  expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "Go / Vue 依赖缓存已保存（3 处）" });
+  const concurrent = handler.run(ctx, ports);
+  await vi.waitFor(() => {
+    expect(go).toHaveBeenCalledOnce();
+    expect(vue).toHaveBeenCalledOnce();
+  });
+  releaseGo();
+  expect(await concurrent).toEqual({ status: "COMPLETED", log: "Go / Vue 依赖缓存已保存（3 处）" });
   for (const prepare of [go, vue]) {
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(prepare).toHaveBeenCalledWith(ctx, expect.objectContaining({ baseSha, startSha, budgetMs: expect.any(Number) }));
@@ -269,11 +294,13 @@ it("warm-prepares both languages under the same mixed task without requesting a 
   expect(await handler.run(ctx, ports)).toMatchObject({ status: "FAILED", reason: "Task failed: Go 和 Vue 依赖预热均未返回结果" });
   const warm = vi.fn();
   const reporting = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined,
-    nativeViewHover: { ...lane, language: "mixed", runPrewarm: warm } });
-  warm.mockResolvedValueOnce({ status: "partial", preparedRoots: 3, reviewStoreFailure: "head-timeout" });
-  expect(await reporting.run(ctx, ports)).toMatchObject({ log: "包代理预热未全部完成（3 处），浏览器评审依赖缓存未发布（head-timeout）" });
-  warm.mockResolvedValueOnce({ status: "partial", preparedRoots: 3, reviewStoreFailure: "unconfirmed" });
-  expect(await reporting.run(ctx, ports)).toMatchObject({ log: "包代理预热未全部完成（3 处），未确认浏览器评审依赖缓存已发布" });
+    nativeViewHover: { ...lane, language: "mixed", runReviewStorePrewarm: warm } });
+  const browser = { ...ctx, task: { ...task, payload: { reviewViewHover: {
+    reviewTaskId: "before-view", prewarm: { baseSha, startSha, reviewStoreOnly: true } } } } };
+  warm.mockResolvedValueOnce({ status: "failed", preparedRoots: 0, vueFailure: "head-timeout" });
+  expect(await reporting.run(browser, ports)).toMatchObject({ log: "浏览器评审依赖缓存未发布（head-timeout）" });
+  warm.mockResolvedValueOnce({ status: "prewarmed", preparedRoots: 0 });
+  expect(await reporting.run(browser, ports)).toMatchObject({ log: "未确认浏览器评审依赖缓存已发布" });
   expect(lane.run).not.toHaveBeenCalled();
   expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
 });

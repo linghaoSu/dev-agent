@@ -63,7 +63,7 @@ import {
   type ReviewAutoResolveClient,
 } from "./review-auto-resolve.ts";
 import { prepareReviewViewSnapshot, type ReviewViewSnapshot } from "./workspace-snapshot.ts";
-import { REVIEW_TASK_VIEW_ID_KEY, triggerTraits } from "./trigger-traits.ts";
+import { REVIEW_TASK_VIEW_ID_KEY, REVIEW_TRIGGERS, triggerTraits } from "./trigger-traits.ts";
 import { buildRetainedContainerLabels } from "./retained-container.ts";
 import {
   credentialMounts,
@@ -1250,8 +1250,7 @@ export class Worker {
         return undefined;
       }
     }
-    // §18.8.5 pre-warm: the hover types' dependencies install beside the review, not after it. After
-    // prepare: a /review is queued without a head and only gets one when its workspace is checked out.
+    // Docker has its own queue slot and checked-out head here. Native reviews still need a Worker.
     // Native /review skips checkout. A push without an automatic review can
     // leave an open lifecycle on the previous head. Snapshot it before GitLab
     // verification. Already staged runs on a matching head skip prompt creation.
@@ -1260,7 +1259,7 @@ export class Worker {
       const prior = await this.store.getMergeRequestLifecycle(runnableTask.project.id, runnableTask.mergeRequest.iid);
       if (prior?.headSha !== runnableTask.headSha) startReviewAfterLifecycle = { prior };
     }
-    if (!startReviewAfterLifecycle && (claimCategory === "automaticReview" || claimCategory === "review")) {
+    if (!admitted.substrateReview && REVIEW_TRIGGERS.has(runnableTask.trigger)) {
       this.reviewHooksStarted(runnableTask);
     }
     if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
@@ -1391,7 +1390,13 @@ export class Worker {
     const reuse = hasPlanContext ? runnerContextReuseFromPayload(task.payload) : undefined;
     let skillPackages: ResolvedTaskSkills["packages"] = [];
     let waitingForWorker = isWaitingForSubstrateWorker(task);
+    let startHooksOnReady = REVIEW_TRIGGERS.has(task.trigger) && !prepared.startReviewAfterLifecycle;
     const onWorkerWait = async (waiting: boolean) => {
+      // Readiness also fires on immediate allocation, recovery and subsequent result polls.
+      if (!waiting && startHooksOnReady && !signal.aborted) {
+        startHooksOnReady = false;
+        this.reviewHooksStarted(task);
+      }
       if (!isPinnedSubstrateReview(task) || waiting === waitingForWorker) return;
       try {
         const updated = await this.store.setTaskPayloadKeyIfStatus({
@@ -1417,7 +1422,7 @@ export class Worker {
       // The dispatcher has verified the pinned MR and project. Only now can
       // the native review establish the head its prewarm will claim.
       if (prepared.startReviewAfterLifecycle) {
-        await this.startVerifiedNativeReview(task, runOwner, prepared.startReviewAfterLifecycle.prior, verifiedSourceBranch, signal);
+        startHooksOnReady = await this.verifyNativeReviewLifecycle(task, runOwner, prepared.startReviewAfterLifecycle.prior, verifiedSourceBranch, signal);
       } else if (task.mergeRequest && task.headSha && task.generation === 1 &&
           (isMergeRequestPlanTask(task) || taskWritesToRepo(task))) {
         await this.store.upsertMergeRequestLifecycle({
@@ -5246,21 +5251,21 @@ export class Worker {
     return (message) => this.store.addLog(task.id, "system", message).catch(() => undefined);
   }
 
-  private async startVerifiedNativeReview(
+  private async verifyNativeReviewLifecycle(
     task: Task, runOwner: string, prior: MergeRequestLifecycle | undefined, sourceBranch: string | undefined, signal: AbortSignal,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const { mergeRequest, generation, headSha } = task;
-    if (!mergeRequest || !headSha || !generation || (!prior && generation !== 1)) return;
+    if (!mergeRequest || !headSha || !generation || (!prior && generation !== 1)) return false;
     if (prior) {
       if (!sourceBranch || sourceBranch !== mergeRequest.sourceBranch || prior.status !== "OPEN" || prior.generation !== generation ||
           (prior.activeHeadSha && prior.activeHeadSha !== headSha) ||
-          (prior.pendingHeadSha && prior.pendingHeadSha !== headSha)) return;
+          (prior.pendingHeadSha && prior.pendingHeadSha !== headSha)) return false;
       // Diff metadata can lag a push. A delayed /review must not roll a
       // confirmed publication back, even if the stale MR diff still matches.
       const remote = await this.preparation.gitlabClient?.getBranchHeadSha?.(
         task.project.id, sourceBranch, signal,
       ).catch(() => undefined);
-      if (remote !== headSha) return;
+      if (remote !== headSha) return false;
       signal.throwIfAborted();
       await this.ensureTaskRunnableForRunner(task, runOwner);
     }
@@ -5269,13 +5274,11 @@ export class Worker {
       containerId: prior?.containerId ?? "", workspacePath: prior?.workspacePath ?? "",
       ...(prior ? { onlyIfHeadSha: prior.headSha ?? null } : { onlyIfMissing: true }),
     });
-    if (lifecycle.status === "OPEN" && lifecycle.generation === generation && lifecycle.headSha === headSha) {
-      this.reviewHooksStarted(task);
-    }
+    return lifecycle.status === "OPEN" && lifecycle.generation === generation && lifecycle.headSha === headSha;
   }
 
   /**
-   * A review starts (workspace prepared, before the agent): each module's onReviewStarted, not awaited — the
+   * A review has its Docker workspace or Substrate Worker: each module's onReviewStarted, not awaited — the
    * review view queues its hover pre-warm here (review-view-design §18.8.5). Never fails or delays the review.
    */
   private reviewHooksStarted(task: Task): void {
