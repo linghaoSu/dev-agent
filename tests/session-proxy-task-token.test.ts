@@ -255,7 +255,7 @@ describe("Codex OAuth WebTTY gateway", () => {
     const custom = createCustomCredentialDelivery({ tokens, config });
     const runner = interactiveRunner();
     vi.spyOn(runner, "imageLabels").mockResolvedValue({ [DOCKER_NATIVE_TERMINAL_IMAGE_LABEL]: "1",
-      [DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL]: "2", "io.dev-agent.codex-cli.version": "0.174.0" });
+      [DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL]: "2", "io.dev-agent.codex-cli.version": "1.2.3" });
     const sessions = new SessionManager(store, config, runner, undefined, undefined,
       createCredentialScopeGateRunner(gateDeps(store)), custom,
       createCredentialDeliveryRegistry([custom, createCodexNativeOAuthCredentialDelivery({ tokens, config })]), undefined,

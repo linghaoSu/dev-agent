@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 
 if (process.argv.includes("--version")) {
-  console.log("codex-cli 0.174.0");
+  console.log("codex-cli 0.0.0");
   process.exit(0);
 }
 

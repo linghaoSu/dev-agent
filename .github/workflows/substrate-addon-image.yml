@@ -13,7 +13,7 @@ on:
         required: true
         type: string
       codex-version:
-        description: Exact CLI version for codex, codex-playwright or codex-session
+        description: CLI version of the approved base for codex-session only
         type: string
       codex-base:
         description: Approved signed Codex image by digest, required for codex-session
@@ -37,7 +37,7 @@ jobs:
     env:
       COMPONENT: ${{ inputs.component }}
       RELEASE_TAG: ${{ inputs.release-tag }}
-      CODEX_VERSION: ${{ inputs.codex-version }}
+      CODEX_VERSION: ${{ inputs.component == 'codex-session' && inputs.codex-version || '' }}
       CODEX_BASE: ${{ inputs.codex-base }}
       CODEX_BASE_RECIPE_COMMIT: ${{ inputs.codex-base-recipe-commit }}
       GH_TOKEN: ${{ github.token }}
@@ -47,7 +47,11 @@ jobs:
           persist-credentials: false
       - name: Build one add-on and stage its immutable receipt
         id: prepare
-        run: bash scripts/publish-substrate-addon-image.sh
+        run: |
+          if [[ "$COMPONENT" == codex || "$COMPONENT" == codex-playwright ]]; then
+            CODEX_VERSION="$(bash scripts/resolve-latest-npm-version.sh @openai/codex)"
+          fi
+          bash scripts/publish-substrate-addon-image.sh
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         if: steps.prepare.outputs.built == 'true'
         with:

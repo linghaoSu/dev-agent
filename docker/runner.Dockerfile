@@ -202,10 +202,11 @@ RUN set -eux; \
   rm -rf "$rtk_tmp"; \
   rtk --version
 
-ARG CODEX_CLI_VERSION=0.174.0
+ARG CODEX_CLI_VERSION
 ARG OPENCODE_CLI_VERSION=latest
 ARG CODEGRAPH_VERSION=1.6.1
-RUN pnpm config set registry ${NPM_REGISTRY} \
+RUN test -n "${CODEX_CLI_VERSION}" \
+  && pnpm config set registry ${NPM_REGISTRY} \
   # OpenCode ships the CLI as a per-platform optional
   # dependency and link it into place from a postinstall script, which pnpm 10
   # blocks unless the package is allow-listed. The scripts only hardlink/copy
@@ -222,7 +223,7 @@ RUN pnpm config set registry ${NPM_REGISTRY} \
   && printf '%s\n' '#!/bin/sh' 'exec /pnpm/opencode "$@"' > /usr/local/bin/opencode \
   && printf '%s\n' '#!/bin/sh' 'exec /pnpm/codegraph "$@"' > /usr/local/bin/codegraph \
   && chmod +x /usr/local/bin/codex /usr/local/bin/opencode /usr/local/bin/codegraph \
-  && /usr/local/bin/codex --version \
+  && test "$(/usr/local/bin/codex --version)" = "codex-cli ${CODEX_CLI_VERSION}" \
   && /usr/local/bin/opencode --version \
   && /usr/local/bin/codegraph version \
   && rm -rf /root/.codex /root/.claude /root/.claude.json /root/.config/opencode /root/.local/share/opencode /root/.cache/opencode

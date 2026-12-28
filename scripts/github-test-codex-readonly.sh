@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-codex_version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/runner.Dockerfile)"
+codex_version="$(bash scripts/resolve-latest-npm-version.sh @openai/codex)"
 [[ "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 fixture="$(mktemp -d "$RUNNER_TEMP/codex-readonly.XXXXXX")"
 npm install --prefix "$fixture/cli" --no-save --no-package-lock "@openai/codex@$codex_version"
 codex="$fixture/cli/node_modules/.bin/codex"
 test "$("$codex" --version)" = "codex-cli $codex_version"
 printf '%s\n' "codex-cli $codex_version"
+printf 'version=%s\n' "$codex_version" >> "$GITHUB_OUTPUT"
 
 repo="$PWD"
 cd "$fixture"

@@ -12,7 +12,7 @@ it("requires signed ordinary Codex and an exact private launcher label, even wit
   const release = "v0.0.0-dev.fixture";
   const source = "a".repeat(40);
   const recipe = "b".repeat(40);
-  const version = "0.174.0";
+  const version = "1.2.3";
   const image = "ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:" + "e".repeat(64);
   try {
     writeFileSync(receipt, JSON.stringify({ version: 1, platform: "linux/amd64", repository: "linghaoSu/dev-agent",

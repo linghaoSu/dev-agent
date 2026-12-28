@@ -95,7 +95,9 @@ jobs:
       - name: Build the disposable fixture with the ordinary entrypoint
         shell: bash
         run: |
-          docker build --target runner -f docker/runner.Dockerfile -t dev-agent-runner:playwright-fixture .
+          version="$(bash scripts/resolve-latest-npm-version.sh @openai/codex)"
+          echo "CODEX_CLI_VERSION=$version" >> "$GITHUB_ENV"
+          docker build --build-arg "CODEX_CLI_VERSION=$version" --target runner -f docker/runner.Dockerfile -t dev-agent-runner:playwright-fixture .
           docker run --rm --pull=never --network none --entrypoint sh dev-agent-runner:playwright-fixture -ec '
             node --check /opt/ci-agent/private-evidence-responses.mjs
             node --check /opt/ci-agent/codex-responses-loopback.mjs
@@ -156,7 +158,7 @@ jobs:
         timeout-minutes: 5
         run: |
           trap 'rm -f "$RUNNER_TEMP/manager-start/"{issue-recording,recording}.json' EXIT
-          docker build --target substrate-codex-playwright-client -f docker/substrate-codex-runner.Dockerfile -t dev-agent-codex:browser-contract .
+          docker build --build-arg CODEX_CLI_VERSION --target substrate-codex-playwright-client -f docker/substrate-codex-runner.Dockerfile -t dev-agent-codex:browser-contract .
           docker run --rm --network none --pull never --user node --entrypoint bash dev-agent-codex:browser-contract -ec '
             cd "$(mktemp -d)"
             echo "{\"packageManager\":\"pnpm@10.30.0\",\"scripts\":{\"verify\":\"node --version\"}}" > package.json

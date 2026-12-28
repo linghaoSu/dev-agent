@@ -98,7 +98,7 @@ esac
     }
     expect(release.jobs.images.permissions).toEqual({ actions: "read", contents: "read", packages: "write" });
     expect(release.jobs.images.if).toContain("github.event_name == 'release'");
-    expect(release.jobs.images.needs).toEqual(["validate", "cli", "postgres", "release-state", "prerelease-state"]);
+    expect(release.jobs.images.needs).toEqual(["validate", "cli", "postgres", "codex-native", "release-state", "prerelease-state"]);
     expect(release.jobs["deployment-manifest"].needs).toBe("images");
   });
 
@@ -200,11 +200,12 @@ esac
     }
   });
 
-  it.each(["manager", "vue-hover-durable"])("holds %s until publication and retries without replacing or rebuilding an asset", component => {
+  it.each(["manager", "vue-hover-durable", "codex"])("holds %s until publication and retries without replacing or rebuilding an asset", component => {
     const root = mkdtempSync(join(tmpdir(), "staged-addon-"));
     const sha = "a".repeat(40);
     const tag = "v0.0.0-dev." + sha;
-    const asset = `substrate-${component}-${tag}-${sha}.json`;
+    const cliVersion = component === "codex" ? "1.2.3" : "";
+    const asset = `substrate-${component}-${cliVersion || tag}-${sha}.json`;
     const output = join(root, "outputs");
     const staged = join(root, "substrate-receipt", asset);
     const releaseFile = join(root, "release.json");
@@ -215,7 +216,7 @@ esac
         PATH: root + ":" + process.env.PATH, RUNNER_TEMP: root, GITHUB_OUTPUT: output, GITHUB_SHA: sha,
         GITHUB_REPOSITORY: "linghaoSu/dev-agent", GITHUB_REF: "refs/heads/main", GH_TOKEN: "fixture",
         GITHUB_WORKFLOW_REF: "linghaoSu/dev-agent/.github/workflows/ci-and-release.yml@refs/heads/main",
-        GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1", GITHUB_ACTOR: "fixture", CODEX_VERSION: "",
+        GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1", GITHUB_ACTOR: "fixture", CODEX_VERSION: cliVersion,
         COMPONENT: component, RELEASE_TAG: tag, RELEASE_ID: "7", RELEASE_PUBLISHED: "false", ...extra,
       } });
     };
@@ -237,6 +238,7 @@ case "$1 $2" in
   "login ghcr.io") cat >/dev/null ;;
   "buildx create") ;;
   "buildx build")
+    if [[ "$COMPONENT" == codex ]]; then [[ "$*" == *"--build-arg CODEX_CLI_VERSION=$CODEX_VERSION "* ]]; fi
     while [[ $1 != --metadata-file ]]; do shift; done
     echo '{"containerimage.digest":"sha256:${"b".repeat(64)}"}' > "$2"
     echo build >> "$RUNNER_TEMP/builds" ;;
@@ -252,7 +254,7 @@ esac
       writeFileSync(staged, receipt);
       const image = `ghcr.io/linghaosu/dev-agent-substrate-${component}@sha256:${"b".repeat(64)}`;
       const verify = spawnSync("bash", ["scripts/verify-substrate-addon-image.sh", "--schema-only",
-        staged, component, tag, sha, sha, tag, image], { encoding: "utf8" });
+        staged, component, tag, sha, sha, cliVersion || tag, image], { encoding: "utf8" });
       expect(verify.stdout, verify.stderr).toBe(`${image}\n`);
       for (const invalid of [{ draft: true }, { id: 8 }, { tag_name: "v0.0.0-nightly.20270101" }, { target_commitish: "c".repeat(40) }]) {
         writeFileSync(releaseFile, JSON.stringify({ ...published, ...invalid }));
@@ -289,9 +291,9 @@ esac
     { component: "vue-hover-durable", recipe: "docker/substrate-vue-hover.Dockerfile", cliVersion: undefined },
     { component: "profile-checkout", recipe: "docker/substrate-project-reference.Dockerfile", cliVersion: undefined },
     { component: "playwright", recipe: "docker/runner.Dockerfile", cliVersion: undefined },
-    { component: "codex-playwright", recipe: "docker/substrate-codex-runner.Dockerfile", cliVersion: "0.174.0" },
+    { component: "codex-playwright", recipe: "docker/substrate-codex-runner.Dockerfile", cliVersion: "1.2.3" },
     { component: "claude-review", recipe: "docker/substrate-claude-runner.Dockerfile", cliVersion: "2.1.336" },
-    { component: "codex-session", recipe: "docker/substrate-codex-session.Dockerfile", cliVersion: "0.174.0" },
+    { component: "codex-session", recipe: "docker/substrate-codex-session.Dockerfile", cliVersion: "1.2.3" },
   ])("publishes a $component receipt only for the approved recipe, release and digest", ({ component, recipe, cliVersion }) => {
     const addon = yaml.load(read(".github/workflows/substrate-addon-image.yml"));
     expect(addon.on.workflow_dispatch.inputs.component.options).toContain(component);
@@ -333,8 +335,9 @@ esac
         expect(verify(imageVersion, []).status).not.toBe(0);
         expect(verify(imageVersion, [base.baseImage, "1".repeat(40)]).status).not.toBe(0);
         expect(verify(imageVersion, [base.baseImage.replace(/e{64}$/, "0".repeat(64)), base.baseRecipeCommit]).status).not.toBe(0);
-        writeFileSync(receipt, JSON.stringify({ ...document, imageVersion: "0.175.0" }));
-        expect(verify("0.175.0").status).not.toBe(0);
+        writeFileSync(receipt, JSON.stringify({ ...document, imageVersion: "1.2.4" }));
+        expect(verify(imageVersion).status).not.toBe(0);
+        expect(verify("1.2.4").stdout).toBe(`${image}\n`);
       }
       writeFileSync(receipt, JSON.stringify({ ...document, recipeCommit: "d".repeat(40) }));
       expect(verify(imageVersion).status).not.toBe(0);
@@ -349,13 +352,30 @@ esac
     expect(read("docker/web.Dockerfile")).toContain("ARG REQUIRE_CLI=0");
   });
 
-  it("ships the Codex protocol tested on both backends and still resolves OpenCode dynamically", () => {
+  it("uses one tested Codex version for the Runner and every Substrate release stage", () => {
+    const native = release.jobs["codex-native"];
+    expect(native.uses).toBe("./.github/workflows/docker-private-evidence.yml");
+    expect(native.with["codex-version"]).toBe("${{ needs.codex-readonly-sandbox.outputs.version }}");
+    expect(release.jobs.postgres.steps.at(-1).env.CODEX_CLI_VERSION).toBe(native.with["codex-version"]);
+    const tested = "${{ needs.codex-native.outputs.version }}";
+    const image = release.jobs.images.steps.find((step: { env?: { GHCR_TOKEN?: string } }) => step.env?.GHCR_TOKEN);
+    expect(image.env.CODEX_CLI_VERSION).toBe(tested);
+    expect(release.jobs["prerelease-state"].outputs["codex-version"])
+      .toBe("${{ steps.prerelease.outputs.codex-version || needs.codex-native.outputs.version }}");
+    for (const role of ["prepare-substrate-addons", "substrate-addons", "substrate-codex-session"]) {
+      expect(release.jobs[role].env.CODEX_VERSION).toContain("needs.prerelease-state.outputs.codex-version");
+    }
+  });
+
+  it("refreshes Codex on each build and checks the installed binary and native capabilities", () => {
     const runner = read("docker/runner.Dockerfile");
     const substrate = read("docker/substrate-codex-runner.Dockerfile");
-    const version = /^ARG CODEX_CLI_VERSION=(\d+\.\d+\.\d+)$/m.exec(runner)?.[1];
-    expect(version).toBe("0.174.0");
-    expect(substrate).toContain(`ARG CODEX_CLI_VERSION=${version}\n`);
-    for (const recipe of [runner, substrate]) expect(recipe).toContain('io.dev-agent.codex-cli.version="${CODEX_CLI_VERSION}"');
+    const version = "1.2.3";
+    for (const recipe of [runner, substrate]) {
+      expect(recipe).toMatch(/^ARG CODEX_CLI_VERSION$/m);
+      expect(recipe).toContain('io.dev-agent.codex-cli.version="${CODEX_CLI_VERSION}"');
+      expect(recipe).toContain('codex --version)" = "codex-cli ${CODEX_CLI_VERSION}"');
+    }
     expect(runner).toContain('io.dev-agent.private-question.responses="1"');
     expect(runner).toContain('io.dev-agent.private-question.reads="1"');
     expect(runner).toContain('io.dev-agent.native-codex-peer="2"');
@@ -363,8 +383,11 @@ esac
     const dir = mkdtempSync(join(tmpdir(), "runner-build-"));
     try {
       writeFileSync(join(dir, "curl"), `#!/bin/bash
-[[ "$*" == *"https://registry.example.test/opencode-ai/latest" ]] || exit 1
-echo '{"version":"9.8.7"}'
+case "\${!#}" in
+  https://registry.example.test/@openai/codex/latest) printf '{"version":"%s"}' "$LATEST" ;;
+  https://registry.example.test/opencode-ai/latest) echo '{"version":"9.8.7"}' ;;
+  *) exit 1 ;;
+esac
 `, { mode: 0o755 });
       writeFileSync(join(dir, "docker"), `#!/bin/bash
 set -eu
@@ -382,15 +405,18 @@ esac
         "scripts/github-build-image.sh", "runner", "fixture:test",
       ], { encoding: "utf8", env: {
         PATH: `${dir}:${process.env.PATH}`, ARGS: args, GITHUB_SHA: "a".repeat(40), GITHUB_REPOSITORY: "sample/runner",
-        NPM_REGISTRY: "https://registry.example.test", LABELS: `1 2 ${version} 1`, BINARY: version, ...overrides,
+        NPM_REGISTRY: "https://registry.example.test", LATEST: version, LABELS: `1 2 ${version} 1`, BINARY: version, ...overrides,
       } });
-      expect(build({ CODEX_CLI_VERSION: "0.180.0" }).status).toBe(2);
+      expect(build({ LATEST: "invalid" }).status).not.toBe(0);
       expect(existsSync(args)).toBe(false);
       const result = build();
       expect(result.status, result.stderr).toBe(0);
       const passed = readFileSync(args, "utf8").split("\n");
       expect(passed).toContain(`CODEX_CLI_VERSION=${version}`);
       expect(passed).toContain("OPENCODE_CLI_VERSION=9.8.7");
+      expect(build({ LATEST: "1.2.4", LABELS: "1 2 1.2.4 1", BINARY: "1.2.4" }).status).toBe(0);
+      expect(readFileSync(args, "utf8")).toContain("CODEX_CLI_VERSION=1.2.4");
+      expect(build({ LATEST: "1.2.4", CODEX_CLI_VERSION: version }).status).toBe(0);
       expect(build({ LABELS: `1 1 ${version} 1` }).status).not.toBe(0);
       expect(build({ LABELS: `1 2 ${version}` }).status).not.toBe(0);
       expect(build({ LABELS: "1 2 0.180.0 1" }).status).not.toBe(0);
@@ -502,6 +528,23 @@ describe("nightly prerelease", () => {
     }
   });
 
+  it("reads an archived Codex version only from a unique ordinary receipt for the recipe", () => {
+    const dir = mkdtempSync(join(tmpdir(), "release-codex-"));
+    try {
+      const sha = "a".repeat(40);
+      writeFileSync(join(dir, "gh"), '#!/bin/bash\necho "$RELEASE"\n', { mode: 0o755 });
+      const resolve = (...names: string[]) => spawnSync("bash", ["scripts/released-codex-version.sh", "v1.0.0", sha], {
+        encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, RELEASE: JSON.stringify({ assets: names.map(name => ({ name })) }) },
+      });
+      const receipt = `substrate-codex-1.2.3-${sha}.json`;
+      expect(resolve(receipt, `substrate-codex-session-4.5.6-${sha}.json`, receipt.replace(sha, "b".repeat(40))).stdout).toBe("1.2.3\n");
+      expect(resolve(receipt, `substrate-codex-1.2.4-${sha}.json`).status).not.toBe(0);
+      expect(resolve(`substrate-codex-latest-${sha}.json`).status).not.toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("checks a new scheduled nightly in an isolated read-only Compose job", () => {
     const caller = release.jobs["nightly-receiver"];
     const compose = yaml.load(read(".github/workflows/compose-release.yml"));
@@ -519,7 +562,7 @@ describe("nightly prerelease", () => {
     expect(job.permissions).toEqual({ contents: "read", attestations: "read" });
     expect(caller.permissions).toEqual(job.permissions);
     const verify = job.steps.find((step: { env?: { GH_TOKEN?: string } }) => step.env?.GH_TOKEN).run;
-    expect(verify).toContain("contents/docker/substrate-codex-runner.Dockerfile?ref=$commit");
+    expect(verify).toContain('bash scripts/released-codex-version.sh "$NIGHTLY_TAG" "$commit"');
     expect(verify).toContain('codex "$NIGHTLY_TAG"');
     const upload = job.steps.at(-1).with;
     expect(upload.name).toContain("${{ github.event_name }}");
@@ -537,7 +580,7 @@ describe("nightly prerelease", () => {
     expect(release.jobs["release-state"].if).toContain("!startsWith(github.event.release.tag_name, 'v0.0.0-dev.')");
     expect(release.jobs["prerelease-state"].if).toContain("github.ref == 'refs/heads/main'");
     expect(release.jobs["prerelease-state"].if).toContain("inputs.publish-nightly == true");
-    expect(release.jobs["prerelease-state"].needs).toEqual(["change-scope", "validate", "cli", "postgres"]);
+    expect(release.jobs["prerelease-state"].needs).toEqual(["change-scope", "validate", "cli", "postgres", "codex-native"]);
     expect(release.jobs["build-main-images"].if).toContain("github.repository != 'linghaoSu/dev-agent'");
     expect(release.jobs["build-main-images"].strategy.matrix.component).toEqual(["server", "web", "runner"]);
     expect(release.jobs.images.strategy.matrix.component).toEqual(["server", "web", "runner", "postgres"]);
@@ -696,7 +739,14 @@ ${script}
   ls-remote) if [[ "\${EXISTING_TAG:-}" ]]; then printf '%s\\trefs/tags/%s\\n' "$EXISTING_TAG" "$RELEASE_TAG"; fi ;;
   *) exit 2 ;;
 esac`);
-      files("docker", `[[ "$6" != "$INVISIBLE" ]]`);
+      files("docker", `case "$1" in
+  --config) [[ "$6" != "$INVISIBLE" ]] ;;
+  pull) [[ "$*" == "pull --platform linux/amd64 ${manifest.images.runner}" ]] ;;
+  image)
+    [[ "$*" == *"io.dev-agent.codex-cli.version"* && "\${!#}" == "${manifest.images.runner}" ]]
+    echo "\${RUNNER_VERSION:-1.2.3}" ;;
+  *) exit 1 ;;
+esac`);
       files("gh", `case "$1 $2" in
   "api repos/$GITHUB_REPOSITORY/actions/runs/1")
     jq -n --arg sha "$GITHUB_SHA" --arg event "$GITHUB_EVENT_NAME" '{event:$event,head_branch:"main",head_sha:$sha,created_at:"2026-12-03T18:17:00Z"}' ;;
@@ -780,7 +830,9 @@ esac`);
       expect(run("publish", "2", "", { PATCH_RESPONSE_TAG: "untagged-fixture" }).status).not.toBe(0);
       expect(run("publish", "2").status).toBe(0);
       expect(run("publish", "3").status).toBe(0);
-      expect(run("state", "3").status).toBe(0);
+      expect(run("state", "3", "", { RUNNER_VERSION: "latest" }).status).not.toBe(0);
+      expect(run("state", "3", "", { RUNNER_VERSION: "1.2.4" }).status).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("codex-version=1.2.4\n");
       expect(readFileSync(output, "utf8")).toMatch(/published=true\n$/);
       expect(readFileSync(trace, "utf8")).toBe("create\nretarget\nupload\npublish\n");
       for (const path of ["release.json", "stored.json", "output", "trace"]) rmSync(join(dir, path));

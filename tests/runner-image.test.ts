@@ -18,7 +18,6 @@ const serverDockerfilePath = path.join(rootDir, "docker/server.Dockerfile");
 const webDockerfilePath = path.join(rootDir, "docker/web.Dockerfile");
 const pnpmVersion = "10.33.4";
 const plannotatorVersion = "0.29.52";
-const codexCliVersion = "0.174.0";
 const opencodeCliVersion = "latest";
 const codegraphVersion = "1.6.1";
 const rtkVersion = "v0.42.4";
@@ -101,7 +100,7 @@ describe("runner image release gate", () => {
     expect(dockerfile).toContain("ARG DEBIAN_REPOSITORY_HOST=deb.debian.org");
     expect(dockerfile).toContain("ARG NPM_REGISTRY=https://registry.npmjs.org");
     expect(dockerfile).toContain("pnpm config set registry ${NPM_REGISTRY}");
-    expect(dockerfile).toContain(`ARG CODEX_CLI_VERSION=${codexCliVersion}`);
+    expect(dockerfile).toMatch(/^ARG CODEX_CLI_VERSION$/m);
     expect(dockerfile).toContain('io.dev-agent.codex-cli.version="${CODEX_CLI_VERSION}"');
     expect(dockerfile).toContain('io.dev-agent.codex-cli.registry="${NPM_REGISTRY}"');
     expect(dockerfile).toContain(`ARG OPENCODE_CLI_VERSION=${opencodeCliVersion}`);

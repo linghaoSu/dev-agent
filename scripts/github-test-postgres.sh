@@ -36,11 +36,11 @@ else
 fi
 pnpm --filter @ci-agent/server prisma:generate
 gateway_fixture=$(mktemp -d)
-# The AX runner inherits the CLI installed by the core runner.
-codex_version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/runner.Dockerfile)"
+codex_version="${CODEX_CLI_VERSION:-$(bash scripts/resolve-latest-npm-version.sh @openai/codex)}"
 [[ "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 npm install --prefix "$gateway_fixture" --no-save --no-package-lock "@openai/codex@$codex_version"
-CODEX_GATEWAY_TEST_CLI="$gateway_fixture/node_modules/.bin/codex" pnpm exec vitest run tests/codex-gateway-cli.integration.test.ts
+CODEX_CLI_VERSION="$codex_version" CODEX_GATEWAY_TEST_CLI="$gateway_fixture/node_modules/.bin/codex" \
+  pnpm exec vitest run tests/codex-gateway-cli.integration.test.ts
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
   chrome="$(command -v google-chrome || command -v chromium)"
   executable="$(node --input-type=module -e '
@@ -49,6 +49,9 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
   ' "$gateway_fixture/node_modules/@openai/codex")"
   test -x "$chrome"
   test "$("$executable" --version)" = "codex-cli $codex_version"
+  if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+    CODEX_CONTROLLED_BRIDGE_TEST_EXECUTABLE="$executable" pnpm exec vitest run tests/codex-controlled-bridge.test.ts tests/private-native-steer.test.ts -t 'real Codex|pinned Codex'
+  fi
   WEBTTY_TEST_CHROMIUM="$chrome" CODEX_CONTROLLED_BRIDGE_TEST_EXECUTABLE="$executable" \
     pnpm exec vitest run tests/prisma-store.integration.test.ts -t 'drives browser image and live steering'
 fi

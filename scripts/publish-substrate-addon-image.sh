@@ -29,8 +29,7 @@ case "$COMPONENT" in
     fi
     ;;
   codex-session)
-    # Keep this version aligned with the Session observer and its stock Kind proof.
-    [[ "$CODEX_VERSION" == 0.174.0 ]]
+    [[ "$CODEX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
     [[ "$base_image" =~ ^ghcr\.io/linghaosu/dev-agent-substrate-codex@sha256:[a-f0-9]{64}$ && "$base_recipe" =~ ^[a-f0-9]{40}$ ]]
     source "$(dirname "${BASH_SOURCE[0]}")/substrate-codex-base.sh"
     verify_substrate_codex_base "$base_image" "$base_recipe" "$CODEX_VERSION"

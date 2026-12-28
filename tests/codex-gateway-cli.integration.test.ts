@@ -1,6 +1,5 @@
 import { verifyCodexTurnSelection } from "./helpers/codex-session-selection.ts";
 import { execFile, spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { cp, readdir, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,9 +21,7 @@ import { responseStream as syntheticResponseStream } from "./helpers/codex-respo
 import { buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 
 const codex = process.env.CODEX_GATEWAY_TEST_CLI;
-const codexVersion = /^ARG CODEX_CLI_VERSION=(\d+\.\d+\.\d+)$/m.exec(
-  readFileSync(new URL("../docker/runner.Dockerfile", import.meta.url), "utf8"),
-)?.[1];
+const codexVersion = process.env.CODEX_CLI_VERSION;
 const exec = promisify(execFile);
 
 function runCodex(args: string[], options: { cwd?: string; env: NodeJS.ProcessEnv; timeout: number }, input?: string) {

@@ -2109,7 +2109,8 @@ export class SessionManager {
       return this.runner.startInteractive(launch);
     }
     const credential = peerOwner && image.labels[DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL] === "2" &&
-      image.labels["io.dev-agent.codex-cli.version"] === "0.174.0" && !this.config.codexExecutableHost && (command[0] === "codex" || command[0] === "/usr/local/bin/codex")
+      /^\d+\.\d+\.\d+$/.test(image.labels["io.dev-agent.codex-cli.version"] ?? "") &&
+      !this.config.codexExecutableHost && (command[0] === "codex" || command[0] === "/usr/local/bin/codex")
       ? await this.store.getCredential(peerOwner.credentialId).catch(() => undefined) : undefined;
     const ownedNativeCodexPeer = credential && !credential.disabledReason && credential.agent === "codex" &&
       credential.method === "oauth" && credential.ownerGitlabUserId === peerOwner?.gitlabUserId;

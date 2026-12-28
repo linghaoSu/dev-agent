@@ -363,11 +363,11 @@ Manager 镜像。Manager 连接旧服务端时沿用 `final-answer` 阶段，新
 
 ### 验证支持选轮的 Session 镜像
 
-普通 Session 无需额外配置。验证候选镜像时，使用正式回执、固定镜像摘要及已批准的 Codex 基础镜像。
+普通 Session 无需额外配置。新构建的 `codex` 和 `codex-playwright` 从 npm 获取最新版。手动发布或验证 `codex-session` 时，使用已批准的 Codex 基础镜像摘要和配方提交，将 `IMAGE_VERSION` 设为基础镜像回执中的 CLI 版本。
 
 ```bash
 bash scripts/verify-substrate-addon-image.sh --session-turn "$RECEIPT" codex-session \
-  "$RELEASE_TAG" "$RELEASE_COMMIT" "$RECIPE_COMMIT" 0.174.0 "$SESSION_IMAGE" \
+  "$RELEASE_TAG" "$RELEASE_COMMIT" "$RECIPE_COMMIT" "$IMAGE_VERSION" "$SESSION_IMAGE" \
   "$CODEX_BASE" "$BASE_RECIPE_COMMIT"
 ```
 

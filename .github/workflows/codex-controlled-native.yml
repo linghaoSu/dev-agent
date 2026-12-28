@@ -29,11 +29,11 @@ jobs:
         with:
           node-version: "26"
       - run: pnpm install --frozen-lockfile
-      - name: Exercise the pinned native Codex with a loopback provider
+      - name: Exercise the latest native Codex with a loopback provider
         shell: bash
         run: |
           set -euo pipefail
-          version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/runner.Dockerfile)"
+          version="$(bash scripts/resolve-latest-npm-version.sh @openai/codex)"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           fixture="$(mktemp -d "$RUNNER_TEMP/controlled-codex.XXXXXX")"
           npm install --prefix "$fixture" --no-save --no-package-lock "@openai/codex@$version"

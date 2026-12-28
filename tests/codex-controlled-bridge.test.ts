@@ -952,7 +952,7 @@ it.skipIf(!realExecutable)("optional real Codex initialize/thread start/read use
   } finally { await f.stop(); await new Promise<void>((resolve) => upstream.close(() => resolve())); }
 });
 
-it.skipIf(!realExecutable)("pinned Codex reproduces the empty rollout header read error", async () => {
+it.skipIf(!realExecutable)("real Codex keeps thread identity or reports the empty rollout header", async () => {
   const f = fixture({}, realExecutable);
   const { home, cwd, model, modelProvider } = f.launch.binding;
   const codexHome = path.join(home, ".codex");
@@ -1002,10 +1002,13 @@ it.skipIf(!realExecutable)("pinned Codex reproduces the empty rollout header rea
     if (fs.existsSync(thread.path)) fs.renameSync(thread.path, saved);
     fs.mkdirSync(path.dirname(thread.path), { recursive: true, mode: 0o700 });
     fs.writeFileSync(thread.path, "", { flag: "wx", mode: 0o600 });
-    const failed = await request("thread/read", { threadId: thread.id, includeTurns: false });
-    expect(failed.error?.code).toBe(-32603);
-    expect(failed.error?.message.startsWith("failed to read thread: thread-store internal error: failed to read session metadata ")).toBe(true);
-    expect(failed.error?.message.endsWith(" is empty")).toBe(true);
+    const read = await request("thread/read", { threadId: thread.id, includeTurns: false });
+    if (read.error) {
+      expect(read.error.code).toBe(-32603);
+      expect(read.error.message).toBe(`failed to read thread: thread-store internal error: failed to read session metadata ${thread.path}: rollout at ${thread.path} is empty`);
+    } else {
+      expect(read.result?.thread).toMatchObject({ id: thread.id, sessionId: thread.sessionId });
+    }
     fs.unlinkSync(thread.path);
     if (fs.existsSync(saved)) fs.renameSync(saved, thread.path);
     const recovered = await request("thread/read", { threadId: thread.id, includeTurns: false });

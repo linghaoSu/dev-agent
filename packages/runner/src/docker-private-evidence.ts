@@ -127,7 +127,7 @@ export async function inspectPrivateDockerQuestionImage(image: string, nativeOAu
       (nativeOAuth ? ' {{index .Config.Labels "io.dev-agent.native-codex-peer"}} {{index .Config.Labels "io.dev-agent.codex-cli.version"}} {{index .Config.Labels "io.dev-agent.private-question.reads"}}' : "");
     const value = await docker(["image", "inspect", "--format", format, "--", image], { host, stage: "local image", timeout: 3000 });
     const supported = nativeOAuth
-      ? /^(sha256:[0-9a-f]{64}) linux\/(?:arm64|amd64) 1 2 0\.174\.0 1$/
+      ? /^(sha256:[0-9a-f]{64}) linux\/(?:arm64|amd64) 1 2 \d+\.\d+\.\d+ 1$/
       : /^(sha256:[0-9a-f]{64}) linux\/(?:arm64|amd64) 1$/;
     return supported.exec(value)?.[1];
   } catch {

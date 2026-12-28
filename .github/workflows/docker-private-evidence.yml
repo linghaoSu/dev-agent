@@ -44,6 +44,14 @@ on:
       - "packages/shared/src/agent-transcript.ts"
       - "tests/helpers/codex-responses-fixture.*"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      codex-version:
+        type: string
+        required: true
+    outputs:
+      version:
+        value: ${{ jobs.docker-private-evidence.outputs.version }}
 
 permissions:
   contents: read
@@ -56,6 +64,8 @@ jobs:
   docker-private-evidence:
     runs-on: ubuntu-24.04
     timeout-minutes: 16
+    outputs:
+      version: ${{ steps.cli.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,12 +75,16 @@ jobs:
         with:
           node-version: "26"
       - run: pnpm install --frozen-lockfile
-      - name: Build the disposable runner with the pinned Codex CLI
+      - name: Build the disposable runner with the same Codex CLI as Substrate
+        id: cli
+        env:
+          CODEX_CLI_VERSION: ${{ inputs.codex-version }}
         shell: bash
         run: |
           set -euo pipefail
-          version="$(sed -n "s/^ARG CODEX_CLI_VERSION=//p" docker/runner.Dockerfile)"
+          version="${CODEX_CLI_VERSION:-$(bash scripts/resolve-latest-npm-version.sh @openai/codex)}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
           docker build --build-arg "CODEX_VERSION=$version" -t private-evidence-fixture -f - . <<'DOCKERFILE'
           FROM node:26-bookworm-slim
           ARG CODEX_VERSION
@@ -82,6 +96,8 @@ jobs:
           DOCKERFILE
           printf "EVIDENCE_FIXTURE_IMAGE=%s\n" "$(docker image inspect --format "{{.Id}}" private-evidence-fixture)" >> "$GITHUB_ENV"
       - name: Verify the Substrate private evidence launcher in the ordinary Codex image
+        env:
+          CODEX_CLI_VERSION: ${{ steps.cli.outputs.version }}
         run: bash fixtures/docker-private-evidence/native-actor-proof.sh
       - name: Verify the Docker claim against migrated PostgreSQL
         shell: bash

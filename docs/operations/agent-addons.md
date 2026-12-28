@@ -403,8 +403,9 @@ Keep the existing pair if either receipt is missing or fails verification.
 [Project review rules](../guide/console#browser-visual-verification) still control browser use.
 
 The `playwright` component builds the browser sidecar. The distinct `codex-playwright`
-component includes the Codex CLI and browser client. Supply the exact CLI version
-for `codex`, `codex-playwright`, or `codex-session`.
+component includes the Codex CLI and browser client. New builds of `codex` and
+`codex-playwright` resolve the latest Codex CLI from npm. For `codex-session`,
+supply the CLI version from the approved base image receipt.
 The Claude CLI version comes from the frozen npm lock. The remaining components
 use the selected Dev Agent release tag. Each invocation builds one image and
 attaches one signed digest receipt. The core release image manifest stays separate.
@@ -423,8 +424,8 @@ The verifier checks the receipt, public registry image and labels, and signed
 provenance from the named GitHub-hosted workflow at the approved recipe commit.
 It prints the verified OCI reference. To publish `codex-session`, provide the
 approved signed `codex` image by digest and its approved recipe commit. The
-Session build accepts the CLI version tested with its pinned app-server
-observer. The receipt adds `baseImage` and `baseRecipeCommit`. Pass those
+Session build checks that its CLI version matches the signed base.
+The receipt adds `baseImage` and `baseRecipeCommit`. Pass those
 independently approved values after `APPROVED_IMAGE` when verifying a Session
 receipt. The verifier checks both signatures and checks that the Session image
 includes the approved base layers in order.
@@ -536,7 +537,7 @@ turn selection, verify its immutable release receipt and the approved Codex base
 
 ```bash
 bash scripts/verify-substrate-addon-image.sh --session-turn "$RECEIPT" codex-session \
-  "$RELEASE_TAG" "$RELEASE_COMMIT" "$RECIPE_COMMIT" 0.174.0 "$SESSION_IMAGE" \
+  "$RELEASE_TAG" "$RELEASE_COMMIT" "$RECIPE_COMMIT" "$IMAGE_VERSION" "$SESSION_IMAGE" \
   "$CODEX_BASE" "$BASE_RECIPE_COMMIT"
 ```
 

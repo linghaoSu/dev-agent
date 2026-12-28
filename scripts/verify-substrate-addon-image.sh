@@ -34,7 +34,7 @@ prefix="ghcr.io/linghaosu/dev-agent-substrate-$component@sha256:"
 case "$component" in
   codex|claude-review|codex-playwright) [[ "$image_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
   codex-session)
-    [[ "$image_version" == 0.174.0 ]]
+    [[ "$image_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
     [[ "$base_image" =~ ^ghcr\.io/linghaosu/dev-agent-substrate-codex@sha256:[a-f0-9]{64}$ && "$base_recipe" =~ ^[a-f0-9]{40}$ ]]
     ;;
   manager|checkout|review-index|playwright|plannotator|profile-checkout|view-diff|dependency-scan|dependency-index|rebase-manager|view-hover|go-hover|vue-hover|go-hover-durable|vue-hover-durable) [[ "$image_version" == "$release_tag" ]] ;;
