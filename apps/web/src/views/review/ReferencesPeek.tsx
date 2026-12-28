@@ -41,6 +41,7 @@ const SKELETON_DELAY_MS = 300;
 
 /** What the layer hands the tab. */
 export interface ReferencesProps {
+  rebuildTypes?: () => Promise<void>;
   /** The level's references (cached by the layer); `ReferencesUnavailableError` when the token has none to list. */
   load: (request: ReviewViewDefinitionRequest, fresh?: boolean, retry?: boolean) => Promise<ReviewViewReferences>;
   /** The source around a place, named by path and line (cached by the layer). */
@@ -210,14 +211,40 @@ export function ReferencesPane(props: ReferencesProps & { state: ReferencesState
         </div>
       );
     }
+    const complete = answer.status === "ready" && !answer.partial && answer.total === 0;
     const text = props.fileReferences
-      ? answer.status === "ready"
-        ? { title: "未找到引用此文件的位置", detail: [answer.scope, answer.partial].filter(Boolean).join(" · ") || "仅搜索当前工程中的仓库源码。" }
-        : { title: "此文件的引用暂不可用", detail: "当前提交没有完整的文件引用信息，可重新生成类型信息后再试。" }
-      : referencesNoneText(answer.status === "ready" ? undefined : answer.reason, answer.scope);
-    return <ReferencesMessage detail={text.detail} height={height} note={answer.ondemand ? <OndemandNote note={answer.ondemand} onRetry={onRetry} /> : undefined} title={text.title} />;
+      ? complete
+        ? { title: "未找到引用此文件的位置", detail: answer.scope || "仅搜索当前工程中的仓库源码。" }
+        : { title: "此文件的引用暂不可用", detail: answer.indexError || answer.partial || "当前提交缺少完整的文件引用信息。" }
+      : referencesNoneText(complete ? undefined : answer.reason ?? "unavailable", answer.scope);
+    const note = <>
+      {answer.ondemand && <OndemandNote note={answer.ondemand} onRetry={onRetry} />}
+      {props.fileReferences && !complete && props.rebuildTypes && <RebuildTypes rebuild={props.rebuildTypes} onRetry={onRetry} />}
+    </>;
+    return <ReferencesMessage detail={text.detail} height={height} note={note} title={text.title} />;
   }
   return <ReferencesLists {...props} answer={answer} onRetry={onRetry} />;
+}
+
+function RebuildTypes({ rebuild, onRetry }: { rebuild: () => Promise<void>; onRetry: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function run() {
+    setBusy(true);
+    setError("");
+    try {
+      await rebuild();
+      onRetry();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "重建类型信息失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <>
+    <button type="button" className="rv-def-peek-button" disabled={busy} onClick={run}>{busy ? "正在提交…" : "重建类型信息"}</button>
+    {error && <p role="alert">{error}</p>}
+  </>;
 }
 
 /** §18.8.18 the on-demand fallback could not run this time: why, and「稍后重试」. */

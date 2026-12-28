@@ -1339,6 +1339,7 @@ export interface ReviewViewCapabilities {
   /** The viewer may read retained questions on this older view without continuing a turn. */
   privateQuestionHistory?: boolean;
   regenerate: boolean;
+  rebuildTypes?: boolean;
   approve: boolean;
   adopt: boolean;
   editViewer: boolean;
@@ -2068,6 +2069,8 @@ export interface ReviewViewReferences {
    * answer, with this note and「稍后重试」.
    */
   ondemand?: { status: "busy" | "unavailable"; reason: string };
+  /** Reason the file's type index could not be produced. */
+  indexError?: string;
   /** For `none` (and an index answer standing in): why there is no precise answer. */
   reason?: ReviewViewHoverReferenceSkip | "not_indexed" | "unavailable";
   /** 「TypeScript 5.9.3」, 「go/types go1.23」. */

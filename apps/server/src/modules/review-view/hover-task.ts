@@ -1,8 +1,9 @@
 import type { DiffSnapshot, Task } from "@ci-agent/shared";
 
 import { reviewViewDiffTaskPayloadOf } from "./diff-task.ts";
-import { currentViewCheck } from "./hover.ts";
-import { pendingHoverSummary, planHoverTargets } from "./hover-index.ts";
+import { defaultReviewViewHoverConfig, type ReviewViewHoverConfig } from "../../config.ts";
+import { currentViewCheck, hoverBackfillCapMs } from "./hover.ts";
+import { pendingHoverSummary, planHoverTargets, presentHoverSummary } from "./hover-index.ts";
 import type { ReviewViewRecord, ReviewViewStore, TaskLogStore, TaskQueueStore } from "../../store.ts";
 import { createReviewViewTaskVia, type ReviewViewTaskInput, type ReviewViewTasks } from "./task-port.ts";
 
@@ -64,6 +65,18 @@ export async function activeReviewViewHoverTask(
 /** A pending index belongs only to a task of the currently bound producer. */
 export async function hasActiveReviewViewHoverTask(store: Pick<TaskQueueStore, "listTaskGroupTasks">, view: ReviewViewRecord): Promise<boolean> {
   return Boolean(await activeReviewViewHoverTask(store, view, (_task, payload) => payload.viewTaskId === view.viewTaskId));
+}
+
+/** A live task may spend longer in the queue than the extraction budget. */
+export async function readHoverSummary(
+  store: Pick<TaskQueueStore, "listTaskGroupTasks"> & Pick<ReviewViewStore, "getReviewViewHoverSummary">,
+  view: ReviewViewRecord, config?: ReviewViewHoverConfig,
+) {
+  const summary = await store.getReviewViewHoverSummary(view.id);
+  if (!summary || (summary.status === "pending" && await hasActiveReviewViewHoverTask(store, view))) return summary;
+  return presentHoverSummary(summary, {
+    now: new Date(), capMs: hoverBackfillCapMs(config ?? defaultReviewViewHoverConfig("")), closed: view.status === "CLOSED",
+  });
 }
 
 type CurrentViewStore = Parameters<typeof currentViewCheck>[0];

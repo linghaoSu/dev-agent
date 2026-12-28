@@ -33,6 +33,7 @@ export function placeTip(
 interface Shown {
   text: string;
   rect: DOMRect;
+  spaceUntil?: number;
   /** §18.14.9 the modal <dialog> holding the element: the tip renders inside it, or the dialog (top layer) would cover it. */
   host: HTMLDialogElement | null;
 }
@@ -59,7 +60,15 @@ export function TooltipLayer() {
         current?.removeAttribute("aria-describedby");
         current = element;
         if (!element.hasAttribute("aria-describedby")) element.setAttribute("aria-describedby", TIP_ID);
-        setShown({ text, rect: element.getBoundingClientRect(), host: element.closest("dialog") });
+        const rect = element.getBoundingClientRect();
+        // The gap after the add button belongs to the header, up to its next visible control.
+        let spaceUntil = 0;
+        if (element.matches(".rv-question-add")) {
+          let next = element.nextElementSibling;
+          while (next && !next.getClientRects().length) next = next.nextElementSibling;
+          spaceUntil = next?.getBoundingClientRect().left ?? 0;
+        }
+        setShown({ text, rect, spaceUntil, host: element.closest("dialog") });
       }, delay);
     };
     const tipOf = (target: EventTarget | null) => (target instanceof Element ? target.closest<HTMLElement>("[data-tip]") : null);
@@ -108,6 +117,13 @@ export function TooltipLayer() {
     const box = boxRef.current;
     if (!shown || !box) {
       setPosition(null);
+      return;
+    }
+    const left = shown.rect.right + GAP;
+    const top = (shown.rect.top + shown.rect.bottom - box.offsetHeight) / 2;
+    if (shown.spaceUntil && left + box.offsetWidth + GAP <= Math.min(shown.spaceUntil, window.innerWidth) &&
+        top >= MARGIN && top + box.offsetHeight <= window.innerHeight - MARGIN) {
+      setPosition({ left, top, below: false });
       return;
     }
     setPosition(placeTip(shown.rect, { width: box.offsetWidth, height: box.offsetHeight }, { width: window.innerWidth, height: window.innerHeight }));

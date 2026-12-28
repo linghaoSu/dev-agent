@@ -14,7 +14,7 @@ import {
   type ValidationReport,
 } from "@ci-agent/shared";
 
-import { ApiError, getReviewView, postReviewViewAction, regenerateReviewView, reportReviewViewOpened, startReviewView } from "../../api.ts";
+import { ApiError, getReviewView, postReviewViewAction, rebuildReviewViewTypes, regenerateReviewView, reportReviewViewOpened, startReviewView } from "../../api.ts";
 import { useTheme } from "../../hooks.ts";
 import { AdoptPanel } from "./AdoptPanel.tsx";
 import { ComparePage, PreviousSuggestions, VersionPicker, ViewTokens, useVersions } from "./CompareViews.tsx";
@@ -1078,10 +1078,10 @@ function ReviewWorkspace({
     composer,
     gapComposer,
     composerTarget: anchors && composerTarget ? { ...composerTarget, publishAnchor: anchors.toFull(composerTarget.anchor) } : composerTarget,
-    archivedQuestions: archivedQuestions && !denied,
+    archivedQuestions: (archivedQuestions || readOnlyQuestions) && !denied,
     ...(questionVersion && !denied ? { askQuestion: {
       target: lines.questionTarget,
-      addFile: file => addQuestions([questionFileReference(file, questionVersion)]),
+      addFile: (file, hunk) => addQuestions([questionFileReference(file, questionVersion, hunk)]),
       open: ({ fileId, anchor }) => {
         if (!anchor.hunkId) return;
         const hunk = lines.linedHunk(anchor.hunkId);
@@ -1125,7 +1125,7 @@ function ReviewWorkspace({
       unindexed,
       paneProps: hoverCard.paneProps,
       peekRowId: hoverCard.peek?.rowId ?? null,
-      ...(hoverFiles.active && diff.headSha === view.headSha && {
+      ...((hoverFiles.active || (!comparison && data.capabilities.rebuildTypes)) && diff.headSha === view.headSha && {
         openFileReferences: (anchor: HTMLElement) => hoverCard.peek?.anchor === anchor ? hoverCard.closePeek() : hoverCard.openPeek(anchor, [], "references"),
       }),
     },
@@ -1446,8 +1446,9 @@ function ReviewWorkspace({
                 backend={backend} projectUrl={projectUrl}
                 viewer={data.currentUser?.username} onJump={revealReference} viewId={view.id} revision={questionSource}
                 archived={archivedQuestions} readOnly={readOnlyQuestions} onReload={onReload} open={privateDialog?.open ?? false}
-                onJumpFile={fileId => {
-                  openAndScroll([fileFoldKey(fileId)], "rv-file-" + fileId);
+                onJumpFile={(fileId, hunkId) => {
+                  if (hunkId) openAndScroll([fileFoldKey(fileId), hunkId], "rv-hunk-" + hunkId);
+                  else openAndScroll([fileFoldKey(fileId)], "rv-file-" + fileId);
                   setSearchParams(filesSearch(fileId));
                 }}
                 items={privateDialog?.items ?? []} onRemove={index => setQuestions((privateDialog?.items ?? []).filter((_, i) => i !== index))}
@@ -1643,6 +1644,7 @@ function ReviewWorkspace({
         <HoverCardLayer
           key={positionScope}
           context={{ viewId: view.id, positionScope, componentDoc: backend.componentDoc, definition: symbolReads.definition,
+            ...(!comparison && data.capabilities.rebuildTypes && { rebuildTypes: () => rebuildReviewViewTypes(view.id, view.headSha, view.viewTaskId) }),
             references: symbolReads.references, referenceSource: symbolReads.referenceSource, ...(!comparison && { lookup: backend.lookup }),
             files: diff.files, index, page, depth, numbers, units: content.units, projectUrl, headSha: diff.headSha, baseSha: diff.baseSha, changeFiles }}
           controller={hoverCard}

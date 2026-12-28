@@ -1689,6 +1689,14 @@ export async function getReviewView(id: string): Promise<ReviewViewResponse> {
   return response.json() as Promise<ReviewViewResponse>;
 }
 
+export async function rebuildReviewViewTypes(id: string, headSha: string, viewTaskId: string | null): Promise<void> {
+  const response = await fetch(`/api/review-views/${encodeURIComponent(id)}/rebuild-types`, {
+    method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ headSha, viewTaskId }),
+  });
+  if (!response.ok) throw new ApiError(response.status, await errorMessage(response, "重建类型信息失败"));
+}
+
 /** Cold-starts a new `MR_REVIEW_VIEW` task; 409 `review_view_closed` once the MR ended. */
 export async function regenerateReviewView(id: string): Promise<void> {
   const response = await fetch(`/api/review-views/${encodeURIComponent(id)}/regenerate`, {

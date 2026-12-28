@@ -94,6 +94,21 @@ describe("previewRows", () => {
     expect(shown.map((row) => row.newLine ?? `del ${row.oldLine}`)).toEqual([8, 9, 10, "del 11", 11, 12, 13, 14, 15]);
   });
 
+  it("keeps the cited implementation visible after a long replacement in a single-revision preview", () => {
+    const replacement: DiffHunk = {
+      hunkId: "f1.h1", oldStart: 20, oldLines: 140, newStart: 20, newLines: 20, header: "",
+      lines: [
+        ...Array.from({ length: 140 }, (_, i) => ({ kind: "del" as const, oldLine: 20 + i, text: "removed" })),
+        ...Array.from({ length: 20 }, (_, i) => ({ kind: "add" as const, newLine: 20 + i, text: "n" + (20 + i) })),
+      ],
+    };
+    const cited = { start: 20, end: 39 };
+    const { rows, hidden } = previewRows(evidenceRows(lines(17, 42), cited, [replacement], false), cited);
+    expect(rows).toHaveLength(13);
+    expect(rows[3]).toMatchObject({ newLine: 20, text: "n20", kind: "add", cited: true });
+    expect(hidden).toBe(10);
+  });
+
   it("past 10 cited lines: the first 10, the rest counted, no trailing context", () => {
     const rows = evidenceRows(lines(1, 60), { start: 20, end: 34 }, null);
     const { rows: shown, hidden } = previewRows(rows, { start: 20, end: 34 });

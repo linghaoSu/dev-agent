@@ -10,6 +10,7 @@ import { CopyPathButton } from "./CopyButton.tsx";
 import { ApiError } from "../../api.ts";
 import type { ChatTarget } from "./question-jump.ts";
 import { Icon } from "./icons.tsx";
+import { hunkRange } from "./fold.ts";
 import { filePath } from "./model.ts";
 import {
   cancelPrivateQuestion, matchesPrivateQuestion, pastePrivateImages, postPrivateQuestion, questionAccessLost,
@@ -50,7 +51,7 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
   onReload: () => void;
   items: QuestionReference[];
   onJump: (item: ChatTarget, fromAnswer?: boolean) => void;
-  onJumpFile: (fileId: string) => void;
+  onJumpFile: (fileId: string, hunkId?: string) => void;
   onRemove: (index: number) => void;
   onRestore: (items: QuestionReference[]) => void;
   onSent: (sent: readonly QuestionReference[]) => void;
@@ -73,11 +74,11 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
   const [loaded, setLoaded] = useState(false);
   const [hidden, setHidden] = useState(false);
   const available = Boolean(revision) && !denied && !hidden;
-  const verified = available && loaded;
   const [canAskReview, setCanAskReview] = useState(false);
   const [images, setImages] = useState<PrivateImage[]>([]);
   const [reading, setReading] = useState(false);
   const [loadError, setLoadError] = useState<"retrying" | "stopped" | "stale" | null>(null);
+  const verified = available && loaded && (!loadError || !questions.some(row => row.readOnly));
   const [error, setError] = useState("");
   const [staleRevision, setStaleRevision] = useState<QuestionRevision | null>(null);
   const [draftVisibility, setDraftVisibility] = useState<QuestionVisibility>("private");
@@ -101,14 +102,37 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
   // History polling replaces the map. Keep the open source window and its expanded lines.
   const currentCitations = useRef(citations);
   currentCitations.current = citations;
-  const sources = useMemo<EvidenceSourceBackend | undefined>(() => backend && {
-    ...backend, question: true,
-    evidenceSource: (id, range) => readQuestionSource(viewId, currentCitations.current.get(id)!, viewer, range),
-  }, [backend, viewId, viewer]);
   const [sourceId, setSourceId] = useState("");
+  const sources = useMemo<EvidenceSourceBackend | undefined>(() => backend && {
+    ...backend, question: new Map(),
+    evidenceSource: async (id, range) => {
+      const citation = currentCitations.current.get(id);
+      if (!citation) throw new Error("引用已不可用");
+      try {
+        return await readQuestionSource(viewId, citation, viewer, range);
+      } catch (error) {
+        if (questionAccessLost(error)) {
+          setSourceId("");
+          setLoaded(false);
+          setRefresh(value => value + 1);
+        }
+        throw error;
+      }
+    },
+  }, [backend, viewId, viewer]);
+  useLayoutEffect(() => {
+    const cache = sources?.question;
+    if (!cache) return;
+    if (!open || !verified) cache.clear();
+    else for (const id of cache.keys()) if (!citations.has(id)) cache.delete(id);
+  }, [sources, open, verified, citations]);
   const source = citations.get(sourceId);
   const origin = useRef("");
   const returnToAnswer = useRef("");
+  const openSource = (id: string) => {
+    origin.current = id;
+    setSourceId(id);
+  };
   useEffect(() => {
     if (!verified || !source) setSourceId("");
   }, [verified, source]);
@@ -145,6 +169,7 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
   const selectionKey = JSON.stringify([items, replyId, visibility]);
   const references = items.map(item => {
     if (!("anchor" in item)) {
+      if (item.hunkId) return item.label + "\n引用整个变更块，包含修改前后的代码。";
       const file = files.get(item.fileId);
       const paths = file?.oldPath && file.newPath && file.oldPath !== file.newPath
         ? file.oldPath + " → " + file.newPath : item.label;
@@ -307,12 +332,12 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
     const parent = parentId && questions.find(prior => prior.id === parentId && prior.canFollowUp &&
       (prior.status === "COMPLETED" || prior.status === "CANCELLED"));
     const restored = revision && recoverQuestionSelections(row, revision, files);
-    const canRestore = row.fileIds?.length || row.scope !== "review" || parent || canAskReview;
+    const canRestore = row.fileIds?.length || row.hunks?.length || row.scope !== "review" || parent || canAskReview;
     if (!restored || row.attachmentCount || (parentId && !parent) || !canRestore) {
       return <div className="rv-discussion-body rv-muted"><small>
         请复制问题后重试。
         {parentId && (parent ? "请在原回答下选择「追问」。" : "原回答暂时无法追问。")}
-        {Boolean(row.fileIds?.length) && "请重新添加对应文件。"}
+        {Boolean(row.fileIds?.length || row.hunks?.length) && "请重新添加对应文件或变更块。"}
         {row.scope !== "review" && "请定位代码，重新选择并添加到对话。"}
         {Boolean(row.attachmentCount) && "原图片未保存，请重新添加。"}
       </small></div>;
@@ -518,7 +543,7 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
                 <div className="rv-chat-empty">
                   <Sparkles size={25} aria-hidden="true" />
                   <h3>想了解这次变更的哪一部分？</h3>
-                  <p>{items.length ? "已添加 " + items.length + " 项引用，可在下方预览。" : "直接提问，或从文件标题和代码行添加引用。"}</p>
+                  <p>{items.length ? "已添加 " + items.length + " 项引用，可在下方预览。" : "直接提问，或拖选代码、点击文件或变更块旁的「＋」添加引用。"}</p>
                   {canAskReview && !text && !items.length && suggestions.map(prompt => (
                     <button type="button" key={prompt} disabled={busy} className="rv-chat-suggestion" onClick={() => {
                       setText(prompt);
@@ -548,7 +573,15 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
                         <code>{file ? filePath(file) + " ↗" : "文件已不可用"}</code>
                       </button>;
                     })}
-                    {question.scope === "review" ? (!question.fileIds?.length && <code>本次审查</code>) :
+                    {question.hunks?.map(({ fileId, hunkId }) => {
+                      const file = files.get(fileId);
+                      const hunk = file?.hunks.find(item => item.hunkId === hunkId);
+                      return <button key={hunkId} type="button" className="rv-chat-target" title="定位变更块"
+                        disabled={!hunk} onClick={() => onJumpFile(fileId, hunkId)}>
+                        <code>{file && hunk ? filePath(file) + " " + hunkRange(hunk) + " ↗" : "变更块已不可用"}</code>
+                      </button>;
+                    })}
+                    {question.scope === "review" ? (!question.fileIds?.length && !question.hunks?.length && <code>本次审查</code>) :
                       (question.selections ?? [{ fileId: question.fileId, anchor: question.anchor, startColumn: undefined, endColumn: undefined }]).map(({ fileId, anchor, startColumn, endColumn }, i) =>
                         <button key={i} type="button" className="rv-chat-target" title="定位代码" disabled={!files.has(fileId)}
                           onClick={() => onJump({ fileId, anchor, start: startColumn, end: endColumn })}>
@@ -571,7 +604,7 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
                       const item = [...citations.values()].find(entry => entry.questionId === question.id && entry.href === href);
                       if (!sources || !item) return label;
                       return <button type="button" className="rv-claim" data-evidence-id={item.id} aria-haspopup="dialog"
-                        onClick={() => { origin.current = item.id; setSourceId(item.id); }}>{label}<Icon name="source" /></button>;
+                        onClick={() => openSource(item.id)}>{label}<Icon name="source" /></button>;
                     }}>{question.answer}</Markdown>
                   </div>}
                   {!archived && !readOnly && !question.readOnly && (question.status === "FAILED" || question.status === "CANCELLED") && renderRecovery(question)}
@@ -609,11 +642,11 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
                   {items.map((item, i) => <Attachment size="xs" className="rv-chat-ref" key={JSON.stringify(item)}>
                     <details><summary><AttachmentTitle>{item.label} · {"anchor" in item
                       ? (item.anchor.side === "old" ? "旧" : "新") + (item.start ? " · 列 " + item.start + "–" + item.end : "")
-                      : "文件"}</AttachmentTitle></summary>
+                      : item.hunkId ? "变更块" : "文件"}</AttachmentTitle></summary>
                       <pre>{references[i]}</pre>
                       {"anchor" in item
                         ? <button className="rv-btn" type="button" onClick={() => onJump(item)}>定位代码 ↗</button>
-                        : <button className="rv-btn" type="button" onClick={() => onJumpFile(item.fileId)}>定位文件 ↗</button>}</details>
+                        : <button className="rv-btn" type="button" onClick={() => onJumpFile(item.fileId, item.hunkId)}>{item.hunkId ? "定位变更块" : "定位文件"} ↗</button>}</details>
                     <AttachmentAction type="button" className="rv-icon-btn" disabled={busy} onClick={() => onRemove(i)}
                       aria-label={"移除 " + item.label}><X size={14} /></AttachmentAction>
                   </Attachment>)}
@@ -655,7 +688,7 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
                 attempt.current = null;
                 setText(event.target.value);
               }} placeholder={steer || awaitingControl ? "补充当前回答的方向…" : active ? "补充方向，停止当前回答后继续…" : reply ? "继续追问…" : canAskReview ? "提问或粘贴图片…" : "针对所选代码行提问…"} readOnly={busy} rows={2} value={text} />
-              {tooLong && <p role="status">文件和代码片段合计最多 8 项，选中代码最多 100 行、16 KiB。请移除部分引用。</p>}
+              {tooLong && <p role="status">文件、变更块和代码片段合计最多 8 项，选中代码最多 100 行、16 KiB。请移除部分引用。</p>}
               {error && <p className="rv-composer-error" role="alert">{error}</p>}
               <InputGroupAddon align="block-end" className="rv-composer-footer rv-composer-buttons">
                 {canAskReview && <InputGroupButton className="rv-icon-btn" size="icon-sm" aria-label="添加图片"
@@ -678,7 +711,7 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
         </footer>
     </dialog>
     {verified && sources && revision && <>
-      <EvidenceHoverLayer backend={sources} evidenceById={citations} viewId={viewId} />
+      {!source && <EvidenceHoverLayer backend={sources} evidenceById={citations} viewId={viewId} onOpen={openSource} />}
       {source && <EvidenceCodeDialog backend={sources} evidence={source} viewId={viewId}
         headSha={source.side === "new" ? revision.headSha : revision.baseSha} projectUrl={projectUrl ?? ""}
         discussions={undefined} validationNote={undefined} onNavigate={setSourceId}

@@ -336,6 +336,14 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
         expect((await send({ ...fileOnly, fileIds: ["other-project-file"] })).statusCode).toBe(400);
         expect((await send({ ...fileOnly, fileIds: ["file", "file"] })).statusCode).toBe(400);
         expect((await send({ ...fileOnly, startSha: "e".repeat(40) })).statusCode).toBe(409);
+        const hunk = { fileId: "file", hunkId: "hunk" };
+        expect((await send({ ...overview, hunks: [{ ...hunk, hunkId: "other" }] })).statusCode).toBe(400);
+        expect((await send({ ...overview, hunks: [hunk, hunk] })).statusCode).toBe(400);
+        expect((await send({ ...overview, hunks: [hunk] })).statusCode).toBe(202);
+        expect((mode === "native" ? native : docker).mock.calls.at(-1)).toContainEqual(expect.objectContaining({
+          scope: "review", fileReferences: [{ fileId: "file", oldPath: "a.ts", newPath: "a.ts",
+            hunk: { hunkId: "hunk", oldStart: 1, oldLines: 1, newStart: 1, newLines: 1 } }],
+        }));
         expect((await send(fileOnly)).statusCode).toBe(202);
         expect((mode === "native" ? native : docker).mock.calls.at(-1)).toContainEqual(expect.objectContaining({
           scope: "review", fileReferences: [{ fileId: "file", oldPath: "a.ts", newPath: "a.ts" }],

@@ -34,7 +34,7 @@ interface ReviewViewQuestionServiceDeps {
 type SelectionRequest = Parameters<typeof reviewViewAskSelection | typeof reviewViewAskSelections>[1];
 type FollowUp = { replyToQuestionId: string; headSha: string; baseSha: string };
 type QuestionRequest = (SelectionRequest | FollowUp | { scope: "review"; headSha: string; baseSha: string }) & {
-  visibility?: "private" | "review"; fileIds?: string[]; images?: unknown; replyToQuestionId?: string; requestId: string; question: string; startSha?: string; viewTaskId?: string;
+  visibility?: "private" | "review"; fileIds?: string[]; hunks?: Parameters<typeof reviewViewAskFiles>[3]; images?: unknown; replyToQuestionId?: string; requestId: string; question: string; startSha?: string; viewTaskId?: string;
 };
 
 function belongsToView(selection: ReviewViewAskSelection, view: ReviewViewRecord) {
@@ -208,15 +208,15 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       const selection = "scope" in input ? reviewOverview(owner.view, input)
         : "selections" in input ? reviewViewAskSelections(owner.view, input)
         : "fileId" in input && "anchor" in input ? reviewViewAskSelection(owner.view, input)
-        : parentId && !("fileId" in input || "anchor" in input || "fileIds" in input) ? reviewOverview(owner.view, input) : rejected;
+        : parentId && !("fileId" in input || "anchor" in input || "fileIds" in input || "hunks" in input) ? reviewOverview(owner.view, input) : rejected;
       if (!selection.ok) return selection;
       try {
         // A reply links history, never the previous turn's references or attachments.
         const target: ReviewViewAskSelection = { ...selection.selection };
         const batch = owner.view.view?.batch;
         if (batch && target.scope !== "review") target.review = { title: batch.title, summary: batch.summary };
-        if (input.fileIds) {
-          const files = reviewViewAskFiles(owner.view, input.fileIds, target);
+        if (input.fileIds || input.hunks) {
+          const files = reviewViewAskFiles(owner.view, input.fileIds ?? [], target, input.hunks);
           if (!files.ok) return files;
           target.fileReferences = files.fileReferences;
         }
@@ -287,7 +287,9 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         ...(selection.replyToQuestionId && { replyToQuestionId: selection.replyToQuestionId }),
         ...(selection.imageHashes && { attachmentCount: selection.imageHashes.length }),
         ...(selection.scope === "review" && { scope: selection.scope }),
-        ...(selection.fileReferences && { fileIds: selection.fileReferences.map(file => file.fileId) }),
+        ...(selection.fileReferences?.some(file => !file.hunk) && { fileIds: selection.fileReferences.filter(file => !file.hunk).map(file => file.fileId) }),
+        ...(selection.fileReferences?.some(file => file.hunk) && { hunks: selection.fileReferences.flatMap(({ fileId, hunk }) =>
+          hunk ? [{ fileId, hunkId: hunk.hunkId }] : []) }),
         fileId: selection.fileId, anchor: selection.anchor, position: selection.position,
         ...(selection.selections && { selections: selection.selections.map(({ fileId, anchor, position, startColumn, endColumn }) =>
           ({ fileId, anchor, position, startColumn, endColumn })) }),

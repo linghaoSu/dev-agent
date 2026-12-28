@@ -63,21 +63,39 @@ export function NativeQuestionSelection({ revision, files, add }: {
       const range = selection.getRangeAt(0);
       const items = capture(range, revision, files);
       if (!items.length) return setAction(null);
+      // The bounding box of a split-table selection can include the opposite column.
+      // Prefer the visible end the reader dragged to, then try beside any occluding panel.
+      const first = codeAt(range.startContainer)!;
+      const last = codeAt(range.endContainer)!;
+      const main = first.closest("#rv-main")!.getBoundingClientRect();
+      const pane = first.closest(".rv-diff-scroll")?.getBoundingClientRect() ?? main;
+      const top = Math.max(0, main.top);
+      const bottom = Math.min(innerHeight, main.bottom);
+      const left = Math.max(0, main.left, pane.left);
+      const right = Math.min(innerWidth, main.right, pane.right);
       const rect = range.getBoundingClientRect();
-      const pane = codeAt(range.startContainer)?.closest(".rv-diff-scroll")?.getBoundingClientRect();
-      const main = codeAt(range.startContainer)?.closest("#rv-main")?.getBoundingClientRect();
-      const top = Math.max(rect.top, pane?.top ?? 0, main?.top ?? 0, 0);
-      const bottom = Math.min(rect.bottom, pane?.bottom ?? innerHeight, main?.bottom ?? innerHeight, innerHeight);
-      const left = Math.max(rect.left, pane?.left ?? 0, 0);
-      const right = Math.min(rect.right, pane?.right ?? innerWidth, innerWidth);
-      if (bottom <= top || right <= left) return setAction(null);
-      const obstacles = [...document.querySelectorAll(".rv-question-dialog,.rv-chat-launcher,.rv-composer,.rv-action-dock")].map(el => el.getBoundingClientRect());
-      for (const y of [top - 42, bottom + 6]) {
-        if (y < 4 || y > innerHeight - 40) continue;
-        for (const x of [left, right - 124]) {
-          const px = Math.max(4, Math.min(innerWidth - 128, x));
-          if (obstacles.some(r => r.left < px + 124 && r.right > px && r.top < y + 36 && r.bottom > y)) continue;
-          return setAction({ items, left: px, top: y });
+      if (rect.bottom <= Math.max(top, pane.top) || rect.top >= Math.min(bottom, pane.bottom) || rect.right <= left || rect.left >= right) return setAction(null);
+      const obstacles = [...document.querySelectorAll(".rv-question-dialog,.rv-chat-launcher,.rv-composer,.rv-action-dock,.rv-file-header,.rv-hunk-heading")]
+        .map(el => el.getBoundingClientRect()).filter(r => r.width && r.bottom > top && r.top < bottom);
+      const backwards = selection.focusNode === range.startContainer && selection.focusOffset === range.startOffset;
+      for (const start of [backwards, !backwards]) {
+        const tip = range.cloneRange();
+        tip.collapse(start);
+        const point = tip.getClientRects()[0] ?? (start ? first : last).getBoundingClientRect();
+        const x = Math.min(right, Math.max(left, point.left));
+        const y = Math.min(bottom - 40, Math.max(top + 4, point.top));
+        const candidates: [number, number][] = [
+          [x, start ? point.top - 42 : point.bottom + 6],
+          [x, start ? point.bottom + 6 : point.top - 42],
+          [x - 130, y], [x + 6, y],
+          ...obstacles.filter(r => r.top < y + 36 && r.bottom > y && r.left <= x + 124 && r.right >= x)
+            .flatMap((r): [number, number][] => [[r.left - 130, y], [r.right + 6, y]]),
+        ];
+        for (const [px, py] of candidates) {
+          if (py < top || py + 36 > bottom || px + 124 < left || px > right) continue;
+          const at = Math.max(left, Math.min(right - 124, px));
+          if (obstacles.some(r => r.left < at + 124 && r.right > at && r.top < py + 36 && r.bottom > py)) continue;
+          return setAction({ items, left: at, top: py });
         }
       }
       setAction(null);

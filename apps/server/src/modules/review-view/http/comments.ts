@@ -47,6 +47,7 @@ import { comparisonHoverFile } from "../comparison-hover.ts";
 import { dependencySourceWindow, readDependencySource } from "../dependency-source.ts";
 import type { CodeIndexStore } from "../../../services/code-index/code-index.ts";
 import type { LookupService, LookupTarget } from "../lookup.ts";
+import { readHoverSummary } from "../hover-task.ts";
 import { currentViewCheck, type CurrentViewStore } from "../hover.ts";
 import { linkLookupComponentDocs } from "../component-docs.ts";
 import { isGoPath, referenceKeyOf } from "../hover-index.ts";
@@ -68,6 +69,7 @@ import { hasWriteScope, oauthUserFromRequest, type AuthenticatedGitLabUser } fro
 /** What these routes read through the store: their own calls, plus what `currentViewCheck` needs (consolidation plan 1.4, B1b). */
 type CommentRoutesStore = Pick<ReviewViewStore, "getReviewView" | "getReviewViewDiff" | "getReviewViewHoverComponentDoc" | "getReviewViewHoverFile" | "getReviewViewHoverReferences" | "getReviewViewHoverSnippet" | "getReviewViewHoverSummary" | "listReviewViewHoverComponentDocKeys">
   & Pick<MergeRequestLifecycleStore, "getMergeRequestLifecycle">
+  & Parameters<typeof readHoverSummary>[0]
   & CurrentViewStore;
 
 /**
@@ -170,6 +172,7 @@ export type ReviewViewCommentsGitLab = Pick<
 
 export interface ReviewViewCommentRoutesDeps {
   store: CommentRoutesStore;
+  hoverConfig?: Parameters<typeof readHoverSummary>[2];
   hasProjectAccess: (request: FastifyRequest, projectId: number, minimumAccessLevel: number) => Promise<boolean>;
   gitlabForUser: (user: AuthenticatedGitLabUser) => ReviewViewCommentsGitLab;
   /** `config.botUsername`: notes by this account get `author.bot` (§13.8-1). */
@@ -219,10 +222,12 @@ export function registerReviewViewCommentRoutes(fastify: FastifyInstance, deps: 
 function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesDeps): void {
   const { store } = deps;
   const nativeSymbols = (view: ReviewViewRecord) => deps.nativeSymbolProjects?.has(view.projectId) === true;
-  const staleSymbols = async (view: ReviewViewRecord) => {
+  const staleSymbols = async (view: ReviewViewRecord, fileHeader = false) => {
     const native = nativeSymbols(view);
     if (await currentViewCheck(store, view, native)) return true;
-    return native && (await store.getReviewViewHoverSummary(view.id))?.headSha !== view.headSha;
+    if (!native) return false;
+    const summary = await store.getReviewViewHoverSummary(view.id);
+    return summary ? summary.headSha !== view.headSha : !fileHeader;
   };
 
   // The same f1 can denote different files in different comparisons. Reuse
@@ -702,7 +707,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     const unavailable = (reason: ReviewViewDefinitionUnavailable) => reply.code(404).send({ error: "definition_unavailable", reason });
 
     // §18.8.3: only the current view keeps an index; a historical one is refused even if a row lingers.
-    if (await staleSymbols(ctx.view)) return unavailable("not_current");
+    if (await staleSymbols(ctx.view, token === "file")) return unavailable("not_current");
     const selected = await definitionFor(ctx.view, query.fileId, side, token, query);
     if (!selected) return unavailable("no_source");
     const { def, comparison } = selected;
@@ -806,6 +811,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     request: FastifyRequest,
     reply: FastifyReply,
     ctx: Context,
+    list = false,
   ): Promise<{ side: "old" | "new"; sha: string; def: ReviewViewHoverDef; name?: string; comparison?: DiffSnapshot; indexOnly?: RawReference[] } | undefined> => {
     const query = request.query as { fileId?: unknown; side?: unknown; token?: unknown; symbol?: unknown; from?: unknown; to?: unknown };
     const side = query.side ?? "new";
@@ -830,10 +836,20 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
       reply.code(404).send({ error: "references_unavailable", reason });
       return undefined;
     };
-    if (await staleSymbols(ctx.view)) return unavailable("not_current");
+    if (await staleSymbols(ctx.view, token === "file")) return unavailable("not_current");
     const selected = await definitionFor(ctx.view, query.fileId, side, token, query);
     if (!selected) return unavailable("missing_index");
     const { def, comparison, symbol } = selected;
+    // Rebuilding drops the old import token slice before its replacement is published.
+    if (!def && list && side === "new" && !comparison && token !== "file") {
+      const summary = await readHoverSummary(store, ctx.view, deps.hoverConfig);
+      if (summary?.status === "pending" || summary?.status === "unavailable") {
+        const answer = summary.status === "pending" ? emptyReferences("pending")
+          : { ...emptyReferences("none", "unavailable"), indexError: summary.reason };
+        reply.header("cache-control", "private, no-store").send({ ...answer, side, sha: ctx.view.headSha });
+        return undefined;
+      }
+    }
     if (!def || typeof def.path !== "string" || def.path === "" || !positiveInteger(def.line)) return unavailable(comparison ? "missing_index" : "no_def");
     if ((def.side === "base") !== (side === "old")) return unavailable("old_side");
     const revision = comparison ?? ctx.view;
@@ -879,9 +895,10 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     name: string | undefined,
     reader: string,
     retry: boolean,
+    indexedAt?: string,
   ): Promise<{ kind: "ready"; set: ReviewViewHoverReferenceSet } | { kind: "computing" } | { kind: "skipped" } | { kind: "failed"; status: "busy" | "unavailable"; reason: string }> => {
     const lookup = deps.lookup!;
-    const key = `${ctx.view.id}|${referenceKeyOf(def)}`;
+    const key = `${ctx.view.id}|${indexedAt ?? ""}|${referenceKeyOf(def)}`;
     if (ondemandInFlight.has(key)) return { kind: "computing" };
     const failed = ondemandFailed.get(key);
     if (failed && !retry) return { kind: "failed", ...failed };
@@ -895,7 +912,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     }
     if (!col) return { kind: "skipped" };
     if (!lookup.allow(reader)) return { kind: "failed", status: "busy", reason: "按需查询繁忙，稍后再试" };
-    const target: LookupTarget = { projectId: ctx.view.projectId, mergeRequestIid: ctx.view.mergeRequestIid, sha: ctx.view.headSha, language: isGoPath(def.path) ? "go" : "ts", file: { kind: "repo", path: def.path } };
+    const target: LookupTarget = { projectId: ctx.view.projectId, mergeRequestIid: ctx.view.mergeRequestIid, sha: ctx.view.headSha, language: isGoPath(def.path) ? "go" : "ts", file: { kind: "repo", path: def.path }, from: def.path };
     const asked = lookup.lookup({ ...target, sourceTaskId: ctx.view.viewTaskId ?? ctx.view.reviewTaskId },
       def.module ? "fileReferences" : "references", def.line, col, { maxPerSymbol: 100 });
     const remember = (failure: { status: "busy" | "unavailable"; reason: string }) => {
@@ -942,7 +959,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
       if (!indexOnly.length && nativeSymbols(view)) return { answer: emptyReferences("none", "not_indexed") };
       return { answer: indexReferences(indexOnly, places, "ready"), list: indexOnly };
     }
-    const summary = await store.getReviewViewHoverSummary(view.id);
+    const summary = await readHoverSummary(store, view, deps.hoverConfig);
     const pending = summary?.status === "pending";
     const lookup = await store.getReviewViewHoverReferences(view.id, referenceKeyOf(def));
     if (lookup?.kind === "set") {
@@ -966,13 +983,14 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
         layer = { answer: indexReferences(list, places, pending ? "pending" : "ready", reason), list };
       }
     }
+    if (def.module && summary?.status === "unavailable" && summary.reason) layer.answer.indexError = summary.reason;
     if (nativeSymbols(view)) {
       // An empty code graph is not a successful language-service query.
-      return !pending && !layer.list?.length ? { answer: emptyReferences("none", reason) } : layer;
+      return !def.module && !pending && !layer.list?.length ? { answer: emptyReferences("none", reason) } : layer;
     }
     // The on-demand fallback: a final miss (not while the index may still bring the set) of a repo def at the head.
     if (reader === undefined || pending || !deps.lookup?.config.enabled || def.external || reason === undefined || !ONDEMAND_REASONS.has(reason)) return layer;
-    const ondemand = await ondemandReferences(ctx, def, name, reader, retry);
+    const ondemand = await ondemandReferences(ctx, def, name, reader, retry, summary?.updatedAt);
     if (ondemand.kind === "ready") {
       return { answer: { ...preciseReferences(ondemand.set, places, {}), source: "ondemand", tool: "按需计算" }, list: ondemand.set.refs };
     }
@@ -989,7 +1007,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
   fastify.get("/api/review-views/:id/references", async (request, reply) => {
     const ctx = await contextFor(request, reply, "read");
     if (!ctx) return reply;
-    const target = await referencesTarget(request, reply, ctx);
+    const target = await referencesTarget(request, reply, ctx, true);
     if (!target) return reply;
     const retry = (request.query as { retry?: unknown }).retry === "1";
     const { answer } = await referencePlaces(ctx, target, `${ctx.user.id}`, retry);

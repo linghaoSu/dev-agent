@@ -177,7 +177,7 @@ export interface DiffEnv {
   gapComposer?: GapComposerState | null;
   composerTarget: ComposerTarget | null;
   archivedQuestions?: boolean;
-  askQuestion?: { target: ComposerTarget | null; open: (target: ComposerTarget) => void; addFile: (file: DiffFile) => void };
+  askQuestion?: { target: ComposerTarget | null; open: (target: ComposerTarget) => void; addFile: (file: DiffFile, hunk?: DiffHunk) => void };
   closeComposer: () => void;
   suggestion: () => Promise<string | null>;
   onOpenEvidence: (id: string) => void;
@@ -923,6 +923,7 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
       <>
         {isChange(row) ? <MoveMarker hunk={hunk} line={row.line} /> : null}
         <code data-question-file={env.askQuestion || env.archivedQuestions ? file.fileId : undefined}
+          data-question-old={env.mode !== "split" && row.kind === "context" ? row.oldLine : undefined}
           data-side={row.kind === "del" ? "old" : side}
           data-number={row.kind === "del" || side === "old" ? row.oldLine : row.newLine}>
           {row.kind === "reindent"
@@ -1187,6 +1188,19 @@ export function MoveBadgeLinks({ badges, selfHunkId }: { badges: MoveBadge[]; se
   );
 }
 
+function AddToQuestion({ file, hunk }: { file: DiffFile; hunk?: DiffHunk }) {
+  const { askQuestion } = useDiffEnv();
+  if (!askQuestion || file.binary) return null;
+  return (
+    <button className="rv-icon-btn rv-question-add" type="button"
+      aria-label={hunk ? "将变更块 " + hunkRange(hunk) + " 添加到对话" : "将文件 " + filePath(file) + " 添加到对话"}
+      {...tip(hunk ? "添加此变更块到智能问答" : "添加此文件到智能问答")}
+      onClick={() => askQuestion.addFile(file, hunk)}>
+      <Icon name="plus" />
+    </button>
+  );
+}
+
 /** One hunk: owner link (file view), trivia fold, move badges, the @@ heading with its own 已看, the table. */
 function HunkBlock({ file, hunk }: { file: DiffFile; hunk: DiffHunk }) {
   const env = useDiffEnv();
@@ -1287,6 +1301,7 @@ function HunkBlock({ file, hunk }: { file: DiffFile; hunk: DiffHunk }) {
         <div className="rv-hunk-folded rv-fold-header" onClick={toggleOnBlank}>
           {foldButton}
           <span className="rv-mono rv-hunk-folded-range">{hunkRange(hunk)}</span>
+          <AddToQuestion file={file} hunk={hunk} />
           {counts.additions === null ? null : (
             <span className="rv-hunk-folded-stats">
               <span className="rv-ok">+{counts.additions}</span>
@@ -1341,7 +1356,8 @@ function HunkBlock({ file, hunk }: { file: DiffFile; hunk: DiffHunk }) {
             {foldButton}
             <span className="rv-mono">{hunkRange(hunk)}</span>
             {changedTag}
-          {seenBox}
+            <AddToQuestion file={file} hunk={hunk} />
+            {seenBox}
           </div>
           {hunk.trivia === "format" && !env.rawDiff ? <FormatBody file={file} hunk={hunk} /> : <DiffTable file={file} hunk={hunk} />}
         </>
@@ -1737,16 +1753,10 @@ function FileDiff({ file, unitHunks }: { file: DiffFile; unitHunks: DiffHunk[] |
           </code>
         </a>
         <CopyPathButton text={path} />
-        {env.hover.openFileReferences && !env.hover.unindexed.has(file.fileId) && reviewFileDefinition(file) && (
+        {env.hover.openFileReferences && reviewFileDefinition(file) && (
           <button type="button" className="rv-text-button" aria-label={`查看文件引用 ${path}`} aria-expanded={showingReferences}
             data-tok={`${file.fileId}#file`} onClick={event => env.hover.openFileReferences?.(event.currentTarget)}>
             查看文件引用
-          </button>
-        )}
-        {env.askQuestion && !file.binary && (
-          <button className="rv-icon-btn" type="button" aria-label={"将文件 " + path + " 添加到对话"}
-            {...tip("将此文件的变更添加到对话")} onClick={() => env.askQuestion?.addFile(file)}>
-            <Icon name="finding" />
           </button>
         )}
         <span className="rv-file-stats">
@@ -1761,6 +1771,7 @@ function FileDiff({ file, unitHunks }: { file: DiffFile; unitHunks: DiffHunk[] |
         ) : null}
         {closed ? <DiscussionTag fileId={file.fileId} hunkIds={shownIds} includeFileGap /> : null}
         <ChangedSinceCount hunkIds={shownIds} />
+        <AddToQuestion file={file} />
         {env.asideStrip ? <div className="rv-aside-strip-slot">{env.asideStrip}</div> : null}
         <ViewedBox
           fileId={file.fileId}
