@@ -8,7 +8,6 @@ import type {
   NormalizedReviewView,
   NormalizedUnit,
   ReviewUnitCarriedFrom,
-  ValidationIssue,
   VerifiedEvidence,
 } from "@ci-agent/shared";
 import { hunkLines } from "@ci-agent/shared";
@@ -294,12 +293,9 @@ export interface IncrementalGroupPlan {
 
 export interface IncrementalPlan {
   baseline: { viewId: string; headSha: string };
-  batch: { title: string; summary: string };
   groups: IncrementalGroupPlan[];
   /** New hunks no baseline group could take: a small planning round files them into new groups. */
   unassignedHunkIds: string[];
-  /** `V12.finding_dropped` and the like, recorded on the finished view. */
-  repairs: ValidationIssue[];
   totalHunks: number;
   carriedHunks: number;
   carriedUnits: number;
@@ -344,7 +340,6 @@ export function planIncrementalReviewView(input: PlanIncrementalInput): Incremen
   const matchedNewFindings = new Set(findingMap.values());
   const unitsById = new Map(baseline.view.units.map((unit) => [unit.unitId, unit]));
   const evidenceById = new Map(baseline.view.evidence.map((item) => [item.id, item]));
-  const repairs: ValidationIssue[] = [];
 
   // Which new hunk a new finding sits in: findings the review raised on code a unit holds.
   const findingHunks = new Map<string, number[]>();
@@ -389,11 +384,6 @@ export function planIncrementalReviewView(input: PlanIncrementalInput): Incremen
           evidenceById,
           lineMapper: input.lineMapper,
           findingMap,
-          onFindingDropped: (index) => repairs.push({
-            rule: "V12.finding_dropped",
-            path: `units[${unitId}]`,
-            message: `沿用单元「${unit.title}」引用的上一版 review 发现 #${index + 1} 本次 review 没有再提，已去掉该引用。`,
-          }),
         });
       if (!carried) {
         rerun.push(...present);
@@ -487,10 +477,8 @@ export function planIncrementalReviewView(input: PlanIncrementalInput): Incremen
     kind: "incremental",
     plan: {
       baseline: { viewId: baseline.viewId, headSha: baseline.headSha },
-      batch: baseline.view.batch,
       groups: kept,
       unassignedHunkIds: sortByDiff(unassigned),
-      repairs,
       totalHunks,
       carriedHunks,
       carriedUnits,
@@ -517,7 +505,6 @@ interface CarryContext {
   evidenceById: Map<string, VerifiedEvidence>;
   lineMapper: LineMapper;
   findingMap: Map<number, number>;
-  onFindingDropped(baselineIndex: number): void;
 }
 
 /**
@@ -547,16 +534,11 @@ function carryUnit(
   // Evidence first: an unmappable reference rules the unit out.
   const cited = citedEvidenceIds(unit);
   const evidence: RawEvidence[] = [];
-  const droppedFindings = new Set<string>();
   for (const evidenceId of cited) {
     const item = context.evidenceById.get(evidenceId);
     if (!item) continue;
     const carried = carryEvidence(item, id(item.id), context, mapRef, mapRange);
     if (carried === "unmappable") return undefined;
-    if (carried === "dropped") {
-      droppedFindings.add(evidenceId);
-      continue;
-    }
     evidence.push(carried);
   }
 
@@ -584,24 +566,26 @@ function carryUnit(
     flow = { ...flow, anchor: { path: range.path, startLine: range.start, endLine: range.end } };
   }
 
-  const ids = (values: string[]) => values.filter((value) => !droppedFindings.has(value)).map(id);
+  const ids = (values: string[]) => values.map(id);
   const segment = (item: { text: string; evidenceId?: string; cites?: string[] }) => {
     const cites = item.cites ? ids(item.cites) : [];
     return {
       text: item.text,
-      ...(item.evidenceId !== undefined && !droppedFindings.has(item.evidenceId) ? { evidenceId: id(item.evidenceId) } : {}),
+      ...(item.evidenceId !== undefined ? { evidenceId: id(item.evidenceId) } : {}),
       ...(cites.length ? { cites } : {}),
     };
   };
-  const findingIndexes = (values: number[]) =>
-    values.flatMap((index) => {
+  // A missing finding can invalidate the unit's prose and verdict even on an unchanged hunk.
+  const items = [];
+  for (const { itemId: _itemId, ...item } of unit.suggestion.items) {
+    const findingIndexes: number[] = [];
+    for (const index of item.findingIndexes) {
       const mapped = context.findingMap.get(index);
-      if (mapped === undefined) {
-        context.onFindingDropped(index);
-        return [];
-      }
-      return [mapped];
-    });
+      if (mapped === undefined) return undefined;
+      findingIndexes.push(mapped);
+    }
+    items.push({ ...item, evidenceIds: ids(item.evidenceIds), findingIndexes });
+  }
 
   // `fileIds` name files of the baseline's snapshot, whose numbering this head does not share.
   const { hunkCount: _hunkCount, groupId: _groupId, synthetic: _synthetic, carriedFrom: _carriedFrom, fileIds: _fileIds, ...rest } = unit;
@@ -624,11 +608,7 @@ function carryUnit(
     conflicts,
     suggestion: {
       verdict: unit.suggestion.verdict,
-      items: unit.suggestion.items.map(({ itemId: _itemId, ...item }) => ({
-        ...item,
-        evidenceIds: ids(item.evidenceIds),
-        findingIndexes: findingIndexes(item.findingIndexes),
-      })),
+      items,
       findingIndexes: [],
     },
     // §15: a dependency on a unit that is not carried with this one is dropped by V17.deps.
@@ -665,7 +645,7 @@ function carryEvidence(
   context: CarryContext,
   mapRef: (ref: { path: string; line: number }) => { path: string; line: number } | undefined,
   mapRange: (path: string, start: number, end: number) => { path: string; start: number; end: number } | undefined,
-): RawEvidence | "unmappable" | "dropped" {
+): RawEvidence | "unmappable" {
   switch (item.kind) {
     case "source": {
       const range = mapRange(item.path, item.startLine, item.endLine ?? item.startLine);
@@ -697,10 +677,7 @@ function carryEvidence(
     }
     case "finding": {
       const index = context.findingMap.get(item.findingIndex);
-      if (index === undefined) {
-        context.onFindingDropped(item.findingIndex);
-        return "dropped";
-      }
+      if (index === undefined) return "unmappable";
       return { id: newId, kind: "finding", label: item.label, findingIndex: index };
     }
     case "history":

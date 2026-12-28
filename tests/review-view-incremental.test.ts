@@ -388,18 +388,16 @@ describe("planning an incremental recompute (§16.3)", () => {
       .toEqual(["g1.u2"]);
   });
 
-  it("maps finding references to this review's findings and drops the ones it no longer raises", () => {
+  it("maps carried finding references to this review's indexes", () => {
     const withFindings = baseline((view) => {
       view.evidence.push(
         { id: "g1.e8", kind: "finding", label: "Review 发现 #1", findingIndex: 0, verification: "verified" },
-        { id: "g1.e9", kind: "finding", label: "Review 发现 #2", findingIndex: 1, verification: "verified" },
       );
       const unit = view.units.find((candidate) => candidate.unitId === "g1.u1")!;
-      unit.narrative.facts.push({ text: "沿用的发现", evidenceId: "g1.e8" }, { text: "已不再提出的发现", evidenceId: "g1.e9" });
-      unit.suggestion.items[0]!.findingIndexes = [0, 1];
+      unit.narrative.facts.push({ text: "沿用的发现", evidenceId: "g1.e8" });
+      unit.suggestion.items[0]!.findingIndexes = [0];
     }, [
       { category: "issue", severity: "high", title: "撤销未鉴权", location: { path: "src/service/catalog/catalog-edit.ts", line: 13 } },
-      { category: "suggestion", severity: "low", title: "命名", location: { path: "src/service/catalog/catalog-edit.ts", line: 14 } },
     ]);
     // This review raised the first finding again, as its second.
     const findings: IncrementalFinding[] = [
@@ -411,10 +409,24 @@ describe("planning an incremental recompute (§16.3)", () => {
     const unit = answer.units.find((candidate) => candidate.unitId === "k.u1")!;
 
     expect(answer.evidence.find((item) => item.id === "k.e8")).toMatchObject({ kind: "finding", findingIndex: 1 });
-    expect(answer.evidence.some((item) => item.id === "k.e9")).toBe(false);
-    expect(unit.narrative.facts.slice(-2)).toEqual([{ text: "沿用的发现", evidenceId: "k.e8" }, { text: "已不再提出的发现" }]);
+    expect(unit.narrative.facts.at(-1)).toEqual({ text: "沿用的发现", evidenceId: "k.e8" });
     expect(unit.suggestion.items[0]!.findingIndexes).toEqual([1]);
-    expect(result.repairs.map((issue) => issue.rule)).toContain("V12.finding_dropped");
+  });
+
+  it.each(["evidence", "suggestion"])("recomputes an unchanged unit when its %s refers to a retired finding", (link) => {
+    const previous = baseline((view) => {
+      const unit = view.units.find((candidate) => candidate.unitId === "g1.u1")!;
+      if (link === "evidence") {
+        view.evidence.push({ id: "g1.e8", kind: "finding", label: "Review 发现 #1", findingIndex: 0, verification: "verified" });
+        unit.narrative.facts.push({ text: "需要修改命名", evidenceId: "g1.e8" });
+      } else {
+        unit.suggestion.items[0]!.findingIndexes = [0];
+      }
+    }, [{ category: "suggestion", severity: "low", title: "命名" }]);
+    const result = incremental(plan({ diff: newDiff(), baseline: previous, findings: [] }));
+    expect(result.groups[0]!.rerunHunkIds).toEqual(["f3.h1"]);
+    expect(result.groups[0]!.carriedUnits.map((unit) => unit.carriedFrom.unitId)).toEqual(["g1.u2"]);
+    expect(result.groups[1]!.rerunHunkIds).toEqual([]);
   });
 
   it("reruns a unit the review raised a new finding on", () => {

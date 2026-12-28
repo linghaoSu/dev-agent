@@ -184,7 +184,8 @@ async function setup(options: { verify?: (evidence: Evidence) => EvidenceCheck }
 
 describe("incremental review view run (§16.3)", () => {
   it("runs no planning round and no round for a group carried whole; the partly changed group reruns only its new hunk", async () => {
-    const { rounds, manifests, contexts, run } = await setup();
+    const { rounds, manifests, contexts, prepared, run } = await setup();
+    prepared.context.review.changeSummary = "新增两个导入，原问题已解决。";
     const result = await run();
 
     expect(rounds.map((round) => round.kind === "group" ? `${round.kind} ${round.index}/${round.total}` : round.kind)).toEqual(["group 2/2"]);
@@ -198,7 +199,8 @@ describe("incremental review view run (§16.3)", () => {
       ["g2", "目录界面", ["g2.k.u1", "g2.k.u2", "g2.u1"], "ok"],
       ["g3", "生成文件", ["g3.u1"], "ok"],
     ]);
-    expect(content.batch).toEqual(sample.content!.batch);
+    expect(content.batch).toEqual({ title: "撤销分享链接", summary: "新增两个导入，原问题已解决。" });
+    expect(contexts[0]).toMatchObject({ plan: { batch: content.batch } });
     expect(content.units.find((unit) => unit.unitId === "g2.k.u1")).toMatchObject({
       carriedFrom: { viewId: "view-1", headSha: sample.diff!.headSha, unitId: "g2.u1" },
       hunkIds: ["f5.h2", "f6.h1", "f7.h1"],
