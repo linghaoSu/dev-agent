@@ -63,6 +63,8 @@ jobs:
     # The hosted 24.04 sandbox cannot initialize loopback inside bubblewrap.
     runs-on: ubuntu-22.04
     timeout-minutes: 5
+    outputs:
+      version: ${{ steps.codex.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,7 +72,15 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
-      - run: bash scripts/github-test-codex-readonly.sh
+      - id: codex
+        run: bash scripts/github-test-codex-readonly.sh
+
+  codex-native:
+    needs: codex-readonly-sandbox
+    if: github.event_name != 'pull_request' && github.repository == 'linghaoSu/dev-agent'
+    uses: ./.github/workflows/docker-private-evidence.yml
+    with:
+      codex-version: ${{ needs.codex-readonly-sandbox.outputs.version }}
 
   validate:
     needs: [change-scope, codex-readonly-sandbox]
@@ -166,7 +176,7 @@ jobs:
           if-no-files-found: error
 
   postgres:
-    needs: change-scope
+    needs: [change-scope, codex-readonly-sandbox]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -197,10 +207,12 @@ jobs:
         if: env.RUN_PRODUCT == 'true'
       - run: bash scripts/github-test-postgres.sh dev-agent-postgres:test
         if: env.RUN_PRODUCT == 'true'
+        env:
+          CODEX_CLI_VERSION: ${{ needs.codex-readonly-sandbox.outputs.version }}
 
   build-main-images:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository != 'linghaoSu/dev-agent' && needs.change-scope.outputs.product != 'false'
-    needs: [change-scope, cli]
+    needs: [change-scope, cli, codex-readonly-sandbox]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -224,6 +236,8 @@ jobs:
           name: cli-dist
           path: cli/dist
       - name: Build and smoke-test the image
+        env:
+          CODEX_CLI_VERSION: ${{ needs.codex-readonly-sandbox.outputs.version }}
         run: bash scripts/github-build-image.sh "$COMPONENT" "dev-agent-$COMPONENT:$GITHUB_SHA"
       # The default docker builder can resolve the exact base we just built.
       # Verify the derived image on the same runner as its base.
@@ -278,11 +292,11 @@ jobs:
   prerelease-state:
     if: >-
       ${{ !cancelled() && needs.change-scope.result == 'success' && needs.validate.result == 'success' && needs.cli.result == 'success' &&
-          needs.postgres.result == 'success' &&
+          needs.postgres.result == 'success' && needs.codex-native.result == 'success' &&
           github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main' &&
           (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true) ||
            (github.event_name == 'push' && needs.change-scope.outputs.product == 'true')) }}
-    needs: [change-scope, validate, cli, postgres]
+    needs: [change-scope, validate, cli, postgres, codex-native]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -292,6 +306,7 @@ jobs:
       tag: ${{ steps.prerelease.outputs.tag }}
       id: ${{ steps.prerelease.outputs.id }}
       published: ${{ steps.prerelease.outputs.published }}
+      codex-version: ${{ needs.codex-native.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -305,11 +320,11 @@ jobs:
   images:
     if: >-
       ${{ !cancelled() && needs.validate.result == 'success' && needs.cli.result == 'success' &&
-          needs.postgres.result == 'success' &&
+          needs.postgres.result == 'success' && needs.codex-native.result == 'success' &&
           ((github.event_name == 'release' && needs.release-state.result == 'success' &&
             needs.release-state.outputs.published == 'false') ||
            (needs.prerelease-state.result == 'success' && needs.prerelease-state.outputs.published == 'false')) }}
-    needs: [validate, cli, postgres, release-state, prerelease-state]
+    needs: [validate, cli, postgres, codex-native, release-state, prerelease-state]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -334,6 +349,7 @@ jobs:
           path: cli/dist
       - name: Recover or publish the release image
         env:
+          CODEX_CLI_VERSION: ${{ needs.codex-native.outputs.version }}
           GHCR_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -346,6 +362,9 @@ jobs:
             test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$tagged")" = "$GITHUB_SHA"
             test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' "$tagged")" = "https://github.com/$GITHUB_REPOSITORY"
             test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$tagged")" = linux/amd64
+            if [[ "$COMPONENT" == runner ]]; then
+              test "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.codex-cli.version" }}' "$tagged")" = "$CODEX_CLI_VERSION"
+            fi
             if [[ "$COMPONENT" == server ]]; then
               docker run --rm "$tagged" sh -ec 'test ! -e /opt/plannotator; test ! -e /usr/local/bin/bun; test ! -e /usr/local/bin/plannotator'
             fi
@@ -512,6 +531,7 @@ jobs:
         component: [manager, rebase-manager, checkout, profile-checkout, codex, codex-playwright, playwright, claude-review]
     env: &substrate_addon_env
       COMPONENT: ${{ matrix.component }}
+      CODEX_VERSION: ${{ (matrix.component == 'codex' || matrix.component == 'codex-playwright') && needs.prerelease-state.outputs.codex-version || '' }}
       RELEASE_TAG: ${{ needs.prerelease-state.outputs.tag }}
       RELEASE_ID: ${{ needs.prerelease-state.outputs.id }}
       RELEASE_PUBLISHED: ${{ needs.prerelease-state.outputs.published }}
@@ -523,22 +543,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - &substrate_addon_version
-        name: Resolve Codex CLI version for runner add-ons
-        id: version
-        run: |
-          set -euo pipefail
-          if [[ "$COMPONENT" == codex || "$COMPONENT" == codex-playwright ]]; then
-            codex_version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/substrate-codex-runner.Dockerfile | head -n 1)"
-            [[ "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            printf 'codex=%s\n' "$codex_version" >> "$GITHUB_OUTPUT"
-          else
-            printf 'codex=\n' >> "$GITHUB_OUTPUT"
-          fi
       - name: Build add-on and stage its immutable receipt
         id: prepare
-        env:
-          CODEX_VERSION: ${{ steps.version.outputs.codex }}
         run: bash scripts/publish-substrate-addon-image.sh --prepare
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         if: steps.prepare.outputs.built == 'true'
@@ -577,11 +583,8 @@ jobs:
         with:
           name: substrate-receipt-${{ matrix.component }}
           path: ${{ runner.temp }}/substrate-receipt
-      - *substrate_addon_version
       - name: Match this role to the published release and its existing receipts
         id: prepare
-        env:
-          CODEX_VERSION: ${{ steps.version.outputs.codex }}
         run: bash scripts/publish-substrate-addon-image.sh --attach
       - name: Verify signed provenance and attach the release receipt
         env:
@@ -653,6 +656,7 @@ jobs:
       id-token: write
     env:
       COMPONENT: codex-session
+      CODEX_VERSION: ${{ needs.prerelease-state.outputs.codex-version }}
       RELEASE_TAG: ${{ needs.prerelease-state.outputs.tag }}
       SUBSTRATE_ADDON_SIGNER_WORKFLOW: .github/workflows/ci-and-release.yml
       GH_TOKEN: ${{ github.token }}
@@ -664,20 +668,14 @@ jobs:
         id: base
         run: |
           set -euo pipefail
-          codex_version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/substrate-codex-runner.Dockerfile | head -n 1)"
-          [[ "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          asset="substrate-codex-${codex_version}-${GITHUB_SHA}.json"
+          asset="substrate-codex-${CODEX_VERSION}-${GITHUB_SHA}.json"
           work="$(mktemp -d "$RUNNER_TEMP/codex-base.XXXXXXXX")"
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$work"
           codex_base="$(jq -er .image "$work/$asset")"
-          {
-            printf 'codex-version=%s\n' "$codex_version"
-            printf 'codex-base=%s\n' "$codex_base"
-          } >> "$GITHUB_OUTPUT"
+          printf 'codex-base=%s\n' "$codex_base" >> "$GITHUB_OUTPUT"
       - name: Build codex-session add-on and stage its immutable receipt
         id: prepare
         env:
-          CODEX_VERSION: ${{ steps.base.outputs.codex-version }}
           CODEX_BASE: ${{ steps.base.outputs.codex-base }}
           CODEX_BASE_RECIPE_COMMIT: ${{ github.sha }}
         run: bash scripts/publish-substrate-addon-image.sh

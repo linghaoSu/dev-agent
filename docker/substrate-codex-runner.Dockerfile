@@ -45,10 +45,11 @@ RUN --mount=type=secret,id=download_proxy \
 
 FROM ${NODE_IMAGE} AS codex-runtime
 ARG NPM_REGISTRY=https://registry.npmjs.org
-ARG CODEX_CLI_VERSION=0.174.0
+ARG CODEX_CLI_VERSION
 # Codex may only forward allowlisted shell variables. Pin CLI selection at the
 # executable boundary so repositories cannot trigger a second pnpm download.
-RUN apt-get update \
+RUN test -n "${CODEX_CLI_VERSION}" \
+    && apt-get update \
     && apt-get install -y --no-install-recommends bash ca-certificates git python3 ripgrep \
     && rm -rf /var/lib/apt/lists/* \
     && npm install --global --ignore-scripts --no-audit --no-fund \
@@ -57,7 +58,7 @@ RUN apt-get update \
     && printf '%s\n' '#!/bin/sh' 'export npm_config_manage_package_manager_versions=false' 'exec /usr/local/bin/ci-agent-pnpm "$@"' > /usr/local/bin/pnpm \
     && chmod 0755 /usr/local/bin/pnpm \
     && test "$(pnpm --version)" = 10.33.4 \
-    && codex --version \
+    && test "$(codex --version)" = "codex-cli ${CODEX_CLI_VERSION}" \
     && python3 -c 'import pathlib, subprocess' \
     && install -d -o node -g node /workspace
 LABEL io.dev-agent.codex-cli.version="${CODEX_CLI_VERSION}"

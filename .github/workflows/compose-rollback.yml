@@ -45,13 +45,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           verify() {
-            local sha tag asset image
+            local sha tag version asset image
             sha=$(git -C "$1" rev-parse HEAD)
             tag=v0.0.0-dev.$sha
-            asset=substrate-codex-0.174.0-$sha.json
+            version=$(bash scripts/released-codex-version.sh "$tag" "$sha")
+            asset=substrate-codex-$version-$sha.json
             image=ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:$2
             gh release download "$tag" --repo linghaoSu/dev-agent --pattern "$asset" --dir "$RUNNER_TEMP"
-            bash scripts/verify-substrate-addon-image.sh "$RUNNER_TEMP/$asset" codex "$tag" "$sha" "$sha" 0.174.0 "$image" > "$RUNNER_TEMP/$1.image"
+            bash scripts/verify-substrate-addon-image.sh "$RUNNER_TEMP/$asset" codex "$tag" "$sha" "$sha" "$version" "$image" > "$RUNNER_TEMP/$1.image"
           }
           verify baseline f5fa0e880ef5c4e4f8237b50cf6e5251b8b96bbb0f1128e15ea8cd5ce532a77c
           gh release download "v0.0.0-dev.$(git -C baseline rev-parse HEAD)" --repo linghaoSu/dev-agent \

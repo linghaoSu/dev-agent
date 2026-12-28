@@ -21,7 +21,7 @@ const requestId = (value: unknown): value is string | number => Number.isSafeInt
 
 interface OwnedThread { parent: string | null; activity: Activity; }
 
-/** Pinned rust-v0.174.0 app-server protocol. One observer owns one native session tree. */
+/** One app-server observer owns one native session tree. */
 export class CodexSessionCensus {
   private revision = 0;
   private connected = true;

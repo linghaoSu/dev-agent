@@ -30,13 +30,8 @@ case "$component" in
     ;;
   runner)
     npm_registry="${NPM_REGISTRY:-https://registry.npmjs.org}"
-    # Private review questions and native terminal peers require the exact
-    # Codex protocol exercised by the Docker and Substrate fixtures.
-    codex_version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/runner.Dockerfile)"
-    if [[ ! "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "${CODEX_CLI_VERSION:-$codex_version}" != "$codex_version" ]]; then
-      echo 'Runner requires the tested CODEX_CLI_VERSION from docker/runner.Dockerfile' >&2
-      exit 2
-    fi
+    codex_version="${CODEX_CLI_VERSION:-$(bash scripts/resolve-latest-npm-version.sh @openai/codex "$npm_registry")}"
+    [[ "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
     opencode_version="${OPENCODE_CLI_VERSION:-$(bash scripts/resolve-latest-npm-version.sh opencode-ai "$npm_registry")}"
     printf 'Resolved runner CLI versions: codex=%s opencode=%s\n' "$codex_version" "$opencode_version"
     args+=(--build-arg "NPM_REGISTRY=$npm_registry"

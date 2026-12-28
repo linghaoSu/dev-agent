@@ -10,7 +10,7 @@ it("checks the Session capability only with the full Session and Codex base veri
   const receipt = join(dir, "receipt.json");
   const verifier = fileURLToPath(new URL("../scripts/verify-substrate-addon-image.sh", import.meta.url));
   const releaseTag = "v0.0.0-dev.fixture", releaseCommit = "a".repeat(40), recipe = "b".repeat(40);
-  const baseRecipe = "c".repeat(40), version = "0.174.0";
+  const baseRecipe = "c".repeat(40), version = "1.2.3";
   const base = "ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:" + "d".repeat(64);
   const image = "ghcr.io/linghaosu/dev-agent-substrate-codex-session@sha256:" + "e".repeat(64);
   try {

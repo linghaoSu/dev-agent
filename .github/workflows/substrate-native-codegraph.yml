@@ -75,7 +75,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          codex="$(sed -n "s/^ARG CODEX_CLI_VERSION=//p" docker/runner.Dockerfile)"
+          codex="$(bash scripts/resolve-latest-npm-version.sh @openai/codex)"
           graph="$(sed -n "s/^ARG CODEGRAPH_VERSION=//p" docker/runner.Dockerfile)"
           claude="$(node -p 'require("./docker/agent-addons/package.json").dependencies["@anthropic-ai/claude-code"]')"
           [[ "$codex" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$graph" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$claude" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]

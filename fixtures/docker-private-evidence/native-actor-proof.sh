@@ -7,7 +7,7 @@ if [[ $# == 1 ]]; then
   tag=$1
 else
   [[ $# == 0 ]]
-  docker build --target substrate-codex -f docker/substrate-codex-runner.Dockerfile -t "$tag" .
+  docker build --build-arg "CODEX_CLI_VERSION=${CODEX_CLI_VERSION:?}" --target substrate-codex -f docker/substrate-codex-runner.Dockerfile -t "$tag" .
 fi
 test "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.substrate.private-question" }}' "$tag")" = v1
 test "$(docker image inspect --format '{{ json .Config.Entrypoint }}' "$tag")" = '["/usr/local/bin/ci-agent-runner"]'

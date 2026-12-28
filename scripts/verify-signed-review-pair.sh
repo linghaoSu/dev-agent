@@ -15,8 +15,7 @@ trap cleanup EXIT
 gh api "repos/$repo/releases/tags/$tag" | jq -e --arg tag "$tag" \
   '.tag_name == $tag and .draft == false and .published_at != null' >/dev/null
 test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "$sha"
-cli=$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/substrate-codex-runner.Dockerfile)
-[[ "$cli" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+cli=$(bash scripts/released-codex-version.sh "$tag" "$sha")
 
 # A receipt is not sufficient on its own. Check signer, platform, digest and
 # revision before running anything. Never fall back to a locally built image.

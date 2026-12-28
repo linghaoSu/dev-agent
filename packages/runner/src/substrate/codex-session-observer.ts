@@ -56,7 +56,7 @@ export class CodexSessionObserver {
 
   relayFrame(direction: "tui" | "native", data: Buffer, binary: boolean): boolean {
     if (binary || data.length > 1024 * 1024) {
-      // rust-v0.174.0 OutgoingResponse serializes id before result. Never
+      // Codex OutgoingResponse serializes id before result. Never
       // parse an oversized transcript, forward it, or forget the idle census.
       if (!binary && direction === "native") {
         const response = /^\{"id":"([^"]{1,96})","result":/.exec(data.subarray(0, 128).toString("latin1"));
