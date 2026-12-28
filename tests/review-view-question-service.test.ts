@@ -361,7 +361,11 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
       expect((await steer(21, {}, "https://other.example.test")).statusCode).toBe(403);
       expect((await steer(21, { viewTaskId: "outdated" })).statusCode).toBe(409);
       expect((await steer(21, { text: " " })).statusCode).toBe(422);
-      expect(direct).not.toHaveBeenCalled();
+      // The other developer shares the credential. The direction store still checks the question owner.
+      expect(direct).toHaveBeenCalledTimes(mode === "native" ? 1 : 0);
+      if (mode === "native") {
+        expect(direct.mock.calls[0]?.[0]).toMatchObject({ gitlabUserId: 22, questionId: id, credentialId: "mine" });
+      }
       const receipt = await steer();
       expect(receipt.statusCode).toBe(mode === "native" ? 202 : 409);
       if (mode !== "native") expect(direct).not.toHaveBeenCalled();
