@@ -10,6 +10,10 @@ childProcess.spawnSync = (file, args, options) => {
   assert.equal(file, "/usr/local/bin/agy");
   return spawnSync(process.execPath, [fileURLToPath(new URL("agy.mjs", import.meta.url)), ...args], options);
 };
+process.execve = (file, [program, ...args], env) => {
+  assert.equal(program, file);
+  assert.equal(childProcess.spawnSync(file, args, { env, stdio: "inherit" }).status, 0);
+};
 syncBuiltinESMExports();
 
 globalThis.fetch = async (url, { headers, redirect }) => {

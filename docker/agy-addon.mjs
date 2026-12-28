@@ -85,7 +85,10 @@ function launch(auth, home) {
       input: JSON.stringify({ event: "user", message: { content } }) + "\n",
     };
   }
-  const child = spawnSync("/usr/local/bin/agy", flags, { env, ...io });
+  // The native PTY owns the temporary home and must reap AGY itself before removing it.
+  const cli = "/usr/local/bin/agy";
+  if (nativeTerminal) return process.execve(cli, [cli, ...flags], env);
+  const child = spawnSync(cli, flags, { env, ...io });
   if (child.error || child.status !== 0) throw new Error();
   if (command === "run") return result(child.stdout, auth.GEMINI_API_KEY);
 }
