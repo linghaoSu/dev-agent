@@ -89,7 +89,7 @@ export function createDockerTaskRuntime(
 ): DockerTaskRuntime {
   const proxyTokenFileSupport = new Map<string, boolean>();
   return {
-    inspectMrExecution: identity => runner.inspectMrExecution?.(identity) ?? Promise.resolve("unknown"),
+    inspectMrExecution: (identity, retire) => runner.inspectMrExecution?.(identity, retire) ?? Promise.resolve("unknown"),
     canRecoverRetainedReview: Boolean(receipts),
     async observeExecutionFailure({ task, error }) {
       return { status: task.status === "RUNNING" && error instanceof TaskExecutionUnconfirmedError ? "unconfirmed" : "unclassified" };

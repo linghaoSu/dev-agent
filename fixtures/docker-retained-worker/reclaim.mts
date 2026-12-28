@@ -566,6 +566,11 @@ async function scenario(
         const assembly = await prepareDockerRetainedExecAssembly({ workspaceRoot: join(root, "workspaces"), db: storeClient });
         assert(assembly);
         const apiRunner = assembly.runner;
+        const bound = { taskId: task.id, containerId: original.id, containerName: retained.containerId!,
+          imageId: docker("inspect", "--format", "{{.Image}}", original.id), engineId: docker("info", "--format", "{{.ID}}"),
+          execId: stored.execId, commandHash: stored.commandHash };
+        assert.equal(await apiRunner.inspectMrExecution(bound), "running");
+        assert.equal(await apiRunner.inspectMrExecution({ ...bound, engineId: "different-engine" }), "unknown");
         const cancelQueue = createTaskQueue(undefined);
         try {
           const config = loadConfig({ GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-retained-token",
@@ -601,6 +606,10 @@ async function scenario(
           assert.equal(stopped.ContainerID, original.id);
           assert.equal((await engine.inspectContainer(original.id)).State.Running, true);
           assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
+          assert.equal(await apiRunner.inspectMrExecution(bound), "stopped");
+          assert.equal((await engine.inspectContainer(original.id)).State.Running, true);
+          assert.equal(await apiRunner.inspectMrExecution(bound, true), "stopped");
+          assert.equal(await apiRunner.inspectMrExecution(bound), "stopped");
           console.log("Ordinary Docker review cancellation stopped the original Exec after loss of the Start reply");
           if (loseCancellationReply) {
             assert.equal(stopRequests, 1);

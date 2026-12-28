@@ -133,6 +133,10 @@ func (r *Runner) Prepare() error {
 	}
 	if r.current.State == "running" {
 		r.current.State, r.current.Error = "failed", "runner_restarted"
+		if r.current.MRScope != "" && r.current.Interrupted != nil && r.current.ProcessGroup > 0 &&
+			syscall.Kill(-r.current.ProcessGroup, 0) == syscall.ESRCH {
+			r.current.WorkspaceDigest = r.saveMRWorkspace(r.current.TargetSHA)
+		}
 		return r.persist()
 	}
 	return nil

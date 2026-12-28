@@ -237,7 +237,7 @@ export class DockerAgentRunner implements AgentRunner {
     return id;
   }
 
-  async inspectMrExecution(bound: RetainedExecIdentity & { containerName: string; engineId: string }): Promise<"running" | "stopped" | "unknown"> {
+  async inspectMrExecution(bound: RetainedExecIdentity & { containerName: string; engineId: string }, retire = false): Promise<"running" | "stopped" | "unknown"> {
     if (!this.retainedEngine || !bound.engineId || await this.engineId() !== bound.engineId) return "unknown";
     const named = await this.containerLaunch(bound.containerName);
     if (named && named.containerId !== bound.containerId) return "unknown";
@@ -250,7 +250,8 @@ export class DockerAgentRunner implements AgentRunner {
       if (exec.Running) return "running";
       if (exec.Running !== false || !Number.isInteger(exec.ExitCode) || exec.ExitCode < 0 || exec.ExitCode > 255) return "unknown";
     }
-    // Remove the exact stopped attempt before handing off. A delayed Exec.Start cannot then write into the old tree.
+    // Only the caller holding the MR and terminal fences may retire the container.
+    if (!retire) return "stopped";
     await this.stopPersistentContainer(bound.containerId);
     return await this.containerLaunch(bound.containerId) ? "unknown" : "stopped";
   }

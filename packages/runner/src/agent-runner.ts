@@ -285,7 +285,7 @@ export interface RetainedContainerExecution {
  */
 export interface AgentRunner {
   inspectMrExecution?(identity: { taskId: string; containerId: string; containerName: string; imageId: string;
-    execId: string; commandHash: string; engineId: string }): Promise<"running" | "stopped" | "unknown">;
+    execId: string; commandHash: string; engineId: string }, retire?: boolean): Promise<"running" | "stopped" | "unknown">;
   /** Launch facts of a retained sandbox; undefined when it does not exist. */
   containerLaunch(containerName: string): Promise<{
     image: string;

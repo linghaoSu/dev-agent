@@ -218,7 +218,7 @@ describe("operator review rerun API", () => {
         const task = (await store.getTask(taskId))!;
         if (!native) {
           expect(task).toMatchObject({ headSha, generation, approvalActor, payload: {
-            mrWorkspaceMode: "inherit", approvedPlan: { artifactId, planHash, approvalNoteId, retryOfTaskId: source.id },
+            runnerRoute: "docker", mrWorkspaceMode: "inherit", approvedPlan: { artifactId, planHash, approvalNoteId, retryOfTaskId: source.id },
           } });
           expect(await store.getMergeRequestPlanArtifact(artifactId)).toMatchObject({ implementationTaskId: taskId, approvalActor, approvalNoteId });
           expect((await submit()).statusCode).toBe(409);

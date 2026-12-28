@@ -581,7 +581,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     for (const key of ["taskBranchReadback", "mrImplementation", "mrRecovery", "mrRestartRequest", "mrStopped", "mrPublication", "nativeResume", "substratePublicationReconciliationAttempts"]) {
       delete (payload as Record<string, unknown>)[key];
     }
-    createInput.payload = payload;
+    createInput.payload = isPinnedSubstrateReview(sourceTask) ? payload : payloadWithRunnerRoute(payload, "docker");
   }
   const priorContext = approvedPlan ? runnerContextReuseFromPayload(createInput.payload)?.previous : undefined;
   const nativeSource = isPinnedSubstrateReview(sourceTask);
@@ -671,7 +671,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     : mrPlan.approved ? await store.tryCreateApprovedMrRetry(requested, mrPlan.approved)
     : await store.tryCreateTask(requested);
   if (!reservation) return { statusCode: 409, body: {
-    error: mrPlan.approved ? "实施任务绑定已变更，请刷新当前计划" : "修订的计划版本已失效，请刷新当前计划",
+    error: mrPlan.approved ? "实施任务绑定已变更，或原执行仍待核对。请查看原任务和当前计划。" : "修订的计划版本已失效，请刷新当前计划",
   } };
   if (!reservation.created && requested.trigger === "SLASH_REVIEW" && !matchesRetryPreferences(reservation.task, requested)) {
     return { statusCode: 409, body: { error: "Merge request review with different preferences already active", taskId: reservation.task.id } };

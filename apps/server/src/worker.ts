@@ -525,6 +525,7 @@ interface AdmittedTask {
   /** The credential scope gate's outcome; undefined when the task was RUNNING (recovered) rather than PENDING. */
   credentialScopeOutcome: WorkerCredentialGateOutcome | undefined;
   mrHandoff?: MrRecovery;
+  retireMrContainer?: boolean;
   /** consolidation-plan-2026-11「1.3 的 MR 拆分」H4: the module's agent task handler for this trigger, if one is registered. */
   agentHandler?: AgentTaskHandler;
   substrateReview?: NonNullable<WorkerPreparationDependencies["substrateReview"]>;
@@ -1134,6 +1135,9 @@ export class Worker {
       if (!auth.ok || await this.readAuthorizedDirectMrSource(current.task, auth.token, runnerAbortController.signal) !== runningTask.headSha) {
         throw new Error("原批准人的权限或 MR 源分支已变化，已停止恢复。");
       }
+      if (prior && admitted.retireMrContainer && await this.dockerTaskRuntime.inspectMrExecution(prior, true) !== "stopped") {
+        throw new Error("原 Docker 容器状态已变化，已暂停交接。");
+      }
       if (prior && handoff.mode === "inherit") {
         if (!await mrWorkspacePresent(prior.workspacePath)) {
           handoff.mode = "fresh";
@@ -1557,7 +1561,9 @@ export class Worker {
         if (!auth.ok || await this.readAuthorizedDirectMrSource(current, auth.token, signal) !== current.headSha) {
           throw new Error("批准人或原 MR 源分支已变化，不能自动恢复。");
         }
-        await substrateReview?.verifyScopedMrPublication(current, signal);
+        const route = substrateReview?.forTask?.(current);
+        if (!route) throw new Error("无法核验原生实施任务的项目授权。");
+        await route.verifyScopedMrPublication(current, signal);
         if (!await this.store.setTaskPayloadKeyIfStatus({ id: current.id, status: "RUNNING", liveRunOwner: runOwner,
           key: "mrRecovery", value: { automatic: true, mode: "inherit", missing: false, actorUid: restart } })) {
           throw new Error("原生实施任务的执行权已变化。");
@@ -3453,6 +3459,7 @@ export class Worker {
       }
       return false;
     }
+    admitted.retireMrContainer = prior.runOwner !== stopped;
     admitted.mrHandoff = { prior, automatic, mode: !automatic && payload.mrWorkspaceMode === "fresh" ? "fresh" : "inherit", missing: false };
     return true;
   }

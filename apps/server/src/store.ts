@@ -3002,6 +3002,9 @@ export class InMemoryStore implements TaskStore {
   async tryCreateApprovedMrRetry(input: CreateTaskInput, expected: MergeRequestPlanArtifact) {
     const latest = this.latestMergeRequestPlanArtifact(expected.projectId, expected.mergeRequestIid, expected.headSha, expected.generation);
     if (!latest || !matchesApprovedRetry(latest, expected)) return undefined;
+    const prior = this.tasks.get(latest.implementationTaskId!);
+    if (prior?.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || (prior.status !== "FAILED" && prior.status !== "CANCELLED") ||
+      Object.hasOwn(prior.payload ?? {}, "mrPublication") || Object.hasOwn(prior.payload ?? {}, "substrateApprovedMrPublication")) return undefined;
     const result = this.tryCreateTaskUnlocked(input);
     if (result.created) this.mergeRequestPlanArtifacts.set(latest.id, {
       ...latest, implementationTaskId: result.task.id, updatedAt: new Date().toISOString(),

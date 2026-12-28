@@ -562,7 +562,8 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     try {
       if (browser) await once(verifier.listen(playwrightSocket), "listening");
       const readMr = GitLabClient.prototype.getMergeRequest;
-      vi.spyOn(GitLabClient.prototype, "getProject").mockImplementation(gitlabClient.getProject);
+      const readProject = GitLabClient.prototype.getProject;
+      const projectRead = vi.spyOn(GitLabClient.prototype, "getProject").mockImplementation(gitlabClient.getProject);
       const readImplementation = vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(getMergeRequest);
       vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
         name: source, can_push: true, commit: { id: await head() },
@@ -685,7 +686,8 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       if (scenario === "slash_fix") {
         // The question has a different MR and uses the fixture's read-only fetch.
         duringRepair = async () => {
-          await readImplementation.withImplementation(readMr, () => exerciseCleanupOverlap(store, approved.taskId, native, sandbox));
+          await projectRead.withImplementation(readProject, () =>
+            readImplementation.withImplementation(readMr, () => exerciseCleanupOverlap(store, approved.taskId, native, sandbox)));
         };
       }
       expect(requests).toHaveLength(0);

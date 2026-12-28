@@ -2078,7 +2078,8 @@ describePrisma("Substrate Plannotator plan actions", () => {
         artifactId: saved.id, approvalNoteId: "fixture", implementationTaskId,
         expectedPrevious: { taskId: implementation.id, updatedAt: saved.updatedAt },
       });
-      const bindings = await Promise.all([retry(randomUUID()), retry(randomUUID())]);
+      const replacement = await store.createTask({ ...baseTask, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", dedupeSuffix: randomUUID() });
+      const bindings = await Promise.all([retry(replacement.id), retry(replacement.id)]);
       expect(bindings.filter(Boolean)).toHaveLength(1);
       expect((await store.getMergeRequestPlanArtifact(saved.id))?.implementationTaskId)
         .toBe(bindings.find(Boolean)?.implementationTaskId);
@@ -2086,6 +2087,10 @@ describePrisma("Substrate Plannotator plan actions", () => {
       const reserve = () => store.tryCreateApprovedMrRetry({
         ...baseTask, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", rerunReason: "manual_task_rerun",
       }, original);
+      expect(await reserve()).toBeUndefined();
+      await store.updateTask(replacement.id, { status: "FAILED", payload: { mrPublication: { published: false } } });
+      expect(await reserve()).toBeUndefined();
+      await store.updateTask(replacement.id, { payload: {} });
       const results = await Promise.all([reserve(), reserve()]);
       const winners = results.filter(r => r?.created);
       expect(winners).toHaveLength(1);
