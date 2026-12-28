@@ -149,6 +149,18 @@ if (location.pathname === "/reviews/signed-out") {
   history.back();
   await wait(() => history.state?.usr?.rvReturn?.anchor?.id === "origin-note" &&
     Math.abs(thread().getBoundingClientRect().top - beforeThread) <= 2, "discussion was not restored on return");
+  const fileButton = document.querySelector('[data-tok="destination#file"]');
+  const moduleToken = document.querySelector('[data-tok="origin#1"]');
+  for (const anchor of [fileButton, moduleToken]) {
+    if (anchor === fileButton) anchor.click();
+    else pressKey(anchor, "Enter", { altKey: true, shiftKey: true });
+    await wait(() => document.querySelector(".rv-refs-preview .rv-def-peek-code")?.textContent.includes("./b") &&
+      document.querySelector(".rv-refs-summary")?.textContent.includes("1 处"), "file reference preview missing");
+    document.querySelector('.rv-def-peek [role="tab"]').click();
+    await wait(() => document.querySelector(".rv-def-peek-code")?.textContent.includes("const item0"), "module did not open the target file");
+    pressKey(document.querySelector(".rv-def-peek"), "Escape");
+    await wait(() => !document.querySelector(".rv-def-peek") && document.activeElement === anchor, "file peek failed to restore focus");
+  }
   await render("private-selection", 14);
   const questionDialog = 'dialog[aria-label="智能问答"][open]';
   const openQuestions = () => [...document.querySelectorAll(".rv-main-inner .rv-chat-launcher")]
@@ -665,16 +677,16 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
   };
   const position = { headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha };
   const navFiles = ["origin", "destination"].map((fileId, i): DiffFile => {
-    const count = i ? 96 : 1;
+    const count = i ? 96 : 2;
     return { ...renamed, fileId, change: "added", oldPath: null, newPath: i ? "b.ts" : "a.ts",
       additions: count, deletions: 0, oldLineCount: 0, newLineCount: count, hunks: [{
         hunkId: fileId + "-hunk", oldStart: 0, oldLines: 0, newStart: 1, newLines: count, header: "",
         lines: Array.from({ length: count }, (_, row) => ({ kind: "add" as const, newLine: row + 1,
-          text: !i ? "target();" : row === count - 1 ? "function target() {}" : "const item" + row + " = " + row + ";" })),
+          text: !i ? row ? 'import "./b";' : "target();" : row === count - 1 ? "function target() {}" : "const item" + row + " = " + row + ";" })),
       }] };
   });
   const navigationView = { ...withoutIndex, view: { ...base.view, id: "jump-navigation", mergeRequestIid: 17, status: "READY" },
-    diff: { ...withoutIndex.diff!, files: navFiles }, hover: { ...hover!, status: "ready", headSha: base.view.headSha,
+    diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: navFiles }, hover: { ...hover!, status: "ready", headSha: base.view.headSha,
       source: { ts: { tool: "TypeScript", version: "5.9" } }, indexedFileIds: ["origin"], unindexedFiles: [] } };
   const fileId = "fold-file";
   const gap = { fileId, side: "new", line: 2, endLine: 3 };
@@ -724,7 +736,17 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       if (url.pathname.endsWith("/jump-navigation")) return send(navigationView);
       if (url.pathname.endsWith("/files/origin")) return send({ hunks: navFiles[0]!.hunks,
         hover: { diagnostics: [], tokens: [{ line: 1, col: 1, len: 6, hover: "function target(): void",
-          def: { fileId: "destination", path: "b.ts", line: 96 } }] } });
+          def: { fileId: "destination", path: "b.ts", line: 96 } },
+          { line: 2, col: 9, len: 3, hover: 'module "b.ts"', def: { fileId: "destination", path: "b.ts", line: 1, module: true } }] } });
+      const file = url.searchParams.get("fileId"), token = url.searchParams.get("token");
+      if ((file === "origin" && token === "1") || (file === "destination" && token === "file")) {
+        if (url.pathname.endsWith("/references")) return send({ status: "ready", source: "precise", total: 1, listed: 1, changed: 1,
+          files: [{ path: "a.ts", fileId: "origin", refs: [{ id: 0, where: "changed", line: 2, col: 9, len: 3 }] }] });
+        const source = url.pathname.endsWith("/references/source");
+        const line = source ? 2 : 1;
+        return send({ origin: "diff", side: "new", path: source ? "a.ts" : "b.ts", sha: base.view.headSha, declStart: line,
+          declEnd: line, nameLine: line, start: 1, end: 2, totalLines: 2, lines: source ? ["target();", 'import "./b";'] : ["const item0 = 0;", ""] });
+      }
       if (url.pathname.endsWith("/discussions")) return send({ currentUser: base.currentUser, discussions: [{
         discussionId: "origin-note", anchor: { hunkId: "origin-hunk", side: "new", line: 1 },
         resolvable: true, resolved: false, outdated: false, notes: [{ noteId: "origin-note", author: base.currentUser,

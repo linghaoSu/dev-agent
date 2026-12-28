@@ -10679,6 +10679,8 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view .rv-file-header>.rv-file-name{font-size:12px;overflow-wrap:anywhere;min-width:0}
 .review-view .rv-file-stats{font-size:11px;display:flex;gap:7px;white-space:nowrap}
 .review-view .rv-file-header .rv-viewed-label{margin-left:auto}
+.review-view .rv-file-header .rv-text-button[aria-expanded=true]{color:var(--accent-strong);background:var(--accent-soft)}
+.review-view .rv-file-references{scroll-margin-top:calc(var(--rv-sticky-top,0px) + var(--rv-file-header-h,41px))}
 .review-view .rv-viewed-label{display:inline-flex;align-items:center;gap:7px;color:var(--text-muted);font-size:11px;min-height:32px;cursor:pointer;white-space:nowrap}
 .review-view input[type="checkbox"]{appearance:none;width:14px;height:14px;border:1px solid var(--control-line);border-radius:3px;background:var(--surface);display:inline-grid;place-content:center;margin:0;vertical-align:middle;flex:none;cursor:pointer}
 .review-view input[type="checkbox"]:checked{background:var(--text);border-color:var(--text)}

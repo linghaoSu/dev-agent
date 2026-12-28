@@ -15,6 +15,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { reviewFileDefinition } from "@ci-agent/shared";
 import type { DiffFile, NormalizedUnit, ReviewViewComponentDoc, ReviewViewLookupAnchor, ReviewViewDefinitionSource, ReviewViewHoverDef, ReviewViewHoverDiagnostic, ReviewViewHoverRef, ReviewViewHoverSummary, ReviewViewHoverSymbol, ReviewViewHoverToken, ReviewViewReferencePlace, ReviewViewReferences } from "@ci-agent/shared";
 
 import type { ReviewViewDefinitionRequest } from "../../api.ts";
@@ -107,6 +108,12 @@ export function parseAddress(address: string | undefined): { fileId: string; ind
   const digits = side === "old" ? rest.slice(1) : rest;
   const index = Number(digits);
   return at > 0 && digits !== "" && Number.isInteger(index) && index >= 0 ? { fileId: address.slice(0, at), index, side } : null;
+}
+
+function peekAddress(anchor: HTMLElement) {
+  const address = anchor.dataset.tok;
+  if (address?.endsWith("#file")) return { fileId: address.slice(0, -5), index: "file", side: "new" } as const;
+  return parseAddress(address);
 }
 
 /** The bar under a line with a new diagnostic; `colSpan` leaves the annotation column to the table. */
@@ -485,8 +492,8 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
 
   const openPeek = useCallback(
     (anchor: HTMLElement, trail: string[] = [], tab: PeekTab = "definition") => {
-      const address = parseAddress(anchor.dataset.tok);
-      const rowId = anchor.closest<HTMLElement>("tr[id]")?.id;
+      const address = peekAddress(anchor);
+      const rowId = anchor.closest<HTMLElement>(address?.index === "file" ? ".rv-diff-file" : "tr[id]")?.id;
       if (!address || !rowId) return;
       close();
       const previous = peekStateRef.current;
@@ -1300,7 +1307,7 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
   // history entry and return to the exact side and token after lazy loading.
   const jumpToDefinition = useCallback((anchor: HTMLElement, target: Extract<DefinitionTarget, { kind: "diff" | "gap" }>,
     def: ReviewViewHoverDef | undefined) => {
-    const address = parseAddress(anchor.dataset.tok);
+    const address = peekAddress(anchor);
     const file = address && context.files.find(candidate => candidate.fileId === address.fileId);
     const path = address?.side === "old" ? file?.oldPath : file?.newPath;
     const line = anchor.closest("code[data-number]")?.getAttribute("data-number");
@@ -1428,16 +1435,24 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
     };
   }, [defPeek]);
 
+  // A sticky file header may be many screens below its inline panel.
+  useLayoutEffect(() => {
+    if (defPeek?.index === "file" && slot?.element.id === peekSlotId(defPeek.rowId)) slot.element.scrollIntoView({ block: "nearest" });
+  }, [defPeek?.index, defPeek?.rowId, slot?.element]);
+
   // §18.8.19 the peek's code: any identifier opens a lookup card (new side only, with the lookup route).
   const lookupCall = context.lookup;
   const chain = defPeek?.chain ?? [];
   const lastChain = chain[chain.length - 1];
-  const baseLevel = (() => {
-    if (!defPeek) return undefined;
-    const slice = hover.slices[defPeek.fileId];
-    const token = (defPeek.side === "old" ? slice?.oldTokens : slice?.tokens)?.[defPeek.index];
-    return token ? cardContent(token, "", defPeek.trail, slice?.symbols ?? EMPTY_SYMBOLS) : undefined;
-  })();
+  const peekFile = defPeek && context.files.find(file => file.fileId === defPeek.fileId);
+  const peekPath = (defPeek?.side === "old" ? (peekFile?.oldPath ?? peekFile?.newPath) : (peekFile?.newPath ?? peekFile?.oldPath)) ?? "";
+  const peekSlice = defPeek && hover.slices[defPeek.fileId];
+  const peekSymbols = peekSlice?.symbols ?? EMPTY_SYMBOLS;
+  const peekToken = defPeek && defPeek.index !== "file" ? (defPeek.side === "old" ? peekSlice?.oldTokens : peekSlice?.tokens)?.[defPeek.index] : undefined;
+  const fileDef = defPeek?.index === "file" ? reviewFileDefinition(peekFile ?? undefined) : undefined;
+  const baseLevel: CardContent | undefined = fileDef
+    ? { def: fileDef, text: `module "${fileDef.path}"`, lang: "typescript", truncated: false }
+    : peekToken && defPeek ? cardContent(peekToken, peekPath, defPeek.trail, peekSymbols) : undefined;
   const tokenAnchor: ReviewViewLookupAnchor | null = defPeek && defPeek.side === "new"
     ? { token: { fileId: defPeek.fileId, side: "new", token: defPeek.index, ...(defPeek.trail.length ? { symbol: defPeek.trail[defPeek.trail.length - 1]! } : {}) } }
     : null;
@@ -1452,8 +1467,8 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
   const ondemandFiles = useRef<Record<string, string>>({});
   const ondemandOf = useCallback(
     async (at: ReviewViewLookupAnchor, def: ReviewViewHoverDef | undefined, fallback: ReviewViewReferences): Promise<ReviewViewReferences> => {
-      if (!lookupCall || !def?.col) return fallback;
-      const { body } = await lookupCall({ at, kind: "references", line: def.line, col: def.col });
+      if (!lookupCall || (!def?.col && !def?.module)) return fallback;
+      const { body } = await lookupCall({ at, kind: def.module ? "fileReferences" : "references", line: def.line, col: def.col ?? 1 });
       if (body.status === "ready" && body.references) {
         ondemandFiles.current = body.fileAt ?? {};
         return body.references;
@@ -1492,18 +1507,12 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
   });
 
   const peekNode = (() => {
-    if (!defPeek || !slot) return null;
-    const peekSlice = hover.slices[defPeek.fileId];
-    const peekToken = (defPeek.side === "old" ? peekSlice?.oldTokens : peekSlice?.tokens)?.[defPeek.index];
-    if (!peekToken) return null;
-    const peekSymbols = peekSlice?.symbols ?? EMPTY_SYMBOLS;
-    const peekFile = context.files.find((candidate) => candidate.fileId === defPeek.fileId);
-    const peekPath = (defPeek.side === "old" ? (peekFile?.oldPath ?? peekFile?.newPath) : (peekFile?.newPath ?? peekFile?.oldPath)) ?? "";
-    const level = cardContent(peekToken, peekPath, defPeek.trail, peekSymbols);
+    if (!defPeek || !slot || !baseLevel) return null;
+    const level = baseLevel;
     // §18.8.21 every trail level of the token's peek; a lookup level only when it is the component again.
     const peekDocKey =
-      defPeek.side !== "new" ? undefined : lastChain ? lastChain.docKey ?? docKeyAt(peekToken, { name: lastChain.name, ...(lastChain.def.external ? { external: lastChain.def.external } : {}) }) : docRefOf(peekToken)?.doc;
-    const levelTarget = definitionTarget(level.def, definitionContext(defPeek.fileId, peekToken.line, defPeek.anchor, defPeek.side));
+      defPeek.side !== "new" || !peekToken ? lastChain?.docKey : lastChain ? lastChain.docKey ?? docKeyAt(peekToken, { name: lastChain.name, ...(lastChain.def.external ? { external: lastChain.def.external } : {}) }) : docRefOf(peekToken)?.doc;
+    const levelTarget = definitionTarget(level.def, definitionContext(defPeek.fileId, peekToken?.line ?? -1, defPeek.anchor, defPeek.side));
     const toLevel = (next: string[]) => {
       hidePeek();
       openPeek(defPeek.anchor, next, defPeek.tab);
@@ -1514,7 +1523,7 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
       ? {
           load: loadReferences,
           loadSource: loadReferenceSource,
-          here: { path: peekPath, line: peekToken.line },
+          ...(peekToken && { here: { path: peekPath, line: peekToken.line } }),
           placeTarget: (path: string, place: ReviewViewReferencePlace) => {
             const fileId = defPeek.side === "old"
               ? context.files.find(file => file.change !== "added" && file.oldPath === path)?.fileId
@@ -1530,7 +1539,7 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
         }
       : undefined;
     // §18.8.19 references: precise and code index first; without a precise list, the lookup session's.
-    const baseReferences = referenceProps && tokenAnchor
+    const baseReferences = referenceProps && tokenAnchor && !level.def?.module
       ? {
           ...referenceProps,
           load: baseReferencesLoad,
@@ -1595,7 +1604,7 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
           doc={chained ? chained.doc : level.doc}
           key={`${defPeek.fileId}#${defPeek.index}`}
           load={chained?.load ?? loadDefinition}
-          name={defPeek.anchor.textContent ?? ""}
+          name={fileDef ? basename(fileDef.path) : defPeek.anchor.textContent ?? ""}
           onAction={(action) => peekAction(action, chained?.def ?? level.def)}
           onClose={() => {
             hidePeek();

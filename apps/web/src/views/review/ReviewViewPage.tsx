@@ -1120,6 +1120,9 @@ function ReviewWorkspace({
       unindexed,
       paneProps: hoverCard.paneProps,
       peekRowId: hoverCard.peek?.rowId ?? null,
+      ...(hoverFiles.active && diff.headSha === view.headSha && {
+        openFileReferences: (anchor: HTMLElement) => hoverCard.peek?.anchor === anchor ? hoverCard.closePeek() : hoverCard.openPeek(anchor, [], "references"),
+      }),
     },
     ...(i18nSnapshot
       ? {

@@ -1455,6 +1455,8 @@ export interface ReviewViewHoverDef {
   /** Repo-relative path on `headSha` (on `baseSha` with `side: "base"`); for `external`, the path inside the package. */
   path: string;
   line: number;
+  /** A module specifier opens the file at line 1 and lists imports of the file itself. */
+  module?: true;
   /**
    * §18.8.18 the name's column as the extractor reports it (TS: UTF-16,
    * Go: bytes; 1-based): with `path` and `line` it keys the definition's
@@ -1482,6 +1484,12 @@ export interface ReviewViewHoverDef {
    * for files outside the cache (the bundled TypeScript's lib).
    */
   cachePath?: string;
+}
+
+/** The file header addresses the new path of a source file in the displayed diff. */
+export function reviewFileDefinition(file: DiffFile | undefined): ReviewViewHoverDef | undefined {
+  if (!file?.newPath || file.binary || file.generated || file.change === "deleted" || !/\.(?:[cm]?ts|tsx|vue)$/i.test(file.newPath) || /\.d\.ts$/i.test(file.newPath)) return undefined;
+  return { fileId: file.fileId, path: file.newPath, line: 1, module: true };
 }
 
 /**
@@ -2106,13 +2114,13 @@ export interface ReviewViewReferencePlace {
  * of a stored token (or symbol), or an id an earlier lookup answer issued.
  */
 export type ReviewViewLookupAnchor =
-  | { token: { fileId: string; side: "new"; token: number; symbol?: string } }
+  | { token: { fileId: string; side: "new"; token: number | "file"; symbol?: string } }
   | { lookup: string };
 
 export interface ReviewViewLookupRequest {
   at: ReviewViewLookupAnchor;
   /** `quickinfo`: the card at line:col; `references`: who uses the definition there; `open`: the file's source around `line`. */
-  kind: "quickinfo" | "references" | "open";
+  kind: "quickinfo" | "references" | "fileReferences" | "open";
   line: number;
   /** 1-based, UTF-16 (quickinfo / references). */
   col?: number;

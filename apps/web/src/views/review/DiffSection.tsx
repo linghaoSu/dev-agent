@@ -1,6 +1,6 @@
 import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router-dom";
-import { generatedReasonText, hunkLines, isTestPath, type DiffFile, type DiffHunk, type DiffLine, type IntentConflict, type NormalizedReviewView, type NormalizedUnit, type ProfileFilteredFinding, type ReviewViewI18nOccurrence, type ReviewViewI18nSnapshot } from "@ci-agent/shared";
+import { generatedReasonText, hunkLines, isTestPath, reviewFileDefinition, type DiffFile, type DiffHunk, type DiffLine, type IntentConflict, type NormalizedReviewView, type NormalizedUnit, type ProfileFilteredFinding, type ReviewViewI18nOccurrence, type ReviewViewI18nSnapshot } from "@ci-agent/shared";
 
 import type { ReviewViewBackend } from "./backend.ts";
 import { ContextGap, requestReveal } from "./ContextGap.tsx";
@@ -37,6 +37,7 @@ import type { HoverFiles, LazyLines } from "./hooks.ts";
 import { HighlightedLine } from "./HighlightedLine.tsx";
 import { changedRanges, diagnosticsByLine, lineRuns, probeAddress, probeRanges, probeSides, tokensByLine, type HoverToolbarState, type IndexedToken, type Run } from "./hover.ts";
 import { DiagnosticRow, HoverToolbarStatus, PeekSlotRow, tokenAddress, type PaneProps } from "./HoverViews.tsx";
+import { peekSlotId } from "./peek.ts";
 import { occurrencesByLine } from "./i18n.ts";
 import { I18nInlineBadge, I18nToolbarControls, type I18nCardController } from "./I18nViews.tsx";
 import { fileLineCount, highlightFile, peekFileSyntax, rowSyntax, type FileSyntax, type SyntaxSpan } from "./syntax.ts";
@@ -222,6 +223,7 @@ export interface HoverEnv {
   paneProps: PaneProps;
   /** §18.8.14 `rowDomId` of the row the definition peek is open under; the row gets a slot after it. */
   peekRowId?: string | null;
+  openFileReferences?: (anchor: HTMLElement) => void;
 }
 
 export interface I18nEnv {
@@ -503,10 +505,12 @@ function LayeredLine({
     }
     if (run.token === undefined) return <Fragment key={position}>{pieces}</Fragment>;
     const name = run.pieces.map((piece) => piece.text).join("");
+    const slice = env?.hover.files.slices[fileId];
+    const def = (side === "old" ? slice?.oldTokens : slice?.tokens)?.[run.token]?.def;
     return (
       <span
         aria-haspopup="dialog"
-        aria-label={`查看 ${name} 的类型`}
+        aria-label={def?.module ? `查看文件 ${def.path} 的源码和引用` : `查看 ${name} 的类型`}
         className={run.diagnostic ? `rv-tok rv-diag-range rv-${run.diagnostic}` : "rv-tok"}
         data-tok={tokenAddress(fileId, run.token, side)}
         key={position}
@@ -1704,8 +1708,10 @@ function FileDiff({ file, unitHunks }: { file: DiffFile; unitHunks: DiffHunk[] |
   const shownIds = (unitHunks ?? file.hunks).map((hunk) => hunk.hunkId);
   const closed = isFileClosed(file.fileId, toggleIds, shownIds, env.fold);
   const keepInPlace = useStuckHeaderFold(closed);
+  const rowId = `rv-file-${file.fileId}`;
+  const showingReferences = env.hover.peekRowId === rowId;
   return (
-    <section className={closed ? "rv-diff-file rv-file-closed" : "rv-diff-file"} id={`rv-file-${file.fileId}`}>
+    <section className={closed ? "rv-diff-file rv-file-closed" : "rv-diff-file"} id={rowId}>
       <div
         className="rv-file-header rv-fold-header"
         onClick={(event) => {
@@ -1731,6 +1737,12 @@ function FileDiff({ file, unitHunks }: { file: DiffFile; unitHunks: DiffHunk[] |
           </code>
         </a>
         <CopyPathButton text={path} />
+        {env.hover.openFileReferences && !env.hover.unindexed.has(file.fileId) && reviewFileDefinition(file) && (
+          <button type="button" className="rv-text-button" aria-label={`查看文件引用 ${path}`} aria-expanded={showingReferences}
+            data-tok={`${file.fileId}#file`} onClick={event => env.hover.openFileReferences?.(event.currentTarget)}>
+            查看文件引用
+          </button>
+        )}
         {env.askQuestion && !file.binary && (
           <button className="rv-icon-btn" type="button" aria-label={"将文件 " + path + " 添加到对话"}
             {...tip("将此文件的变更添加到对话")} onClick={() => env.askQuestion?.addFile(file)}>
@@ -1758,6 +1770,7 @@ function FileDiff({ file, unitHunks }: { file: DiffFile; unitHunks: DiffHunk[] |
           withCount={closed || env.page !== "unit"}
         />
       </div>
+      {showingReferences && <div id={peekSlotId(rowId)} className="rv-file-references" />}
       {closed ? null : env.comments ? <OutdatedSection discussions={outdated} env={env.comments} /> : null}
       {closed || !env.findingTrack || !loaded ? null : <FindingTrackFileList items={unplacedTrackItems(env.findingTrack, loaded)} />}
       {closed ? null : loaded ? (
