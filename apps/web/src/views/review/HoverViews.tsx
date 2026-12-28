@@ -1486,7 +1486,7 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
   const baseReferencesLoad = useKeyed(baseKey, async (request: ReviewViewDefinitionRequest, fresh?: boolean, retry?: boolean) => {
     const answer = await loadReferences(request, fresh, retry);
     // §18.8.18 the server ran (or tried) the on-demand fallback itself: its answer stands.
-    if (baseLevel?.def?.module || answer.source === "precise" || answer.source === "ondemand" || answer.computing === "ondemand" || answer.ondemand || answer.reason === "lib_global" || !tokenAnchor) return answer;
+    if (answer.source === "precise" || answer.source === "ondemand" || answer.computing === "ondemand" || answer.ondemand || answer.reason === "lib_global" || !tokenAnchor) return answer;
     return ondemandOf(tokenAnchor, baseLevel?.def, answer);
   });
   const baseReferenceSource = useKeyed(baseKey, (place: { path: string; line: number }, range?: { start: number; end: number }) => {

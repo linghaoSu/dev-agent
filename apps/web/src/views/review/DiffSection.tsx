@@ -505,10 +505,12 @@ function LayeredLine({
     }
     if (run.token === undefined) return <Fragment key={position}>{pieces}</Fragment>;
     const name = run.pieces.map((piece) => piece.text).join("");
+    const slice = env?.hover.files.slices[fileId];
+    const def = (side === "old" ? slice?.oldTokens : slice?.tokens)?.[run.token]?.def;
     return (
       <span
         aria-haspopup="dialog"
-        aria-label={`查看 ${name} 的类型`}
+        aria-label={def?.module ? `查看文件 ${def.path} 的源码和引用` : `查看 ${name} 的类型`}
         className={run.diagnostic ? `rv-tok rv-diag-range rv-${run.diagnostic}` : "rv-tok"}
         data-tok={tokenAddress(fileId, run.token, side)}
         key={position}

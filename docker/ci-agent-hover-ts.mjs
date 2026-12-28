@@ -850,6 +850,8 @@ function vueSpans(side, language, abs, wanted) {
   const bindings = new Map();
   for (const block of [sfc?.script, sfc?.scriptSetup]) {
     if (!block?.ast || block.src) continue;
+    // Volar parses script blocks without the parent links TS needs to resolve a module specifier.
+    side.ts.setParentRecursive(block.ast, true);
     out.push(...identifierSpans(side.ts, block.ast, wanted, lineOf, block.startTagEnd));
     scanned.push([block.startTagEnd, block.endTagStart]);
     for (const [name, line] of scriptBindings(side.ts, block, lineOf)) bindings.set(name, line);

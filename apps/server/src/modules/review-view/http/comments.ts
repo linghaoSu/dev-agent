@@ -254,7 +254,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     const { slice, comparison } = selected;
     const tokens = side === "old" ? slice?.oldTokens : slice?.tokens;
     const shown = Array.isArray(tokens) ? tokens[token] : undefined;
-    if (comparison && !shown) return undefined;
+    if (comparison && !shown) return { comparison, def: undefined };
     const symbol = typeof query.symbol === "string" && Object.hasOwn(slice?.symbols ?? {}, query.symbol) ? slice!.symbols![query.symbol] : undefined;
     return { def: typeof query.symbol === "string" ? symbol?.def : shown?.def, symbol, shown, comparison };
   };
