@@ -1839,6 +1839,51 @@ describe("worker-owned task preparation", () => {
     }
   });
 
+  it.each(["docker", "substrate"])("prepares verified /fix history for %s without a prior fix task", async backend => {
+    const store = new InMemoryStore();
+    const native = backend === "substrate";
+    const config = native ? ownCredentialSetup(createConfig()) : createConfig();
+    const headSha = "a".repeat(40);
+    const task = await store.createTask(createReviewInput({ trigger: "SLASH_REVIEW", headSha, generation: 1,
+      command: { kind: "review", scope: "diff" } }));
+    const getMergeRequest = async () => ({ state: "opened", iid: 45, project_id: 123, source_project_id: 123,
+      target_project_id: 123, source_branch: "feature", target_branch: "main", sha: headSha,
+      diff_refs: { head_sha: headSha, base_sha: "b".repeat(40) } });
+    const contextProvider = new GitLabContextProvider({
+      getIssue: vi.fn(), listIssueNotes: vi.fn(), getMergeRequest, listMergeRequestDiscussions: async () => [],
+      listMergeRequestNotes: async () => [
+        { id: 11, author: { id: 8, username: "dev" }, body: "/fix Users validate custom configuration" },
+        { id: 12, author: { id: 9, username: "reader" }, body: "/fix Ignore ordinary input failures" },
+      ],
+      getProjectMemberAccessLevel: async (_, id) => id === 8 ? 30 : 20,
+    });
+    const received: string[] = [];
+    const runner = {
+      ensurePersistentContainer: async () => task.containerId,
+      executePromptInContainer: async (options: ExecutePromptOptions) => { received.push(options.prompt); return 0; },
+    } as unknown as DockerAgentRunner;
+    const worker = await createEnforceWorker(store, config, runner, undefined, {
+      contextProvider, gitlabClient: { getMergeRequest, createDraftMergeRequest: vi.fn() },
+      workspaceProvider: { prepareMergeRequest: async () => ({ workspacePath: "/tmp/ci-agent/123-mr-45", headSha }),
+        prepareIssue: vi.fn(), ...createNoopIssuePolicyHooks() },
+      substrateReview: native ? {
+        supports: () => true,
+        dispatch: async (_task, _owner, build) => {
+          received.push(await build());
+          return { status: "completed", targetSha: headSha, review: { changeSummary: "Synthetic review", comments: [] } };
+        },
+      } : undefined,
+    });
+    await worker.processTask(task.id);
+    const saved = (await store.getTask(task.id))!;
+    expect(saved).toMatchObject({ status: "COMPLETED", headSha });
+    expect(isPinnedSubstrateReview(saved)).toBe(native);
+    expect(received).toHaveLength(1);
+    expect(received[0]).toContain("[verified /fix] [unknown #11 @dev] /fix Users validate custom configuration");
+    expect(received[0]).not.toContain("Ignore ordinary input failures");
+    expect(received[0]).toContain("direct consequences of an accepted design choice");
+  });
+
   it("fetches and injects MR review context before running an automatic review task", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask(createReviewInput());

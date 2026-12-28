@@ -1520,7 +1520,7 @@ export class Worker {
       const contextReuse = reuse && { ...reuse, previous: await this.resolvePlanRevisionContext(reuse, task, true) };
       const updated = task.trigger === "MR_UPDATED_REVIEW";
       const incrementalReview = updated ? await this.incrementalReviewFor(task, runOwner, signal, true) : undefined;
-      const reviewAutoResolve = updated ? await this.reviewAutoResolveFor(task, runOwner) : undefined;
+      const reviewAutoResolve = updated ? await this.reviewAutoResolveFor(task, runOwner, prepared.gitLabContextSnapshot) : undefined;
       // Project instructions are free-form. A recognized token may sit beside
       // unrecognized passwords, so never forward the partially masked block.
       const omitProjectInstructions = Boolean(projectPrompt &&
@@ -2398,7 +2398,7 @@ export class Worker {
           ? await this.incrementalReviewFor(executionTask, runOwner, runnerAbortController.signal)
           : undefined;
         // Auto-resolve: the bot's open review threads, for the re-review to verify on this head.
-        const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask, runOwner) : undefined;
+        const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask, runOwner, gitLabContextSnapshot) : undefined;
         // Keep the MR container and workspace available for subsequent sessions.
         // The browser agent writes only a disposable checkout of the verified head.
         // A direct Issue already owns a disposable checkout. The server must publish from that same directory.
@@ -6513,7 +6513,7 @@ export class Worker {
    * only ever resolves threads this review was handed and nobody replied to
    * since. Never fails the review: any error leaves the threads alone.
    */
-  private async reviewAutoResolveFor(task: Task, runOwner: string): Promise<string | undefined> {
+  private async reviewAutoResolveFor(task: Task, runOwner: string, snapshot: GitLabContextSnapshot | undefined): Promise<string | undefined> {
     if (!task.mergeRequest) return undefined;
     const log = (message: string) => this.store.addLog(task.id, "system", message).catch(() => undefined);
     try {
@@ -6525,7 +6525,7 @@ export class Worker {
         return undefined;
       }
       const discussions = await client.listAllMergeRequestDiscussions.call(client, task.project.id, task.mergeRequest.iid);
-      const candidates = reviewAutoResolveCandidates(discussions, this.config.botUsername);
+      const candidates = reviewAutoResolveCandidates(discussions, this.config.botUsername, snapshot);
       if (candidates.length === 0) {
         await log("评审讨论自动 resolve：没有未 resolve 的 bot 评审讨论");
         return undefined;

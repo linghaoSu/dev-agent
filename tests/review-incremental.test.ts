@@ -293,7 +293,7 @@ describe("§19.6.2 incremental re-review", () => {
     expect(statement).toContain("- [high] v5 越界 (a.ts:5 at");
     expect(statement).toContain("Apply the same MR discussion history rules");
     expect(statement).toContain("Skip the same risk after [resolution: human] even without a reply");
-    expect(statement).toContain("Reassess reopened discussions");
+    expect(statement).toContain("Reassess reopened discussions and materially changed risks only outside the scope of verified /fix decisions");
     expect(statement).not.toContain("report again, with the same title");
   });
 

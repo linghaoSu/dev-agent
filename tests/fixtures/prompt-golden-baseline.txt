@@ -3,6 +3,8 @@
 # eab2114), BEFORE the prompt-contract / prompt-methodology split.
 #
 # Intentional regenerations since then:
+#  - Reviews respect verified /fix decisions and their direct consequences
+#    in both discussion comments and the change summary.
 #  - #1509: omit the browser instruction for explicit --no-integration.
 #    The integration opt-out and evidence requirement remain in force.
 #  - #1402: optional language preferences and task-scoped browser instructions.
@@ -169,19 +171,20 @@
 #  - #1439: All 19 trigger keys include the updated runner environment.
 #    An artifact directory alone grants no Playwright instructions.
 #    Case counts remain unchanged at 1440 per trigger and 27360 overall.
-MR_ASSIGNED_REVIEW 1440 907b85f88ef056efb9c98a550cac2b965fbf234b5d771d0a09bca481172b717b
-MR_UPDATED_REVIEW 1440 01e9d286d2ba8b3a2ca6f63a449361485c260378c6eb60013354f6369b16b902
+MR_ASSIGNED_REVIEW 1440 0b6f8266d2b8ed71346fa48c8dd4dead9574d32f3032c409ea5339d0f0407b6f
+MR_UPDATED_REVIEW 1440 0fa869e4ee39362b67ee159e5d1ccb7e79582bc3a5fc465314427ccb5f5b12e3
 ISSUE_ASSIGNED_PLAN 1440 81b03cfa94b54448cff1f6b0e26adbc5f3087027efe092e192a5c4f8edc10004
 ISSUE_PLAN_REVISED 1440 aa4e404839947afbf238aeb6e16f413929c7f72ac2bb15c8fccecb220bfc1910
 MR_FIX_PLAN 1440 1ff383f09186e0463e75eb5a7609e2d0f330c3946beccd2dcf0794be22f86219
 MR_FIX_PLAN_REVISED 1440 f8b12ab5e7fe3be3ee7618ca9cd409433dc980abfaaa2f1f2dd0ec7e7064d93f
+# Docker prepares a local commit and the server owns publication.
 MR_FIX_PLAN_APPROVED_IMPLEMENTATION 1440 3d23cf808add3e8568dd00a91b36ac5b7526bef94d425f5fdab843bb7dcd5ab1
 MR_REVIEW_FOLLOWUP 1440 77e46f16d560e0f9cf715272d48d5d7db4707ef0fc7c66ca04ab1b27638b2bb4
 MR_AUTO_FIX 1440 81bdeeb727bba991a6fc9465c34d9ec2d29ea8e8488355ad13d8c64e4635048b
 ISSUE_PLAN_APPROVED_IMPLEMENTATION 1440 68dffea71b82965f38acb0770f162440744be13ee7ba952c956281bf956629ca
 ISSUE_PLANNED_IMPLEMENTATION 1440 298f3047bc6386e50fcdcc876e12f4abde13359389c9628afd325208f6f4a43f
 CI_REBASE 1440 90e4482b0f5ae945e31e35375b83a503b8311fa62f1972e571d801a7ba6692b7
-SLASH_REVIEW 1440 bf98359892d2d172cbd6054cbc0c418f68874741e53af5015050211442a65652
+SLASH_REVIEW 1440 57d5491155e50c6f64701ae6b0435b4aa97ba3977c4707685c415b430e067e6a
 SLASH_FIX 1440 454ff417a64526b338caf6e8742df028bbc275e9d8518049534f60e693c36e11
 SLASH_BATCH 1440 c77e1ee1f65c152ce447f806be8d022c0449d2085b50f808dbcd6f876747ff5d
 SESSION_OPEN 1440 06461b770ba348be9bbabcb4bee35e16ea3ce7edd329a31f7ab785b105cd0d90

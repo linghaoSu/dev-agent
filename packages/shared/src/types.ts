@@ -673,6 +673,8 @@ export interface GitLabContextSnapshotBase {
 export interface GitLabNoteContext {
   id: number | string;
   orderKey: string;
+  /** Public /fix instruction from a current project Developer, for this MR review only. */
+  verifiedFix?: true;
   authorUsername?: string;
   authorIsBot: boolean;
   system: boolean;

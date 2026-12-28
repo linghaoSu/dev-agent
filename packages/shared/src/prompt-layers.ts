@@ -230,7 +230,7 @@ export const PROMPT_BLOCKS: Readonly<Record<string, PromptBlockMeta>> = {
   "review-comment-instructions": {
     layer: "contract",
     label: "评审评论规范",
-    summary: "评审结果按 CI Agent 的评审 JSON 输出，由 CI Agent 发布评论；评论正文写明触发场景、后果、影响面与修复方向，已讨论或已决定不修的问题不重复提",
+    summary: "按评审 JSON 输出，说明触发场景、后果、影响面与修复方向。评论和摘要省略已明确不修的问题及经核实的 /fix 取舍所涵盖的影响",
   },
   "commitlint-commit-instructions": {
     layer: "contract",

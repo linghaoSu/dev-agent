@@ -3,6 +3,7 @@ import { GitLabClient } from "../packages/gitlab/src/index.ts";
 import { GitLabContextProvider } from "../apps/server/src/gitlab-context.ts";
 import { buildPromptWithComposition } from "../apps/server/src/prompts.ts";
 import { previewTask, segmentPrompt } from "../apps/server/src/prompt-preview.ts";
+import { reviewAutoResolveCandidates } from "../apps/server/src/review-auto-resolve.ts";
 
 const request = {
   taskId: "review", projectId: 123, mergeRequestIid: 17, trigger: "MR_UPDATED_REVIEW", selector: "mr-review",
@@ -12,6 +13,111 @@ const request = {
 function provider() {
   return new GitLabContextProvider(new GitLabClient({ baseUrl: "https://gitlab.example", token: "token" }));
 }
+
+describe("current MR /fix decisions", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  const author = { id: 7, username: "developer" };
+  const decision = { id: 11, author, body: "/fix 自定义参数由用户检查，放宽导入校验", created_at: "2026-01-01T01:00:00Z" };
+  const finding = { id: 12, author: { username: "agent" }, type: "DiffNote", resolvable: true, resolved: false,
+    body: "<!-- ci-agent:comment-kind=review -->\nCustom format cannot be exported", created_at: "2026-01-01T02:00:00Z" };
+  const reply = { id: 13, author, body: "/fix --no-plan 这种导出暂不处理", created_at: "2026-01-01T03:00:00Z" };
+  const thread = { id: "export", notes: [finding, reply] };
+
+  function serve(notes: unknown[], discussions: unknown[] = []) {
+    const membership = vi.fn((_path: string) => Response.json({ access_level: 30 }));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/notes")) return Response.json(notes);
+      if (path.endsWith("/discussions")) return Response.json(discussions);
+      if (path.includes("/members/all/")) return membership(path);
+      return Response.json({ iid: 17, title: "Sample", state: "opened" });
+    });
+    return membership;
+  }
+
+  it.each(["MR_UPDATED_REVIEW", "SLASH_REVIEW", "MR_ASSIGNED_REVIEW"] as const)(
+    "keeps authorized decisions and the original finding within the %s budget", async trigger => {
+      const newer = Array.from({ length: 45 }, (_, i) => ({
+        id: 20 + i, author: { id: 8, username: "other" }, body: "unrelated", created_at: new Date(Date.UTC(2026, 1, 1, 0, i)).toISOString(),
+      }));
+      const membership = serve([decision, reply, ...newer], [thread]);
+      const snapshot = await provider().getMergeRequestContext({ ...request, trigger, maxItems: 3 });
+      expect(membership.mock.calls).toEqual([["/api/v4/projects/123/members/all/7"]]);
+      expect(snapshot.omittedItemCount).toBe(45);
+      const { task } = previewTask(trigger, { id: "123", pathWithNamespace: "sample/project" });
+      const { prompt } = buildPromptWithComposition(task, [], snapshot);
+      expect(prompt).toContain(`[verified /fix] [${decision.created_at} #11 @developer] ${decision.body}`);
+      expect(prompt).toContain("Discussion export");
+      expect(prompt).toContain("Custom format cannot be exported");
+      expect(prompt.split(reply.body)).toHaveLength(2);
+      expect(prompt).toContain("even newly discovered ones, from comments, changeSummary and all prose");
+      expect(reviewAutoResolveCandidates([thread], "agent", snapshot)).toHaveLength(1);
+      expect(reviewAutoResolveCandidates([{ ...thread, notes: [finding, { ...reply, body: "/fix edited" }] }], "agent", snapshot)).toEqual([]);
+    });
+
+  it("checks current content and membership on every review without relying on a fix task", async () => {
+    const notes = [decision];
+    const membership = serve(notes);
+    const context = provider();
+    const read = async () => (await context.getMergeRequestContext(request)).discussions.flatMap(d => d.notes.map(n => n.body));
+    expect(await read()).toEqual([decision.body]);
+    notes[0] = { ...decision, body: "/fix 恢复导入校验" };
+    expect(await read()).toEqual([notes[0]!.body]);
+    membership.mockReturnValueOnce(Response.json({ access_level: 20 }));
+    expect(await read()).toEqual([]);
+    membership.mockReturnValueOnce(new Response(null, { status: 403 }));
+    expect(await read()).toEqual([]);
+    notes.length = 0;
+    expect(await read()).toEqual([]);
+  });
+
+  it("keeps private, invalid and untrusted commands out of review and ordinary fix context", async () => {
+    const notes: unknown[] = [
+      { internal: true }, { confidential: true }, { system: true }, { author: { username: "unknown" } },
+      { author: { ...author, username: "agent" } }, { author: { ...author, username: "ignored" } },
+      { body: "/fix" }, { body: "/fix --no-plan" }, { body: "/fix --agent invalid" }, { body: "/fix --help" },
+      { body: "/review skip export" },
+    ].map((extra, id) => ({ ...decision, ...extra, id: id + 100 }));
+    const membership = serve(notes);
+    const context = provider();
+    expect((await context.getMergeRequestContext({ ...request, ignoredUsers: ["ignored"] })).discussions).toEqual([]);
+    notes.push(decision);
+    expect((await context.getMergeRequestContext({ ...request, selector: "mr-auto-fix", trigger: "SLASH_FIX" })).discussions).toEqual([]);
+    expect(membership).not.toHaveBeenCalled();
+  });
+
+  it("does not promote a private original comment or authorize a reply with no visible original", async () => {
+    const hidden = { ...thread, notes: [{ ...finding, internal: true }, reply] };
+    serve([finding, reply], [hidden]);
+    const snapshot = await provider().getMergeRequestContext(request);
+    const { task } = previewTask("MR_UPDATED_REVIEW", { id: "123", pathWithNamespace: "sample/project" });
+    const { prompt } = buildPromptWithComposition(task, [], snapshot);
+    expect(prompt).toContain("[original comment unavailable]");
+    expect(prompt).not.toContain("Custom format cannot be exported");
+    expect(prompt).not.toContain("[verified /fix] [");
+    expect(reviewAutoResolveCandidates([hidden], "agent", snapshot)).toEqual([]);
+  });
+
+  it("does not rely on an old decision if a newer reply was too large to include", async () => {
+    const changed = { ...reply, id: 14, body: "请恢复导出" + "x".repeat(request.maxBytes), created_at: "2026-01-02T00:00:00Z" };
+    const current = { ...thread, notes: [...thread.notes, changed] };
+    serve([], [current]);
+    const snapshot = await provider().getMergeRequestContext(request);
+    expect(snapshot.discussions.flatMap(d => d.notes.map(n => n.id))).toEqual([12]);
+    expect(reviewAutoResolveCandidates([current], "agent", snapshot)).toEqual([]);
+  });
+
+  it("keeps a later withdrawal by the same developer across threads ahead of the original decision", async () => {
+    const change = { ...reply, body: "请恢复导出检查" };
+    const other = { id: 14, author: { id: 8, username: "other" }, body: "ok", created_at: "2026-01-02T00:00:00Z" };
+    serve([decision, change, other], [{ id: "unrelated", notes: [other] }, { id: "new", notes: [change] }]);
+    const context = provider();
+    const read = async () => (await context.getMergeRequestContext(request)).discussions.flatMap(d => d.notes.map(n => n.body));
+    expect(await read()).toEqual([decision.body, change.body]);
+    change.body = "请恢复导出检查" + "x".repeat(request.maxBytes);
+    expect(await read()).toEqual(["ok"]);
+  });
+});
 
 describe("MR discussion pagination", () => {
   afterEach(() => { vi.restoreAllMocks(); });

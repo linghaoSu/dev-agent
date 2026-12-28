@@ -260,7 +260,7 @@ export function incrementalReviewStatement(scope: IncrementalReviewScope): strin
     ...(affected.length > 0 ? ["Read these direct callers of what changed, and report where the change breaks them:", ...affected] : []),
     "Code outside these ranges was reviewed at the previous commit: do not report it again unless the changes above affect it.",
     ...(findings.length > 0
-      ? ["Findings of the previous review for verification only. Apply the same MR discussion history rules. Skip the same risk after [resolution: human] even without a reply or after a move or rename. Reassess reopened discussions and materially changed risks:", ...findings]
+      ? ["Findings of the previous review for verification only. Apply the same MR discussion history rules. Skip the same risk after [resolution: human] even without a reply or after a move or rename. Reassess reopened discussions and materially changed risks only outside the scope of verified /fix decisions:", ...findings]
       : []),
   ].join("\n");
 }

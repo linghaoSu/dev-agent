@@ -2,12 +2,14 @@ import {
   parseAgentTranscript,
   reviewPayloadTextOf,
   type AgentLog,
+  type GitLabContextSnapshot,
   type ReviewAutoResolveLock,
   type ReviewViewDecision,
   type ReviewViewSystemMode,
   type Task,
 } from "@ci-agent/shared";
 
+import { hasReviewFixInstruction } from "./gitlab-context.ts";
 import { extractFencedJsonBlocks } from "./json-extraction.ts";
 import { projectGroupChain, resolveReviewView } from "./scope-resolution.ts";
 import type { PreferenceSettingsStore } from "./store.ts";
@@ -75,6 +77,8 @@ export function reviewAutoResolveLock(systemMode: ReviewViewSystemMode): ReviewA
 
 export interface AutoResolveNoteLike {
   id: number | string;
+  internal?: boolean;
+  confidential?: boolean;
   body?: string;
   note?: string;
   system?: boolean;
@@ -130,6 +134,7 @@ function findingText(body: string): string {
 export function reviewAutoResolveCandidates(
   discussions: readonly AutoResolveDiscussionLike[],
   botUsername: string,
+  snapshot?: GitLabContextSnapshot,
 ): ReviewAutoResolveCandidate[] {
   const candidates: ReviewAutoResolveCandidate[] = [];
   for (const discussion of discussions) {
@@ -138,6 +143,12 @@ export function reviewAutoResolveCandidates(
     if (!first || first.author?.username !== botUsername) continue;
     if (!noteText(first).includes(REVIEW_COMMENT_MARKER)) continue;
     if (first.resolvable !== true || notes.some((note) => note.resolved === true)) continue;
+    // This independent read must neither introduce unverified decisions nor hide an objection.
+    const thread = snapshot?.selector === "mr-review"
+      ? snapshot.discussions.find(group => String(group.id) === String(discussion.id) && !group.rootOmitted) : undefined;
+    if (notes.some(note => note.internal || note.confidential ||
+      (hasReviewFixInstruction(noteText(note)) && !thread?.notes.some(saved =>
+        saved.verifiedFix && String(saved.id) === String(note.id) && saved.body === noteText(note))))) continue;
     const path = first.position?.new_path ?? first.position?.old_path;
     const line = first.position?.new_line ?? first.position?.old_line ?? undefined;
     candidates.push({

@@ -591,9 +591,11 @@ export function renderMergeRequestContext(task: Task, snapshot?: MergeRequestCon
           ].join("");
           return [
             header,
-            ...discussion.notes.map((note) =>
-              `  - [${note.createdAt ?? "unknown"} #${note.id}${note.authorUsername ? ` @${note.authorUsername}` : ""}] ${note.body}`
-            ),
+            ...discussion.notes.map((note) => {
+              const verified = note.verifiedFix && !discussion.rootOmitted ? "[verified /fix] " : "";
+              const body = snapshot.selector === "mr-review" ? note.body.replace(/\r?\n/g, "\n    ") : note.body;
+              return `  - ${verified}[${note.createdAt ?? "unknown"} #${note.id}${note.authorUsername ? ` @${note.authorUsername}` : ""}] ${body}`;
+            }),
           ];
         }),
       ];
