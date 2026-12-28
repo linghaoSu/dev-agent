@@ -28,7 +28,7 @@ func TestBoundedCandidateOutput(t *testing.T) {
 
 func TestImplementationCandidateExportsChangesWithoutMovingHead(t *testing.T) {
 	if os.Geteuid() != 0 {
-		t.Skip("the Runner must launch Git with its configured unprivileged UID")
+		t.Skip("the Runner requires its configured UID")
 	}
 	root, err := os.MkdirTemp("", "substrate-git-candidate-")
 	if err != nil {
@@ -168,7 +168,7 @@ func TestImplementationExportIsUnavailableInProfileAndClaude(t *testing.T) {
 func newCommitsRunner(t *testing.T) (*Runner, func(...string) string) {
 	t.Helper()
 	if os.Geteuid() != 0 {
-		t.Skip("the Runner must launch Git with its configured unprivileged UID")
+		t.Skip("the Runner requires its configured UID")
 	}
 	root, err := os.MkdirTemp("", "substrate-commits-candidate-")
 	if err != nil {

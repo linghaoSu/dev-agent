@@ -143,10 +143,16 @@ func (r *Runner) Prepare() error {
 }
 
 func childAttributes() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{
-		Setpgid:    true,
-		Credential: &syscall.Credential{Uid: agentID, Gid: agentID},
+	attr := &syscall.SysProcAttr{Setpgid: true}
+	// gVisor can deny setgroups even for the current identity. Only inherit
+	// the configured UID/GID when there are no other group memberships.
+	groups, err := os.Getgroups()
+	if err == nil && os.Getuid() == agentID && os.Geteuid() == agentID && os.Getgid() == agentID && os.Getegid() == agentID &&
+		(len(groups) == 0 || len(groups) == 1 && groups[0] == agentID) {
+		return attr
 	}
+	attr.Credential = &syscall.Credential{Uid: agentID, Gid: agentID}
+	return attr
 }
 
 // UseProjectReference is configured by the trusted ActorTemplate before serving traffic.

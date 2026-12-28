@@ -123,14 +123,17 @@ integration("Native credential ownership in PostgreSQL", () => {
         project: { id: 1, pathWithNamespace: "test/docker" }, dedupeSuffix: runOwner,
         mergeRequest: { iid: 22, sourceBranch: "feature", targetBranch: "main" },
         payload: { approvedPlan: retryOfTaskId ? { retryOfTaskId } : {} } });
-      await store.claimProcessTask({ taskId: task.id, runOwner, now: new Date().toISOString(),
+      const owner = await store.claimProcessTask({ taskId: task.id, runOwner, now: new Date().toISOString(),
         claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "PREPARING" });
+      expect(owner?.runOwner).toBe(runOwner);
       return { task, release: await fence(task, runOwner) };
     };
     const previous = await claim();
     expect(previous.release).toBeDefined();
     await store.updateTask(previous.task.id, { status: "FAILED" });
-    expect((await claim(randomUUID())).release).toBeUndefined();
+    const unrelated = await claim(randomUUID());
+    expect(unrelated.release).toBeUndefined();
+    await store.updateTask(unrelated.task.id, { status: "FAILED" });
     const retry = await claim(previous.task.id);
     expect(retry.release).toBeDefined();
     await retry.release!();
