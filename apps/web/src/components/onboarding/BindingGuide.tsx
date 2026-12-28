@@ -14,13 +14,13 @@ export function BindingGuide({ runner, defaultAgent, bindings, candidates, effec
   const en = useContext(TaskLocaleContext) === "en";
   if (!guide) return null;
   const name = labelForAgent(runner);
-  const selectedId = !guide.agent || guide.agent === runner ? guide.credentialId : undefined;
-  const bound = selectedId && bindings.find(item => item.credentialId === selectedId);
+  const requestedId = !guide.agent || guide.agent === runner ? guide.credentialId : undefined;
+  const bound = requestedId && bindings.find(item => item.credentialId === requestedId);
+  const selectedId = bound || candidates.some(item => item.id === requestedId) ? requestedId : undefined;
   const candidate = candidates.find(item => item.verifiedOk && !item.copilotPending && (!selectedId || item.id === selectedId));
   const check: [string, () => void] = [en ? "Check readiness" : "回到接入页", () => guide.visit("connection")];
   const personal: [string, () => void] = [en ? "My credentials" : "我的凭证", () => {
-    const compatibleId = bound || candidates.some(item => item.id === selectedId) ? selectedId : undefined;
-    guide.select(runner, compatibleId ?? (effective?.ownerGitlabUserId === currentUserId ? effective?.credentialId : undefined));
+    guide.select(runner, selectedId ?? (effective?.ownerGitlabUserId === currentUserId ? effective?.credentialId : undefined));
     guide.visit("credentials");
   }];
   const isDefault = runner === defaultAgent;

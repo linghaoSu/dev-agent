@@ -22,7 +22,8 @@ import { Root } from "./src/App.tsx";
 
 Object.defineProperty(navigator, "language", { configurable: true, value: "zh-CN" });
 const [role, backend] = new URLSearchParams(location.search).get("scenario").split("-");
-const direct = role === "admin" || role === "member" || role === "provider";
+const personalFirst = role === "provider" || role === "mismatch";
+const direct = role === "admin" || role === "member" || personalFirst;
 const projectPath = direct ? "sample/示例商城" : "sample/ui";
 const repo = { id: 71, name: "示例商城", pathWithNamespace: projectPath, webUrl: "https://gitlab.example/" + projectPath };
 const repos = role === "batch" ? Array.from({ length: 16 }, (_, i) => {
@@ -39,7 +40,8 @@ const agent = "addon-agy";
 const writes = [];
 const credentialLabel = "sample-key";
 let connected = direct, credential, rejected = false;
-if (role === "provider") credential = { id: "owned", label: "demo-provider", method: "copilot", verifiedOk: true,
+if (personalFirst) credential = { id: "owned", label: "demo-provider", method: "copilot", verifiedOk: true,
+  ...(role === "mismatch" && { method: "oauth", agent: "claude" }),
   ownerGitlabUserId: 42, ownerUsername: "alice", createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" };
 let binding = direct ? { id: "binding-1", credentialId: "owned", label: credentialLabel, method: "apikey", agent,
   runnerAgent: agent, verifiedOk: true, verifiedAt: "2026-12-01T00:00:00Z" } : undefined;
@@ -172,9 +174,12 @@ window.fetch = async (input, options) => {
       layeredPreferenceEffective: true,
     });
     case "/api/preferences/effective": return Response.json({
-      defaultAgent: { value: role === "provider" ? "codex" : agent, source }, perAgent: {}, chain: [source], layeredPreferenceEffective: true,
+      defaultAgent: { value: personalFirst ? "codex" : agent, source }, perAgent: {}, chain: [source], layeredPreferenceEffective: true,
     });
     case "/api/credentials":
+      if (!post && role === "mismatch") return Response.json({ credentials: [
+        credential, { ...credential, id: "other-key", agent: "codex", label: "compatible-codex" },
+      ] });
       if (!post) return Response.json({ credentials: credential ? [credential] : [] });
       if (!rejected) {
         writes.push("rejected");
@@ -192,6 +197,7 @@ window.fetch = async (input, options) => {
       return Response.json({ verified: { ok: credential.verifiedOk, at: credential.verifiedAt,
         message: credential.verifiedOk ? "验证成功" : "验证请求超时，请重试" } });
     case "/api/projects/71/credential-bindings":
+      if (!post && role === "mismatch") return Response.json({ bindings: [] });
       if (!post && role === "provider") return Response.json({ bindings: [], inheritedFallbacks: { codex: [
         { source: "group", layerRef: "sample", activeFallback: true, totalCount: 1, availableCount: 1,
           items: [{ id: "group", label: "team", method: "oauth", quotaState: "ok" }] },
@@ -277,7 +283,8 @@ async function credentialFirst() {
   await step("从个人菜单进入");
   next();
   await step("个人凭证已验证");
-  if (!find(".console-guide", "模型映射") || JSON.parse(progress()).agent) throw Error("Provider chose an Agent before the project");
+  if (role === "provider" && !find(".console-guide", "模型映射")) throw Error("Missing provider mapping guidance");
+  if (JSON.parse(progress()).agent) throw Error("Provider chose an Agent before the project");
   find(".guide-links button", "新建其他凭证").click();
   await step("Codex");
   choose('[data-testid="cred-source-select"]', "claude");
@@ -292,6 +299,11 @@ async function credentialFirst() {
   get(".project-tree a[href='/profile/71']").click();
   await step("检查这个项目");
   find(".guide-links button", "项目凭证").click();
+  if (role === "mismatch") {
+    await step("选中后立即保存");
+    if (!find(".console-guide", "compatible-codex")) throw Error("Guide missed the compatible credential");
+    return network("/receipt", { method: "POST", body: JSON.stringify({ writes }) });
+  }
   await step("核对继承的凭证");
   if (!get('[data-testid="runner-inherited-codex"]')) throw Error("Guide missed the default Agent");
   find("#credentials summary", "Claude Code").click();
@@ -605,7 +617,7 @@ async function setupProject() {
   }) });
 }
 try {
-  await (role === "provider" ? credentialFirst() : direct ? reviewExistingProject() : setupProject());
+  await (personalFirst ? credentialFirst() : direct ? reviewExistingProject() : setupProject());
 } catch (error) {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: error.message, writes }) });
 }
@@ -613,7 +625,7 @@ try {
 
 type Stage = { visit: string; stage: string; outcome: string; clicks: number; durationMs: number };
 
-it.skipIf(!chrome).each(["setup", "batch", "provider", "admin-docker", "member-docker", "admin-substrate", "member-substrate"])(
+it.skipIf(!chrome).each(["setup", "batch", "provider", "mismatch", "admin-docker", "member-docker", "admin-substrate", "member-substrate"])(
   "guides the real console without submitting changes on behalf of the operator (%s)", async scenario => {
   const root = process.env.CONSOLE_VISUAL_ARTIFACTS;
   const [width, height] = scenario === "batch" ? [1180, 720] : [1440, 900];
@@ -703,7 +715,7 @@ it.skipIf(!chrome).each(["setup", "batch", "provider", "admin-docker", "member-d
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No onboarding receipt")), 25_000); }),
     ]) as Record<string, unknown> & { stages: Stage[] };
-    if (scenario === "provider") {
+    if (scenario === "provider" || scenario === "mismatch") {
       expect(result).toEqual({ writes: [] });
       return;
     }
