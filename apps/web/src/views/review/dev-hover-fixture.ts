@@ -43,6 +43,7 @@
  * The synthetic hover and diagnostics fixture includes an edited line.
  */
 
+import { reviewFileDefinition } from "@ci-agent/shared";
 import type {
   DiffFile,
   ReviewViewComponentDoc,
@@ -570,9 +571,9 @@ export function devHoverDefinition(files: readonly DiffFile[], request: ReviewVi
   const own = FIXTURE.files[request.fileId] ? withDrillDown(structuredClone(FIXTURE.files[request.fileId]!)) : undefined;
   // §18.8.15: a deleted line's token is in `oldTokens`, and its def on base.
   const slice = request.side === "old" && diffFile ? withOldTokens(own, diffFile) : own;
-  const token = (request.side === "old" ? slice?.oldTokens : slice?.tokens)?.[request.token];
+  const token = request.token === "file" ? undefined : (request.side === "old" ? slice?.oldTokens : slice?.tokens)?.[request.token];
   const symbol = request.symbol !== undefined ? slice?.symbols?.[request.symbol] : undefined;
-  const def = request.symbol !== undefined ? symbol?.def : token?.def;
+  const def = request.token === "file" ? reviewFileDefinition(diffFile) : request.symbol !== undefined ? symbol?.def : token?.def;
   if (!def) throw new DefinitionUnavailableError("no_def");
   if (def.external) {
     if (!symbol) throw new DefinitionUnavailableError("no_source");
@@ -611,12 +612,12 @@ const DEV_OUTSIDE_PATHS = ["src/demo/part-13.ts", "src/components/layout/AppHead
 export function devHoverReferences(id: string, files: readonly DiffFile[], request: ReviewViewDefinitionRequest): ReviewViewReferences {
   if (request.side === "old") throw new ReferencesUnavailableError("old_side");
   const own = FIXTURE.files[request.fileId] ? withDrillDown(structuredClone(FIXTURE.files[request.fileId]!)) : undefined;
-  const token = own?.tokens[request.token];
+  const token = request.token === "file" ? undefined : own?.tokens[request.token];
   const symbol = request.symbol !== undefined ? own?.symbols?.[request.symbol] : undefined;
-  const def = request.symbol !== undefined ? symbol?.def : token?.def;
+  const def = request.token === "file" ? reviewFileDefinition(files.find(file => file.fileId === request.fileId)) : request.symbol !== undefined ? symbol?.def : token?.def;
   if (!def) throw new ReferencesUnavailableError("no_def");
   if (def.external?.startsWith("typescript@")) return { status: "none", reason: "lib_global", total: 0, listed: 0, changed: 0, files: [] };
-  const same = (other: ReviewViewHoverDef | undefined) => other !== undefined && other.path === def.path && other.line === def.line && other.external === def.external;
+  const same = (other: ReviewViewHoverDef | undefined) => other !== undefined && other.module === def.module && other.path === def.path && other.line === def.line && other.external === def.external;
   const raw: Array<{ path: string; line: number; col?: number; len?: number; text?: string; textCol?: number; in?: string; where: "changed" | "diff" | "gap" | "outside"; fileId?: string }> = [];
   let name = "";
   for (const file of files) {
@@ -645,7 +646,9 @@ export function devHoverReferences(id: string, files: readonly DiffFile[], reque
   }
   if (!def.external) {
     name ||= symbol?.name ?? "it";
-    DEV_OUTSIDE_PATHS.forEach((path, index) => raw.push({ path, line: 18 + index * 23, col: 9, len: name.length, text: `const value = ${name}(route);`, textCol: 14, in: index === 0 ? "setupRoutes" : "AppHeader", where: "outside" }));
+    DEV_OUTSIDE_PATHS.forEach((path, index) => raw.push(def.module
+      ? { path, line: 18 + index * 23, col: 11, len: def.path.length, text: `import "${def.path}";`, textCol: 8, where: "outside" }
+      : { path, line: 18 + index * 23, col: 9, len: name.length, text: `const value = ${name}(route);`, textCol: 14, in: index === 0 ? "setupRoutes" : "AppHeader", where: "outside" }));
   }
   const pending = id === "sample-hover-pending" && pendingNow(id);
   const byPath = new Map<string, typeof raw>();
@@ -728,7 +731,7 @@ export function devHoverLookup(id: string, files: readonly DiffFile[], request: 
   const slice = FIXTURE.files.f54 ? withDrillDown(structuredClone(FIXTURE.files.f54)) : undefined;
   const symbols = slice?.symbols ?? {};
   const anchorOf = (path: string, line: number) => `dev|${path}|${line}`;
-  if (request.kind === "references") {
+  if (request.kind === "references" || request.kind === "fileReferences") {
     return { httpStatus: 200, body: { status: "ready", references: { status: "ready", source: "ondemand", tool: "按需计算", total: 0, listed: 0, changed: 0, files: [] }, fileAt: {} } };
   }
   // §18.8.21 the docs sample: every looked-up word is the DemoDropdownItem tag, with its documentation (the「文档」tab of an on-demand card).

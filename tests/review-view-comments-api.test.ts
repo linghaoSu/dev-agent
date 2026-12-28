@@ -1611,6 +1611,35 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
   };
   const url = (viewId: string, query: string) => `/api/review-views/${viewId}/references?${query}`;
 
+  it.each([false, true])("binds both file-reference entrances and their source to the published head (native=%s)", async native => {
+    const { view, gitlab, store } = await setupRefs({ native });
+    const def = { path: "src/a.ts", fileId: "f1", line: 1, module: true } as const;
+    const place = { path: "src/z.ts", line: 1, col: 9, len: 3, text: 'import "./a";' };
+    await store.saveReviewViewHover(view.id, {
+      status: "ready", summary: summary("ready"),
+      files: { f1: { diagnostics: [], tokens: [tok(def)] } },
+      references: { sets: { "src/a.ts:file": { total: 1, refs: [place] }, "src/a.ts:1": set }, skipped: {} },
+    });
+    gitlab.blobs.set(HEAD + ":src/a.ts", { contentType: "text/plain", body: "export const a = 1;" });
+    gitlab.blobs.set(HEAD + ":src/z.ts", { contentType: "text/plain", body: place.text });
+    const read = (route: string, query: string) => inject("GET", `/api/review-views/${view.id}/${route}?${query}`, undefined, READER);
+    for (const token of ["file", "0"]) {
+      const query = "fileId=f1&token=" + token;
+      expect((await read("definition", query)).json()).toMatchObject({ path: "src/a.ts", nameLine: 1, sha: HEAD });
+      expect((await read("references", query)).json()).toMatchObject({
+        source: "precise", total: 1, files: [{ path: "src/z.ts", refs: [{ line: 1, text: place.text }] }],
+      });
+      expect((await read("references/source", query + "&path=src/z.ts&line=1")).json()).toMatchObject({ sha: HEAD, lines: [place.text] });
+      expect((await read("references/source", query + "&path=src/z.ts&line=4")).statusCode).toBe(404);
+    }
+    expect((await read("references", "fileId=f1&token=file&symbol=s1")).statusCode).toBe(400);
+    expect((await read("references", "fileId=f1&token=file&side=old")).statusCode).toBe(400);
+    expect((await read("references", "fileId=f2&token=file")).statusCode).toBe(404);
+    expect((await read("references", "fileId=f1&token=file&from=" + BASE + "&to=" + HEAD)).statusCode).toBe(404);
+    await store.updateReviewView(view.id, { status: "SUPERSEDED" });
+    expect((await read("references", "fileId=f1&token=file")).json()).toMatchObject({ reason: "not_current" });
+  });
+
   it("a stored set: grouped by file (changed first), placed against the diff, with the tool and scope; no GitLab", async () => {
     const { view, gitlab } = await setupRefs();
     const response = await inject("GET", url(view.id, "fileId=f1&side=new&token=0"), undefined, READER);
@@ -1816,6 +1845,14 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
       return { service, asked };
     };
     const ready = () => ({ status: "ready" as const, answer: { set: { total: 1, refs: [{ path: "src/b.ts", line: 7, col: 3, len: 5, text: "Store", textCol: 2 }] } } });
+
+    it.each([false, true])("uses a separate file lookup only on the session backend (native=%s)", async native => {
+      const { service, asked } = ondemand(ready);
+      const { view } = await setupRefs({ lookup: service, native });
+      const response = await inject("GET", url(view.id, "fileId=f1&token=file"), undefined, READER);
+      expect(response.json()).toMatchObject(native ? { status: "none" } : { source: "ondemand", total: 1 });
+      expect(asked.map(a => [a.kind, a.target.file])).toEqual(native ? [] : [["fileReferences", { kind: "repo", path: "src/a.ts" }]]);
+    });
 
     it("a def past the budget: computed on demand, marked「按需计算」, its places previewable", async () => {
       const { service, asked } = ondemand(ready);

@@ -52,6 +52,15 @@ export function wordAt(text: string, at: number, tag = false): { start: number; 
   return { start, end };
 }
 
+/** Only a hover candidate. The language service resolves the actual syntax and target. */
+export function importPathAt(text: string, at: number) {
+  for (const match of text.matchAll(/\b(?:from|import|(?:import|require)\s*\()\s*(["'`])([^"'`]+)\1/g)) {
+    const end = match.index + match[0].length - 1;
+    const start = end - match[2]!.length;
+    if (start <= at && at < end) return { start, end };
+  }
+}
+
 /** One level the peek moved to through a lookup card's 「查看定义」. */
 export interface LookupChainEntry {
   /** Anchor of the file the level is in (issued by the server). */
@@ -287,9 +296,7 @@ export function usePeekLookup(params: PeekLookupParams | null): {
       }
     }
     if (!node || !cell.contains(node) || node.nodeType !== Node.TEXT_NODE) return null;
-    // Comments and strings are not code (the highlighter's own call, as §18.8.4's probe words). A tag name is
-    // (§18.8.21 a component tag's card and its「文档」): its whole hyphenated name is the word.
-    if (node.parentElement?.closest(".rv-syn-comment,.rv-syn-string,.rv-syntax-comment")) return null;
+    if (node.parentElement?.closest(".rv-syn-comment,.rv-syntax-comment")) return null;
     const tag = Boolean(node.parentElement?.closest(".rv-syn-tag"));
     // The offset within the whole line: the text before this node in the cell, plus the offset in it.
     const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
@@ -297,7 +304,7 @@ export function usePeekLookup(params: PeekLookupParams | null): {
     for (let current = walker.nextNode(); current && current !== node; current = walker.nextNode()) before += current.textContent?.length ?? 0;
     const text = cell.textContent ?? "";
     const at = before + Math.min(offset, (node.textContent?.length ?? 1) - 1);
-    const word = wordAt(text, at, tag);
+    const word = importPathAt(text, at) ?? (node.parentElement?.closest(".rv-syn-string") ? undefined : wordAt(text, at, tag));
     if (!word) return null;
     // A Range over the word (it may span highlighter spans).
     const range = document.createRange();

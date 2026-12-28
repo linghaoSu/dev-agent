@@ -664,14 +664,19 @@ function declarationAbove(ts, node) {
 }
 
 /**
- * Identifiers of a TS source file on `wanted` lines, as `{ pos, width, self }`.
+ * Identifiers and module specifiers of a TS source file on `wanted` lines.
  * `offset` places a `<script>` block's own AST in its SFC; `lineOf` maps a
  * file offset to its 1-based line.
  */
 function identifierSpans(ts, sourceFile, wanted, lineOf, offset = 0, keepNode = false) {
   const out = [];
   const visit = (node) => {
-    if (node.kind === ts.SyntaxKind.Identifier || node.kind === ts.SyntaxKind.PrivateIdentifier) {
+    if (ts.isStringLiteralLike(node) && node.text && isModulePath(ts, node)) {
+      const pos = node.getStart(sourceFile) + offset + 1;
+      const line = lineOf(pos);
+      const width = node.getWidth(sourceFile) - 2;
+      if (wanted.has(line) && width > 0 && lineOf(pos + width - 1) === line) out.push({ pos, width, line, specifier: node });
+    } else if (node.kind === ts.SyntaxKind.Identifier || node.kind === ts.SyntaxKind.PrivateIdentifier) {
       const pos = node.getStart(sourceFile) + offset;
       const line = lineOf(pos);
       // `node` (TS files only: a <script> block's AST is not the program's) lets §18.8.12 ask the checker.
@@ -687,6 +692,15 @@ function identifierSpans(ts, sourceFile, wanted, lineOf, offset = 0, keepNode = 
   };
   visit(sourceFile);
   return out;
+}
+
+function isModulePath(ts, node) {
+  const parent = node.parent;
+  return (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) && parent.moduleSpecifier === node
+    || ts.isExternalModuleReference(parent)
+    || (ts.isLiteralTypeNode(parent) && ts.isImportTypeNode(parent.parent))
+    || (ts.isCallExpression(parent) && parent.arguments[0] === node &&
+      (parent.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(parent.expression) && parent.expression.text === "require")));
 }
 
 /**
@@ -1014,12 +1028,32 @@ function withRange(side, file, def, range) {
   return def;
 }
 
+/** Use the program's own resolution (including Volar and tsconfig paths), never a filename match. */
+function moduleDefinition(side, service, abs, specifier) {
+  const program = service.getProgram();
+  const source = program?.getSourceFile(abs);
+  if (!source) return undefined;
+  const resolved = program.getResolvedModuleFromModuleSpecifier
+    ? program.getResolvedModuleFromModuleSpecifier(specifier, source)?.resolvedModule
+    : side.ts.resolveModuleName(specifier.text, abs, program.getCompilerOptions(), side.sys).resolvedModule;
+  if (!resolved || !program.getSourceFile(resolved.resolvedFileName)) return undefined;
+  const file = realOf(resolved.resolvedFileName);
+  const path = relative(side.dir, file);
+  if (path.startsWith("..") || isAbsolute(path) || packageOfPath(file)) return undefined;
+  return { path: path.split(sep).join("/"), line: 1, module: true };
+}
+
 /** One identifier's token, or undefined when quick info has nothing (or answers for another span). */
 function answerSpan(side, job, span, rewrite) {
   const { ts } = side;
   const { service, abs, path, seen, defs, defRefs } = job;
   let info;
   try {
+    if (span.specifier) {
+      const def = moduleDefinition(side, service, abs, span.specifier);
+      if (!def) return undefined;
+      return { ...side.position(abs, span.pos), len: span.width, hover: `module "${def.path}"`, def };
+    }
     info = service.getQuickInfoAtPosition(abs, span.pos);
   } catch {
     return undefined;
@@ -2123,6 +2157,7 @@ const MAX_TSCONFIGS = 40;
  * keeps two names declared on one line apart (`const { store, view } = …`).
  */
 export function referenceKeyOf(def) {
+  if (def.module) return `${def.path}:file`;
   const at = `${def.path}:${def.line}${def.col ? `:${def.col}` : ""}`;
   return def.external ? `${def.external}|${at}` : at;
 }
@@ -2253,10 +2288,12 @@ export function referencesPass(side, queue, options, rewrite) {
     let partial;
     let declared;
     try {
-      const askAt = [{ service: entry.query.service, abs: entry.query.abs, pos: entry.query.pos }];
-      declared = entry.def.external ? undefined : definitionPosition(side, entry);
+      const moduleFile = entry.def.module ? side.abs(entry.def.path) : undefined;
+      const askAt = [{ service: entry.query.service, abs: moduleFile ?? entry.query.abs, pos: entry.query.pos }];
+      declared = moduleFile ? { fileName: moduleFile, start: 0 } : entry.def.external ? undefined : definitionPosition(side, entry);
+      const local = !moduleFile && declared && !isVuePath(entry.def.path) && localDeclaration(side, entry.query.service, declared);
       // A definition in a repo `.ts` file may be used from other projects of the checkout.
-      if (declared && !isVuePath(entry.def.path) && !localDeclaration(side, entry.query.service, declared)) {
+      if (declared && (moduleFile || !isVuePath(entry.def.path)) && !local) {
         {
           // Projects the hovers built already, then ones listing the file as a root; building a new program
           // is paid from the pass's budget, never from one definition's, and only while half of it is left.
@@ -2292,7 +2329,6 @@ export function referencesPass(side, queue, options, rewrite) {
       // The per-definition clock starts once the programs are there; the first one warms the checker up.
       until = Math.min(Date.now() + perSymbolMs * (computed === 1 ? 3 : 1), deadline);
       side.cancelAt = until;
-      const local = declared && !isVuePath(entry.def.path) ? localDeclaration(side, entry.query.service, declared) : false;
       if (local) {
         // A function's own variable or parameter can only be used in its file: highlights, not a program-wide search
         // (which, for a destructured name, also walks every property of that name).
@@ -2312,11 +2348,13 @@ export function referencesPass(side, queue, options, rewrite) {
       }
       for (const ask of local ? [] : askAt) {
         if (Date.now() > until) throw new ReferencesCancelled();
-        const groups = ask.service.findReferences(ask.abs, ask.pos) ?? [];
+        const groups = moduleFile
+          ? [{ references: ask.service.getFileReferences(ask.abs) }]
+          : ask.service.findReferences(ask.abs, ask.pos) ?? [];
         searched.add(ask.config ?? entry.query.project?.configPath);
         for (const group of groups) {
           for (const ref of group.references) {
-            if (ref.isDefinition) continue;
+            if (ref.isDefinition || ref.fileName === moduleFile) continue;
             const key = `${ref.fileName}:${ref.textSpan.start}`;
             if (found.has(key)) continue;
             found.set(key, { ref, service: ask.service });
@@ -2558,6 +2596,7 @@ export function extract(request) {
         result.head.unindexed.push({ path: file.path, reason: planned.reason });
         continue;
       }
+      referenceQueue?.offer({ path: file.path, line: 1, module: true }, { service: planned.service, project: planned.project, abs }, 2);
       jobs.push({
         path: file.path,
         abs,
@@ -2839,7 +2878,7 @@ const LOOKUP_REFERENCES_PER_SYMBOL_MS = 5_000;
 /**
  * The lookup service of one checkout. `init`: `{ dir, fallbackTypescript?,
  * cacheRoot?, rewrite?: [{ from }] }`. `handle(request)` answers
- * `{ kind: "quickinfo" | "references", file, from?, line, col }` where `file`
+ * `{ kind: "quickinfo" | "references" | "fileReferences", file, from?, line, col }` where `file`
  * is an absolute path (in the checkout, or a dependency file under the cache
  * root) and `from` a repo path whose project a dependency file is asked in.
  */
@@ -2900,13 +2939,24 @@ export function createLookup(init) {
 
   const references = (request) => {
     const abs = realOf(request.file);
-    const found = spanAt(abs, request.from, request.line, request.col);
-    if (!found.span) return found.reason === "none" ? { status: "none" } : { status: "unavailable", reason: found.reason };
-    const definition = definitionOf(side, found.service, abs, found.span.pos, rewrite);
-    const def = found.span.self ? { path: displayPath(side, abs, rewrite), line: request.line, col: side.position(abs, found.span.pos).col } : definition?.def;
-    if (!def) return { status: "none" };
     const queue = new ReferenceQueue();
-    queue.offer(def, { service: found.service, project: found.project, abs, pos: found.span.pos, ...(found.span.self ? { selfPos: found.span.pos } : {}) }, 1);
+    let def;
+    if (request.kind === "fileReferences") {
+      const project = projectOf(abs, request.from);
+      const service = project && side.service(project);
+      if (!service?.getProgram()?.getSourceFile(abs)) return { status: "unavailable", reason: "文件不在 TypeScript 工程中" };
+      def = { path: displayPath(side, abs, rewrite), line: 1, module: true };
+      queue.offer(def, { service, project, abs }, 1);
+    } else {
+      const found = spanAt(abs, request.from, request.line, request.col);
+      if (!found.span) return found.reason === "none" ? { status: "none" } : { status: "unavailable", reason: found.reason };
+      const { service, project, span } = found;
+      def = span.specifier ? moduleDefinition(side, service, abs, span.specifier)
+        : span.self ? { path: displayPath(side, abs, rewrite), line: request.line, col: side.position(abs, span.pos).col }
+        : definitionOf(side, service, abs, span.pos, rewrite)?.def;
+      if (!def) return { status: "none" };
+      queue.offer(def, { service, project, abs, pos: span.pos, ...(span.self ? { selfPos: span.pos } : {}) }, 1);
+    }
     const out = referencesPass(side, queue, {
       deadline: Date.now() + LOOKUP_REFERENCES_BUDGET_MS,
       perSymbolMs: LOOKUP_REFERENCES_PER_SYMBOL_MS,
@@ -2921,7 +2971,7 @@ export function createLookup(init) {
     typescript: { version: side.ts.version, from: side.tsFrom },
     handle(request) {
       if (request.kind === "quickinfo") return quickinfo(request);
-      if (request.kind === "references") return references(request);
+      if (request.kind === "references" || request.kind === "fileReferences") return references(request);
       return { status: "unavailable", reason: `unknown kind ${request.kind}` };
     },
   };

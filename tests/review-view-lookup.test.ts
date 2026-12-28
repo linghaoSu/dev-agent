@@ -324,6 +324,7 @@ describe("§18.8.19 LookupService with the real TS serve mode", () => {
     const files: Record<string, string> = {
       "repo/tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, target: "ES2022", module: "ESNext", moduleResolution: "Bundler", noEmit: true }, include: ["src"] }),
       "repo/src/a.ts": "export interface Box { size: number }\nexport const box: Box = { size: 1 };\n",
+      "repo/src/use.ts": 'import "./a";\n',
     };
     for (const [file, content] of Object.entries(files)) {
       await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
@@ -353,6 +354,8 @@ describe("§18.8.19 LookupService with the real TS serve mode", () => {
     expect(result).toMatchObject({ status: "ready", answer: { token: { hover: expect.stringContaining("const box: Box") } } });
     const refs = await service.lookup(target(), "references", 1, 18);
     expect(refs).toMatchObject({ status: "ready", answer: { set: { total: 1, refs: [{ path: "src/a.ts", line: 2 }] } } });
+    const imports = await service.lookup(target(), "fileReferences", 1, 1);
+    expect(imports).toMatchObject({ status: "ready", answer: { set: { total: 1, refs: [{ path: "src/use.ts", line: 1 }] } } });
   }, 60_000);
 });
 

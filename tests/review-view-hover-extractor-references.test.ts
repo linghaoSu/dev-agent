@@ -18,6 +18,7 @@ import { referenceKeyOf as serverKeyOf } from "../apps/server/src/modules/review
 interface Def {
   path: string;
   line: number;
+  module?: true;
   col?: number;
   external?: string;
 }
@@ -48,7 +49,19 @@ const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const options = { strict: true, target: "ES2022", module: "ESNext", moduleResolution: "Bundler", noEmit: true, skipLibCheck: true };
 
 const files: Record<string, string> = {
-  "packages/core/tsconfig.json": JSON.stringify({ compilerOptions: options, include: ["src"] }),
+  "packages/core/tsconfig.json": JSON.stringify({ compilerOptions: { ...options, paths: { "@/*": ["./src/*"] } }, include: ["src"] }),
+  "packages/core/src/price.ts": "export const total = 1;",
+  "packages/core/src/other/price.ts": "export const total = 2;",
+  "packages/core/src/cart.ts": [
+    'import { total } from "@/price";',
+    'export * from "./price";',
+    'import "./price";',
+    'export const lazy = () => import("./price");',
+    'import "./other/price";',
+    'const label = "./price";',
+    'console.log(total);',
+    'import "./missing";',
+  ].join("\n"),
   "packages/core/src/store.ts": [
     "export let hits = 0;", // 1
     "/** Counts. */", // 2
@@ -144,7 +157,30 @@ describe("§18.8.18 extractor: the references pass", () => {
     expect(set.refs.find((ref) => ref.line === 1 && ref.path.endsWith("use.ts"))!.write).toBeUndefined();
     expect(set.refs.filter((ref) => ref.path.endsWith("store.ts")).map((ref) => ref.in)).toEqual(["twice", "twice"]);
     expect(result.head.referencesScope?.sort()).toEqual(["apps/web", "packages/core"]);
+    expect(refs("packages/core/src/store.ts:file")?.refs.map(ref => [ref.path, ref.line])).toEqual([
+      ["apps/web/src/page.ts", 1], ["packages/core/src/use.ts", 1],
+    ]);
   });
+
+  it.each([false, true])("resolves direct imports separately from symbol uses (Substrate bundled=%s)", bundledOnly => {
+    const file = "packages/core/src/price.ts";
+    const caller = "packages/core/src/cart.ts";
+    const { head } = extract({
+      head: { dir, files: [{ path: file, lines: [1] }, { path: caller, lines: [1, 2, 3, 4, 5, 6, 7, 8], added: [3] }] },
+      fallbackTypescript: repoRoot, bundledOnly, diagnostics: false, references: { budgetMs: 30_000 },
+    });
+    const def = { path: file, line: 1, module: true } as const;
+    const tokens = head.files[caller]!.tokens.filter(token => token.def?.module);
+    expect(tokens.map(token => token.line)).toEqual([1, 2, 3, 4, 5]);
+    expect(tokens[0]).toMatchObject({ col: 24, len: 7, def });
+    expect(tokens[4]!.def?.path).toBe("packages/core/src/other/price.ts");
+    expect(referenceKeyOf(def)).toBe(serverKeyOf(def));
+    const set = head.references![serverKeyOf(def)]!;
+    expect(set.refs.map(ref => ref.line)).toEqual([3, 1, 2, 4]);
+    expect(set.refs.every(ref => ref.path === caller)).toBe(true);
+    expect(head.references![file + ":1:14"]?.refs.some(ref => ref.line === 7)).toBe(true);
+    expect(head.references![caller + ":file"]).toMatchObject({ total: 0, refs: [] });
+  }, 60_000);
 
   it("marks writes: `+=` on a module variable", () => {
     const set = refs("packages/core/src/store.ts:1:12")!;
@@ -188,8 +224,7 @@ describe("§18.8.18 extractor: the references pass", () => {
       references: { budgetMs: 0 },
     });
     expect(out.head.references).toBeUndefined();
-    // `count` and its parameter `by`, both on line 3.
-    expect(out.head.referencesSkipped).toEqual({ "packages/core/src/store.ts:3:17": "budget", "packages/core/src/store.ts:3:23": "budget" });
+    expect(out.head.referencesSkipped).toEqual({ "packages/core/src/store.ts:file": "budget", "packages/core/src/store.ts:3:17": "budget", "packages/core/src/store.ts:3:23": "budget" });
   }, 60_000);
 
   it("skips what an earlier run answered (`skip`), and caps the places stored", () => {

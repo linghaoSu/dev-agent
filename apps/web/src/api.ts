@@ -1879,7 +1879,7 @@ export async function getReviewViewFileLines(
 export interface ReviewViewDefinitionRequest {
   fileId: string;
   side: "new" | "old";
-  token: number;
+  token: number | "file";
   symbol?: string;
   /** File and token ids belong to this saved comparison when present. */
   comparison?: { fromSha: string; toSha: string };
@@ -1927,7 +1927,7 @@ export class ReferencesUnavailableError extends ApiError {
 
 /** The definition route's query (`fileId`, `side`, `token`, `symbol`), built by hand (tests/auth-boundary.test.ts). */
 function definitionQuery(request: ReviewViewDefinitionRequest): string[] {
-  const parts = [`fileId=${encodeURIComponent(request.fileId)}`, `side=${request.side}`, `token=${Math.trunc(request.token)}`];
+  const parts = [`fileId=${encodeURIComponent(request.fileId)}`, `side=${request.side}`, `token=${request.token === "file" ? "file" : Math.trunc(request.token)}`];
   if (request.symbol !== undefined) parts.push(`symbol=${encodeURIComponent(request.symbol)}`);
   if (request.comparison) parts.push(`from=${encodeURIComponent(request.comparison.fromSha)}`, `to=${encodeURIComponent(request.comparison.toSha)}`);
   return parts;

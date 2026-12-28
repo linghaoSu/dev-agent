@@ -34,6 +34,7 @@ interface ExtractResult {
   vue?: { version: string };
   head: {
     files: Record<string, { tokens: Token[] }>;
+    references?: Record<string, { total: number; refs: Array<{ path: string; line: number; write?: true; text?: string }> }>;
     diagnostics: Diagnostic[];
     unindexed: Array<{ path: string; reason: string }>;
     skipped?: { added: number; context: number; files: string[] };
@@ -139,6 +140,7 @@ describe("ci-agent-hover-ts extractor, Vue SFCs (§18.8 Vue phase)", () => {
       head: { dir: path.join(dir, "head"), files: [{ path: "src/Hello.vue", lines: ALL_LINES, added: [10, 18] }] },
       base: { dir: path.join(dir, "base"), files: [{ path: "src/Hello.vue", as: "src/Hello.vue" }] },
       fallbackTypescript: repoRoot,
+      references: { budgetMs: 30_000 },
     });
   }, 120_000);
 
@@ -153,6 +155,10 @@ describe("ci-agent-hover-ts extractor, Vue SFCs (§18.8 Vue phase)", () => {
 
   it("answers script identifiers through Volar, at SFC positions, with the declaration as its own definition", () => {
     const tokens = result.head.files["src/Hello.vue"]!.tokens;
+    expect(tokens.find(token => token.line === 3 && token.col === 20)).toMatchObject({
+      len: 11, def: { path: "src/Child.vue", line: 1, module: true },
+    });
+    expect(result.head.references?.["src/Child.vue:file"]?.refs).toMatchObject([{ path: "src/Hello.vue", line: 3 }]);
     const declared = tokens.find((token) => token.line === 6 && token.col === 7)!;
     // §18.8.14 the range takes in the doc comment above (line 5).
     expect(declared).toMatchObject({ len: 5, hover: "const count: Ref<number, number>", doc: "How many clicks.", def: { path: "src/Hello.vue", line: 6, startLine: 5, endLine: 6 } });
@@ -234,7 +240,7 @@ describe("ci-agent-hover-ts extractor, Vue SFCs (§18.8 Vue phase)", () => {
       fallbackTypescript: repoRoot,
       diagnostics: false,
       references: { budgetMs: 30_000 },
-    }) as ExtractResult & { head: { references?: Record<string, { total: number; refs: Array<{ path: string; line: number; write?: true; text?: string }> }> } };
+    });
     const sets = out.head.references ?? {};
     const bump = Object.entries(sets).find(([key]) => key.startsWith("src/Hello.vue:7:"))?.[1];
     expect(bump?.refs.map((ref) => [ref.path, ref.line])).toEqual([["src/Hello.vue", 14], ["src/Hello.vue", 20]]);

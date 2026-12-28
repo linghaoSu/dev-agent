@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { DefinitionPeek } from "../apps/web/src/views/review/DefinitionPeek.tsx";
 import { followPlacement, inSight } from "../apps/web/src/views/review/follow.ts";
-import { LOOKUP_RETRY_MS, wordAt } from "../apps/web/src/views/review/PeekLookup.tsx";
+import { importPathAt, LOOKUP_RETRY_MS, wordAt } from "../apps/web/src/views/review/PeekLookup.tsx";
 import { previewLookupAnchor } from "../apps/web/src/views/review/ReferencesPeek.tsx";
 
 // React lives in the web workspace only (see ui-review-view-hover.test.ts).
@@ -19,6 +19,14 @@ const { renderToStaticMarkup } = require("../apps/web/node_modules/react-dom/ser
 /** §18.8.19 the peek's whole file: which words are hoverable, and how the panel shows a chained level. */
 
 describe("§18.8.19 hoverable words", () => {
+  it("selects the whole module path inside the quotes, including punctuation", () => {
+    for (const line of ['import x from "@/ui/card.vue"', 'export * from "@/ui/card.vue"', 'import("@/ui/card.vue")']) {
+      const range = importPathAt(line, line.indexOf("/"))!;
+      expect(line.slice(range.start, range.end)).toBe("@/ui/card.vue");
+    }
+    expect(importPathAt('const text = "./card"', 16)).toBeUndefined();
+  });
+
   it("widens an offset to the identifier around it; none on punctuation, numbers or keywords", () => {
     const line = "export interface ThemeSettings { scope?: string | string[]; }";
     expect(wordAt(line, line.indexOf("Theme") + 2)).toEqual({ start: 17, end: 30 });

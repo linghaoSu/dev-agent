@@ -107,6 +107,7 @@ export function defChange(def: ReviewViewHoverDef | undefined, files: readonly C
   if (!file) return null;
   if (!base && file.change === "added") return "added";
   if (base && file.change === "deleted") return "deleted";
+  if (def.module) return "modified";
   const { start, end } = defLines(def);
   const { changed, inner, unknown } = scan(file, start, end, base);
   if (unknown) return null;
