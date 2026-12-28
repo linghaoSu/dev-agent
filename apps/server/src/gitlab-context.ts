@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 
 import { isRelevantMergeRequestAutoFixNote, type GitLabMergeRequestNote } from "@ci-agent/gitlab";
+import { DEFAULT_FIX_INSTRUCTION, DEFAULT_NO_PLAN_FIX_INSTRUCTION, parseSlashCommand } from "@ci-agent/shared";
+import { DEVELOPER_ACCESS } from "./http/route-access.ts";
 import { gitLabRetryErrorCategory, withGitLabRetry } from "./gitlab-retry.ts";
 import { integrationDescriptionLinePattern } from "./integration-params.ts";
 import { logWorkspaceGit, WORKSPACE_GIT_RETRY_DELAYS_MS } from "./workspace-git-retry.ts";
@@ -85,6 +87,7 @@ export interface GitLabMergeRequestContextRequest {
 }
 
 export interface GitLabMergeRequestContextClient {
+  getProjectMemberAccessLevel?(projectId: number | string, userId: number): Promise<number>;
   listMergeRequestContextPages?(projectId: number | string, iid: number): Promise<{
     notes: GitLabMergeRequestNoteLike[];
     discussions: GitLabMergeRequestDiscussionLike[];
@@ -119,7 +122,8 @@ export interface GitLabMergeRequestDetailsLike {
 }
 
 export interface GitLabMergeRequestNoteLike extends GitLabIssueNoteLike,
-  Pick<GitLabMergeRequestNote, "resolved_by" | "resolved_at" | "resolved_by_push"> {
+  Pick<GitLabMergeRequestNote, "internal" | "confidential" | "resolved_by" | "resolved_at" | "resolved_by_push"> {
+  author?: { id?: number; username?: string; bot?: boolean };
   type?: string | null;
   resolvable?: boolean;
   resolved?: boolean;
@@ -152,6 +156,7 @@ export interface GitLabMergeRequestNotePositionLike {
 interface MergeRequestContextCandidate {
   discussionId: number | string;
   note: GitLabMergeRequestNoteLike;
+  verifiedFix?: true;
   resolutionSource?: GitLabDiscussionContext["resolutionSource"];
   resolutionTime?: number;
   resolved?: boolean;
@@ -277,8 +282,9 @@ export class GitLabContextProvider implements GitLabContextProviderLike {
     ]);
     const contextFetchedAt = this.now().toISOString();
     const inspectedDescription = inspectIntegrationDescription(mergeRequest.description, this.integrationParamPrefixes);
-    const candidates = mergeRequestContextCandidates(notes, discussions, input)
-      .filter((candidate) => isRelevantMergeRequestContextCandidate(candidate, input));
+    const all = mergeRequestContextCandidates(notes, discussions, input);
+    if (input.selector === "mr-review") await this.verifyReviewFixes(all, input);
+    const candidates = all.filter(candidate => candidate.verifiedFix || isRelevantMergeRequestContextCandidate(candidate, input));
     const latestQueried = newestMergeRequestNote([
       ...notes,
       ...discussions.flatMap((discussion) => discussion.notes ?? []),
@@ -296,15 +302,17 @@ export class GitLabContextProvider implements GitLabContextProviderLike {
         if (root) roots.set(String(discussion.id), String(root.id));
       }
     }
+    const incomplete = new Set<number | string>();
+    let omittedFix = false;
     for (const candidate of orderWithDiscussionRoots(ordered, roots, priorityNoteIds)) {
       const priority = priorityNoteIds.has(String(candidate.note.id));
-      if (!priority && selected.length >= input.maxItems) {
-        omittedItemCount += 1;
-        continue;
-      }
       const body = noteBody(candidate.note);
       const noteBytes = Buffer.byteLength(body, "utf8");
-      if (!priority && includedBytes + noteBytes > input.maxBytes) {
+      if (!priority && (selected.length >= input.maxItems || includedBytes + noteBytes > input.maxBytes ||
+        (candidate.verifiedFix && (omittedFix || incomplete.has(candidate.discussionId))))) {
+        // A skipped reply or newer /fix may have withdrawn an older decision.
+        incomplete.add(candidate.discussionId);
+        if (candidate.verifiedFix) omittedFix = true;
         omittedItemCount += 1;
         continue;
       }
@@ -355,6 +363,24 @@ export class GitLabContextProvider implements GitLabContextProviderLike {
     };
   }
 
+  private async verifyReviewFixes(candidates: MergeRequestContextCandidate[], input: GitLabMergeRequestContextRequest): Promise<void> {
+    if (!this.client.getProjectMemberAccessLevel) return;
+    const access = new Map<number, number>();
+    for (const candidate of candidates) {
+      const { note } = candidate;
+      const author = note.author;
+      if (note.system || !author?.username || author.bot ||
+        author.username === input.botUsername || input.ignoredUsers?.includes(author.username) ||
+        typeof author.id !== "number" || !hasReviewFixInstruction(noteBody(note))) continue;
+      let level = access.get(author.id);
+      if (level === undefined) {
+        level = await this.client.getProjectMemberAccessLevel(input.projectId, author.id).catch(() => 0);
+        access.set(author.id, level);
+      }
+      if (level >= DEVELOPER_ACCESS) candidate.verifiedFix = true;
+    }
+  }
+
   async hasNewerRelevantIssueNote(snapshot: IssueContextSnapshot): Promise<boolean> {
     if (snapshot.projectId === undefined) {
       throw new Error("GitLab context snapshot is missing project id");
@@ -366,6 +392,16 @@ export class GitLabContextProvider implements GitLabContextProviderLike {
       !wasNoteKnownAtSnapshot(note, snapshot) &&
       isNoteNewerThanSnapshot(note, snapshot, fetchedAt)
     );
+  }
+}
+
+export function hasReviewFixInstruction(body: string): boolean {
+  try {
+    const command = parseSlashCommand(body);
+    return command?.kind === "fix" && command.instruction !== DEFAULT_FIX_INSTRUCTION &&
+      command.instruction !== DEFAULT_NO_PLAN_FIX_INSTRUCTION;
+  } catch {
+    return false;
   }
 }
 
@@ -421,6 +457,7 @@ function mergeRequestContextCandidates(
       return;
     }
     seenNoteIds.add(key);
+    if (input.selector === "mr-review" && (candidate.note.internal || candidate.note.confidential)) return;
     candidates.push(candidate);
   };
 
@@ -486,6 +523,7 @@ function renderMergeRequestDiscussions(
     const contextNote: GitLabNoteContext = {
       id: candidate.note.id,
       orderKey: noteOrderKey(candidate.note),
+      ...(candidate.verifiedFix ? { verifiedFix: true } : {}),
       authorUsername: candidate.note.author?.username,
       authorIsBot: Boolean(input.botUsername && candidate.note.author?.username === input.botUsername),
       system: candidate.note.system ?? false,
@@ -547,15 +585,24 @@ function orderWithDiscussionRoots(
   roots: Map<string, string>,
   priority: Set<string>,
 ): Iterable<MergeRequestContextCandidate> {
-  if (!roots.size) return ordered;
+  const oldestFix = new Map<number | string, number>();
+  ordered.forEach((candidate, index) => {
+    if (candidate.verifiedFix) oldestFix.set(candidate.discussionId, index);
+  });
+  if (!roots.size && !oldestFix.size) return ordered;
   const byId = new Map(ordered.map(candidate => [String(candidate.note.id), candidate]));
   const result = new Set(ordered.filter(candidate => priority.has(String(candidate.note.id))));
-  for (const candidate of ordered) {
+  // Keep decisions with their evidence and later replies, within the ordinary budget.
+  const addWithRoot = (candidate: MergeRequestContextCandidate) => {
     result.add(candidate);
     const rootId = roots.get(String(candidate.discussionId));
     const root = rootId && byId.get(rootId);
-    if (root && root.discussionId === candidate.discussionId) result.add(root);
-  }
+    if (root && !root.verifiedFix && root.discussionId === candidate.discussionId) result.add(root);
+  };
+  ordered.forEach((candidate, index) => {
+    if (index <= (oldestFix.get(candidate.discussionId) ?? -1)) addWithRoot(candidate);
+  });
+  ordered.forEach(addWithRoot);
   return result;
 }
 

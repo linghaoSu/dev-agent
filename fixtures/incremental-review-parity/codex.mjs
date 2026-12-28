@@ -64,6 +64,7 @@ if (process.argv.includes("--version")) {
     process.exit(0);
   }
   assert(initial !== updated, "Unexpected review task statement");
+  assert.match(prompt, /\[verified \/fix\] \[[^\n]+#70 @fixture-driver\] \/fix Users validate custom configuration/);
   if (basename(process.argv[1]) === "incremental-cancel-codex") {
     assert(initial);
     writeFileSync("/workspace/incremental-cancel-ready", head);

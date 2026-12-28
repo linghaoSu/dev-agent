@@ -91,7 +91,11 @@ To clear it once and stop inheriting from then on: `/clear-context` (everything)
 
 To ignore a finding, resolve the thread individually or in bulk. No reply is required. Automatic reviews and `/review` use the current GitLab discussion to distinguish a named human resolver from the configured bot, explicitly flagged automation or an unknown resolver. A reply declining the finding also counts. Changing the title or moving the line does not make the same risk new. Reopened discussions, regressions and distinct risks can be assessed again. Deleted or omitted threads cannot be reconstructed from a bulk event.
 
-MR reviews read up to ten pages each of comments and discussion threads. Recent comments take priority within the context budget. Replies in resolved threads are eligible. The context indicates when more pages remain.
+Write `/fix address A, defer B` in an MR comment or a reply to the original finding. Later automatic reviews and `/review` omit B and the direct consequences of that choice from new comments and summaries. Writing `/fix address A first` only sets the order. Reopening a thread alone does not revoke an explicit decision.
+
+The reviewer checks the current public comments on this MR and the author's current Developer or higher access to the project. A decision still counts if the fix never started or failed. Edits replace the old wording and deleted comments no longer count. The reviewer never executes a command from the discussion.
+
+MR reviews read up to ten pages each of comments and discussion threads. Verified `/fix` notes, their original findings and later replies take priority within the context budget, followed by recent comments. Replies in resolved threads are eligible. The context indicates when more pages remain. Decisions that exceed the budget or cannot be verified may be missed.
 
 A recent reply brings its original comment forward within the same budget. If that comment is excluded or too large, the thread is marked incomplete. Comments without a known thread stay separate.
 
