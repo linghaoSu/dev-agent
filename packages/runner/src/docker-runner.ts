@@ -231,6 +231,30 @@ export class DockerAgentRunner implements AgentRunner {
    * currently running (`docker exec` needs that). Undefined when the container
    * does not exist.
    */
+  private async engineId() {
+    const id = (await this.runDockerCommand(["info", "--format", "{{.ID}}"])).trim();
+    if (!/^[a-zA-Z0-9:_-]{16,128}$/.test(id)) throw new Error("Docker Engine identity unavailable");
+    return id;
+  }
+
+  async inspectMrExecution(bound: RetainedExecIdentity & { containerName: string; engineId: string }): Promise<"running" | "stopped" | "unknown"> {
+    if (!this.retainedEngine || !bound.engineId || await this.engineId() !== bound.engineId) return "unknown";
+    const named = await this.containerLaunch(bound.containerName);
+    if (named && named.containerId !== bound.containerId) return "unknown";
+    const original = await this.containerLaunch(bound.containerId);
+    if (!original) return named ? "unknown" : "stopped";
+    if (original.containerId !== bound.containerId || original.imageId !== bound.imageId) return "unknown";
+    if (original.running) {
+      const exec = await this.retainedEngine.inspectExec(bound.execId);
+      assertRetainedExecIdentity(exec, bound);
+      if (exec.Running) return "running";
+      if (exec.Running !== false || !Number.isInteger(exec.ExitCode) || exec.ExitCode < 0 || exec.ExitCode > 255) return "unknown";
+    }
+    // Remove the exact stopped attempt before handing off. A delayed Exec.Start cannot then write into the old tree.
+    await this.stopPersistentContainer(bound.containerId);
+    return await this.containerLaunch(bound.containerId) ? "unknown" : "stopped";
+  }
+
   async containerLaunch(
     containerName: string,
   ): Promise<{
@@ -883,7 +907,7 @@ export class DockerAgentRunner implements AgentRunner {
       const identity = { containerId: inspected.containerId, imageId: inspected.imageId };
       const captureReceipt = Boolean(options.bindEngineExec &&
         (!this.observeBoundRetainedExec?.requiresOriginalRedactor || options.receiptRedactor));
-      if (this.retainedEngine && (captureReceipt || options.onWorkspaceExitProof)) {
+      if (this.retainedEngine && (captureReceipt || options.onWorkspaceExitProof || options.serverPublishedMr)) {
         return this.executeBoundRetainedExec(this.retainedEngine, options, events, identity, command, captureReceipt);
       }
       if (!await options.beforeRetainedDispatch(identity)) throw new Error("Retained Docker launch identity could not be recorded");
@@ -1104,7 +1128,9 @@ export class DockerAgentRunner implements AgentRunner {
       if (initial.Running !== false) throw new RetainedDockerExecUnconfirmedError();
       // An exact non-running Exec has no output to recover before Start.
       uncertainExecution = false;
-      if (!await options.beforeRetainedDispatch?.({ ...identity, ...(options.bindEngineExec ? { engine: { execId, commandHash: hash } } : {}) })) {
+      const engineId = options.serverPublishedMr ? await this.engineId() : undefined;
+      if (!await options.beforeRetainedDispatch?.({ ...identity, ...(captureReceipt || engineId
+        ? { engine: { execId, commandHash: hash, ...(engineId ? { engineId } : {}) } } : {}) })) {
         throw new Error("Retained Docker execution dispatch was not authorized");
       }
       const redaction = captureReceipt ? options.receiptRedaction : undefined;

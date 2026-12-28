@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import path from "node:path";
@@ -35,6 +35,11 @@ interface GitAuth {
   username: string;
   hardenPreparation?: boolean;
   isolateConfig?: boolean;
+}
+
+export interface MrAttempt {
+  taskId: string;
+  runOwner: string;
 }
 
 export interface PreparedWorkspace {
@@ -144,6 +149,7 @@ export class WorkspaceProvider {
     mergeRequest: MergeRequestRef,
     generation = 1,
     identity?: GitIdentity,
+    attempt?: MrAttempt,
   ): Promise<PreparedWorkspace> {
     if (mergeRequest.targetProject && !isSameProject(mergeRequest.targetProject, project)) {
       throw new Error("merge request target project does not match task project");
@@ -157,7 +163,7 @@ export class WorkspaceProvider {
     const sourceRef = remoteBranchRef(sourceRemote, mergeRequest.sourceBranch);
     const workspacePath = await this.ensureProjectWorkspace(
       targetProject,
-      mergeRequestWorkspaceSuffix(mergeRequest.iid, generation),
+      mergeRequestWorkspaceSuffix(mergeRequest.iid, generation) + attemptSuffix(attempt),
     );
     const auth = this.preparationGitAuth();
     const networkAuth = this.preparationGitAuth(true);
@@ -333,6 +339,50 @@ export class WorkspaceProvider {
       }
     }
     throw lastError ?? new Error("no repository to fetch from");
+  }
+
+  /** The target is a clean checkout. Import Git changes only, never the old Git configuration or session directories. */
+  async restoreMrChanges(source: string, target: string, head: string): Promise<"inherit" | "missing"> {
+    if (!await mrWorkspacePresent(source)) return "missing";
+    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
+    const root = await mkdtemp(path.join(tmpdir(), "ci-agent-recovery-"));
+    try {
+      const snapshot = async (cwd: string, prefix: string) => {
+        if (!await isReusableWorkspace(cwd, auth) || await this.readDockerHead(cwd) !== head
+          || !(await lstat(path.join(cwd, ".git", "index"))).isFile()) throw new Error("无法确认原工作区和基线。");
+        await assertNoLocalContentFilters(cwd, auth);
+        const index = path.join(root, prefix + ".index");
+        await copyFile(path.join(cwd, ".git", "index"), index);
+        const env = { GIT_INDEX_FILE: index, GIT_OPTIONAL_LOCKS: "0" };
+        const git = (args: string[]) => runGit(["-c", "protocol.allow=never", ...args], cwd, auth, env);
+        if (await git(["ls-files", "--unmerged"])) throw new Error("原工作区有未解决的合并冲突。");
+        const untracked = (await git(["ls-files", "--others", "--exclude-standard", "-z"])).split("\0")
+          .filter(file => file && !/(^|\/)(?:\.git|\.ci-agent|\.codegraph|\.codex|\.claude|\.ssh|\.config|node_modules|\.env(?:\..*)?|\.npmrc|\.netrc|auth\.json)(?:\/|$)/i.test(file));
+        const digest = createHash("sha256");
+        const patches: string[] = [];
+        for (const staged of [true, false]) {
+          if (!staged && untracked.length) {
+            const paths = path.join(root, prefix + ".paths");
+            await writeFile(paths, untracked.join("\0") + "\0");
+            await git(["--literal-pathspecs", "add", "-N", "--pathspec-from-file=" + paths, "--pathspec-file-nul"]);
+          }
+          const file = path.join(root, prefix + (staged ? ".index.patch" : ".work.patch"));
+          await git(["diff", "--binary", "--full-index", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+            "--src-prefix=a/", "--dst-prefix=b/", "--output=" + file, ...(staged ? ["--cached", head] : []), "--"]);
+          const { size } = await stat(file);
+          if (size > 32 * 1024 * 1024) throw new Error("工作区改动过大，原件已保留。");
+          digest.update(String(size) + ":").update(await readFile(file));
+          patches.push(file);
+        }
+        return { digest: digest.digest("hex"), patches };
+      };
+      const before = await snapshot(source, "source");
+      for (const [i, file] of before.patches.entries()) {
+        if ((await stat(file)).size) await runGit(["apply", "--whitespace=nowarn", ...(i ? [] : ["--index"]), file], target, auth);
+      }
+      if ((await snapshot(target, "target")).digest !== before.digest) throw new Error("继承的修改与原工作区不一致，已停止。");
+      return "inherit";
+    } finally { await rm(root, { recursive: true, force: true }); }
   }
 
   async readDockerHead(workspacePath: string): Promise<string> {
@@ -1428,6 +1478,25 @@ function hasConflictingProjectIdentity(left: ProjectRef, right: ProjectRef): boo
 
 export function mergeRequestWorkspacePath(root: string, projectId: number, iid: number, generation?: number): string {
   return projectWorkspacePath(root, projectId, mergeRequestWorkspaceSuffix(iid, generation));
+}
+
+function attemptSuffix(attempt?: MrAttempt): string {
+  return attempt ? "-impl-" + createHash("sha256").update(JSON.stringify([attempt.taskId, attempt.runOwner])).digest("hex") : "";
+}
+
+export function approvedMrWorkspacePath(root: string, projectId: number, iid: number, generation: number, attempt: MrAttempt) {
+  return mergeRequestWorkspacePath(root, projectId, iid, generation) + attemptSuffix(attempt);
+}
+
+export async function mrWorkspacePresent(source: string) {
+  const info = await lstat(source).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!info) return false;
+  if (!info.isDirectory() || await realpath(source) !== path.join(await realpath(path.dirname(source)), path.basename(source))) {
+    throw new Error("原工作区路径无法验证。");
+  }
+  return true;
 }
 
 function mergeRequestWorkspaceSuffix(iid: number, generation = 1): string {

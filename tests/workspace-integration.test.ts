@@ -17,6 +17,42 @@ const tempRoots: string[] = [];
 const GIT_INTEGRATION_TIMEOUT_MS = 45_000;
 
 describe("WorkspaceProvider local Git integration", () => {
+  it("restores 17 edits into an isolated attempt without changing the old index or copying credentials", async () => {
+    const root = await createTempRoot();
+    const gitlab = path.join(root, "gitlab");
+    const bare = await createBareRepository(gitlab, "group/project");
+    const source = await seedRepository(root, bare, "old");
+    const provider = createProvider(gitlab, path.join(root, "workspaces"));
+    const file = (i: number) => path.join(source, "file-" + i);
+    for (let i = 0; i < 16; i++) await writeFile(file(i), "base\n");
+    await runGit(["add", "."], source);
+    await runGit(["commit", "-m", "base"], source);
+    const base = (await runGit(["rev-parse", "HEAD"], source)).trim();
+    const target = path.join(root, "next");
+    await runGit(["clone", "--no-local", source, target]);
+    for (let i = 0; i < 8; i++) await writeFile(file(i), "staged " + i + "\n");
+    await runGit(["add", "."], source);
+    for (let i = 4; i < 15; i++) await writeFile(file(i), "unstaged " + i + "\n");
+    await rm(file(15));
+    await writeFile(file(16), Buffer.from([0, 1, 254, 255]));
+    await writeFile(path.join(source, ".env"), "synthetic");
+    const changes = (cwd: string) => runGit(["status", "--porcelain", "--", "file-*"], cwd);
+    const before = await changes(source);
+    expect(await provider.restoreMrChanges(source, target, base)).toBe("inherit");
+    expect(await changes(source)).toBe(before);
+    expect(await changes(target)).toBe(before);
+    expect((await runGit(["write-tree"], target)).trim()).toBe((await runGit(["write-tree"], source)).trim());
+    for (let i = 0; i < 17; i++) {
+      const restored = path.join(target, "file-" + i);
+      if (i === 15) await expect(lstat(restored)).rejects.toMatchObject({ code: "ENOENT" });
+      else expect(await readFile(restored)).toEqual(await readFile(file(i)));
+    }
+    await expect(lstat(path.join(target, ".env"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(provider.restoreMrChanges(path.join(root, "gone"), target, base)).resolves.toBe("missing");
+    await symlink(source, path.join(root, "alias"));
+    await expect(provider.restoreMrChanges(path.join(root, "alias"), target, base)).rejects.toThrow();
+  }, GIT_INTEGRATION_TIMEOUT_MS);
+
   it("preserves the human author under forbid policy and rejects co-author metadata before push", async () => {
     const root = await createTempRoot();
     const gitlabRoot = path.join(root, "gitlab");

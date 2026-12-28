@@ -1716,6 +1716,12 @@ export class PrismaTaskStore implements TaskStore {
           ? current as Record<string, unknown>
           : {};
         if (input.ifAbsent && Object.hasOwn(payload, input.key)) return;
+        if (input.retireApprovedExecution) {
+          const intent = input.retireApprovedExecution;
+          if (!input.liveRunOwner || row.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || !intent.serverPublishedMr
+            || payload.mrPublication || await tx.$executeRaw`UPDATE "Task" SET "dockerRetainedExecutionJson" = NULL,
+                "workerPhase" = 'PREPARING' WHERE id = ${input.id} AND "dockerRetainedExecutionJson" = ${JSON.stringify(intent)}::jsonb` !== 1) return;
+        }
         const updated = await tx.task.update({
           where: { id: input.id },
           data: taskPatchData({ payload: { ...payload, [input.key]: input.value } }),
@@ -1745,9 +1751,12 @@ export class PrismaTaskStore implements TaskStore {
   async recordDockerRetainedExecution(input: import("./store.ts").DockerRetainedExecutionIntent): Promise<boolean> {
     if (!this.prisma.$executeRaw) return false;
     const intent = JSON.stringify(input);
-    const updated = await this.prisma.$executeRaw`UPDATE "Task" SET "dockerRetainedExecutionJson" = ${intent}::jsonb
+    const approved = input.serverPublishedMr === true;
+    const updated = await this.prisma.$executeRaw`UPDATE "Task" SET "dockerRetainedExecutionJson" = ${intent}::jsonb,
+        "payloadJson" = CASE WHEN ${approved} THEN jsonb_set("payloadJson", '{mrImplementation}', ${intent}::jsonb) ELSE "payloadJson" END
       WHERE id = ${input.taskId} AND status = 'RUNNING' AND "workerPhase" = 'EXECUTING'
         AND "runOwner" = ${input.runOwner} AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND (NOT ${approved} OR trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION')
         AND "containerId" = ${input.containerName} AND "workspacePath" = ${input.workspacePath} AND "headSha" = ${input.headSha}
         AND "runnerExecutionJson" IS NULL
         AND ("dockerRetainedExecutionJson" IS NULL OR "dockerRetainedExecutionJson" = ${intent}::jsonb)`;

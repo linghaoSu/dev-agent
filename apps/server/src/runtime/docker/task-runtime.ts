@@ -62,6 +62,7 @@ type ReserveRetainedCredential = NonNullable<AuthCheckOptions["reserveDisposable
 type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & TaskExecutionObservation &
   IssueWorkspacePreparation & MergeRequestWorkspacePreparation &
   TaskExecutionCleanup & {
+  inspectMrExecution: NonNullable<AgentRunner["inspectMrExecution"]>;
   readonly canRecoverRetainedReview: boolean;
   recoverRetainedReview(
     taskId: string, runOwner: string, signal: AbortSignal,
@@ -78,7 +79,7 @@ type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & Tas
 
 export function createDockerTaskRuntime(
   runner: Pick<DockerAgentRunner, "executePrompt"> & Pick<AgentRunner, "executePromptInContainer" | "ensurePersistentContainer" |
-    "startRetainedCredentialContainer" | "containerLaunch" | "stopPersistentContainer" |
+    "inspectMrExecution" | "startRetainedCredentialContainer" | "containerLaunch" | "stopPersistentContainer" |
     "cancelTask" | "checkAuth" | "imageId" | "imageLabels">,
   config: Pick<AppConfig, "browserArtifactRoot" | "workspaceRoot" | "port" | "serverEgressProxy">,
   store: Pick<TaskStore, "getIssuePlanArtifact" | "getTask" | "addLog">,
@@ -88,6 +89,7 @@ export function createDockerTaskRuntime(
 ): DockerTaskRuntime {
   const proxyTokenFileSupport = new Map<string, boolean>();
   return {
+    inspectMrExecution: identity => runner.inspectMrExecution?.(identity) ?? Promise.resolve("unknown"),
     canRecoverRetainedReview: Boolean(receipts),
     async observeExecutionFailure({ task, error }) {
       return { status: task.status === "RUNNING" && error instanceof TaskExecutionUnconfirmedError ? "unconfirmed" : "unclassified" };
@@ -102,12 +104,14 @@ export function createDockerTaskRuntime(
       await currentProvider?.configureLocalGitIdentity?.(workspace.workspacePath, identity);
       return workspace;
     },
-    async prepareMergeRequestWorkspace({ task, identity }) {
+    async prepareMergeRequestWorkspace({ task, identity, runOwner }) {
       const provider = workspaceProvider?.();
       if (!provider) throw new Error("WorkspaceProvider is required to prepare merge request tasks");
       const generation = task.generation ?? 1;
       const workspace = await withWorkspaceGitLog((message) => store.addLog(task.id, "system", message),
-        () => generation > 1
+        () => task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"
+          ? provider.prepareMergeRequest(task.project, task.mergeRequest, generation, identity, { taskId: task.id, runOwner })
+          : generation > 1
           ? provider.prepareMergeRequest(task.project, task.mergeRequest, generation)
           : provider.prepareMergeRequest(task.project, task.mergeRequest));
       const currentProvider = workspaceProvider?.();

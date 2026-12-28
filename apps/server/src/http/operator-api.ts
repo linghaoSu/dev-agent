@@ -1,6 +1,7 @@
 import { buildPlanArchiveUrl, isPlanAnnotationPending } from "./plan-archive.ts";
 import { LEGACY_LIVE_QUESTION_DISPATCH_KEY, PUBLIC_MR_QUESTION_EVIDENCE_KEY, DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY } from "../review-question/public-task.ts";
 import { taskAuthSource } from "../auth-sources.ts";
+import { recoveryFor } from "../runtime/docker/approved-mr.ts";
 import { approvedMrPlanReference, planReviewUrl } from "../plan-artifacts.ts";
 import { isWaitingForSubstrateWorker, projectCapacityWaitAttempts, PROJECT_CAPACITY_WAIT_KEY, SUBSTRATE_WORKER_WAIT_KEY } from "../runner-route.ts";
 import type { AppConfig } from "../config.ts";
@@ -32,6 +33,7 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
   // travels on the task's own payload, so no overview read is needed either.
   const authSource = taskAuthSource(task, options);
   let payload = task.payload;
+  const recovery = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && recoveryFor(task);
   if (payload && typeof payload === "object") {
     const data = payload as Record<string, unknown>;
     const pin = data.axPublicMrQuestion as Record<string, unknown> | undefined;
@@ -49,6 +51,8 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
         delete visible.approvedPlan;
         delete visible.mrPublication;
         delete visible.mrImplementation;
+        delete visible.mrRecovery;
+        delete visible.mrStopped;
         const reuse = visible.runnerContextReuse;
         if (reuse && typeof reuse === "object" && "previous" in reuse && reuse.previous && typeof reuse.previous === "object") {
           const previous = { ...reuse.previous } as Record<string, unknown>;
@@ -77,6 +81,8 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
   const decorated: Task = {
     ...task,
     approvedMrPlan: approvedMrPlanReference(task),
+    mrRecovery: recovery && (recovery.mode === "inherit" || recovery.mode === "fresh")
+      ? { mode: recovery.mode, automatic: recovery.automatic === true, missing: recovery.missing === true } : undefined,
     payload,
     triggerActor: publicActor(task.triggerActor),
     approvalActor: publicActor(task.approvalActor),

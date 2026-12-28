@@ -1941,6 +1941,7 @@ export interface SetTaskPayloadKeyIfStatusInput {
   /** Require this owner and an unexpired process claim. Takes precedence over runOwner. */
   liveRunOwner?: string;
   ifAbsent?: boolean;
+  retireApprovedExecution?: DockerRetainedExecutionIntent;
   key: string;
   value: unknown;
 }
@@ -2718,6 +2719,8 @@ export interface DockerRetainedExecutionIntent {
   headSha: string;
   execId?: string;
   commandHash?: string;
+  serverPublishedMr?: true;
+  engineId?: string;
 }
 
 export interface ProjectQueueHistoryQuery {
@@ -3666,7 +3669,13 @@ export class InMemoryStore implements TaskStore {
       ? task.payload as Record<string, unknown>
       : {};
     if (input.ifAbsent && Object.hasOwn(payload, input.key)) return;
-    const next = { ...task, payload: { ...payload, [input.key]: input.value } };
+    if (input.retireApprovedExecution) {
+      if (!input.liveRunOwner || task.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || !input.retireApprovedExecution.serverPublishedMr
+        || payload.mrPublication || !isDeepStrictEqual(input.retireApprovedExecution, this.dockerRetainedExecutions.get(input.id))) return;
+      this.dockerRetainedExecutions.delete(input.id);
+    }
+    const next = { ...task, ...(input.retireApprovedExecution ? { workerPhase: "PREPARING" as const } : {}),
+      payload: { ...payload, [input.key]: input.value } };
     this.tasks.set(input.id, next);
     return next;
   }
@@ -3694,6 +3703,10 @@ export class InMemoryStore implements TaskStore {
     const prior = this.dockerRetainedExecutions.get(input.taskId);
     if (prior && (Object.keys({ ...prior, ...input }) as Array<keyof DockerRetainedExecutionIntent>)
       .some(key => input[key] !== prior[key])) return false;
+    if (input.serverPublishedMr) {
+      if (task.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") return false;
+      this.tasks.set(input.taskId, { ...task, payload: { ...task.payload as object, mrImplementation: { ...input } } });
+    }
     this.dockerRetainedExecutions.set(input.taskId, { ...input });
     return true;
   }

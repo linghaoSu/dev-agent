@@ -566,6 +566,11 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     }
   }
   if (mrPlan.approved) {
+    if (!isPinnedSubstrateReview(sourceTask) && isRecord(sourceTask.payload) && !sourceTask.payload.mrImplementation &&
+        (sourceTask.workerPhase === "EXECUTING" || sourceTask.runnerExecution || sourceTask.payload.taskBranchReadback ||
+          (sourceTask.startedAt && sourceTask.workspacePath && sourceTask.workerPhase !== "PREPARING"))) {
+      return { statusCode: 409, body: { error: "原 Docker 任务缺少停写或推送凭证，已保留原工作区，请先核对远端。" } };
+    }
     const plan = mrPlan.approved;
     const pin = { artifactId: plan.id, planHash: plan.planHash, approvalNoteId: plan.approvalNoteId,
       publicSourceUrl: plan.publicSourceUrl, plannotatorUrl: plan.plannotatorUrl, headSha: plan.headSha,
@@ -573,7 +578,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     const prior = isRecord(createInput.payload) ? createInput.payload : {};
     const payload = { ...prior, approvedPlan: pin, runnerContextReuse: runnerContextReuseDisabled("mr_fix_plan"),
       mrWorkspaceMode: input.options?.workspaceMode ?? "inherit" };
-    for (const key of ["taskBranchReadback", "mrImplementation", "mrPublication", "nativeResume"]) {
+    for (const key of ["taskBranchReadback", "mrImplementation", "mrRecovery", "mrStopped", "mrPublication", "nativeResume", "substratePublicationReconciliationAttempts"]) {
       delete (payload as Record<string, unknown>)[key];
     }
     createInput.payload = payload;

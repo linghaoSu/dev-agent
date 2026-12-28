@@ -297,7 +297,7 @@ async function closedMergeRequestTime(
   name: string,
   onError?: (error: unknown) => void,
 ): Promise<number | undefined> {
-  const match = /^(\d+)-mr-(\d+)(?:-g\d+)?$/.exec(name);
+  const match = /^(\d+)-mr-(\d+)(?:-g\d+)?(?:-impl-[a-f0-9]{64})?$/.exec(name);
   if (!match) return undefined;
   try {
     const lifecycle = await store.getMergeRequestLifecycle(Number(match[1]), Number(match[2]));
@@ -311,7 +311,7 @@ async function closedMergeRequestTime(
 }
 
 function isWorkspaceDirectoryName(name: string): boolean {
-  return /^.+-(?:mr-\d+(?:-g\d+)?|issue-\d+-.+)$/.test(name);
+  return /^.+-(?:mr-\d+(?:-g\d+)?(?:-impl-[a-f0-9]{64})?|issue-\d+-.+)$/.test(name);
 }
 
 function subtractDays(date: Date, days: StoredStateRetentionConfig["terminalTaskTtlDays"]): Date {

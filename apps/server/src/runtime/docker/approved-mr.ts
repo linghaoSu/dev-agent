@@ -2,8 +2,8 @@ import type { GitLabClient, GitLabCommit } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
 import { isAgyPatchTask } from "../../agy-mr-patch.ts";
 import { isPinnedSubstrateReview, savedRunnerRoute } from "../../runner-route.ts";
-import type { TaskStore } from "../../store.ts";
-import type { WorkspaceProvider } from "../../workspace.ts";
+import type { DockerRetainedExecutionIntent, TaskStore } from "../../store.ts";
+import { approvedMrWorkspacePath, type WorkspaceProvider } from "../../workspace.ts";
 import { loadSubstrateApprovedImplementation, nativeApprovalBinding } from "../substrate/approved-implementation.ts";
 import { withVerifiedSubstrateGitCandidate } from "../substrate/git-candidate.ts";
 import { SubstratePublicationPending } from "../substrate/publication-pending.ts";
@@ -15,6 +15,32 @@ export function dockerApprovedMr(task: Task) {
 
 export function hasDockerMrPublication(task: Task) {
   return dockerApprovedMr(task) && Object.hasOwn(task.payload ?? {}, "mrPublication");
+}
+
+type Execution = DockerRetainedExecutionIntent & { execId: string; commandHash: string; engineId: string };
+export type MrRecovery = NonNullable<Task["mrRecovery"]> & { prior?: Execution };
+
+export function recoveryFor(task: Task): MrRecovery | undefined {
+  return (task.payload as { mrRecovery?: MrRecovery } | undefined)?.mrRecovery;
+}
+
+export function implementationAttempt(task: Task): Execution | undefined {
+  return (task.payload as { mrImplementation?: Execution } | undefined)?.mrImplementation;
+}
+
+export function verifyMrAttempt(source: Task, current: Task, root: string) {
+  const attempt = implementationAttempt(source);
+  const mr = source.mergeRequest;
+  if (!attempt?.serverPublishedMr || !dockerApprovedMr(source) || !mr || !source.generation || !source.headSha ||
+    hasDockerMrPublication(source) || attempt.taskId !== source.id || !attempt.runOwner ||
+    attempt.headSha !== source.headSha || attempt.containerName !== source.containerId ||
+    attempt.workspacePath !== source.workspacePath ||
+    attempt.workspacePath !== approvedMrWorkspacePath(root, source.project.id, mr.iid, source.generation, attempt) ||
+    ![attempt.containerId, attempt.execId, attempt.commandHash].every(value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value)) ||
+    !/^sha256:[0-9a-f]{64}$/.test(attempt.imageId) || !attempt.engineId) return;
+  const expected = { ...binding(current), taskId: source.id };
+  if (JSON.stringify(binding(source)) !== JSON.stringify(expected)) return;
+  return attempt;
 }
 
 function binding(task: Task) {

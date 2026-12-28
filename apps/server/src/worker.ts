@@ -128,7 +128,7 @@ import { parseEncryptionKey } from "./token-cipher.ts";
 import type { TaskQueueAdapter } from "./task-queue.ts";
 import { formatIssuePlanWorkspaceChangesLog, hasWorkspaceChanges } from "./workspace-changes.ts";
 import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
-import type { WorkspaceProvider } from "./workspace.ts";
+import { mrWorkspacePresent, type WorkspaceProvider } from "./workspace.ts";
 import { withWorkspaceGitLog } from "./workspace-git-retry.ts";
 import { hasCommitsPublication, publishVerifiedRebaseCandidate, readCommitsPublication, readPublishedRebase } from "./runtime/substrate/rebase-publication.ts";
 import { commitsWithRebase, frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
@@ -141,7 +141,7 @@ import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget }
 import { publishSubstrateApprovedIssueDraft } from "./runtime/substrate/approved-issue-publication.ts";
 import { directWriteBinding, isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
 import { recordTaskBranch } from "./worker-support/branch-readback.ts";
-import { dockerApprovedMr, hasDockerMrPublication, publishDockerMr, readDockerMrPublication } from "./runtime/docker/approved-mr.ts";
+import { dockerApprovedMr, hasDockerMrPublication, implementationAttempt, publishDockerMr, readDockerMrPublication, recoveryFor, verifyMrAttempt, type MrRecovery } from "./runtime/docker/approved-mr.ts";
 import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr, type MrCandidate } from "./runtime/substrate/approved-mr-publication.ts";
 import { SubstratePublicationPending } from "./runtime/substrate/publication-pending.ts";
 import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
@@ -171,7 +171,7 @@ type WorkerWorkspaceProvider =
     WorkspaceProvider,
     "commitAndPushIssueBranch" | "configureLocalGitIdentity" | "getWorkspaceChanges" | "fetchMergeRequestCommits"
     | "prepareVerifiedRebaseReferences" | "publishVerifiedRebase" | "exportDockerCommitsCandidate"
-    | "readDockerHead"
+    | "readDockerHead" | "restoreMrChanges"
     | "prepareVerifiedImplementationReference" | "createVerifiedImplementationCommit" | "publishVerifiedImplementationCommit"
     | "publishVerifiedIssueImplementationCommit"
     | "prepareVerifiedViewEvidence"
@@ -524,6 +524,7 @@ interface AdmittedTask {
   runOwner: string;
   /** The credential scope gate's outcome; undefined when the task was RUNNING (recovered) rather than PENDING. */
   credentialScopeOutcome: WorkerCredentialGateOutcome | undefined;
+  mrHandoff?: MrRecovery;
   /** consolidation-plan-2026-11「1.3 的 MR 拆分」H4: the module's agent task handler for this trigger, if one is registered. */
   agentHandler?: AgentTaskHandler;
   substrateReview?: NonNullable<WorkerPreparationDependencies["substrateReview"]>;
@@ -998,6 +999,9 @@ export class Worker {
       }
       return undefined;
     }
+    if (retainedExecutionUnconfirmed && dockerApprovedMr(runningTask) && implementationAttempt(runningTask)?.serverPublishedMr) {
+      return { task, runningTask, runOwner, credentialScopeOutcome };
+    }
     if (retainedExecutionUnconfirmed) {
       const recovery = await this.recoverRetainedDockerReview(runningTask, runOwner, runnerAbortController.signal);
       if (recovery === "applied") return undefined;
@@ -1078,7 +1082,7 @@ export class Worker {
     // /review or /fix wait, and nothing it waits for can move its tree.
     const snapshotRun = (agentHandler?.workspace === "snapshot" || agyPatch === "plan") && Boolean(runningTask.mergeRequest);
     if (!admitted.substrateReview && runningTask.mergeRequest && !snapshotRun && !agyPatch && this.preparation.ownDockerMrWorkspace) {
-      state.releaseDockerMrWorkspace = await this.preparation.ownDockerMrWorkspace(runningTask, runOwner);
+      state.releaseDockerMrWorkspace = await this.preparation.ownDockerMrWorkspace(runningTask, runOwner, admitted.mrHandoff?.prior);
       if (!state.releaseDockerMrWorkspace) {
         await this.deferForBusyWorkspace(runningTask, runOwner,
           mergeRequestLeaseKey(runningTask.project.id, runningTask.mergeRequest.iid), "before-prepare");
@@ -1122,6 +1126,37 @@ export class Worker {
       }
     }
     await this.workspaceLeasesAcquired(runningTask, "before-prepare");
+    if (admitted.mrHandoff) {
+      const handoff = admitted.mrHandoff;
+      const { prior, automatic } = handoff;
+      const current = await loadSubstrateApprovedImplementation(this.store, runningTask.id, runOwner);
+      const auth = await this.resolveFinalActorWriteAuthForTask(current.task);
+      if (!auth.ok || await this.readAuthorizedDirectMrSource(current.task, auth.token, runnerAbortController.signal) !== runningTask.headSha) {
+        throw new Error("原批准人的权限或 MR 源分支已变化，已停止恢复。");
+      }
+      if (prior && handoff.mode === "inherit") {
+        if (!await mrWorkspacePresent(prior.workspacePath)) {
+          handoff.mode = "fresh";
+          handoff.missing = true;
+        } else if (await this.preparation.workspaceProvider?.readDockerHead?.(prior.workspacePath) !== runningTask.headSha) {
+          if (!automatic) throw new Error("原任务存在本地提交，请先核对候选或明确选择从头重跑。");
+          const runnableTask = await this.publishDockerImplementation(current.task, runOwner, state, runnerAbortController.signal);
+          await this.completeRun(state, admitted, { runnableTask }, 0, runnerAbortController);
+          return;
+        }
+      }
+      if (automatic && recoveryFor(runningTask)?.automatic && prior?.runOwner !== recoveryFor(runningTask)?.prior?.runOwner) {
+        throw new Error("自动重跑已用完（1/1），现场已保留，请手动重跑。");
+      }
+      const recorded = await this.store.setTaskPayloadKeyIfStatus({
+        id: runningTask.id, status: "RUNNING", liveRunOwner: runOwner, key: "mrRecovery", value: handoff,
+        ...(automatic && prior && runningTask.workerPhase === "EXECUTING" ? { retireApprovedExecution: prior } : {}),
+      });
+      if (!recorded) throw new Error("重跑任务已取消或执行权已变化。");
+      runningTask.payload = recorded.payload;
+      await this.store.addLog(runningTask.id, "system", (automatic ? "自动重跑 1/1" : "手动重跑") +
+        (handoff.mode === "inherit" ? "，将继承原工作区。" : handoff.missing ? "，原工作区已丢失，从头开始。" : "，从头开始。"));
+    }
     let preparedTask: Task;
     let projectInputs: PreparedProjectPlatformInputs | undefined;
     let projectReferenceInput: ProjectReferenceInput | undefined;
@@ -1287,7 +1322,7 @@ export class Worker {
     if (substrateIssueContext && gitLabContextSnapshot?.selector !== "issue-plan") {
       throw new Error("Substrate Issue plan requires its saved GitLab context");
     }
-    const runnerContextPreparation = admitted.substrateReview || agyPatch ? { task: runnableTask }
+    const runnerContextPreparation = admitted.substrateReview || agyPatch || recoveryFor(runnableTask) ? { task: runnableTask }
       : await this.prepareRunnerContextReuse(runnableTask, runOwner);
     const executionTask = runnerContextPreparation.task;
     const executingTask = await this.store.updateTaskIfStatusAndRunOwner(executionTask.id, "RUNNING", runOwner, {
@@ -2581,7 +2616,7 @@ export class Worker {
             !injection.hostDir && !injection.serverDir && !state.proxyTokenFileHost &&
             issuedToken && options.env?.OPENAI_API_KEY === issuedToken ? state.persistRedactor : undefined;
           return this.dockerTaskRuntime.startTask({ task: launchTask, runOwner, options, events, retained: {
-            containerName, bindEngineExec: coldReview || isApprovedMergeRequestPlanImplementationTask(launchTask),
+            containerName, bindEngineExec: coldReview, serverPublishedMr: dockerApprovedMr(launchTask),
             ...(state.releaseDockerMrWorkspace && !state.closeRetainedCredential ? {
               onWorkspaceExitProof: (proof: "confirmed" | "unconfirmed") => {
                 if (state.dockerWorkspaceExitProof !== "unconfirmed") state.dockerWorkspaceExitProof = proof;
@@ -2600,7 +2635,7 @@ export class Worker {
               return Boolean(workspacePath && headSha && current.containerId === containerName &&
                 current.workspacePath === workspacePath && current.headSha === headSha &&
                 await this.store.recordDockerRetainedExecution({ taskId: id, runOwner, containerName,
-                  containerId, imageId, workspacePath, headSha, ...engine }));
+                  containerId, imageId, workspacePath, headSha, ...engine, ...(dockerApprovedMr(launchTask) && { serverPublishedMr: true }) }));
             },
           } }).then(onExit, onLaunchError);
         };
@@ -3374,6 +3409,40 @@ export class Worker {
     return false;
   }
 
+  private async prepareDockerHandoff(admitted: AdmittedTask): Promise<boolean> {
+    const { runningTask: task, runOwner } = admitted;
+    const payload = task.payload as { mrWorkspaceMode?: "inherit" | "fresh"; approvedPlan?: { retryOfTaskId?: string } };
+    const automatic = task.workerPhase === "EXECUTING";
+    const saved = recoveryFor(task);
+    if (!automatic && saved) {
+      admitted.mrHandoff = saved;
+      return true;
+    }
+    const previousId = automatic ? task.id : payload.mrWorkspaceMode && payload.approvedPlan?.retryOfTaskId;
+    if (!previousId) return true;
+    const source = automatic ? task : await this.store.getTask(previousId);
+    if (!source || (!automatic && source.status !== "FAILED" && source.status !== "CANCELLED")) {
+      throw new Error("无法确认原实施任务已停止。");
+    }
+    if (!automatic && !implementationAttempt(source) && !source.startedAt && !source.runnerExecution) {
+      admitted.mrHandoff = { mode: "fresh", missing: payload.mrWorkspaceMode !== "fresh", automatic };
+      return true;
+    }
+    const prior = verifyMrAttempt(source, task, this.config.workspaceRoot);
+    const stopped = (source.payload as { mrStopped?: string }).mrStopped;
+    const status = !prior ? "unknown" : prior.runOwner === stopped ? "stopped"
+      : await this.dockerTaskRuntime.inspectMrExecution(prior).catch(() => "unknown");
+    if (!prior || status !== "stopped") {
+      const message = status === "running" ? "原 Docker 进程仍在运行，等待退出。" : "无法核实原 Docker 执行身份或停写状态，原工作区已保留。";
+      if (await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: message }) && task.errorMessage !== message) {
+        await this.store.addLog(task.id, "system", message);
+      }
+      return false;
+    }
+    admitted.mrHandoff = { prior, automatic, mode: !automatic && payload.mrWorkspaceMode === "fresh" ? "fresh" : "inherit", missing: false };
+    return true;
+  }
+
   private async processTaskOwned(taskId: string, runnerAbortController: AbortController): Promise<void> {
     const admitted = await this.admitTask(taskId, runnerAbortController);
     if (!admitted) return;
@@ -3393,6 +3462,7 @@ export class Worker {
         const runnableTask = await this.publishDockerImplementation(runningTask, runOwner, state, runnerAbortController.signal);
         return await this.completeRun(state, admitted, { runnableTask }, 0, runnerAbortController);
       }
+      if (dockerApprovedMr(runningTask) && !admitted.substrateReview && !await this.prepareDockerHandoff(admitted)) return;
       const run = await this.prepareRun(state, admitted, runnerAbortController);
       if (!run) return;
       activeRun = run;
@@ -3408,6 +3478,9 @@ export class Worker {
       });
       await this.closeRetainedCredential(state);
       const workspaceWriterExited = !state.releaseDockerMrWorkspace || state.dockerRetainedWorkspaceStopped || state.dockerWorkspaceExitProof === "confirmed";
+      if (dockerApprovedMr(run.executionTask) && (state.dockerRetainedWorkspaceStopped || state.dockerWorkspaceExitProof === "confirmed")) {
+        await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner, key: "mrStopped", value: runOwner });
+      }
       if (exitCode === 0 && !admitted.substrateReview && dockerApprovedMr(run.executionTask)) {
         if (!workspaceWriterExited || state.observedRun?.backend !== "docker") throw new Error("无法确认 Docker 实施进程已经退出，已暂停发布。");
         run.runnableTask = await this.publishDockerImplementation(run.executionTask, runOwner, state, runnerAbortController.signal);
@@ -5514,7 +5587,10 @@ export class Worker {
       "Task cancelled before merge request preparation started",
       runOwner,
     );
-    if (isApprovedMergeRequestPlanImplementationTask(task)) await this.ensureApprovedMergeRequestPlanFresh(task, runOwner);
+    if (isApprovedMergeRequestPlanImplementationTask(task)) {
+      await this.ensureApprovedMergeRequestPlanFresh(task, runOwner);
+      await loadSubstrateApprovedImplementation(this.store, task.id, runOwner);
+    }
     await this.store.addLog(task.id, "system", "Preparing merge request workspace");
     if (!task.mergeRequest) throw new Error("WorkspaceProvider is required to prepare merge request tasks");
     const preparedWorkspace = await this.dockerTaskRuntime.prepareMergeRequestWorkspace({
@@ -5523,6 +5599,15 @@ export class Worker {
     }).catch(error => { throw new ExecutionPreparationError("checkout", error); });
     if (task.trigger === "CI_COMMITS" && (!frozenRebaseRefs(task) || task.headSha !== preparedWorkspace.headSha)) {
       throw new Error("无法确认提交整理任务的原始分支版本，请在当前 MR 重新发送 /ci-commits。");
+    }
+    const recovery = recoveryFor(task);
+    if (recovery?.mode === "inherit" && recovery.prior && task.headSha === preparedWorkspace.headSha) {
+      const workspace = this.preparation.workspaceProvider;
+      if (!workspace.restoreMrChanges || await workspace.restoreMrChanges(
+        recovery.prior.workspacePath, preparedWorkspace.workspacePath, preparedWorkspace.headSha) !== "inherit") {
+        throw new Error("继承期间原工作区发生变化，已停止执行。");
+      }
+      await this.store.addLog(task.id, "system", "已核对原工作区的暂存、未暂存和未跟踪文件，使用新会话继续。");
     }
     await this.seedCodegraphIndex(task, preparedWorkspace.workspacePath);
     const reviewNote = task.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON;

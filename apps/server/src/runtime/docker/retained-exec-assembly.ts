@@ -238,8 +238,9 @@ export async function prepareDockerRetainedExecAssembly(input: {
       const rows = await db.$queryRaw<Array<{ containerName: string }>>`
         SELECT DISTINCT "containerId" AS "containerName" FROM "Task"
         WHERE status = 'RUNNING' AND "workerPhase" = 'EXECUTING'
-          AND trigger = 'SLASH_REVIEW' AND agent = 'codex' AND NOT "privateReviewQuestion"
-          AND "payloadJson"#>>'{providerResolved,actual}' = 'copilot'
+          AND ((trigger = 'SLASH_REVIEW' AND agent = 'codex' AND NOT "privateReviewQuestion"
+            AND "payloadJson"#>>'{providerResolved,actual}' = 'copilot')
+            OR (trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION' AND "dockerRetainedExecutionJson"->>'serverPublishedMr' = 'true'))
           AND "dockerRetainedExecutionJson"->>'taskId' = id
           AND "dockerRetainedExecutionJson"->>'containerName' = "containerId"
           AND "dockerRetainedExecutionJson"->>'headSha' = "headSha"

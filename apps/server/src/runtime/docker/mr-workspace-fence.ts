@@ -26,7 +26,7 @@ export async function hasDockerMrWorkspaceWriter(tx: Prisma.TransactionClient, p
 
 /** Publish each Worker's scope before it can change the shared checkout. */
 export function createDockerMrWorkspaceFence(db: PrismaClient) {
-  return async (task: Task, runOwner: string): Promise<(() => Promise<void>) | undefined> => {
+  return async (task: Task, runOwner: string, stopped?: { taskId: string; runOwner: string }): Promise<(() => Promise<void>) | undefined> => {
     if (!task.mergeRequest || typeof task.project.id !== "number") return;
     const projectId = task.project.id;
     const iid = task.mergeRequest.iid;
@@ -34,6 +34,23 @@ export function createDockerMrWorkspaceFence(db: PrismaClient) {
     const marker = await db.$transaction(async tx => {
       await lockDockerMrWorkspace(tx, projectId, iid);
       if (await hasDockerMrWorkspaceWriter(tx, projectId, iid, "session")) return;
+      if (stopped && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
+        await tx.$executeRaw`DELETE FROM "AxCredentialReservation" r USING "Task" original, "Task" current_task
+          WHERE r.key = ${"docker-mr-worker:" + stopped.runOwner} AND r.backend = 'docker'
+            AND r."attemptId" = ${stopped.runOwner} AND r."taskId" = ${stopped.taskId}
+            AND r."dockerWorkspaceProjectId" = ${projectId} AND r."dockerWorkspaceMergeRequestIid" = ${iid}
+            AND r."executionJson" = '{"workspaceWriter":"worker"}'::jsonb
+            AND original.id = r."taskId" AND original."payloadJson"#>>'{mrImplementation,runOwner}' = r."attemptId"
+            AND current_task.id = ${task.id} AND current_task.status = 'RUNNING' AND current_task."runOwner" = ${runOwner}
+            AND current_task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')`;
+      }
+      const [busy] = await tx.$queryRaw<Array<{ busy: boolean }>>`SELECT EXISTS (
+        SELECT 1 FROM "AxCredentialReservation" r JOIN "Task" t ON t.id = r."taskId"
+        WHERE r.backend = 'docker' AND r."dockerWorkspaceProjectId" = ${projectId} AND r."dockerWorkspaceMergeRequestIid" = ${iid}
+          AND r."executionJson"->>'workspaceWriter' = 'worker'
+          AND (${task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"} OR t.trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION')
+      ) AS busy`;
+      if (busy?.busy) return;
       return tx.axCredentialReservation.create({ data: { ...identity, executionJson: { workspaceWriter: "worker" },
         dockerWorkspaceProjectId: projectId, dockerWorkspaceMergeRequestIid: iid }, select: { token: true } });
     });
