@@ -47,7 +47,7 @@ import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/
 import type { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { isPinnedSubstrateReview, payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
-import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-worker.ts";
+import { createEnforceWorker, defaultTaskHandlers, type HoverPrewarmTestHook } from "./helpers/enforce-worker.ts";
 import { changeNoticeDir } from "../apps/server/src/modules/project-profile/change-notice.ts";
 import type { AgentTaskHandler, TaskPrecheck } from "../apps/server/src/ports/task-handler.ts";
 import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
@@ -3047,20 +3047,31 @@ describe("Worker", () => {
     }
   });
 
-  it.each([true, false])("warms a new native draft only after the verified /review lifecycle exists (current head: %s)", async current => {
+  it.each([
+    "first", "invalid head", "new push", "reopened", "push during verification", "lagging diff", "wrong branch",
+  ] as const)("warms only the verified native /review lifecycle head (%s)", async scenario => {
     const store = new InMemoryStore();
     const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+    const previous = "d".repeat(40), newer = "e".repeat(40);
+    const generation = scenario === "reopened" ? 2 : 1;
     const mergeRequest = { iid: 29, sourceBranch: "feature", targetBranch: "main", title: "Draft: Add a table" };
-    const task = await store.createTask({ ...createStatusInput(), trigger: "SLASH_REVIEW", generation: 1, mergeRequest, headSha,
+    const task = await store.createTask({ ...createStatusInput(), trigger: "SLASH_REVIEW", generation, mergeRequest, headSha,
       command: { kind: "review", scope: "diff" }, payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth",
         credentialId: "fixture-credential", model: "fixture-model" } } });
     const projectId = task.project.id;
     const lifecycle = () => store.getMergeRequestLifecycle(projectId, mergeRequest.iid);
-    expect(await lifecycle()).toBeUndefined();
+    const prior = { projectId, mergeRequestIid: mergeRequest.iid, generation, status: "OPEN" as const,
+      headSha: previous, lastReviewedSha: previous, containerId: "retained", workspacePath: "/workspace/retained" };
+    const first = scenario === "first" || scenario === "invalid head";
+    if (!first) await store.upsertMergeRequestLifecycle(prior);
+    const getBranchHeadSha = vi.fn(async () => {
+      if (scenario === "push during verification") await store.upsertMergeRequestLifecycle({ ...prior, headSha: newer });
+      return scenario === "lagging diff" ? previous : headSha;
+    });
     await store.updateProjectSettings(projectId, { reviewViewMode: "on", reviewViewTiming: "immediate" });
     const getMergeRequest = async () => ({ draft: true, state: "opened", iid: mergeRequest.iid, project_id: projectId,
-      source_project_id: projectId, source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch,
-      diff_refs: { base_sha: baseSha, start_sha: startSha, head_sha: current ? headSha : "d".repeat(40) } });
+      source_project_id: projectId, source_branch: scenario === "wrong branch" ? "other" : mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch,
+      diff_refs: { base_sha: baseSha, start_sha: startSha, head_sha: scenario === "invalid head" ? previous : headSha } });
     let staged: SubstrateReviewInput | undefined;
     const substrateReview = new SubstrateReviewDispatcher({
       project: task.project, modelProvider: "codex-native-oauth", gitlabOrigin: "https://gitlab.example",
@@ -3070,8 +3081,10 @@ describe("Worker", () => {
       plan: vi.fn(), actors: { start: vi.fn() }, runs: { get: async () => undefined },
     });
     const queued = vi.fn();
-    const preparation: WorkerPreparationDependencies = {
-      substrateReview, gitlabClient: { getMergeRequest, createDraftMergeRequest: vi.fn() },
+    const runPrewarm = vi.fn(async () => ({ status: "prewarmed" as const, preparedRoots: 1 }));
+    const preparation: WorkerPreparationDependencies & HoverPrewarmTestHook = {
+      substrateReview, gitlabClient: { getMergeRequest, getBranchHeadSha, createDraftMergeRequest: vi.fn() },
+      nativeViewHover: { language: "go", runPrewarm, supports: () => true, run: vi.fn() },
       enqueueTask: async id => { queued(await store.getTask(id)); },
     };
     const config = createConfig();
@@ -3085,18 +3098,23 @@ describe("Worker", () => {
       return begin(ctx, ports);
     };
     await worker.processTask(task.id);
-    if (!current) {
-      expect((await store.getTask(task.id))?.errorMessage).toContain("no longer matches");
+    if (scenario === "invalid head" || scenario === "push during verification" || scenario === "lagging diff" || scenario === "wrong branch") {
+      if (scenario === "invalid head") expect((await store.getTask(task.id))?.errorMessage).toContain("no longer matches");
+      else expect((await lifecycle())?.headSha).toBe(scenario === "push during verification" ? newer : previous);
       expect(observed).not.toHaveBeenCalled();
       expect(queued).not.toHaveBeenCalled();
       return;
     }
     expect(observed).toHaveBeenCalledOnce();
-    expect(observed).toHaveBeenCalledWith(expect.objectContaining({ generation: 1, headSha, status: "OPEN" }));
+    expect(observed).toHaveBeenCalledWith(expect.objectContaining({ ...(!first ? prior : {}), generation, headSha, status: "OPEN" }));
     await eventually(() => expect(queued).toHaveBeenCalledWith(expect.objectContaining({
-      trigger: "MR_REVIEW_VIEW_HOVER", headSha, generation: 1,
+      trigger: "MR_REVIEW_VIEW_HOVER", headSha, generation,
       payload: expect.objectContaining({ reviewViewHover: { reviewTaskId: task.id, prewarm: { baseSha, startSha } } }),
     })));
+    const prewarm = (await store.listTasks()).find(row => row.trigger === "MR_REVIEW_VIEW_HOVER")!;
+    await worker.processTask(prewarm.id);
+    expect(await store.getTask(prewarm.id)).toMatchObject({ status: "COMPLETED" });
+    expect(runPrewarm).toHaveBeenCalledOnce();
   });
 
   it.each(["SLASH_REVIEW", "MR_ASSIGNED_REVIEW"] as const)(
