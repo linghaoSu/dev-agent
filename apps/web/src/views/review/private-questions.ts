@@ -210,9 +210,9 @@ export async function readQuestionHistory(viewId: string, revision: QuestionRevi
       if (previous && matchesPrivateQuestion(previous, options.query)) matching--;
       if (matchesPrivateQuestion(row, options.query)) matching++;
       rows.set(item.id, row);
-      if (seekingOwner && !row.readOnly) {
+      if (!row.readOnly && (seekingOwner || pending.has(row.id))) {
         seekingOwner = false;
-        if (row.status === "FAILED" && row.replyToQuestionId) pending.add(row.replyToQuestionId);
+        if (row.status === "FAILED" && row.replyToQuestionId && !rows.has(row.replyToQuestionId)) pending.add(row.replyToQuestionId);
       }
       pending.delete(item.id);
     }

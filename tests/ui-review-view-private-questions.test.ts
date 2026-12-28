@@ -201,7 +201,7 @@ describe("review view private question contract", () => {
     }
   });
 
-  it("reads past shared pages and a failed follow-up to resume its original parent", async () => {
+  it.each(["open", "poll"])("reads past shared pages to a failed follow-up's original parent on %s", async mode => {
     const row = { scope: "review", status: "COMPLETED", question: "Why?", answer: "Because", position: diff };
     const fetch = vi.fn()
       .mockResolvedValueOnce(Response.json({ questions: [{ ...row, id: "shared", readOnly: true }], nextBefore: "shared" }))
@@ -209,7 +209,7 @@ describe("review view private question contract", () => {
       .mockResolvedValueOnce(Response.json({ questions: [{ ...row, id: "parent", canFollowUp: true }], nextBefore: "parent" }));
     vi.stubGlobal("fetch", fetch);
     const result = await readQuestionHistory("view", questionRevision(response(true))!, new AbortController().signal, "reader", {
-      through: [], stopped: new Set(), query: "", minimum: 1, resumeOwn: true,
+      through: mode === "poll" ? ["failed"] : [], stopped: new Set(), query: "", minimum: 1, resumeOwn: mode === "open",
     });
     expect(result.questions.map(q => q.id)).toEqual(["shared", "failed", "parent"]);
     expect(result.hasMore).toBe(true);
