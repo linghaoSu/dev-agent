@@ -367,6 +367,7 @@ export function registerGlabProxyRoutes(fastify: FastifyInstance, input: GlabPro
   async function isGrantLive(grant: GlabProxyGrant): Promise<boolean> {
     const task = await input.getTask(grant.taskId);
     if (!task || task.project.id !== grant.projectId) return false;
+    if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && grant.allowCurrentProjectWrite) return false;
     if (grant.kind === "session") {
       if (!grant.sessionId) return false;
       if (input.isSessionLive) {

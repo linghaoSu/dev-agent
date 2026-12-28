@@ -1715,6 +1715,7 @@ export class PrismaTaskStore implements TaskStore {
         const payload = current && typeof current === "object" && !Array.isArray(current)
           ? current as Record<string, unknown>
           : {};
+        if (input.ifAbsent && Object.hasOwn(payload, input.key)) return;
         const updated = await tx.task.update({
           where: { id: input.id },
           data: taskPatchData({ payload: { ...payload, [input.key]: input.value } }),

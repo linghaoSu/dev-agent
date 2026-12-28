@@ -141,6 +141,7 @@ import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget }
 import { publishSubstrateApprovedIssueDraft } from "./runtime/substrate/approved-issue-publication.ts";
 import { directWriteBinding, isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
 import { recordTaskBranch } from "./worker-support/branch-readback.ts";
+import { dockerApprovedMr, hasDockerMrPublication, publishDockerMr, readDockerMrPublication } from "./runtime/docker/approved-mr.ts";
 import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr, type MrCandidate } from "./runtime/substrate/approved-mr-publication.ts";
 import { SubstratePublicationPending } from "./runtime/substrate/publication-pending.ts";
 import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
@@ -157,6 +158,12 @@ import { REPORTER_ACCESS } from "./http/route-access.ts";
 import { retireTerminalTurnQuestion } from "./review-question/retired-terminal-turn.ts";
 import { isRetiredTerminalTurnQuestion, PUBLIC_MR_QUESTION_EVIDENCE_KEY, publicMrQuestionEvidenceHash, publicMrQuestionFromTask, matchesPublicMrQuestionCommand } from "./review-question/public-task.ts";
 import type { PublishedReviewEvidence } from "./review-question/published-evidence.ts";
+
+function publishedMr(task: Task) {
+  if (!dockerApprovedMr(task)) return readPublishedSubstrateApprovedMr(task);
+  const saved = readDockerMrPublication(task);
+  return saved?.published ? saved : undefined;
+}
 
 type WorkerWorkspaceProvider =
   Pick<WorkspaceProvider, "prepareMergeRequest" | "prepareIssue" | "isWorkspaceDirty" | "discardIssueWorkspace"> &
@@ -978,6 +985,7 @@ export class Worker {
       return undefined;
     }
     const retainedExecutionUnconfirmed = retainedDocker && runningTask.workerPhase === "EXECUTING";
+    if (hasDockerMrPublication(runningTask)) return { task, runningTask, runOwner, credentialScopeOutcome };
     if (reconcileOnly || hasCommitsPublication(runningTask)) {
       await this.reconcileCommitsPublication(runningTask, runOwner, runnerAbortController.signal);
       return undefined;
@@ -1764,16 +1772,43 @@ export class Worker {
     return result.exitCode;
   }
 
+  private async publishDockerImplementation(task: Task, owner: string, state: TaskRunState, signal: AbortSignal) {
+    const gitlab = this.preparation.gitlabClient;
+    if (!gitlab?.getCommit) throw new Error("缺少核对 GitLab 提交所需的客户端。");
+    return publishDockerMr(task, owner, {
+      store: this.store, workspace: this.preparation.workspaceProvider ?? {},
+      authorize: async current => {
+        const auth = await this.resolveFinalActorWriteAuthForTask(current);
+        if (!auth.ok || auth.actor.gitlabUserId !== current.approvalActor?.gitlabUserId) {
+          throw new Error("原批准人的 GitLab 授权不可用。");
+        }
+        state.actorTokensForRedaction.push(auth.token);
+        state.rebuildPersistRedactor();
+        return auth;
+      },
+      readSource: (current, token, check) => this.readAuthorizedDirectMrSource(current, token, check),
+      readCommit: gitlab.getCommit.bind(gitlab),
+    }, signal);
+  }
+
   private async readAuthorizedDirectMrSource(task: Task, token: string, signal?: AbortSignal) {
     const target = task.mergeRequest;
     if (!target) throw new Error("Native publication requires the direct merge request");
     const gitlab = new GitLabClient({ baseUrl: this.config.gitlabUrl, token, authType: "bearer" });
     const mr = await gitlab.getMergeRequest(task.project.id, target.iid, signal);
-    if (mr.state !== "opened" || mr.iid !== target.iid || mr.source_project_id !== task.project.id
+    const docker = dockerApprovedMr(task);
+    const source = docker && target.sourceProject ? target.sourceProject : task.project;
+    if (docker) {
+      const project = await gitlab.getProject(source.id, signal);
+      if (project.id !== source.id || project.path_with_namespace !== source.pathWithNamespace || project.archived) {
+        throw new Error("原 MR 源项目已变化或已归档。");
+      }
+    }
+    if (mr.state !== "opened" || mr.iid !== target.iid || mr.source_project_id !== source.id
       || mr.target_project_id !== task.project.id || mr.source_branch !== target.sourceBranch || mr.target_branch !== target.targetBranch) {
       throw new Error("Native publication source no longer matches the original direct merge request");
     }
-    const branch = await gitlab.getRepositoryBranch(task.project.id, target.sourceBranch);
+    const branch = await gitlab.getRepositoryBranch(source.id, target.sourceBranch);
     signal?.throwIfAborted();
     if (branch.name !== target.sourceBranch || branch.can_push !== true || !branch.commit?.id) {
       throw new Error("The approver cannot write to the original merge request source branch");
@@ -1861,9 +1896,7 @@ export class Worker {
           await this.ensureIssuePolicyHooks(executionTask);
         }
         const skills = await this.store.getSkills(executionTask.id);
-        // For write tasks the agent pushes/creates MRs itself inside the container;
-        // override the injected GITLAB_TOKEN + git identity with the actor's own
-        // OAuth token so GitLab attributes the work to them.
+        // A local candidate still needs the approving user's Git identity.
         const containerActorAuth = taskWritesToRepo(executionTask)
           ? await this.resolveFinalActorWriteAuthForTask(executionTask)
           : ({ ok: false, reason: "no_actor" } as ActorWriteAuth);
@@ -1881,7 +1914,7 @@ export class Worker {
           : undefined;
         const glabProxyKey = deriveGlabProxyKey(this.config, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey));
         const agyProposal = isAgyPatchTask(executionTask, "plan");
-        const commitsCandidate = executionTask.trigger === "CI_COMMITS";
+        const commitsCandidate = executionTask.trigger === "CI_COMMITS" || isApprovedMergeRequestPlanImplementationTask(executionTask);
         if (commitsCandidate && !containerActorAuth.ok) throw new Error("无法确认原任务的 GitLab 授权。");
         const glabEnv = executionTask.trigger === "PROFILE_CHANGE_NOTICE" || agyProposal || commitsCandidate
           ? {}
@@ -2548,7 +2581,7 @@ export class Worker {
             !injection.hostDir && !injection.serverDir && !state.proxyTokenFileHost &&
             issuedToken && options.env?.OPENAI_API_KEY === issuedToken ? state.persistRedactor : undefined;
           return this.dockerTaskRuntime.startTask({ task: launchTask, runOwner, options, events, retained: {
-            containerName, bindEngineExec: coldReview,
+            containerName, bindEngineExec: coldReview || isApprovedMergeRequestPlanImplementationTask(launchTask),
             ...(state.releaseDockerMrWorkspace && !state.closeRetainedCredential ? {
               onWorkspaceExitProof: (proof: "confirmed" | "unconfirmed") => {
                 if (state.dockerWorkspaceExitProof !== "unconfirmed") state.dockerWorkspaceExitProof = proof;
@@ -2688,8 +2721,7 @@ export class Worker {
         const runAgentHandler = admitted.agentHandler?.runAgent ? admitted.agentHandler : undefined;
         if (!runAgentHandler) {
           const mr = executionTask.mergeRequest;
-          if (mr && (isNativeDirectMr(executionTask) || (isApprovedMergeRequestPlanImplementationTask(executionTask)
-            && !fixPreviewCheck(this.config.mrFixPreviewChecks, executionTask.project.id, mr.iid)))) {
+          if (mr && isNativeDirectMr(executionTask)) {
             const checkout = executionTask.workspacePath;
             const before = checkout && await this.preparation.workspaceProvider?.readDockerHead?.(checkout).catch(() => undefined);
             prepared.dockerWrite = { checkout, before, actor: containerActorAuth.ok
@@ -2942,8 +2974,8 @@ export class Worker {
       const gitlab = this.preparation.gitlabClient;
       const mr = runnableTask.mergeRequest;
       const latest = await this.store.getTask(task.id);
-      const publisher = latest && (isPinnedSubstrateReview(latest) || isAgyPatchTask(latest, "publish")) ? latest : undefined;
-      const sha = publisher ? readPublishedSubstrateApprovedMr(publisher)?.headSha
+      const publisher = latest && (isPinnedSubstrateReview(latest) || isAgyPatchTask(latest, "publish") || hasDockerMrPublication(latest)) ? latest : undefined;
+      const sha = publisher ? publishedMr(publisher)?.headSha
         : runnableTask.workspacePath && await this.preparation.workspaceProvider?.readDockerHead?.(runnableTask.workspacePath);
       if (!mr || !sha || !runnableTask.headSha || !canReadFixPreview(gitlab)) {
         throw new Error("无法核对修复提交或读取预览证据。");
@@ -2967,10 +2999,10 @@ export class Worker {
         if (!signal.aborted && (publisher || (confirmedPreviewHead && attempt?.evidence.reason !== "binding_changed"))) {
           await this.advanceLifecycleHeadAfterPush(latest ?? runnableTask, confirmedPreviewHead);
         }
-        // For native Codex and AGY the publisher already read this SHA back from GitLab.
+        // The publisher already read this SHA back from GitLab.
         // If GitLab drops out before the diff check, resume verification only.
         const retryReadback = latest && attempt?.evidence.reason === "evidence_missing" &&
-          (isAgyPatchTask(latest, "publish") ||
+          (hasDockerMrPublication(latest) || isAgyPatchTask(latest, "publish") ||
             (latest.agent === "codex" && isPinnedSubstrateReview(latest) && !savedRunnerRoute(latest)));
         if ((confirmedPreviewHead || retryReadback) && !signal.aborted && await this.store.setTaskPayloadKeyIfStatus({
           id: task.id, status: "RUNNING", liveRunOwner: runOwner, key: "fixPreviewRetry", value: { taskId: task.id, sha, ...attempt },
@@ -3118,13 +3150,13 @@ export class Worker {
       state.substrateRecovery = { shutdown: true, message: "Substrate Worker detached for shutdown" };
       return;
     }
-    if ((admitted.substrateReview || isAgyPatchTask(task, "publish")) && error instanceof SubstratePublicationPending) {
+    if ((admitted.substrateReview || isAgyPatchTask(task, "publish") || hasDockerMrPublication(currentTask)) && error instanceof SubstratePublicationPending) {
       const key = "substratePublicationReconciliationAttempts";
       const value = (currentTask.payload as Record<string, unknown> | undefined)?.[key];
       const attempts = typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
       if (attempts < 8 && await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
         key, value: attempts + 1 })) {
-        state.substrateRecovery = { shutdown: false, message: isAgyPatchTask(task, "publish")
+        state.substrateRecovery = { shutdown: false, message: hasDockerMrPublication(currentTask) ? error.message : isAgyPatchTask(task, "publish")
           ? "AGY publication needs GitLab reconciliation" : "Substrate publication needs GitLab reconciliation", retryDelayMs: 30_000 };
         return;
       }
@@ -3357,6 +3389,10 @@ export class Worker {
     let workspaceExecutionUnconfirmed = false;
     let activeRun: PreparedRun | undefined;
     try {
+      if (hasDockerMrPublication(runningTask)) {
+        const runnableTask = await this.publishDockerImplementation(runningTask, runOwner, state, runnerAbortController.signal);
+        return await this.completeRun(state, admitted, { runnableTask }, 0, runnerAbortController);
+      }
       const run = await this.prepareRun(state, admitted, runnerAbortController);
       if (!run) return;
       activeRun = run;
@@ -3372,6 +3408,10 @@ export class Worker {
       });
       await this.closeRetainedCredential(state);
       const workspaceWriterExited = !state.releaseDockerMrWorkspace || state.dockerRetainedWorkspaceStopped || state.dockerWorkspaceExitProof === "confirmed";
+      if (exitCode === 0 && !admitted.substrateReview && dockerApprovedMr(run.executionTask)) {
+        if (!workspaceWriterExited || state.observedRun?.backend !== "docker") throw new Error("无法确认 Docker 实施进程已经退出，已暂停发布。");
+        run.runnableTask = await this.publishDockerImplementation(run.executionTask, runOwner, state, runnerAbortController.signal);
+      }
       if (run.dockerWrite && run.executionTask.mergeRequest && !runnerAbortController.signal.aborted) {
         const { checkout, before, actor } = run.dockerWrite;
         const { iid, sourceBranch, targetBranch } = run.executionTask.mergeRequest;
@@ -3559,8 +3599,8 @@ export class Worker {
    */
   private async advanceLifecycleHeadAfterPush(task: Task, confirmedPreviewHead?: string): Promise<void> {
     if (!task.mergeRequest || !isMergeRequestWritingTask(task)) return;
-    const publishedHead = isPinnedSubstrateReview(task) || isAgyPatchTask(task, "publish") || task.trigger === "CI_COMMITS"
-      ? readPublishedSubstrateApprovedMr(task)?.headSha ?? readPublishedRebase(task)?.candidateSha : confirmedPreviewHead;
+    const publishedHead = isPinnedSubstrateReview(task) || isAgyPatchTask(task, "publish") || hasDockerMrPublication(task) || task.trigger === "CI_COMMITS"
+      ? publishedMr(task)?.headSha ?? readPublishedRebase(task)?.candidateSha : confirmedPreviewHead;
     const getMergeRequest = this.preparation.gitlabClient?.getMergeRequest;
     if (!publishedHead && !getMergeRequest) return;
     try {
@@ -5599,7 +5639,7 @@ export class Worker {
       if (usesCodexGateway) labels[CODEX_GATEWAY_HISTORY_LABEL] = "true";
       // A commits candidate must not inherit Git tools or glab state from a
       // token-bearing exec. Previously the two creation environments differed.
-      labels["ci-agent.git-auth"] = task.trigger === "CI_COMMITS" ? "none" : "exec";
+      labels["ci-agent.git-auth"] = task.trigger === "CI_COMMITS" || isApprovedMergeRequestPlanImplementationTask(task) ? "none" : "exec";
       // The gate ran before workspace preparation. Revalidate its exact
       // binding immediately before Docker can create/start a retained
       // container; an unbind or disable during preparation must fail closed.
@@ -6185,9 +6225,9 @@ export class Worker {
       patch.reportableHeadSha = publication.candidateSha;
     }
     if ((task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task)) && input.status === "COMPLETED"
-      && (isPinnedSubstrateReview(task) || isAgyPatchTask(task, "publish"))) {
+      && (isPinnedSubstrateReview(task) || isAgyPatchTask(task, "publish") || hasDockerMrPublication(task))) {
       const latest = await this.store.getTask(task.id);
-      const publication = latest && readPublishedSubstrateApprovedMr(latest);
+      const publication = latest && publishedMr(latest);
       if (!publication) throw new Error("Native implementation cannot complete before confirming its published commit");
       patch.reportableGeneration = publication.generation;
       patch.reportableHeadSha = publication.headSha;
@@ -7512,8 +7552,8 @@ export class Worker {
       return undefined;
     }
     if (task.status === "COMPLETED" && (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task))
-      && (isPinnedSubstrateReview(task) || isAgyPatchTask(task, "publish"))) {
-      const published = readPublishedSubstrateApprovedMr(task);
+      && (isPinnedSubstrateReview(task) || isAgyPatchTask(task, "publish") || hasDockerMrPublication(task))) {
+      const published = publishedMr(task);
       if (!published || task.reportableHeadSha !== published.headSha || task.reportableGeneration !== published.generation ||
         lifecycle?.status !== "OPEN" || lifecycle.generation !== published.generation) {
         return "Native implementation publication no longer matches the open merge request";

@@ -34,6 +34,7 @@ import type { ActorIdentity, AgentName, ReviewScope, SlashCommand, Task, Trigger
 import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-plan.ts";
 
 import { isPinnedSubstrateReview, payloadWithRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
+import { readDockerMrPublication } from "../runtime/docker/approved-mr.ts";
 import { readPublishedSubstrateApprovedMr } from "../runtime/substrate/approved-mr-publication.ts";
 import { readPlanArchive } from "../runtime/substrate/approved-implementation.ts";
 import { canReadFixPreview, fixPreviewCheck, previewFailureMessage, previewSummary, verifyFixPreview, type FixPreviewAttempt } from "../worker-support/fix-preview.ts";
@@ -370,7 +371,7 @@ async function checkNativeMrPlan(input: PlanRerunDeps, legacyPlan: boolean, prev
       error: `请从当前批准计划绑定的实施任务 ${latest.implementationTaskId ?? ""} 重跑`, taskId: latest.implementationTaskId,
     } };
   }
-  if (!previewHead && isRecord(task.payload) && task.payload["substrateApprovedMrPublication"] !== undefined) {
+  if (!previewHead && isRecord(task.payload) && (task.payload["substrateApprovedMrPublication"] !== undefined || task.payload["mrPublication"] !== undefined)) {
     return { statusCode: 409, body: { error: "原实施任务已经进入发布阶段，请先核对提交状态" } };
   }
   if (task.status !== "FAILED" && task.status !== "CANCELLED") {
@@ -392,6 +393,10 @@ async function retryPublishedPreview(input: PlanRerunDeps & { queue: TaskQueueAd
   if (!mr || !task.headSha || typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha)) return unverifiedHead;
   const agy = isAgyPatchTask(task, "publish");
   const native = isPinnedSubstrateReview(task);
+  if (isRecord(task.payload) && Object.hasOwn(task.payload, "mrPublication")) {
+    const publication = readDockerMrPublication(task);
+    if (!publication?.published || publication.headSha !== sha) return unverifiedHead;
+  }
   if (agy || native) {
     const route = savedRunnerRoute(task);
     if ((!agy && task.agent !== "codex") || route === "ax" || (native && route) ||

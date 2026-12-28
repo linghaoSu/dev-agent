@@ -1940,6 +1940,7 @@ export interface SetTaskPayloadKeyIfStatusInput {
   runOwner?: string;
   /** Require this owner and an unexpired process claim. Takes precedence over runOwner. */
   liveRunOwner?: string;
+  ifAbsent?: boolean;
   key: string;
   value: unknown;
 }
@@ -3664,6 +3665,7 @@ export class InMemoryStore implements TaskStore {
     const payload = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload)
       ? task.payload as Record<string, unknown>
       : {};
+    if (input.ifAbsent && Object.hasOwn(payload, input.key)) return;
     const next = { ...task, payload: { ...payload, [input.key]: input.value } };
     this.tasks.set(input.id, next);
     return next;

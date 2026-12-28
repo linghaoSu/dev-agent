@@ -21,7 +21,7 @@ export interface SubstrateGitCandidate {
 }
 
 export type SubstrateCandidateScope =
-  | { kind: "implementation"; baseSha: string }
+  | { kind: "implementation"; baseSha: string; commitEmail?: string }
   | { kind: "rebase"; sourceSha: string; targetSha: string; requireLinear?: boolean }
   | { kind: "commits"; sourceSha: string; targetSha: string };
 
@@ -91,6 +91,13 @@ export async function withVerifiedSubstrateGitCandidate<T>(
     if (await git(["rev-parse", "--verify", `${candidateRef}^{commit}`]) !== candidateSha
       || await git(["rev-parse", "--verify", `${candidateRef}^{tree}`]) !== candidateTree) {
       throw new Error("Native Git candidate does not match its signed commit and tree");
+    }
+    if (scope.kind === "implementation" && scope.commitEmail !== undefined) {
+      const identity = await git(["show", "-s", "--format=%P%n%ae%n%ce", candidateSha]);
+      if (!scope.commitEmail || identity !== [scope.baseSha, scope.commitEmail, scope.commitEmail].join("\n")
+        || candidateTree === await git(["rev-parse", scope.baseSha + "^{tree}"])) {
+        throw new Error("本地候选必须是原批准人基于批准版本创建的单个非空提交。");
+      }
     }
     if (scope.kind === "commits") {
       const mergeBase = await git(["merge-base", scope.targetSha, scope.sourceSha]);

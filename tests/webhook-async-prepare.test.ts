@@ -441,8 +441,11 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     const executePromptInContainer = vi.fn<DockerAgentRunner["executePromptInContainer"]>(async (options, events) => {
       const implementing = options.prompt.includes("Implement the latest approved MR fix plan");
       if (implementing) {
-        expect(options.env?.GITLAB_TOKEN).toBe(accessToken);
-        await git(root, "update-ref", ref, await repair(), base);
+        expect(options.env).toMatchObject({ GITLAB_TOKEN: "", GITLAB_FE_PR_TOKEN: "", GIT_AUTHOR_EMAIL: approver.email });
+        expect(options.env).not.toHaveProperty("GLAB_TOKEN");
+        expect(options.prompt).toContain("Never push");
+        await repair();
+        expect(await head()).toBe(base);
       }
       events.onStdout(JSON.stringify({ type: "item.completed", item: { type: "agent_message",
         text: implementing ? "已修复: " + await head() : markdown } }) + "\n");
@@ -559,6 +562,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     try {
       if (browser) await once(verifier.listen(playwrightSocket), "listening");
       const readMr = GitLabClient.prototype.getMergeRequest;
+      vi.spyOn(GitLabClient.prototype, "getProject").mockImplementation(gitlabClient.getProject);
       const readImplementation = vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(getMergeRequest);
       vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
         name: source, can_push: true, commit: { id: await head() },
@@ -576,6 +580,13 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
           prepareMergeRequest,
           fetchMergeRequestCommits: async (cwd, _project, _mr, shas) => { await git(cwd, "fetch", "--no-tags", "--", root, ...shas); },
           readDockerHead: workspace.readDockerHead.bind(workspace),
+          exportDockerCommitsCandidate: async (cwd, _, candidateSha) => {
+            await git(cwd, "update-ref", "refs/ci-agent/candidate", candidateSha);
+            await git(cwd, "bundle", "create", "candidate.bundle", "refs/ci-agent/candidate", "^main");
+            const bytes = await readFile(join(cwd, "candidate.bundle"));
+            return { candidateSha, candidateTree: await git(cwd, "rev-parse", "HEAD^{tree}"),
+              bytes, bundleSha256: createHash("sha256").update(bytes).digest("hex") };
+          },
           prepareIssue: vi.fn(), discardIssueWorkspace: vi.fn(), isWorkspaceDirty: vi.fn(async () => false),
           prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", root, ref); },
           createVerifiedImplementationCommit: workspace.createVerifiedImplementationCommit.bind(workspace),
@@ -584,7 +595,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
             expect(sourceBranch).toBe(source);
             await git(workspacePath, "push", "--force-with-lease=" + ref + ":" + baseSha, root, headSha + ":" + ref);
             pushes.push(headSha);
-            if (agy) throw new Error("Synthetic response lost after push");
+            if (agy || !native) throw new Error("Synthetic response lost after push");
             return { headSha };
           },
         },
@@ -745,21 +756,16 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         if (compare) {
           expect(compare.mock.calls[0]).toEqual([123, base, published, expect.any(AbortSignal)]);
           expect(requests).toHaveLength(0);
-          if (!native && !agy) {
-            expect(failed.payload).not.toHaveProperty("fixPreviewRetry");
-            expect(await effect(failed.id)).toBeUndefined();
-            expect((await store.getMergeRequestLifecycle(123, 45))?.headSha).toBe(base);
-            return;
-          }
+          const publicationKey = native || agy ? "substrateApprovedMrPublication" : "mrPublication";
           expect(failed.payload).toMatchObject({
-            substrateApprovedMrPublication: { published: true, headSha: published },
+            [publicationKey]: { published: true, headSha: published },
             fixPreviewRetry: { taskId: failed.id, sha: published, evidence: { reason: "evidence_missing" } },
           });
           // A retry marker alone cannot replace the original publication receipt.
           const payload = failed.payload as Record<string, unknown>;
-          const receipt = payload.substrateApprovedMrPublication as Record<string, unknown>;
+          const receipt = payload[publicationKey] as Record<string, unknown>;
           for (const invalid of [undefined, { ...receipt, published: false }, { ...receipt, headSha: base }]) {
-            await store.updateTask(failed.id, { payload: { ...payload, substrateApprovedMrPublication: invalid } });
+            await store.updateTask(failed.id, { payload: { ...payload, [publicationKey]: invalid } });
             expect((await retry()).statusCode).toBe(409);
           }
           await store.updateTask(failed.id, { payload });
@@ -817,6 +823,11 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       }
       const implementation = retryPreview ? (await store.getTask(approved.taskId))! : await run(approved.taskId);
       expect(implementation.status).toBe("COMPLETED");
+      expect(pushes).toEqual([await head()]);
+      if (!native && !agy) {
+        expect(implementation.payload).toMatchObject({ mrPublication: { published: true, headSha: await head(), approverUserId: 79 } });
+        expect(implementation.reportableHeadSha).toBe(await head());
+      }
       expect(await effect(implementation.id)).toEqual(browser || pipeline
         ? { stage: "verified", source: browser ? "playwright" : "pipeline", headSha: await head() }
         : { stage: "pushed", source: "source-branch", headSha: await head() });

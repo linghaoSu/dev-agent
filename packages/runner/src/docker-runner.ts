@@ -1104,7 +1104,7 @@ export class DockerAgentRunner implements AgentRunner {
       if (initial.Running !== false) throw new RetainedDockerExecUnconfirmedError();
       // An exact non-running Exec has no output to recover before Start.
       uncertainExecution = false;
-      if (!await options.beforeRetainedDispatch?.({ ...identity, ...(captureReceipt ? { engine: { execId, commandHash: hash } } : {}) })) {
+      if (!await options.beforeRetainedDispatch?.({ ...identity, ...(options.bindEngineExec ? { engine: { execId, commandHash: hash } } : {}) })) {
         throw new Error("Retained Docker execution dispatch was not authorized");
       }
       const redaction = captureReceipt ? options.receiptRedaction : undefined;

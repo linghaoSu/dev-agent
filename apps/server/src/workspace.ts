@@ -357,7 +357,7 @@ export class WorkspaceProvider {
 
   /** Read only objects from the retained checkout. Never use its refs, aliases, hooks or remotes for publication. */
   async exportDockerCommitsCandidate(
-    workspacePath: string, refs: FrozenRebaseRefs, candidateSha: string, rebase: boolean, signal: AbortSignal,
+    workspacePath: string, refs: Pick<FrozenRebaseRefs, "sourceSha" | "targetSha">, candidateSha: string, rebase: boolean, signal: AbortSignal,
   ) {
     const auth = { ...this.preparationGitAuth(), isolateConfig: true };
     const objects = path.join(workspacePath, ".git", "objects");
