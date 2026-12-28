@@ -279,6 +279,10 @@ if (location.pathname === "/reviews/signed-out") {
     throw new Error("wrong side or highlight in chat citation");
   const popover = preview().getBoundingClientRect(), chatRect = chat().getBoundingClientRect();
   if (popover.left < chatRect.right && popover.right > chatRect.left) throw new Error("preview covers chat");
+  const highlighted = code.getBoundingClientRect();
+  if (highlighted.top >= citation().getBoundingClientRect().bottom + 8 && highlighted.top >= popover.height + 16 &&
+      highlighted.right > popover.left && highlighted.left < popover.right && highlighted.top < popover.bottom)
+    throw new Error("preview covers the highlighted line despite available space");
   citation().dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
   await wait(() => !preview() && !code.hasAttribute("data-cited"), "hover left stale code marks");
   citation().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));

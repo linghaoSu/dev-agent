@@ -194,10 +194,10 @@ function Verification({ evidence }: { evidence: VerifiedEvidence }) {
   );
 }
 
-function PlaceTag({ inDiff, additions, preview, side }: { inDiff: boolean; additions: number; preview?: boolean; side: "old" | "new" }) {
+function PlaceTag({ inDiff, additions, side }: { inDiff: boolean; additions: number; side?: "old" | "new" | undefined }) {
   if (side === "old") return <span className="rv-ev-tag">{inDiff ? "diff 内" : "diff 外"} · base</span>;
-  if (!inDiff) return <span className="rv-ev-tag">{preview ? "diff 外 · head" : "diff 外 · head 版本"}</span>;
-  return <span className="rv-ev-tag rv-ev-in">{!preview && additions > 0 ? `diff 内 · 新增 ${additions} 行` : "diff 内"}</span>;
+  if (!inDiff) return <span className="rv-ev-tag">{side ? "diff 外 · head" : "diff 外"}</span>;
+  return <span className="rv-ev-tag rv-ev-in">{additions > 0 ? `diff 内 · 新增 ${additions} 行` : "diff 内"}</span>;
 }
 
 // ---------------------------------------------------------------------------
@@ -354,7 +354,12 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById, onOpen }: {
     const width = Math.min(PREVIEW_WIDTH, window.innerWidth - 16);
     const leftSide = edge.left - width - 10;
     const left = leftSide >= 8 ? leftSide : Math.min(edge.right + 10, window.innerWidth - width - 8);
-    const top = Math.max(8, Math.min(anchor.top - 8, window.innerHeight - height - 8));
+    let top = Math.max(8, Math.min(anchor.top - 8, window.innerHeight - height - 8));
+    // Leave the first highlighted line visible when the card still fits beside the link.
+    const line = source?.fileId && document.querySelector("#rv-main code[data-cited]")?.getBoundingClientRect();
+    if (line && line.right > left && line.left < left + width && line.top >= anchor.bottom + 8 && line.top >= height + 16) {
+      top = Math.min(top, line.top - height - 8);
+    }
     if (!place || place.left !== left || place.top !== top) setPlace({ left, top });
   });
 
@@ -411,7 +416,7 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById, onOpen }: {
           </code>
           {!backend.question && <Verification evidence={evidence} />}
           {source && <span className="rv-ev-verify">{source.side === "old" ? "base" : "head"} {source.sha?.slice(0, 8)}</span>}
-          {read.state === "ready" ? <PlaceTag side={read.source.side} additions={0} inDiff={inDiff} preview /> : null}
+          {read.state === "ready" ? <PlaceTag side={source ? undefined : read.source.side} additions={0} inDiff={inDiff} /> : null}
         </div>
       </div>
       {body}
@@ -637,7 +642,7 @@ function EvidenceCodeBody({
           <CopyPathButton text={citedPath(evidence)} />
         </span>
         {!backend.question && <Verification evidence={evidence} />}
-        {source ? <PlaceTag side={source.side} additions={citedAdditions(rows)} inDiff={inDiff} /> : null}
+        {source ? <PlaceTag additions={citedAdditions(rows)} inDiff={inDiff} /> : null}
         <span className="rv-faint">
           {source?.side === "old" ? "base" : "head"} <code>{headSha.slice(0, 7)}</code>
         </span>
