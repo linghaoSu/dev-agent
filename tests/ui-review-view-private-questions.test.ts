@@ -201,6 +201,20 @@ describe("review view private question contract", () => {
     }
   });
 
+  it.each(["open", "poll"])("reads past shared pages to a failed follow-up's original parent on %s", async mode => {
+    const row = { scope: "review", status: "COMPLETED", question: "Why?", answer: "Because", position: diff };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ questions: [{ ...row, id: "shared", readOnly: true }], nextBefore: "shared" }))
+      .mockResolvedValueOnce(Response.json({ questions: [{ ...row, id: "failed", status: "FAILED", replyToQuestionId: "parent" }], nextBefore: "failed" }))
+      .mockResolvedValueOnce(Response.json({ questions: [{ ...row, id: "parent", canFollowUp: true }], nextBefore: "parent" }));
+    vi.stubGlobal("fetch", fetch);
+    const result = await readQuestionHistory("view", questionRevision(response(true))!, new AbortController().signal, "reader", {
+      through: mode === "poll" ? ["failed"] : [], stopped: new Set(), query: "", minimum: 1, resumeOwn: mode === "open",
+    });
+    expect(result.questions.map(q => q.id)).toEqual(["shared", "failed", "parent"]);
+    expect(result.hasMore).toBe(true);
+  });
+
   it("searches private questions and answers locally across pages, and discards a partial read on access or revision changes", async () => {
     const revision = questionRevision(response(true))!;
     const row = { id: "first", status: "COMPLETED", scope: "review", question: "Why?", answer: "Final", position: diff };

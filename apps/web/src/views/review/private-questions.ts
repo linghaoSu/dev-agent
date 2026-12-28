@@ -188,13 +188,14 @@ export function matchesPrivateQuestion(row: ReviewQuestion, query: string) {
 // These are authorized question snapshots, never partial provider output. Read
 // through the last known message and any active turns before replacing the log.
 export async function readQuestionHistory(viewId: string, revision: QuestionRevision, signal: AbortSignal, viewer: string | undefined,
-  options: { through: string[]; stopped: ReadonlySet<string>; query: string; minimum: number; archived?: boolean }) {
+  options: { through: string[]; stopped: ReadonlySet<string>; query: string; minimum: number; archived?: boolean; resumeOwn?: boolean }) {
   const pending = new Set(options.through);
   const rows = new Map<string, ReviewQuestion>();
   const cursors = new Set<string>();
   let nextBefore: string | undefined;
   let canAskReview = false;
   let matching = 0;
+  let seekingOwner = options.resumeOwn;
   do {
     const page = await listPrivateQuestions(viewId, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), viewer, nextBefore, options.archived);
     signal.throwIfAborted();
@@ -209,13 +210,17 @@ export async function readQuestionHistory(viewId: string, revision: QuestionRevi
       if (previous && matchesPrivateQuestion(previous, options.query)) matching--;
       if (matchesPrivateQuestion(row, options.query)) matching++;
       rows.set(item.id, row);
+      if (!row.readOnly && (seekingOwner || pending.has(row.id))) {
+        seekingOwner = false;
+        if (row.status === "FAILED" && row.replyToQuestionId && !rows.has(row.replyToQuestionId)) pending.add(row.replyToQuestionId);
+      }
       pending.delete(item.id);
     }
     nextBefore = page.nextBefore;
     if (!nextBefore) break;
     if (cursors.has(nextBefore)) throw new ApiError(502, "暂时无法续读智能问答");
     cursors.add(nextBefore);
-  } while (pending.size || matching < options.minimum);
+  } while (seekingOwner || pending.size || matching < options.minimum);
   return { questions: [...rows.values()], canAskReview, hasMore: Boolean(nextBefore) };
 }
 

@@ -183,7 +183,7 @@ if (location.pathname === "/reviews/signed-out") {
   const panel = document.querySelector(questionDialog);
   if (panel.matches(":modal") || getComputedStyle(panel).position !== "fixed" ||
       diffWidth !== document.querySelector(".rv-main-inner").clientWidth) throw new Error("Private chat changed diff layout");
-  panel.querySelector(".rv-dialog-head button").click();
+  panel.querySelector('[aria-label="移至左侧"]').click();
   await wait(() => panel.getBoundingClientRect().left <= 21, "chat did not move left");
   panel.querySelector('[aria-label="关闭智能问答"]').click();
   await wait(() => !document.querySelector(questionDialog), "private questions did not close");
@@ -257,6 +257,11 @@ if (location.pathname === "/reviews/signed-out") {
   const citation = () => document.querySelector(questionDialog + ' .rv-claim[data-evidence-id="chat-private-answer-0"]');
   await wait(citation, "answer citations missing");
   const chat = () => document.querySelector(questionDialog);
+  const newChat = () => chat().querySelector(".rv-dialog-head .rv-btn");
+  if (newChat()?.textContent !== "新对话" || newChat().disabled || editor.placeholder !== "继续追问…" ||
+      references.textContent.includes("新对话") || dialog.querySelector('.rv-discussion:last-of-type [aria-label="从这里继续"]') ||
+      [...dialog.querySelectorAll("button")].some(button => button.textContent === "追问"))
+    throw new Error("a selection-first answer should continue in the composer with New only in the header");
   const searchHistory = value => {
     const input = chat().querySelector('input[type="search"]');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
@@ -279,6 +284,10 @@ if (location.pathname === "/reviews/signed-out") {
     throw new Error("wrong side or highlight in chat citation");
   const popover = preview().getBoundingClientRect(), chatRect = chat().getBoundingClientRect();
   if (popover.left < chatRect.right && popover.right > chatRect.left) throw new Error("preview covers chat");
+  const action = newChat().getBoundingClientRect();
+  if (action.top < chatRect.top || action.right > chatRect.right ||
+      !newChat().contains(document.elementFromPoint(action.x + action.width / 2, action.y + action.height / 2)))
+    throw new Error("locating an answer citation scrolled New chat out of the header");
   const highlighted = code.getBoundingClientRect();
   if (highlighted.top >= citation().getBoundingClientRect().bottom + 8 && highlighted.top >= popover.height + 16 &&
       highlighted.right > popover.left && highlighted.left < popover.right && highlighted.top < popover.bottom)
@@ -404,7 +413,7 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => editor.value === "Explain both sides" && document.activeElement === editor, "retry did not focus the original question");
   const excerpts = [...references.querySelectorAll("pre")].map(node => node.textContent);
   if (excerpts.length !== 2 || !excerpts[0].endsWith("old first\nold second") || !excerpts[1].endsWith("ew line") ||
-      references.querySelector('[aria-label="取消追问"]') || editor.readOnly) throw new Error("first retry lost its original context");
+      !newChat().disabled || editor.readOnly) throw new Error("first retry lost its original context");
   draft("");
   await clearReferences();
   await wait(() => !editStopped.disabled, "cancelled question retry unavailable");
@@ -428,7 +437,7 @@ if (location.pathname === "/reviews/signed-out") {
   dialog.querySelector(".rv-chat-ref details + .rv-icon-btn").click();
   await wait(() => dialog.querySelectorAll(".rv-chat-ref details").length === 1 && editor.value === "Keep this draft", "removing a reference lost draft");
   addFile().click();
-  await wait(() => references.querySelectorAll("details").length === 2 && references.querySelector('[aria-label="取消追问"]'),
+  await wait(() => references.querySelectorAll("details").length === 2 && references.textContent.includes("追问 · Why did these two lines change?"),
     "mixed file, code and answer references lost");
   const addBlock = document.querySelector(".rv-hunk-heading .rv-question-add");
   if (!addBlock || !addFile().previousElementSibling.matches(".rv-file-stats") ||
@@ -559,17 +568,40 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => nativeInput().form.textContent.includes("系统不会自动重发") && nativeInput().value === "Check the other branch", "timeout lost draft");
   await askNative("Focus on concurrency");
   await wait(() => document.querySelector(questionDialog)?.textContent.includes("Guided answer") && nativeInput().value === "", "live steer failed");
-  if (nativeInput().form.querySelector(".rv-chat-ref") || !nativeInput().form.textContent.includes("新对话"))
+  if (nativeInput().form.querySelector(".rv-chat-ref") || newChat().disabled || nativeInput().form.textContent.includes("新对话"))
     throw new Error("sent question was pinned to the next draft");
   if (!nativeInput().form.textContent.includes("继续对话")) throw new Error("did not keep the same reply target");
-  const audience = document.querySelector(".rv-chat-privacy select");
-  if (audience.value !== "review") throw new Error("follow-up lost the shared conversation");
+  const privacy = () => chat().querySelector(".rv-chat-privacy select");
+  if (privacy().value !== "review") throw new Error("follow-up lost the shared conversation");
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(nativeInput(), "Private draft");
+  nativeInput().dispatchEvent(new Event("input", { bubbles: true }));
+  newChat().click();
+  await wait(() => newChat().disabled && privacy().value === "private" && document.activeElement === nativeInput(),
+    "New did not focus a private conversation");
+  chat().querySelector('[aria-label="关闭智能问答"]').click();
+  await wait(openQuestions, "chat did not collapse with a new draft");
+  openQuestions().click();
+  await wait(() => nativeInput()?.value === "Private draft" && privacy()?.getAttribute("aria-label") === "新会话可见性",
+    "reopen attached a new draft to a shared conversation");
+  let newRequest;
+  window.fetch = (url, options) => {
+    if (url !== listPath || options?.method !== "POST") return sendFetch(url, options);
+    newRequest = JSON.parse(options.body);
+    return Promise.resolve(new Response("{}", { status: 503 }));
+  };
+  await askNative("Private draft");
+  await wait(() => newRequest && !nativeInput().readOnly, "new draft was not sent");
+  if (newRequest.visibility !== "private" || newRequest.replyToQuestionId || newRequest.scope !== "review")
+    throw new Error("New inherited the previous thread");
+  window.fetch = sendFetch;
+  const guided = [...chat().querySelectorAll(".rv-discussion")].find(section => section.textContent.includes("Guided answer"));
+  guided.querySelector('.rv-chat-turn [aria-label="从这里继续"]').click();
+  await wait(() => privacy().value === "review" && nativeInput().value === "Private draft", "could not return to the earlier conversation");
+  const audience = privacy();
   audience.value = "private";
   audience.dispatchEvent(new Event("change", { bubbles: true }));
   await wait(() => !nativeInput().readOnly && [...document.querySelectorAll(".rv-chat-mine select")].every(s => s.value === "private"),
     "revocation did not update the entire conversation");
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(nativeInput(), "Private draft");
-  nativeInput().dispatchEvent(new Event("input", { bubbles: true }));
   // Simulate a gap larger than one server page. Disconnect before the second
   // page, then replay its boundary and a late update for a confirmed stop.
   const prior = (await (await sendFetch(listPath)).json()).questions;
@@ -669,7 +701,14 @@ if (location.pathname === "/reviews/signed-out") {
   await new Promise(resolve => requestAnimationFrame(resolve));
   expectHidden();
   const reopenAfterDenial = async () => {
-    window.fetch = sendFetch;
+    window.fetch = async (url, options) => {
+      const response = await sendFetch(url, options);
+      if (url !== listPath || options?.method === "POST") return response;
+      const data = await response.json();
+      const other = { ...data.questions[1], id: "other", conversationId: "other", visibility: "review", readOnly: true,
+        canFollowUp: false, question: "Shared from another reviewer", answer: "Read only" };
+      return Response.json({ ...data, questions: [other, ...data.questions.reverse()] });
+    };
     document.querySelector('[aria-label="关闭智能问答"]').click();
     await wait(openQuestions, "denied chat did not collapse");
     if (openQuestions().querySelector("span")) throw new Error("revoked attachment count retained");
@@ -679,10 +718,16 @@ if (location.pathname === "/reviews/signed-out") {
       throw new Error("revoked text, reply, image or code restored after authorization");
   };
   await reopenAfterDenial();
-  window.fetch = (url, options) => url === listPath && options?.method === "POST"
-    ? Promise.resolve(Response.json({ error: "review_view_not_found" }, { status: 404 })) : sendFetch(url, options);
+  let resumedRequest;
+  window.fetch = (url, options) => {
+    if (url !== listPath || options?.method !== "POST") return sendFetch(url, options);
+    resumedRequest = JSON.parse(options.body);
+    return Promise.resolve(Response.json({ error: "review_view_not_found" }, { status: 404 }));
+  };
   await askNative("Question after losing project access");
   await wait(() => document.querySelector(questionDialog)?.textContent.includes("草稿已清除"), "POST denial ignored");
+  if (resumedRequest?.replyToQuestionId !== "guided" || resumedRequest.visibility !== "private")
+    throw new Error("opening history did not continue the latest owned turn");
   expectHidden();
   await reopenAfterDenial();
   // A completed conversation is no longer polling. Switching accounts in a
@@ -715,7 +760,7 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => chat()?.textContent.includes("Archived explanation"), "no private history on the original view");
   if (!chat().textContent.includes("旧版本 · 只读") || !chat().textContent.includes("已有新提交") ||
       !chat().querySelector('code[title="0123456789abcdef0123456789abcdef01234567"]') ||
-      nativeInput() || historyButton("追问") || historyButton("重新编辑") || historyButton("停止"))
+      nativeInput() || newChat() || chat().querySelector('[aria-label="从这里继续"]') || historyButton("重新编辑") || historyButton("停止"))
     throw new Error("history lost its original version or allowed a write");
   chat().querySelector('button[title="定位文件"]').click();
   await wait(() => document.querySelector('code[data-question-file="question-file"][data-side="new"]')?.textContent.includes("removed later"),
