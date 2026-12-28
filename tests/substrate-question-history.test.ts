@@ -13,7 +13,7 @@ it.each(["zh-CN", "en", "none"] as const)("applies the shared Docker and Substra
   }
 });
 
-it("includes only complete explicit turns in chronological order within the UTF-8 budget", () => {
+it("includes explicit turns in chronological order and drops oversized older answers", () => {
   const latest = { id: "b", parent: "a", question: "改看并发", answer: null };
   const earlier = { id: "a", parent: null, question: "重试吗？", answer: "会" };
   const text = encodeHistory("c", "b", [latest, earlier])!;
@@ -23,7 +23,17 @@ it("includes only complete explicit turns in chronological order within the UTF-
   expect(buildPrivateReviewQuestionPrompt({ question: "继续" }, "{}")).not.toContain(earlier.question);
   const huge = { ...earlier, answer: "长".repeat(6000) };
   expect(JSON.parse(encodeHistory("c", "b", [latest, huge])!)).toHaveLength(1);
-  expect(encodeHistory("c", "a", [huge])).toBeUndefined();
+});
+
+it("keeps the whole parent question and marks the omitted answer tail at a Unicode boundary", () => {
+  const question = "逐项核对。".repeat(760);
+  const expected = { question, answer: '答"\\\n', answerTailOmitted: true };
+  const remaining = 16 * 1024 - Buffer.byteLength(JSON.stringify([expected]));
+  expected.answer += "😀".repeat(Math.floor(remaining / 4));
+  const parent = { id: "a", parent: null, question, answer: expected.answer + "😀".repeat(100) };
+  const history = encodeHistory("b", "a", [parent])!;
+  expect(Buffer.byteLength(history)).toBeLessThanOrEqual(16 * 1024);
+  expect(JSON.parse(history)).toEqual([expected]);
 });
 
 it("rejects missing and cyclic ancestry and stops at eight turns", () => {
@@ -53,7 +63,8 @@ it("keeps the direct answer and interrupted questions, marking gaps after valida
   // A missing or expired intermediate row must block the entire follow-up.
   expect(encodeHistory("5", "4", [latest, interrupted, earliest])).toBeUndefined();
   expect(encodeHistory("5", "4", [latest, omitted, { ...interrupted, parent: "5" }])).toBeUndefined();
-  expect(encodeHistory("5", "4", [{ ...latest, answer: "答".repeat(6000) }, ...rows.slice(1)])).toBeUndefined();
+  const clipped = encodeHistory("5", "4", [{ ...latest, answer: "答".repeat(6000) }, ...rows.slice(1)])!;
+  expect(JSON.parse(clipped)).toMatchObject([{ question: latest.question, answerTailOmitted: true }]);
   const short = rows.map(row => row === omitted ? { ...row, answer: "Yes" } : row);
   expect(encodeHistory("5", "4", short)).toBe(JSON.stringify(short.map(({ question, answer }) => ({ question, answer })).reverse()));
 });
