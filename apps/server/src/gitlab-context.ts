@@ -302,17 +302,15 @@ export class GitLabContextProvider implements GitLabContextProviderLike {
         if (root) roots.set(String(discussion.id), String(root.id));
       }
     }
-    const incomplete = new Set<number | string>();
-    let omittedFix = false;
-    for (const candidate of orderWithDiscussionRoots(ordered, roots, priorityNoteIds)) {
+    const fixHistory = reviewFixHistory(candidates);
+    let omittedUpdate = false;
+    for (const candidate of orderWithDiscussionRoots(ordered, roots, priorityNoteIds, fixHistory)) {
       const priority = priorityNoteIds.has(String(candidate.note.id));
       const body = noteBody(candidate.note);
       const noteBytes = Buffer.byteLength(body, "utf8");
       if (!priority && (selected.length >= input.maxItems || includedBytes + noteBytes > input.maxBytes ||
-        (candidate.verifiedFix && (omittedFix || incomplete.has(candidate.discussionId))))) {
-        // A skipped reply or newer /fix may have withdrawn an older decision.
-        incomplete.add(candidate.discussionId);
-        if (candidate.verifiedFix) omittedFix = true;
+        (candidate.verifiedFix && omittedUpdate))) {
+        if (fixHistory.has(candidate)) omittedUpdate = true;
         omittedItemCount += 1;
         continue;
       }
@@ -578,18 +576,31 @@ function compareMergeRequestCandidatesChronological(
   return compareNotesChronological(left.note, right.note);
 }
 
+// An author can withdraw a decision in the original thread or a separate MR comment.
+function reviewFixHistory(candidates: MergeRequestContextCandidate[]): Set<MergeRequestContextCandidate> {
+  if (!candidates.some(c => c.verifiedFix)) return new Set();
+  const threads = new Set<number | string>();
+  const authors = new Set<number>();
+  const history = [...candidates].sort(compareMergeRequestCandidatesChronological).filter(candidate => {
+    const author = candidate.note.author?.id;
+    if (candidate.verifiedFix) {
+      threads.add(candidate.discussionId);
+      if (author !== undefined) authors.add(author);
+    }
+    return threads.has(candidate.discussionId) || (author !== undefined && authors.has(author));
+  });
+  return new Set(history.reverse());
+}
+
 // A recent human decision needs its original finding. Only promote a root from
 // the same GitLab thread that already passed relevance and ignored-user checks.
 function orderWithDiscussionRoots(
   ordered: MergeRequestContextCandidate[],
   roots: Map<string, string>,
   priority: Set<string>,
+  fixHistory: Set<MergeRequestContextCandidate>,
 ): Iterable<MergeRequestContextCandidate> {
-  const oldestFix = new Map<number | string, number>();
-  ordered.forEach((candidate, index) => {
-    if (candidate.verifiedFix) oldestFix.set(candidate.discussionId, index);
-  });
-  if (!roots.size && !oldestFix.size) return ordered;
+  if (!roots.size && !fixHistory.size) return ordered;
   const byId = new Map(ordered.map(candidate => [String(candidate.note.id), candidate]));
   const result = new Set(ordered.filter(candidate => priority.has(String(candidate.note.id))));
   // Keep decisions with their evidence and later replies, within the ordinary budget.
@@ -597,11 +608,9 @@ function orderWithDiscussionRoots(
     result.add(candidate);
     const rootId = roots.get(String(candidate.discussionId));
     const root = rootId && byId.get(rootId);
-    if (root && !root.verifiedFix && root.discussionId === candidate.discussionId) result.add(root);
+    if (root && !fixHistory.has(root) && root.discussionId === candidate.discussionId) result.add(root);
   };
-  ordered.forEach((candidate, index) => {
-    if (index <= (oldestFix.get(candidate.discussionId) ?? -1)) addWithRoot(candidate);
-  });
+  fixHistory.forEach(addWithRoot);
   ordered.forEach(addWithRoot);
   return result;
 }

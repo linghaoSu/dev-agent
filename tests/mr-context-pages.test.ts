@@ -38,7 +38,7 @@ describe("current MR /fix decisions", () => {
   it.each(["MR_UPDATED_REVIEW", "SLASH_REVIEW", "MR_ASSIGNED_REVIEW"] as const)(
     "keeps authorized decisions and the original finding within the %s budget", async trigger => {
       const newer = Array.from({ length: 45 }, (_, i) => ({
-        id: 20 + i, author, body: "unrelated", created_at: new Date(Date.UTC(2026, 1, 1, 0, i)).toISOString(),
+        id: 20 + i, author: { id: 8, username: "other" }, body: "unrelated", created_at: new Date(Date.UTC(2026, 1, 1, 0, i)).toISOString(),
       }));
       const membership = serve([decision, reply, ...newer], [thread]);
       const snapshot = await provider().getMergeRequestContext({ ...request, trigger, maxItems: 3 });
@@ -105,6 +105,17 @@ describe("current MR /fix decisions", () => {
     const snapshot = await provider().getMergeRequestContext(request);
     expect(snapshot.discussions.flatMap(d => d.notes.map(n => n.id))).toEqual([12]);
     expect(reviewAutoResolveCandidates([current], "agent", snapshot)).toEqual([]);
+  });
+
+  it("keeps a later withdrawal by the same developer across threads ahead of the original decision", async () => {
+    const change = { ...reply, body: "请恢复导出检查" };
+    const other = { id: 14, author: { id: 8, username: "other" }, body: "ok", created_at: "2026-01-02T00:00:00Z" };
+    serve([decision, change, other], [{ id: "unrelated", notes: [other] }, { id: "new", notes: [change] }]);
+    const context = provider();
+    const read = async () => (await context.getMergeRequestContext(request)).discussions.flatMap(d => d.notes.map(n => n.body));
+    expect(await read()).toEqual([decision.body, change.body]);
+    change.body = "请恢复导出检查" + "x".repeat(request.maxBytes);
+    expect(await read()).toEqual(["ok"]);
   });
 });
 

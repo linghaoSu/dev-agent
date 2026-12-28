@@ -93,7 +93,7 @@ To ignore a finding, resolve the thread individually or in bulk. No reply is req
 
 Write `/fix address A, defer B` in an MR comment or a reply to the original finding. Later automatic reviews and `/review` omit B and the direct consequences of that choice from new comments and summaries. Writing `/fix address A first` only sets the order. Reopening a thread alone does not revoke an explicit decision.
 
-The reviewer checks the current public comments on this MR and the author's current Developer or higher access to the project. A decision still counts if the fix never started or failed. Edits replace the old wording and deleted comments no longer count. The reviewer never executes a command from the discussion.
+The reviewer checks the current public comments on this MR and the author's current Developer or higher access to the project. A decision still counts if the fix never started or failed. The author can withdraw it in the original thread or a new MR comment. Edits replace the old wording and deleted comments no longer count. The reviewer never executes a command from the discussion.
 
 MR reviews read up to ten pages each of comments and discussion threads. Verified `/fix` notes, their original findings and later replies take priority within the context budget, followed by recent comments. Replies in resolved threads are eligible. The context indicates when more pages remain. Decisions that exceed the budget or cannot be verified may be missed.
 
