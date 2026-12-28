@@ -96,7 +96,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     projectAccess: async () => access,
   };
   const credential = await store.createCredential({ agent: "codex", method, label: "project",
-    ownerGitlabUserId: 51, ownerUsername: "maintainer" });
+    ownerGitlabUserId: mode === "docker-language" ? user.id : 51, ownerUsername: "maintainer" });
   const binding = await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "codex",
     targetKind: "project", targetRef: "7", boundByUserId: credential.ownerGitlabUserId });
   await store.upsertRunPreference({ scopeKind: "project", scopeRef: "7" }, { perAgent: { codex: { model: "project-model" } } });
@@ -296,6 +296,12 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         await store.updateGroupSettings("sample", { promptLanguage: "en" });
         await store.updateProjectSettings(project.id, { projectPrompt: "pilot-guidance" });
         const initial = await ask("en");
+        if (mode === "docker-language") {
+          // An existing conversation predates per-binding attribution.
+          await db.$executeRawUnsafe(`UPDATE "Task" SET "payloadJson" = "payloadJson"
+            #- '{providerResolved,credentialBindingId}' #- '{providerResolved,credentialOwnerGitlabUserId}'
+            WHERE id = $1`, tasks[0]);
+        }
         await store.updateProjectSettings(project.id, { promptLanguage: "none", projectPrompt: null });
         const next = await ask("en", initial);
         const neutral = await ask("none");

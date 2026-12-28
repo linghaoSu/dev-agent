@@ -205,6 +205,8 @@ export async function verifyDockerQuestionAdmission(
       () => database.removeOwnerBinding(primary)), undefined);
     assert.equal(dispatches, 1);
 
+    // The stale-view race needs a live project binding when the route is selected.
+    await database.registerOwnerCredential(primary);
     const replacedRequest = randomUUID();
     const countBefore = enqueued.length;
     supersedeDuringCreate = true;

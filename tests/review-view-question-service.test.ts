@@ -270,7 +270,7 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
     const docker = vi.fn(async () => ({ questionId: "docker", taskId: "d" }));
     const native = vi.fn(async () => ({ questionId: "native", taskId: "n" }));
     const cancel = vi.fn(async () => true);
-    const direct = vi.fn(async () => true);
+    const direct = vi.fn(async (scope: { gitlabUserId: number }) => scope.gitlabUserId === 21);
     const project = { id: 3, pathWithNamespace: "sample/review" };
     const admission = {
       create: docker, allowNativeOAuth: true, preferences: new InMemoryStore(),

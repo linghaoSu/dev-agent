@@ -6866,8 +6866,8 @@ export class Worker {
    * userMessage（会经终态备注外泄给项目 REPORTER+）。
    */
   private usesCodexNativeOAuthGateway(task: Task): boolean {
-    return task.agent === "codex" && (this.preparation.credentialDeliveries !== undefined ||
-      providerResolvedFromTask(task)?.gateway === "codex-native-oauth");
+    return task.agent === "codex" && (providerResolvedFromTask(task)?.gateway === "codex-native-oauth" ||
+      Boolean(this.preparation.credentialDeliveries?.forMethod("codex-native-oauth")));
   }
 
   private async requireInjection(
