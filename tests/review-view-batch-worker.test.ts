@@ -6,12 +6,14 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_REVIEW_VIEW_CONFIG, type AppConfig } from "../apps/server/src/config.ts";
+import { createCodexNativeOAuthCredentialDelivery, createCredentialDeliveryRegistry } from "../apps/server/src/credential-delivery.ts";
+import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import type { WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import { enforceCredentialId } from "./helpers/enforce-fixture.ts";
-import type { DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
+import type { BatchExecutionOptions, DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
 
 /**
  * A batched review view through the real Worker (review-view-design §13.2,
@@ -142,13 +144,14 @@ type Behaviour = (run: Run, index: number) => { exitCode?: number; message?: str
 
 async function setup(behaviour: Behaviour = () => undefined, configPatch: Partial<AppConfig> = {}) {
   const { workspace, base, head } = gitRepo();
-  // Under enforce the review's Codex history lives in the resolved credential's
-  // own directory (codexHistoryDirForTask), so codexHome is that directory.
   const credentialsRoot = tempDir("review-view-batch-credentials-");
-  const codexHome = path.join(credentialsRoot, enforceCredentialId("codex"));
+  const codexHome = path.join(credentialsRoot, "gateway-history");
   const sessions = path.join(codexHome, "sessions", "2026", "11", "05");
   mkdirSync(sessions, { recursive: true });
   const store = new InMemoryStore();
+  const workerConfig = config(codexHome, { credentialsRoot, credentialsRootHost: credentialsRoot, ...configPatch });
+  const tokens = createProxyTaskTokenService(store);
+  const delivery = createCodexNativeOAuthCredentialDelivery({ config: workerConfig, tokens });
   // §14: views are opt-in per project.
   await store.updateProjectSettings(123, { reviewViewMode: "on", reviewViewTiming: "immediate" });
   const gitlab = {
@@ -176,10 +179,7 @@ async function setup(behaviour: Behaviour = () => undefined, configPatch: Partia
   const runner = {
     ensurePersistentContainer: vi.fn(async () => "ci-agent-mr-123-7"),
     checkAuth: vi.fn(async () => 0),
-    executePromptInContainer: vi.fn(async (
-      options: { prompt: string; continuation?: { kind: "resume" | "fork"; id: string }; executionId?: string; abortSignal?: AbortSignal; workspaceHostPath?: string },
-      events: RunnerEvents,
-    ) => {
+    executePromptInContainer: vi.fn(async (options: BatchExecutionOptions, events: RunnerEvents) => {
       const resume = options.continuation?.kind === "resume" ? options.continuation.id : undefined;
       const fork = options.continuation?.kind === "fork" ? options.continuation.id : undefined;
       const kind: Run["kind"] = options.prompt.includes("Review view plan contract:")
@@ -222,6 +222,16 @@ async function setup(behaviour: Behaviour = () => undefined, configPatch: Partia
   // §17.2: a review view runs in a disposable container (executePrompt); everything else in the MR's.
   (runner as unknown as { executePrompt: unknown }).executePrompt = (runner as unknown as { executePromptInContainer: unknown }).executePromptInContainer;
   const deps: WorkerPreparationDependencies = {
+    credentialDelivery: delivery,
+    credentialDeliveries: createCredentialDeliveryRegistry([delivery]),
+    codexGatewayHistory: {
+      prepare: async () => ({
+        home: codexHome,
+        sessionsHostPath: path.join(codexHome, "sessions"),
+        release: async () => undefined,
+      }),
+    },
+    ownDockerDisposableCredential: async () => { throw new Error("Unexpected native credential reservation"); },
     workspaceProvider: {
       prepareMergeRequest: vi.fn(async () => ({ workspacePath: workspace, headSha: head })),
       prepareIssue: vi.fn(async () => { throw new Error("unexpected"); }),
@@ -231,7 +241,7 @@ async function setup(behaviour: Behaviour = () => undefined, configPatch: Partia
     gitlabClient: gitlab as never,
     enqueueTask: async () => undefined,
   };
-  const worker = await createEnforceWorker(store, config(codexHome, { credentialsRoot, ...configPatch }), runner, reporter, deps);
+  const worker = await createEnforceWorker(store, workerConfig, runner, reporter, deps);
   const reservation = await store.reserveMergeRequestReviewTask({
     trigger: "MR_ASSIGNED_REVIEW",
     project: { id: 123, pathWithNamespace: "group/project", defaultBranch: "main" },
@@ -252,17 +262,34 @@ async function setup(behaviour: Behaviour = () => undefined, configPatch: Partia
       viewRuns: runs.slice(1),
     };
   };
-  return { store, runs, runView, head, workspace };
+  return { store, runs, runView, head, workspace, runner, credentialsRoot, tokens };
 }
 
 describe("batched review view through the worker (§13.2, §17)", () => {
   it("plans on the review's session, organizes the groups in parallel forks of it, and publishes the merged view", async () => {
-    const { runs, runView } = await setup();
+    const { runs, runView, runner, credentialsRoot, tokens } = await setup();
     expect(runs.map((run) => run.kind)).toEqual(["review"]);
 
+    const issue = vi.spyOn(tokens, "issue");
     const { task, view, logs, viewRuns } = await runView();
 
     expect(task.status).toBe("COMPLETED");
+    expect(task.payload).toMatchObject({
+      providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: enforceCredentialId("codex") },
+    });
+    expect(issue).toHaveBeenCalledOnce();
+    expect(issue).toHaveBeenCalledWith(expect.objectContaining({ taskId: task.id }));
+    const { token } = await issue.mock.results[0]!.value;
+    const launches = vi.mocked(runner.executePrompt).mock.calls.slice(1);
+    expect(launches).toHaveLength(3);
+    for (const [launch] of launches) {
+      expect(launch.env?.CODEX_API_KEY).toBe(token);
+      expect(launch.commandConfig?.overrides).toContain("model_provider=ci_agent_chatgpt_oauth");
+      expect(launch.volumeMounts?.map((mount) => mount.source)).toContain(path.join(credentialsRoot, "gateway-history", "sessions"));
+      expect(launch.volumeMounts?.map((mount) => mount.source)).not.toContain(path.join(credentialsRoot, enforceCredentialId("codex")));
+      expect(launch.reserveDisposableCredential).toBeUndefined();
+    }
+    expect(await tokens.resolve(token)).toBeUndefined();
     expect(viewRuns.map((run) => run.kind)).toEqual(["plan", "group", "group"]);
     // The plan continues the review's session; every group forks the session the plan left.
     expect(viewRuns.map((run) => run.resumed ?? (run.forked ? `fork ${run.forked}` : "cold"))).toEqual(["sess-1", "fork sess-1", "fork sess-1"]);

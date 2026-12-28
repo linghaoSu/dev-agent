@@ -20,8 +20,7 @@ interface CredentialQuestionAdmission {
   preferences: PreferenceResolverStore & PromptLanguageStore;
   available?(): Promise<boolean>;
   allowNativeOAuth?: boolean;
-  /** The same authorized choice the owner would get from the credential gate. */
-  resolveOwnerCredential(scope: AskScope, route: PrivateQuestionRoute): Promise<CredentialResolution>;
+  resolveProjectCredential(scope: AskScope, route: PrivateQuestionRoute): Promise<CredentialResolution>;
   /** Supplied only once the same queue and Worker can consume this route. */
   create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
     route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch, images?: ReviewQuestionImage[]): Promise<{ questionId: string; taskId: string } | undefined>;
@@ -129,10 +128,14 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
     if (!admission) return;
     try {
       if (admission.available && !await admission.available()) return;
-      const chosen = await admission.resolveOwnerCredential(scope, route);
-      if (!chosen.ok || chosen.ownerGitlabUserId !== scope.gitlabUserId) return;
+      const chosen = await admission.resolveProjectCredential(scope, route);
+      if (!chosen.ok) return;
+      const credential = {
+        credentialId: chosen.credentialId, credentialBindingId: chosen.bindingId,
+        credentialOwnerGitlabUserId: chosen.ownerGitlabUserId,
+      };
       if (admission.allowNativeOAuth && chosen.method === "oauth") {
-        return { admission, model: CODEX_EVIDENCE_MODEL, credentialId: chosen.credentialId, oauth: true as const };
+        return { admission, model: CODEX_EVIDENCE_MODEL, ...credential, oauth: true as const };
       }
       if (chosen.method !== "apikey") return;
       const { model } = await resolveRunPreference({
@@ -141,7 +144,7 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
         scope: { projectId: String(route.project.id), groupPath: groupPathFromProjectPath(route.project.pathWithNamespace) },
       });
       if (!model || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model)) return;
-      return { admission, model, credentialId: chosen.credentialId };
+      return { admission, model, ...credential };
     } catch {
       return undefined;
     }
@@ -199,6 +202,7 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
         ? (await resolvePromptLanguage(plan.admission.preferences, route.project)).value : "none";
       const saved = await plan.admission.create(scope, requestId, selection, question, expiresAt, route, {
         model: plan.model, credentialId: plan.credentialId, ...(plan.oauth ? { oauth: true } : {}),
+        credentialBindingId: plan.credentialBindingId, credentialOwnerGitlabUserId: plan.credentialOwnerGitlabUserId,
         ...(promptLanguage !== "none" && { promptLanguage }),
       }, ...(images?.length ? [images] as const : [] as const));
       if (!saved) return;

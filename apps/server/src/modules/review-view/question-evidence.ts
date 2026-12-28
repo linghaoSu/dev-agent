@@ -2,7 +2,7 @@ import type { Task } from "@ci-agent/shared";
 
 import { loadReviewQuestionContext, type ChatActivity, type GitLabAskReader } from "../../review-question-context.ts";
 import { hasReadScope, type AuthenticatedGitLabUser, type GitLabUserAuth } from "../../http/gitlab-user-auth.ts";
-import { REPORTER_ACCESS } from "../../http/route-access.ts";
+import { DEVELOPER_ACCESS } from "../../http/route-access.ts";
 import type { GitLabAccessPort } from "../../ports/gitlab-access.ts";
 import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import type { PrivateReviewQuestionPromptInput, PrivateReviewQuestionTask, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
@@ -49,7 +49,7 @@ export async function readAuthorizedPrivateQuestionEvidence(deps: PrivateQuestio
   if (!user || user.id !== input.gitlabUserId || !hasReadScope(user)) return;
   const level = await deps.projectAccess(user, input.task.project.id);
   if (level === "unavailable") throw new Error("Private question GitLab project access is unavailable");
-  if (level < REPORTER_ACCESS) return;
+  if (level < DEVELOPER_ACCESS) return;
   const overhead = input.prompt ? Buffer.byteLength(buildPrivateReviewQuestionPrompt(input.prompt, "")) : 0;
   const limit = 128 * 1024 - overhead;
   return loadReviewQuestionContext({

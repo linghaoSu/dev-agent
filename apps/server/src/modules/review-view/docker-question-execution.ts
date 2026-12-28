@@ -11,7 +11,6 @@ import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.t
 import type { DispatchDockerPrivateQuestion } from "../../ports/review-view-question.ts";
 import type { TaskStore } from "../../store.ts";
 import { dispatchDockerPrivateQuestion } from "./docker-question-dispatch.ts";
-import type { createDockerPrivateQuestionOAuth } from "./docker-question-oauth.ts";
 import type { createDockerPrivateQuestionProvider } from "./docker-question-provider.ts";
 import type { createDockerQuestionResponsesGrants } from "./docker-question-responses.ts";
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
@@ -22,7 +21,6 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
   questions: Pick<ReturnType<typeof postgresPrivateQuestionTasks>,
     "readPendingDockerAdmission" | "claimPendingDockerAdmission" | "readClaimedDockerQuestion" | "failUnusableDockerAdmission" | "deferDockerIfFull">;
   authorize: ReturnType<typeof createDockerPrivateQuestionProvider>;
-  nativeOAuth?: ReturnType<typeof createDockerPrivateQuestionOAuth>;
   grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
   receipts: ReturnType<typeof postgresDockerPrivateQuestionReceipts>;
   socketRoot: string;
@@ -65,11 +63,8 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
       },
       onUnclaimed: admission => deps.questions.failUnusableDockerAdmission(task.taskId, admission),
       async authorize(admission, signal) {
-        const native = admission.oauth
-          ? await deps.nativeOAuth?.(admission, engineId, signal)
-          : undefined;
-        const createRelay = admission.oauth ? undefined : await deps.authorize(admission, signal);
-        if (!native && !createRelay) return;
+        const createRelay = await deps.authorize(admission, signal);
+        if (!createRelay) return;
         return async (scope) => {
           stopWatching = task.watchClaim?.();
           const claimed = await deps.store.getTask(scope.taskId);
@@ -85,13 +80,12 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
           let bound: DockerPrivateEvidenceIdentity | undefined;
           const reads = questionReads(deps, scope, () => deps.store.getTask(scope.taskId),
             async () => !!bound && deps.grants.hasClaim(scope, bound), question);
-          const relay = await createRelay?.(scope, deps.grants, signal, question.images, reads);
-          if (!native && !relay) return "retained" as const;
+          const relay = await createRelay(scope, deps.grants, signal, question.images, reads);
+          if (!relay) return "retained" as const;
           const socketPath = path.join(directory, "s");
           if (Buffer.byteLength(socketPath) > 107) return "retained" as const;
           const input: Parameters<typeof runDockerPrivateEvidence>[1] = {
             taskId: scope.taskId, attemptId, prompt,
-            ...(native && question.images && { images: question.images }),
             timeoutMs: 120_000, signal, async claimContainer(identity) {
               if (!await deps.receipts.claim(scope, identity)) return false;
               bound = identity;
@@ -99,37 +93,28 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
             },
           };
           await mkdir(directory, { mode: 0o700 });
-          const server = relay && createServer(relay.handle);
+          const server = createServer(relay.handle);
           try {
-            let result;
-            if (native) {
-              result = await native(directory, deps.imageId, input, identity => deps.grants.hasClaim(scope, identity),
-                (identity, bounded) => deps.grants.verifyClaim(scope, identity, bounded), reads);
-            } else if (server && relay) {
-              const listening = once(server, "listening");
-              server.listen(socketPath);
-              await listening;
-              // Only the socket is mounted into the unprivileged container.
-              await chmod(socketPath, 0o666);
-              result = await runDockerPrivateEvidence({
-                image: deps.imageId, dockerHost: "unix:///var/run/docker.sock", stateless: { socketPath, model: admission.model },
-                authorizeResponses: relay.authorizeResponses,
-              }, input);
-            }
-            if (!result) return "retained" as const;
+            const listening = once(server, "listening");
+            server.listen(socketPath);
+            await listening;
+            // Only the socket is mounted into the unprivileged container.
+            await chmod(socketPath, 0o666);
+            const result = await runDockerPrivateEvidence({
+              image: deps.imageId, dockerHost: "unix:///var/run/docker.sock", stateless: { socketPath, model: admission.model },
+              authorizeResponses: relay.authorizeResponses,
+            }, input);
             if (await deps.receipts.stage(scope, result.receipt, result.answer) &&
                 await deps.receipts.settle(scope, result.receipt)) return "completed" as const;
           } catch (error) {
             // A runner failure is terminal only with its confirmed removal and an exact persisted claim.
             if (error instanceof DockerPrivateEvidenceFailedError) {
-              const reason = error.timedOut ? "timeout" : relay?.modelHttpError ? "model_http" : undefined;
+              const reason = error.timedOut ? "timeout" : relay.modelHttpError ? "model_http" : undefined;
               if (await deps.receipts.fail(scope, error.receipt, reason)) return "failed" as const;
             }
           } finally {
-            if (server) {
-              server.closeAllConnections();
-              await new Promise<void>(resolve => { server.close(() => resolve()); });
-            }
+            server.closeAllConnections();
+            await new Promise<void>(resolve => { server.close(() => resolve()); });
             await rm(directory, { recursive: true, force: true });
           }
           return "retained" as const;

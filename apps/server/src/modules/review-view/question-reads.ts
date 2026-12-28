@@ -3,6 +3,7 @@ import type { GitLabFileDiff } from "@ci-agent/gitlab";
 import { repositoryPath, type Task } from "@ci-agent/shared";
 import type { GitLabAskReader } from "../../review-question-context.ts";
 import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
+import { questionMessage, type ReviewQuestionImage } from "../../review-question-images.ts";
 import type { PrivateReviewQuestionPromptInput, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
 import { splitGitLinePaths } from "./diff.ts";
@@ -149,9 +150,20 @@ export function questionReads(deps: PrivateQuestionEvidenceAccess, binding: {
   };
 }
 
+export function privateQuestionRequest(model: string, prompt: string, images: ReviewQuestionImage[] | undefined,
+  oauth: boolean, directions: string[] = []) {
+  const messages = [questionMessage(prompt, images), ...directions.map(text => questionMessage(text))];
+  if (oauth) {
+    return { model, store: false, stream: true, tools: [], input: messages,
+      instructions: "Use the private review read protocol in the prompt. Return only a read request or the final answer." };
+  }
+  return { model, store: false, input: images?.length || directions.length ? messages : prompt };
+}
+
 // Keep the public workflow and the runner's single-use grant unchanged. The host
 // can continue a private response only on a complete, standalone read request.
-export async function reviewResponse(stream: ReadableStream<Uint8Array>, sse: boolean, next: NextQuestionPrompt, signal: AbortSignal) {
+export async function reviewResponse(stream: ReadableStream<Uint8Array>, sse: boolean, next: NextQuestionPrompt, signal: AbortSignal,
+  jsonOutput = false) {
   const wire = await readUpTo(stream, 1024 * 1024, signal);
   if (!wire) throw new Error("Review response too large");
   signal.throwIfAborted();
@@ -179,6 +191,8 @@ export async function reviewResponse(stream: ReadableStream<Uint8Array>, sse: bo
       message.content?.length === 1 && message.content[0]?.type === "output_text" && typeof message.content[0].text === "string") {
     const prompt = await next(message.content[0].text, signal);
     if (prompt) return { prompt };
+    if (jsonOutput) return { stream: Response.json({ status: "completed", output: [message] }).body! };
   }
+  if (jsonOutput) throw new Error("Invalid private question response");
   return { stream: new Response(new Uint8Array(wire)).body! };
 }

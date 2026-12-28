@@ -19,6 +19,8 @@ export interface SubstrateQuestionBinding extends PrivateReviewQuestionPromptInp
   gitlabUserId: number;
   selection: ReviewViewAskSelection;
   credentialId: string;
+  credentialBindingId?: string;
+  credentialOwnerGitlabUserId?: number;
   method: "oauth" | "apikey";
   model: string;
   deadline: string;
@@ -45,8 +47,9 @@ const now = Prisma.sql`(clock_timestamp() AT TIME ZONE 'UTC')`;
 const current = Prisma.sql`${questionSql.binding} AND ${questionSql.currentBinding} AND ${questionSql.newestReadyView}
   AND q.status = 'PENDING' AND q."expiresAt" > ${now}`;
 const credential = Prisma.sql`c.id = t."payloadJson"#>>'{providerResolved,credentialId}'
-  AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.agent = 'codex' AND c."disabledReason" IS NULL
-  AND ((c.method = 'oauth' AND t."payloadJson" @> '{"providerResolved":{"actual":"native","nativeMethod":"oauth"}}'::jsonb)
+  AND ${questionSql.credentialOwner} AND c.agent = 'codex' AND c."disabledReason" IS NULL
+  AND ((c.method = 'oauth' AND (t."payloadJson" @> '{"providerResolved":{"actual":"custom","gateway":"codex-native-oauth","nativeMethod":"oauth"}}'::jsonb
+    OR t."payloadJson" @> '{"providerResolved":{"actual":"native","nativeMethod":"oauth"}}'::jsonb))
     OR (c.method = 'apikey' AND t."payloadJson" @> '{"providerResolved":{"actual":"custom","gateway":"codex-apikey","nativeMethod":"apiKey"}}'::jsonb))`;
 
 /** Only the private row ever receives the prompt, execution fence or answer. */
@@ -61,6 +64,8 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
     const rows = await client.$queryRaw<(Omit<SubstrateQuestionBinding, "actor" | "deadline" | "images"> & { deadline: Date; encrypted: unknown })[]>(Prisma.sql`
       SELECT t.id AS "taskId", q.id AS "questionId", r."runId", t."runOwner", q."gitlabUserId", q.selection,
         c.id AS "credentialId", c.method::text AS method, t."payloadJson"#>>'{providerResolved,model}' AS model,
+        t."payloadJson"#>>'{providerResolved,credentialBindingId}' AS "credentialBindingId",
+        (t."payloadJson"#>>'{providerResolved,credentialOwnerGitlabUserId}')::int AS "credentialOwnerGitlabUserId",
         LEAST(t."runClaimUntil", q."expiresAt") AS deadline, q.question, q."projectPromptSnapshot", q."promptLanguageSnapshot",
         q.images AS encrypted,
         q."stagedExecution"->>'publicKey' AS "publicKey", q."stagedExecution"->>'inputSha256' AS "inputSha256",

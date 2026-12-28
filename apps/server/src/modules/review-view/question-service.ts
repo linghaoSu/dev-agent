@@ -4,7 +4,7 @@ import { evidenceSourceWindow, MAX_LINES_PER_READ, readReviewFile } from "./revi
 import type { FastifyRequest } from "fastify";
 
 import { hasReadScope, oauthUserFromRequest, type AuthenticatedGitLabUser } from "../../http/gitlab-user-auth.ts";
-import { REPORTER_ACCESS } from "../../http/route-access.ts";
+import { DEVELOPER_ACCESS, REPORTER_ACCESS } from "../../http/route-access.ts";
 import type { GitLabAccessPort } from "../../ports/gitlab-access.ts";
 import type { PrivateQuestionRoute, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import type { ReviewViewRecord } from "../../store.ts";
@@ -130,7 +130,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         targetBranch: mr.target_branch, sourceProject } };
     }
 
-    return { ok: true, view, gitlab, readRoute, liveHeadForHistory: history ? mr.sha : undefined,
+    return { ok: true, view, gitlab, readRoute, canAsk: (access ?? 0) >= DEVELOPER_ACCESS, liveHeadForHistory: history ? mr.sha : undefined,
       scope: { viewId: view.id, projectId: view.projectId, gitlabUserId: user.id } } as const;
   }
 
@@ -140,6 +140,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       const owner = await authorize(request, viewId, "availability");
       if (!owner.ok || !owner.view.diff) return false;
       if (owner.liveHeadForHistory) return "history" as const;
+      if (!owner.canAsk) return "read" as const;
       try {
         const route = await owner.readRoute();
         return route && await deps.acceptsRoute(route, owner.scope, owner.view) ? true : "read" as const;
@@ -153,6 +154,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
     }) {
       const owner = await authorize(request, viewId);
       if (!owner.ok) return owner;
+      if (!owner.canAsk) return { ok: false, error: "review_view_question_rejected" } as const;
       const view = owner.view;
       if (input.viewTaskId !== view.viewTaskId || input.baseSha !== view.baseSha ||
           input.headSha !== view.headSha || input.startSha !== view.startSha) {
@@ -185,6 +187,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
     async submit(request: FastifyRequest, viewId: string, input: QuestionRequest) {
       const owner = await authorize(request, viewId);
       if (!owner.ok) return owner;
+      if (!owner.canAsk) return { ok: false, error: "review_view_question_rejected" } as const;
       if ((input.startSha !== undefined && input.startSha !== owner.view.startSha) ||
           (input.viewTaskId !== undefined && input.viewTaskId !== owner.view.viewTaskId)) {
         return { ok: false, error: "review_view_stale" } as const;
@@ -273,7 +276,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       const { view } = owner;
       const page = await deps.questions.listForOwner(owner.scope, { before, peek: true, includeShared: true, liveHeadForHistory: owner.liveHeadForHistory });
       const rows = page.slice(0, questionPageSize).filter(({ selection }) => belongsToView(selection, view));
-      const canAskReview = !history && await deps.canAskReview?.(view);
+      const canAskReview = owner.canAsk && !history && await deps.canAskReview?.(view);
       const nextBefore = page.length > questionPageSize && rows.at(-1)?.id;
       return { ok: true, ...(nextBefore && { nextBefore }), ...(canAskReview && { canAskReview }), questions: rows.map(({
         id, conversationId, shared, readOnly, question, answer, selection, status, createdAt, canFollowUp, canSteer, admissionFailed, failureReason,
@@ -283,7 +286,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         ...(!readOnly && status === "FAILED" && admissionFailed && { admissionFailed: true }),
         ...(!readOnly && status === "FAILED" && failureReason && { failureReason }),
         ...(!readOnly && canSteer && canAskReview && deps.direct ? { canSteer: true } : {}),
-        ...(!readOnly && !history && canFollowUp && deps.cancel && { canFollowUp: true }),
+        ...(!readOnly && owner.canAsk && !history && canFollowUp && deps.cancel && { canFollowUp: true }),
         ...(selection.replyToQuestionId && { replyToQuestionId: selection.replyToQuestionId }),
         ...(selection.imageHashes && { attachmentCount: selection.imageHashes.length }),
         ...(selection.scope === "review" && { scope: selection.scope }),

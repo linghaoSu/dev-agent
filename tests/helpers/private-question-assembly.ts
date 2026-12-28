@@ -15,6 +15,7 @@ import { PRIVATE_QUESTION_AUDIENCE } from "../../apps/server/src/modules/review-
 import type { PrismaTaskStore } from "../../apps/server/src/prisma-store.ts";
 import type { PrismaActorRunStore } from "../../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { createEnforceWorker } from "./enforce-worker.ts";
+import { responseStream } from "./codex-responses-fixture.mjs";
 
 type Composition = Parameters<typeof composePrivateReviewQuestions>[0];
 
@@ -73,7 +74,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       { old_path: "a.ts", new_path: "a.ts", diff: "@@ -1 +1 @@\n-old\n+selected(item);" },
       { old_path: "other.ts", new_path: "other.ts", diff: "@@ -1 +1,2 @@\n-old\n+unrelated();\n+function selected(item) { return { query: { name: item.name } }; }" },
     ] };
-  let access = 20;
+  let access = 30;
   let discussionVersion = 0;
   const gitlab: Composition["gitlab"] = {
     asUser: () => ({
@@ -94,10 +95,10 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     }) as unknown as ReturnType<Composition["gitlab"]["asUser"]>,
     projectAccess: async () => access,
   };
-  const credential = await store.createCredential({ agent: "codex", method, label: "owner",
-    ownerGitlabUserId: user.id, ownerUsername: user.username });
+  const credential = await store.createCredential({ agent: "codex", method, label: "project",
+    ownerGitlabUserId: 51, ownerUsername: "maintainer" });
   const binding = await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "codex",
-    targetKind: "project", targetRef: "7", boundByUserId: user.id });
+    targetKind: "project", targetRef: "7", boundByUserId: credential.ownerGitlabUserId });
   await store.upsertRunPreference({ scopeKind: "project", scopeRef: "7" }, { perAgent: { codex: { model: "project-model" } } });
   const root = await mkdtemp(path.join(tmpdir(), "ask-private-"));
   const browser = mode === "browser" ? (await import("./private-browser-turn.ts")).browserTurn(root) : undefined;
@@ -117,6 +118,8 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     let askForCode = mode === "docker-language" || mode === "substrate-language";
     const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => {
       if (browser) return browser.upstream(_init);
+      if (mode === "docker-oauth") return new Response(responseStream("viewer-only answer", "gpt-6.2-sol"),
+        { headers: { "content-type": "text/event-stream" } });
       if (askForCode) {
         askForCode = false;
         const text = JSON.stringify({ review_read: [
@@ -333,7 +336,9 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     }
     if (docker) {
       const engine = vi.spyOn(dockerEvidence, "localPrivateDockerEngineId").mockResolvedValue("synthetic-docker-engine");
-      const launch = vi.spyOn(dockerEvidence, "runDockerPrivateEvidence").mockRejectedValue(new Error("Unexpected inference"));
+      const launch = vi.spyOn(dockerEvidence, "runDockerPrivateEvidence");
+      if (method === "oauth") launch.mockImplementationOnce(privateQuestionRunner);
+      launch.mockRejectedValue(new Error("Unexpected inference"));
       try {
         const headers = { viewer: "31", origin };
         const ask = async (replyToQuestionId?: string) => {
@@ -342,6 +347,23 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
           expect(response.statusCode).toBe(202);
           return { taskId: tasks.at(-1)!, id: response.json().id as string };
         };
+        if (method === "oauth") {
+          const { taskId } = await ask();
+          await worker.processTask(taskId);
+          const task = await store.getTask(taskId);
+          expect(task?.status).toBe("COMPLETED");
+          expect(task?.payload).toMatchObject({ providerResolved: { gateway: "codex-native-oauth",
+            credentialId: credential.id, credentialBindingId: binding.id, credentialOwnerGitlabUserId: 51 } });
+          expect(launch).toHaveBeenCalledOnce();
+          expect(launch.mock.calls[0]![0].stateless).toBeDefined();
+          expect(launch.mock.calls[0]![0].nativeOAuth).toBeUndefined();
+          expect(fetch).toHaveBeenCalledOnce();
+          const [target, init] = fetch.mock.calls[0]!;
+          expect(String(target)).toBe("https://chatgpt.com/backend-api/codex/responses");
+          expect(new Headers(init?.headers).get("authorization")).toBe("Bearer synthetic-owner");
+          fetch.mockClear();
+          launch.mockClear();
+        }
         const first = await ask();
         const stop = await ask();
         expect((await app.inject({ method: "POST", url: url + "/" + stop.id + "/cancel", headers, payload: {} })).statusCode).toBe(200);

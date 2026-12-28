@@ -53,7 +53,7 @@ export async function verifyDockerQuestionAdmission(
     registerReviewViewQuestionRoutes(app, {
       config: { runnerBackend: "docker", axProjects: [] },
       views: tasks, questions, handlers: { forTrigger: () => ({ kind: "agent" }) },
-      gitlab: { projectAccess: async () => 20, asUser: () => ({
+      gitlab: { projectAccess: async () => 30, asUser: () => ({
         getMergeRequest: async () => mr,
         getProject: async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace }),
       }) },
@@ -61,9 +61,13 @@ export async function verifyDockerQuestionAdmission(
       expiresAt: () => new Date(Date.now() + 120_000),
       docker: {
         preferences,
-        resolveOwnerCredential: async scope => ({ ok: true, credentialId: `fixture-credential-${scope.gitlabUserId}`,
-          ownerGitlabUserId: scope.gitlabUserId, bindingId: "fixture-binding", ownerUsername: "fixture", label: "fixture",
-          method: "apikey", source: "project", exclusions: [] }),
+        resolveProjectCredential: async scope => {
+          const credentialId = `fixture-credential-${scope.gitlabUserId}`;
+          const [binding] = await tasks.listCredentialBindingsByCredential(credentialId);
+          if (!binding) return { ok: false, reason: "no_binding", retryable: false, exclusions: [] };
+          return { ok: true, credentialId, ownerGitlabUserId: scope.gitlabUserId, bindingId: binding.id,
+            ownerUsername: "fixture", label: "fixture", method: "apikey", source: "project", exclusions: [] };
+        },
         async create(...args) {
           if (supersedeDuringCreate) await tasks.updateReviewView(viewer.viewId, { viewTaskId: "replaced-producer" });
           return store.createDocker(...args);
@@ -100,12 +104,15 @@ export async function verifyDockerQuestionAdmission(
     assert.equal(new Set(enqueued).size, 1);
     const taskId = enqueued[0]!;
     const expected = { taskId, questionId: same[0].id, gitlabUserId: primary, selection,
+      credentialBindingId: (await tasks.listCredentialBindingsByCredential(`fixture-credential-${primary}`))[0]!.id,
+      credentialOwnerGitlabUserId: primary,
       credentialId: `fixture-credential-${primary}`, model: "gpt-6.2-sol" };
     assert.deepEqual(await database.replicaPrivateTasks.readPendingDockerAdmission(taskId), expected);
     const stored = await tasks.getTask(taskId);
     assert(stored);
     assert.deepEqual(stored.payload, { runnerRoute: "docker", providerResolved: {
       actual: "custom", gateway: "codex-apikey", nativeMethod: "apiKey", model: expected.model, credentialId: expected.credentialId,
+      credentialBindingId: expected.credentialBindingId, credentialOwnerGitlabUserId: primary,
     } });
     await database.assertNoTaskContext(taskId, question);
 
