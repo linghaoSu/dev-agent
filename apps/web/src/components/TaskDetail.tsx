@@ -86,7 +86,7 @@ export function TaskDetail({
   canWrite?: boolean;
   stale?: boolean;
   approval?: ApprovalItem;
-  onRerunTask: (task: Task, agent?: Task["agent"]) => void;
+  onRerunTask: (task: Task, agent?: Task["agent"], workspaceMode?: "inherit" | "fresh") => void;
   onSessionChange?: () => Promise<TaskDetailData | void>;
   currentUsername?: string;
   onSelectTask?: (taskId: string) => void;
@@ -118,6 +118,7 @@ export function TaskDetail({
   // Keyed by task id so a choice made on one task cannot follow the operator
   // to the next task they select.
   const [rerunChoice, setRerunChoice] = useState<{ taskId: string; agent: Task["agent"] } | null>(null);
+  const [freshTask, setFreshTask] = useState<string>();
   const rerunAgent = rerunChoice && rerunChoice.taskId === selectedTask?.id ? rerunChoice.agent : undefined;
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -204,6 +205,10 @@ export function TaskDetail({
     && (!taskWaitReason(run) || selectedDetail?.queueWait?.canCancel === true);
   const published = run.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && run.payload !== null &&
     typeof run.payload === "object" && ("fixPreviewRetry" in run.payload || "fixPreview" in run.payload);
+  const implementation = !published && run.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
+  const mode = freshTask === run.id ? "fresh" : "inherit";
+  const en = locale === "en";
+  const recovery = run.mrRecovery;
   const rerunLabel = published ? (rerunInProgress ? text.verifyingPreview : text.retryPreview)
     : (rerunInProgress ? text.starting : text.rerun);
   // Automatic reviews can omit the slash command. View-generation and
@@ -279,7 +284,7 @@ export function TaskDetail({
           </div>
           <div className="detail-actions">
             <ReviewViewAction task={run} view={reviewView} child={reviewChild} />
-            {canWrite && !stale && canRerunTask(run) && (!published || run.status === "FAILED") ? (
+            {canWrite && !stale && canRerunTask(run) && (!published || run.status === "FAILED") && (!implementation || run.status === "FAILED" || run.status === "CANCELLED") ? (
               <>
                 {!published && <select
                   aria-label={text.runner}
@@ -293,11 +298,21 @@ export function TaskDetail({
                   {PREFERENCE_AGENTS.map(name => <option key={name} value={name}>{labelForAgent(name)}</option>)}
                   {choices.map(({ id, displayName }) => <option key={id} value={id}>{displayName} · {id}</option>)}
                 </select>}
+                {implementation && <select
+                  aria-label={en ? "Rerun mode" : "重跑方式"}
+                  className="agent-select mr-workspace-mode"
+                  disabled={rerunInProgress}
+                  value={mode}
+                  onChange={event => setFreshTask(event.currentTarget.value === "fresh" ? run.id : undefined)}
+                >
+                  <option value="inherit">{en ? "Resume work" : "继承现场"}</option>
+                  <option value="fresh">{en ? "Start over" : "从头重跑"}</option>
+                </select>}
                 <button
                   aria-label={rerunLabel}
                   className="text-button"
                   disabled={rerunInProgress || (!published && unavailable)}
-                  onClick={() => onRerunTask(run, !published && chosen !== run.agent ? chosen : undefined)}
+                  onClick={() => onRerunTask(run, !published && chosen !== run.agent ? chosen : undefined, implementation ? mode : undefined)}
                   type="button"
                 >
                   <RotateCw size={15} />
@@ -350,6 +365,18 @@ export function TaskDetail({
           <div><dt>{text.credential}</dt><dd title={credential}>{credential}</dd></div>
           {run.triggerActor && <div className="detail-actor"><dt>{text.actor}</dt><dd title={run.triggerActor.username}>{run.triggerActor.username}</dd></div>}
         </dl>
+        {run.approvedMrPlan && <div className="detail-plan">
+          <a href={run.approvedMrPlan.archivePath} target="_blank" rel="noreferrer" title={run.approvedMrPlan.planHash}>
+            {en ? "Approved plan" : "已批准计划"} · {run.approvedMrPlan.planHash.slice(0, 8)}
+          </a>
+          {run.approvalActor && <span>{en ? "Approved by" : "批准人"} @{run.approvalActor.username}</span>}
+          {recovery && <span>
+            {recovery.automatic && (en ? "Auto-retry 1/1 · " : "自动重跑 1/1 · ")}
+            {recovery.mode === "inherit" ? (en ? "Resumed work" : "已继承现场")
+              : recovery.missing ? (en ? "Workspace unavailable, started over" : "原工作区已丢失，从头重跑")
+              : (en ? "Started over" : "从头重跑")}
+          </span>}
+        </div>}
         <div className="detail-compact-project">{projectLink}</div>
       </div>
 

@@ -974,6 +974,10 @@ describe("plan source route", () => {
       await store.approveMergeRequestPlanArtifact({
         artifactId: revised.id, approvalNoteId: "new-approval", implementationTaskId: "new-implementation",
       });
+      const archive = await app.inject({ method: "GET", url: "/web/plans/" + revised.id });
+      expect(archive.statusCode).toBe(200);
+      expect(archive.body).toContain('href="https://ci-agent.example/?task=new-implementation"');
+      expect(archive.body).toContain("does not match the approved version");
       expect(await pendingIds()).toEqual([issueArtifact.id]);
       expect(await store.getMergeRequestPlanArtifact(mrArtifact.id)).toBeDefined();
     } finally {

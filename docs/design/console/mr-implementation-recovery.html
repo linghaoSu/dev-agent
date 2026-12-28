@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'; form-action 'none'">
+<title>Dev Agent · 任务概览 · 已批准计划与重跑</title>
+<style>
+/* Same tokens as apps/web/src/styles.css, Phase 4 desktop. */
+:root{color-scheme:light;--bg:#eeece8;--raise:#f5f3ef;--panel:#faf8f4;--hover:#efede8;--line:#dedcd9;--hard:#c8c4c0;--ink:#292630;--sub:#50505a;--muted:#646371;--ac:#5146a1;--link:#514193;--tint:#eeebfb;--ok:#2a765d;--warn:#885114;--bad:#a83850;--focus:#5c4bae;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;--label:clamp(172px,14vw,202px)}
+:root[data-theme=dark]{color-scheme:dark;--bg:#141318;--raise:#1a191f;--panel:#211f26;--hover:#29272f;--line:#37343d;--hard:#47434f;--ink:#f1eef4;--sub:#bdbcc6;--muted:#a19faa;--ac:#5753ab;--link:#c1bbff;--tint:#302b45;--ok:#78cfaa;--warn:#dfb672;--bad:#f0949f;--focus:#aaa1ff}
+*{box-sizing:border-box;min-width:0}
+body,button{margin:0;color:var(--ink);font:14px/1.45 system-ui,"PingFang SC",sans-serif;background:var(--bg)}
+button{cursor:pointer;background:none;border:0;padding:0;text-align:left}
+:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+header,aside,.meta,nav,.sub,.line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{padding:14px 20px;border-bottom:1px solid var(--line);background:var(--raise)}
+header b{margin-right:auto}header button,nav button,aside button{padding:5px 9px;border:1px solid var(--hard);border-radius:6px;color:var(--sub);font-size:12px}
+main{display:grid;grid-template-columns:minmax(450px,710px) minmax(310px,1fr);max-width:1440px;margin:auto}
+section{background:var(--raise);container-type:inline-size;border-right:1px solid var(--line)}
+main.narrow{display:block;max-width:390px}
+nav{padding:16px 18px}nav small,.meta,small,time{font-size:12px;color:var(--muted)}
+nav button{margin-left:auto}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 63px 40px 101px;align-items:center;padding:7px 11px 7px 18px;min-height:64px;color:var(--sub);font-size:11px}
+.grid>*:nth-child(3){text-align:center}.grid>*:last-child{text-align:right;padding-right:12px}
+.group,.caption{border-bottom:1px solid var(--line)}
+.caption{min-height:30px;font-size:12px;border-top:1px solid var(--line);background:var(--panel)}
+.caption>*:last-child{padding-right:36px}
+.head{position:relative;padding-left:23px;padding-right:9px}
+.head>button{font-weight:600;line-height:1.3}.status{position:absolute;left:0;top:2px;font-size:15px;color:var(--ok)}
+.meta{margin-top:3px;gap:5px}.meta>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tag{display:inline-flex;align-items:center;gap:4px;color:var(--muted);border-radius:4px;white-space:nowrap;font-size:12px;padding:2px 4px;min-height:24px}
+svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.hit{color:var(--ok)}.warn{color:var(--warn)}.rec{color:var(--link)}button:hover,.sub:hover,.grid:not(.caption):hover{background:var(--hover)}
+.rec:hover{text-decoration:underline}.selected{background:var(--tint);box-shadow:inset 2px 0 var(--focus)}
+.sub{margin:3px 32px 5px 42px;padding:4px 7px;border-radius:5px;gap:5px}.sub>button:first-child{font-size:12px;color:var(--sub);margin-right:auto}
+.expand{width:24px;text-align:center;color:var(--muted)}
+aside{background:var(--panel);padding:24px;display:block}
+h2{margin:10px 0;font-size:21px}p{font-size:13px;color:var(--sub)}
+.line{border-bottom:1px solid var(--line);margin-top:20px;margin-bottom:20px;gap:18px}
+.line span{padding-bottom:8px;color:var(--muted)}.line .now{color:var(--link);box-shadow:inset 0 -2px var(--link)}
+.frame{border:1px solid var(--line);padding:26px;border-radius:8px;background:var(--raise)}
+#tip{position:fixed;z-index:9;max-width:min(300px,calc(100vw - 20px));padding:8px 12px;background:var(--ink);color:var(--bg);border-radius:7px;font-size:12px;pointer-events:none}
+@container(max-width:550px){.grid{grid-template-columns:minmax(0,1fr) 57px 33px 96px;padding-inline:12px 11px}.sub{margin-inline:24px 10px}.meta>span{width:100%}.meta{gap:2px}.sub>button:first-child{width:100%}.tag{padding-inline:2px}}
+@media(max-width:800px){main{display:block}}
+main{grid-template-columns:minmax(360px,37%) minmax(580px,1fr);min-height:calc(100vh - 53px)}
+section{min-height:100%}aside{padding:26px 32px;max-width:100%}
+h2{font-size:20px;margin-top:8px}.subdued{font-size:12px;color:var(--muted)}
+.grid{grid-template-columns:1fr auto;gap:12px;min-height:82px;text-align:left;width:100%;border-bottom:1px solid var(--line);padding:14px 18px}
+.grid strong{font-size:14px;color:var(--ink);display:block}.grid span{display:block;font-size:12px}
+.grid:not(.selected):hover{background:var(--hover)}.grid.selected:hover{background:var(--tint)}
+dl{display:grid;grid-template-columns:repeat(3,minmax(100px,1fr));gap:20px;padding:4px 0;margin:22px 0}
+dt{font-size:12px;color:var(--muted)}dd{margin:5px 0 0;font-size:14px;font-weight:520}code{font:13px var(--mono)}
+.notice{display:flex;gap:16px;align-items:center;justify-content:space-between;background:var(--raise);padding:13px 16px;border:1px solid var(--line);border-radius:8px}
+.notice p{margin:5px 0 0}aside .primary{background:var(--ac);color:white;border:1px solid var(--ac);padding:7px 14px;font-size:13px}
+summary{cursor:pointer;font-weight:600;padding:14px 0}details{border-block:1px solid var(--line)}details dl{display:flex;gap:14px;margin:6px 0 14px}details dl div{flex:1}details p{font-size:12px;color:var(--muted)}
+h3{margin:24px 0 13px;font-size:14px}.toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px}footer{padding:19px 0;color:var(--muted);font-size:12px}
+[hidden]{display:none!important}
+select{background:var(--raise);color:var(--ink);border:1px solid var(--hard);border-radius:6px;padding:6px}a{color:var(--link)}.controls{display:flex;gap:6px}p{line-height:1.65}
+</style>
+<header><b>Dev Agent　 /　 任务</b><small>桌面交互稿　·　合成数据</small><button id="theme">切换主题</button></header>
+<main><section><nav><b>任务队列</b><small>sample / storefront</small></nav>
+<div class="grid selected"><div><strong>修正购物车数量</strong><span>MR !42　·　实施已批准的修复计划</span></div><span class="warn">已中断</span></div>
+<div class="grid"><div><strong>生成购物车修复计划</strong><span>MR !42　·　第一版</span></div><span class="hit">已批准</span></div>
+</section><aside><div class="toolbar"><small>sample / storefront　›　MR !42</small>
+<div class="controls"><select aria-label="Runner"><option>Codex</option></select><select id="mode" aria-label="重跑方式"><option>继承现场</option><option>从头重跑</option></select><button id="start" class="primary">↻ 重跑</button></div></div>
+<h2 id="task">修正购物车数量</h2><div class="meta">Agent　Codex　 ·　发起人　alex　 ·　批准人　kai　<a href="#plan">已批准计划 · dc3bca71 ↗</a></div>
+<div class="line"><span class="now">概览</span><span>执行过程</span><span>日志</span></div>
+<div class="notice"><div><b id="state">已自动重跑 1 次，请手动重跑</b><p id="detail">已保留上次修改。继承现场后，Agent 会核对计划并继续完成剩余工作。</p></div></div>
+<h3>GitLab 任务状态评论</h3><div class="frame">MR !42　·　<a href="#task">完整任务记录</a>　·　<a href="#plan">已批准计划 · dc3bca71</a></div>
+<h3 id="plan">计划归档</h3><div class="frame">第一版 · dc3bca71　 /　批准人 kai　 /　<a href="#task">当前实施任务 ↗</a><p>修正购物车合并数量的逻辑，验证重复添加和删除条目。</p></div>
+<footer>仅演示界面，不会启动任务或推送提交。</footer></aside></main>
+<script>
+const el = id => document.getElementById(id)
+el("theme").onclick=()=>document.documentElement.dataset.theme=document.documentElement.dataset.theme==="dark"?"light":"dark"
+el("start").onclick=()=>{
+el("state").textContent="已排队 · "+el("mode").value
+el("detail").textContent=el("mode").selectedIndex?"将从批准的提交开始，不导入上次改动。":"将核对上次的改动，继续完成剩余步骤。"
+}
+</script></html>

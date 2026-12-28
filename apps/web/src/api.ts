@@ -1615,7 +1615,7 @@ export async function rerunReview(
 
 export async function rerunTask(
   taskId: string,
-  options: { agent?: Task["agent"]; scope?: ReviewScope } = {},
+  options: { agent?: Task["agent"]; scope?: ReviewScope; workspaceMode?: "inherit" | "fresh" } = {},
 ): Promise<TaskRerunResult> {
   const response = await fetch(`/api/tasks/${taskId}/rerun`, {
     method: "POST",

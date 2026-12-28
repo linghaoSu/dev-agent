@@ -3034,6 +3034,9 @@ a.actor-badge:hover .actor-name {
   white-space: nowrap;
 }
 
+.detail-actions .mr-workspace-mode { width: auto; min-width: 0; height: 28px; font-size: 12px; }
+.detail-plan { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--text-faint); font-size: 12px; }
+.detail-plan a { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 3px; }
 .detail-run-facts div { display: flex; gap: 5px; min-width: 0; }
 .detail-run-facts dt { color: var(--text-faint); }
 @container task-detail (min-width: 511px) {

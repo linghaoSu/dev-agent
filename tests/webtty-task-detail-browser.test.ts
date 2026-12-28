@@ -135,7 +135,7 @@ const checkLayout = String.raw`
       root.render(<CodingAgentAddons.Provider value={addons}>
         <TaskDetail detail={{ task, logs: [], skills: [], auditEvents: [] }} logs={[]}
           selectedTask={{ ...task, agent: "codex" }} loading={false} rerunInProgress={false}
-          onCancelTask={() => {}} onRerunTask={(run, override) => calls.push([run.agent, override])} />
+          onCancelTask={() => {}} onRerunTask={(run, override, mode) => calls.push(mode ?? [run.agent, override])} />
       </CodingAgentAddons.Provider>);
       await paint();
     };
@@ -175,6 +175,15 @@ const checkLayout = String.raw`
       if (picker() || rerun() || retry()) throw Error("Restricted AGY task offered a copy");
     }
     const trigger = "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
+    await render(trigger, "codex", {}, { approvedMrPlan: { planHash: "e".repeat(64), archivePath: "/web/plans/v1" } });
+    const mode = fixture.querySelector(".mr-workspace-mode");
+    if (mode?.value !== "inherit" || !fixture.querySelector('a[href="/web/plans/v1"]')) throw Error("Missing approved MR retry context");
+    rerun().click();
+    mode.value = "fresh";
+    mode.dispatchEvent(new Event("change", { bubbles: true }));
+    await paint();
+    rerun().click();
+    if (calls.pop() !== "fresh" || calls.pop() !== "inherit") throw Error("Retry dropped the workspace choice");
     const sha = "a".repeat(40);
     const proof = { taskId: trigger + "addon-agy", sha, evidence: {
       v: 1, source: "playwright", retry: false, reason: "api_unavailable", failedStage: "api",
