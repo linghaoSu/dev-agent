@@ -341,13 +341,13 @@ export function DefinitionPeek(props: DefinitionPeekProps) {
           <Icon name="close" />
         </button>
       </div>
-      <div className="rv-hover-signature rv-def-peek-signature">
+      {!def?.module && <div className="rv-hover-signature rv-def-peek-signature">
         <pre translate="no">{signature}</pre>
-      </div>
+      </div>}
       {tab === "docs" && docs ? (
         <ComponentDocPage docKey={docs.key} height={height} load={docs.load} />
       ) : tab === "references" && references ? (
-        <ReferencesPane {...references} height={height} onRetry={referencesState.retry} state={referencesState} />
+        <ReferencesPane {...references} fileReferences={!!def?.module} height={height} onRetry={referencesState.retry} state={referencesState} />
       ) : (
         <>
           <PeekBody

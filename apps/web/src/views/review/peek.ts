@@ -31,7 +31,7 @@ export interface PeekTarget {
   rowId: string;
   fileId: string;
   side: "new" | "old";
-  index: number;
+  index: number | "file";
   /** §18.8.12 the navigation stack above the token, carried over from the card. */
   trail: string[];
   /** §18.8.18 the tab shown:「定义」(default) or「引用」. */
@@ -198,17 +198,18 @@ export function peekLocation(def: Pick<ReviewViewHoverDef, "path" | "line" | "ex
  * path inside its package, the package as its own tag). `dir` is what may be
  * elided from the left when the header is narrow; `file` always shows.
  */
-export function peekHeaderPath(def: Pick<ReviewViewHoverDef, "path" | "line" | "external">): { external?: string; dir: string; file: string } {
+export function peekHeaderPath(def: ReviewViewHoverDef): { external?: string; dir: string; file: string } {
   const cut = def.path.lastIndexOf("/");
   return {
     ...(def.external ? { external: def.external } : {}),
     dir: cut >= 0 ? def.path.slice(0, cut + 1) : "",
-    file: `${cut >= 0 ? def.path.slice(cut + 1) : def.path}:${def.line}`,
+    file: def.path.slice(cut + 1) + (def.module ? "" : `:${def.line}`),
   };
 }
 
 /** What「复制路径」copies: `path:line`, a dependency as `name@version/path:line`. */
-export function copiedPath(def: Pick<ReviewViewHoverDef, "path" | "line" | "external">): string {
+export function copiedPath(def: ReviewViewHoverDef): string {
+  if (def.module) return def.path;
   return def.external ? `${def.external}/${def.path}:${def.line}` : `${def.path}:${def.line}`;
 }
 

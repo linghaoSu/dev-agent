@@ -43,9 +43,10 @@ export const DEFAULT_MAX_REFERENCE_BYTES = 2 * 1024 * 1024;
 /**
  * §18.8.18 the key a definition's references are stored under, as both
  * extractors write it (`referenceKeyOf` in docker/ci-agent-hover-ts.mjs,
- * `referenceKey` in ci-agent-goindex): `[external|]path:line[:col]`.
+ * `referenceKey` in ci-agent-goindex): `[external|]path:line[:col]`, or `path:file` for a module.
  */
-export function referenceKeyOf(def: Pick<ReviewViewHoverDef, "path" | "line" | "col" | "external">): string {
+export function referenceKeyOf(def: Pick<ReviewViewHoverDef, "path" | "line" | "col" | "external" | "module">): string {
+  if (def.module) return `${def.path}:file`;
   const at = `${def.path}:${def.line}${def.col ? `:${def.col}` : ""}`;
   return def.external ? `${def.external}|${at}` : at;
 }

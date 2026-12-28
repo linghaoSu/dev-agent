@@ -108,7 +108,8 @@ function assertPolicy(run: ActorRun, policy: SubstrateEgressPolicy, expectedRule
 export class SubstrateActorService {
   constructor(private readonly store: ActorRunStore, private readonly control: Control) {}
 
-  async start(plan: ActorRunPlan, signal?: AbortSignal, assertOwner?: () => Promise<void>): Promise<ActorStartResult> {
+  async start(plan: ActorRunPlan, signal?: AbortSignal, assertOwner?: () => Promise<void>,
+    deferResume?: () => Promise<boolean>): Promise<ActorStartResult> {
     signal?.throwIfAborted();
     if (plan.sessionId && !assertOwner) throw new Error("An owned Substrate Session opening is required");
     await assertOwner?.();
@@ -162,7 +163,7 @@ export class SubstrateActorService {
       run = await this.advance(run, { ...run.progress, state: "starting" });
     }
     if (run.progress.state === "starting") {
-      run = await this.resume(run, expectedRules, signal, assertOwner);
+      run = await this.resume(run, expectedRules, signal, assertOwner, deferResume);
     }
     return run;
   }
@@ -279,13 +280,15 @@ export class SubstrateActorService {
   }
 
   private async resume(run: ActorRun, expectedRules: string, signal?: AbortSignal,
-    assertOwner?: () => Promise<void>): Promise<ActorStartResult> {
+    assertOwner?: () => Promise<void>, deferResume?: () => Promise<boolean>): Promise<ActorStartResult> {
     const current = await this.requireActor(run, signal);
     await this.requirePolicy(run, expectedRules, signal);
     if (current.status.state === RUNNING) return run.progress.state === "running" ? run
       : this.advance(run, { ...run.progress, state: "running" });
     if (current.status.state === RESUMING || (run.sessionId && current.status.state === SUSPENDING)) return run;
     if (current.status.state !== SUSPENDED) throw new Error("Substrate Actor cannot be started from its current state");
+    // Only a suspended Actor needs a new Worker. Keep observing in-flight resumes above.
+    if (await deferResume?.()) return { ...run, capacityWait: true };
     const latest = await this.requireRun(run.runId);
     if (latest.revision !== run.revision) return latest;
     await assertOwner?.();

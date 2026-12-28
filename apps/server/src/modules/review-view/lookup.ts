@@ -23,7 +23,7 @@ import path from "node:path";
 
 import type { ContainerMount, SessionExit, SessionProcess } from "../../ports/container-exec.ts";
 
-export type LookupKind = "quickinfo" | "references";
+export type LookupKind = "quickinfo" | "references" | "fileReferences";
 export type LookupLanguage = "ts" | "go";
 
 /** A file a lookup may ask about: in the checkout of the sha, or under the hover dependency cache. */

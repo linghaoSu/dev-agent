@@ -695,14 +695,14 @@ function ChainPeek({
   );
   const loadReferences = useCallback(async (): Promise<ReviewViewReferences> => {
     const pending: ReviewViewReferences = { status: "pending", computing: "ondemand", total: 0, listed: 0, changed: 0, files: [] };
-    if (!last.def.col) return { status: "none", reason: "unavailable", total: 0, listed: 0, changed: 0, files: [] };
-    const { body } = await call({ at: { lookup: last.at }, kind: "references", line: last.def.line, col: last.def.col });
+    if (!last.def.col && !last.def.module) return { status: "none", reason: "unavailable", total: 0, listed: 0, changed: 0, files: [] };
+    const { body } = await call({ at: { lookup: last.at }, kind: last.def.module ? "fileReferences" : "references", line: last.def.line, col: last.def.col ?? 1 });
     if (body.status === "ready" && body.references) {
       fileAt.current = body.fileAt ?? {};
       return body.references;
     }
     return pending;
-  }, [call, last.at, last.def.line, last.def.col]);
+  }, [call, last.at, last.def.line, last.def.col, last.def.module]);
   const loadSource = useCallback(
     (place: { path: string; line: number }, range?: { start: number; end: number }) => {
       const anchor = fileAt.current[place.path];

@@ -5478,6 +5478,31 @@ describePrisma("Substrate review-view generation rounds", () => {
 });
 
 describePrisma("Substrate early view dependency prewarm", () => {
+  it("yields to live native reviews on shared Workers until allocation or claim expiry", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateViewPrewarmReceipts(db, "https://git.example.test");
+    const project = { id: 114, pathWithNamespace: "sample/priority" };
+    const headSha = "a".repeat(40);
+    const review = await tasks.createTask({ project, generation: 1, agent: "codex", headSha,
+      mergeRequest: { iid: 3, sourceBranch: "topic", targetBranch: "main" },
+      trigger: "MR_ASSIGNED_REVIEW", payload: { runnerSubstrateReview: true } });
+    const waiting = () => receipts.hasWaitingReview([project.id]);
+    await tasks.updateTask(review.id, { status: "RUNNING", runOwner: "worker", runClaimUntil: "2100-01-01T00:00:00Z" });
+    await expect(waiting()).resolves.toBe(true);
+    await expect(receipts.hasWaitingReview([115])).resolves.toBe(false);
+    const runs = new PrismaActorRunStore(db);
+    await runs.reserve({ runId: review.id, taskId: review.id, targetSha: headSha, actor: { atespace: "ci", name: "primary" },
+      actorTemplate: { atespace: "ci", name: "review" }, planHash: "test", templateVersion: "test" });
+    await runs.compareAndSet(review.id, 0, { state: "starting", actorUid: randomUUID() });
+    await expect(waiting()).resolves.toBe(true);
+    await tasks.updateTask(review.id, { runClaimUntil: "2000-01-01T00:00:00Z" });
+    await expect(waiting()).resolves.toBe(false);
+    await tasks.updateTask(review.id, { runClaimUntil: "2100-01-01T00:00:00Z" });
+    await runs.compareAndSet(review.id, 1, { state: "running" });
+    await expect(waiting()).resolves.toBe(false);
+  });
+
   it("builds a browser-only store once without an earlier hover task or enabled review view", async () => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);

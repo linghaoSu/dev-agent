@@ -159,7 +159,7 @@ export function useReferences(
   return { ...shown, retry };
 }
 
-export function ReferencesPane(props: ReferencesProps & { state: ReferencesState; height: number; onRetry: () => void }) {
+export function ReferencesPane(props: ReferencesProps & { state: ReferencesState; height: number; onRetry: () => void; fileReferences?: boolean }) {
   const { state, height, onRetry } = props;
   if (state.state === "loading") {
     return (
@@ -210,7 +210,11 @@ export function ReferencesPane(props: ReferencesProps & { state: ReferencesState
         </div>
       );
     }
-    const text = referencesNoneText(answer.status === "ready" ? undefined : answer.reason, answer.scope);
+    const text = props.fileReferences
+      ? answer.status === "ready"
+        ? { title: "未找到引用此文件的位置", detail: [answer.scope, answer.partial].filter(Boolean).join(" · ") || "仅搜索当前工程中的仓库源码。" }
+        : { title: "此文件的引用暂不可用", detail: "当前提交没有完整的文件引用信息，可重新生成类型信息后再试。" }
+      : referencesNoneText(answer.status === "ready" ? undefined : answer.reason, answer.scope);
     return <ReferencesMessage detail={text.detail} height={height} note={answer.ondemand ? <OndemandNote note={answer.ondemand} onRetry={onRetry} /> : undefined} title={text.title} />;
   }
   return <ReferencesLists {...props} answer={answer} onRetry={onRetry} />;

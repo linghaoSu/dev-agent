@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Dev Agent · 审查视图 · 文件引用</title>
+<style>
+/* Dev Agent desktop · Review-Agent-QA-Desktop */
+:root{color-scheme:dark;--bg:#0d0e12;--surface:#16171d;--raised:#1b1d24;--line:#2f323c;--text:#e8eaee;--muted:#9ba1ad;--accent:#8f9af0;--green:#5cb894;--mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace}
+body{max-width:1080px;min-width:900px;margin:40px auto;background:var(--bg);color:var(--text);font:13px/1.6 system-ui,"PingFang SC",sans-serif}
+section{background:var(--surface);border:1px solid var(--line);border-radius:8px;margin:20px 0;overflow:hidden}
+header,footer{display:flex;align-items:center;gap:12px;padding:8px 14px;color:var(--muted);border-bottom:1px solid var(--line)}
+header b{color:var(--text);font:600 12px var(--mono)}
+header small{margin-left:auto}
+code,pre{font:12px/2 var(--mono);margin:0}
+pre{padding:10px 18px}
+em{color:var(--green);font-style:normal}
+mark{color:var(--accent);background:#7c88dd22;border-radius:3px;padding:3px 6px}
+aside{width:390px;margin:0 0 16px 238px;background:var(--raised);border:1px solid var(--line);border-radius:6px;box-shadow:0 4px 24px #0004}
+aside code{display:block;padding:12px 14px}
+footer{border:0;border-top:1px solid var(--line);padding:6px 12px}
+footer span{border:1px solid var(--line);padding:2px 8px;border-radius:4px;background:var(--surface);color:var(--text)}
+article{border-block:1px solid var(--accent);background:var(--raised)}
+main{display:grid;grid-template-columns:1fr 340px}
+main div{background:var(--surface);border-right:1px solid var(--line)}
+p{margin:0;padding:9px 14px;border-bottom:1px solid var(--line)}
+small{color:var(--muted)}
+</style>
+<section>
+  <header>⌄ <b>src/cart.ts</b> ⧉　查看文件引用 <em>+2</em> <small>□ 已看</small></header>
+  <pre>  1   +   import { total } from "<mark>./price</mark>"</pre>
+  <aside><code>module "src/price.ts"</code><footer><span>查看定义　⌥↵</span><span>查看引用　⇧⌥↵</span></footer></aside>
+</section>
+<section>
+  <header>⌄ <b>src/price.ts</b> ⧉ <mark>查看文件引用</mark> <em>+1</em> <small>□ 已看</small></header>
+  <article>
+    <header><b>price.ts</b><small>定义</small><mark>引用 2</mark> <code>src/price.ts</code>　×</header>
+    <main>
+      <div>
+        <header><b>cart.ts</b> src/ <small>在 diff 中打开</small></header>
+        <pre>  1    import { total } from "<mark>./price</mark>"
+  2    export const cost = total([12, 14])</pre>
+      </div>
+      <nav>
+        <p>2 处 · 本次改动 1 处 · 2 个文件<br><small>□ 只看本次改动　　 TypeScript</small></p>
+        <p>⌄　cart.ts　<small>src/</small>　<em>本次改动 1</em><br><code>　1　import { total } from "<mark>./price</mark>"</code></p>
+        <p>⌄　index.ts　<small>src/</small><br><code>　5　export * from "./price"</code></p>
+      </nav>
+    </main>
+  </article>
+  <pre>  1   +   export const total = (items: number[]) =&gt; items.reduce((a, b) =&gt; a + b, 0)</pre>
+</section>
+</html>

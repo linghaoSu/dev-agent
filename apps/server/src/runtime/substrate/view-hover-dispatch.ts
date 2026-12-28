@@ -30,6 +30,7 @@ interface DispatchDeps {
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
   receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read"> & Partial<Pick<SubstrateViewHoverReceipts, "preparedDependencyDigest">>;
   prewarmReceipts?: Pick<SubstrateViewPrewarmReceipts, "stage" | "read">;
+  reviewWaiting?: () => Promise<boolean>;
   preparedCache?: {
     publisher: Pick<SubstrateHoverCachePublisher, "publish">;
     store?: Pick<SubstrateHoverPreparedCache, "get">;
@@ -89,9 +90,9 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
       if (!latest) throw new Error("Prewarm claim or source review changed");
       const prior = await runs.get(runId);
       signal.throwIfAborted();
-      if (latest.result) {
-        if (!latest.result.dependencyDigest || !preparedCache) return latest.result;
-        if (!prior || prior.progress.state !== "running") throw new Error("Prepared cache producer is no longer active");
+      if (latest.result && (!latest.result.dependencyDigest || !preparedCache)) return latest.result;
+      if (latest.result && !prior) throw new Error("Prepared cache producer is no longer active");
+      if (latest.result?.dependencyDigest && preparedCache && prior?.progress.state === "running") {
         const { imageDigest, preparerDigest, networkDigest, publisher } = preparedCache;
         const dependencyDigest = latest.result.dependencyDigest;
         templateUid ??= await preparedCache.templateUid(signal);
@@ -105,14 +106,13 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
         }, signal);
         signal.throwIfAborted();
         if (source) return { ...latest.result, cachePublished: true as const };
-        await delay(1000, undefined, { signal });
-        continue;
-      }
-      if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Prewarm Actor released without a receipt");
-      if (prior?.progress.state !== "running") {
+      } else if (prior?.progress.state !== "running") {
+        if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Prewarm Actor released before publication");
         plan ??= { ...await this.deps.plan(prior, signal), taskId: claim.taskId, runId, targetSha: staged.headSha };
-        if (!await prewarmReceipts.read(claim, runId)) throw new Error("Prewarm claim changed");
-        try { await actors.start(plan, signal); }
+        const current = await prewarmReceipts.read(claim, runId);
+        if (!current) throw new Error("Prewarm claim changed");
+        // A receipt can beat the first RUNNING poll. Reconcile it without launching the producer again.
+        try { await actors.start(plan, signal, undefined, current.result ? async () => true : this.deps.reviewWaiting); }
         catch (error) { if (!(error instanceof SubstrateControlError) || !retryable.has(error.code)) throw error; }
       }
       await delay(1000, undefined, { signal });
