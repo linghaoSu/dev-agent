@@ -11370,7 +11370,7 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view .rv-question-dialog .rv-composer-anchor code{white-space:normal;overflow-wrap:anywhere}
 @media(max-width:900px){.review-view .rv-btn.rv-chat-launcher{bottom:88px}}
 .review-view .rv-thread-cell .rv-question-trigger:not(:last-child){margin-bottom:10px}
-.review-view .rv-question-dialog[open]{display:flex;flex-direction:column;overflow:hidden}
+.review-view .rv-question-dialog[open]{display:flex;flex-direction:column;overflow:clip}
 .review-view .rv-question-dialog .rv-dialog-head{flex:none;padding:12px 16px 12px 20px}
 .review-view .rv-question-dialog h2{display:flex;align-items:center;gap:8px}
 .review-view .rv-question-dialog .rv-icon-btn{width:34px;min-height:34px}

@@ -284,6 +284,10 @@ if (location.pathname === "/reviews/signed-out") {
     throw new Error("wrong side or highlight in chat citation");
   const popover = preview().getBoundingClientRect(), chatRect = chat().getBoundingClientRect();
   if (popover.left < chatRect.right && popover.right > chatRect.left) throw new Error("preview covers chat");
+  const action = newChat().getBoundingClientRect();
+  if (action.top < chatRect.top || action.right > chatRect.right ||
+      !newChat().contains(document.elementFromPoint(action.x + action.width / 2, action.y + action.height / 2)))
+    throw new Error("locating an answer citation scrolled New chat out of the header");
   const highlighted = code.getBoundingClientRect();
   if (highlighted.top >= citation().getBoundingClientRect().bottom + 8 && highlighted.top >= popover.height + 16 &&
       highlighted.right > popover.left && highlighted.left < popover.right && highlighted.top < popover.bottom)
