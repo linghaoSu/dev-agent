@@ -120,6 +120,12 @@ case "$action" in
       if [[ "$event" == push ]]; then test "$commit" = "$sha"; fi
       download_manifest "$(manifest_asset_ids "$id")" deployment-manifest.json
       GITHUB_SHA="$commit" bash scripts/github-release-manifest.sh deployment-manifest.json --published
+      # The core Runner is immutable even if its add-on receipts are still missing.
+      runner=$(jq -er .images.runner deployment-manifest.json)
+      docker pull --platform linux/amd64 "$runner" >/dev/null
+      codex_version=$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.codex-cli.version" }}' "$runner")
+      [[ "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+      printf 'codex-version=%s\n' "$codex_version" >> "${GITHUB_OUTPUT:?}"
       published=true
     fi
     printf 'tag=%s\nid=%s\npublished=%s\n' "$RELEASE_TAG" "$id" "$published" >> "${GITHUB_OUTPUT:?}"

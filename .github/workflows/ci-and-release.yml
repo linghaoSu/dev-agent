@@ -306,7 +306,7 @@ jobs:
       tag: ${{ steps.prerelease.outputs.tag }}
       id: ${{ steps.prerelease.outputs.id }}
       published: ${{ steps.prerelease.outputs.published }}
-      codex-version: ${{ needs.codex-native.outputs.version }}
+      codex-version: ${{ steps.prerelease.outputs.codex-version || needs.codex-native.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -355,6 +355,7 @@ jobs:
         run: |
           repo="ghcr.io/${GITHUB_REPOSITORY,,}-$COMPONENT"
           tagged="$repo:$GITHUB_SHA-r$RELEASE_ID"
+          if [[ "$COMPONENT" == runner ]]; then tagged="$tagged-codex$CODEX_CLI_VERSION"; fi
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           pull_error=$(mktemp)
           if docker pull --platform linux/amd64 "$tagged" >"$pull_error" 2>&1; then

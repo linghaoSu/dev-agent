@@ -360,7 +360,8 @@ esac
     const tested = "${{ needs.codex-native.outputs.version }}";
     const image = release.jobs.images.steps.find((step: { env?: { GHCR_TOKEN?: string } }) => step.env?.GHCR_TOKEN);
     expect(image.env.CODEX_CLI_VERSION).toBe(tested);
-    expect(release.jobs["prerelease-state"].outputs["codex-version"]).toBe(tested);
+    expect(release.jobs["prerelease-state"].outputs["codex-version"])
+      .toBe("${{ steps.prerelease.outputs.codex-version || needs.codex-native.outputs.version }}");
     for (const role of ["prepare-substrate-addons", "substrate-addons", "substrate-codex-session"]) {
       expect(release.jobs[role].env.CODEX_VERSION).toContain("needs.prerelease-state.outputs.codex-version");
     }
@@ -738,7 +739,14 @@ ${script}
   ls-remote) if [[ "\${EXISTING_TAG:-}" ]]; then printf '%s\\trefs/tags/%s\\n' "$EXISTING_TAG" "$RELEASE_TAG"; fi ;;
   *) exit 2 ;;
 esac`);
-      files("docker", `[[ "$6" != "$INVISIBLE" ]]`);
+      files("docker", `case "$1" in
+  --config) [[ "$6" != "$INVISIBLE" ]] ;;
+  pull) [[ "$*" == "pull --platform linux/amd64 ${manifest.images.runner}" ]] ;;
+  image)
+    [[ "$*" == *"io.dev-agent.codex-cli.version"* && "\${!#}" == "${manifest.images.runner}" ]]
+    echo "\${RUNNER_VERSION:-1.2.3}" ;;
+  *) exit 1 ;;
+esac`);
       files("gh", `case "$1 $2" in
   "api repos/$GITHUB_REPOSITORY/actions/runs/1")
     jq -n --arg sha "$GITHUB_SHA" --arg event "$GITHUB_EVENT_NAME" '{event:$event,head_branch:"main",head_sha:$sha,created_at:"2026-12-03T18:17:00Z"}' ;;
@@ -822,7 +830,9 @@ esac`);
       expect(run("publish", "2", "", { PATCH_RESPONSE_TAG: "untagged-fixture" }).status).not.toBe(0);
       expect(run("publish", "2").status).toBe(0);
       expect(run("publish", "3").status).toBe(0);
-      expect(run("state", "3").status).toBe(0);
+      expect(run("state", "3", "", { RUNNER_VERSION: "latest" }).status).not.toBe(0);
+      expect(run("state", "3", "", { RUNNER_VERSION: "1.2.4" }).status).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("codex-version=1.2.4\n");
       expect(readFileSync(output, "utf8")).toMatch(/published=true\n$/);
       expect(readFileSync(trace, "utf8")).toBe("create\nretarget\nupload\npublish\n");
       for (const path of ["release.json", "stored.json", "output", "trace"]) rmSync(join(dir, path));
