@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { GitLabMergeRequestDetails } from "@ci-agent/gitlab";
 import {
   comparisonCommentRuns,
+  reviewFileDefinition,
   reviewViewCapabilities,
   summarizeDiffTrivia,
   type MergeRequestReviewViewRef,
@@ -254,8 +255,9 @@ export function registerReviewViewRoutes(fastify: FastifyInstance, deps: ReviewV
     const current = view.diff && !(await currentViewCheck(store, view));
     const hover = current ? await readHoverSummary(store, view, config.reviewViewHover) : undefined;
     const isDeveloper = await deps.hasProjectAccess(request, view.projectId, DEVELOPER_ACCESS);
-    const rebuildTypes = isDeveloper && referencesEnabled && current && view.status === "READY" &&
-      lifecycleOpen && lifecycle.headSha === view.headSha && view.diff?.headSha === view.headSha;
+    const rebuildTypes = isDeveloper && (!user || hasWriteScope(user)) && referencesEnabled && current &&
+      view.status === "READY" && lifecycleOpen && lifecycle.headSha === view.headSha &&
+      view.diff?.headSha === view.headSha && view.diff.files.some(file => reviewFileDefinition(file));
     const privateQuestions = (view.status === "READY" || view.status === "SUPERSEDED") && lifecycleOpen && user &&
       await deps.privateQuestionsAvailable?.(request, view.id);
     const body: ReviewViewResponse = {

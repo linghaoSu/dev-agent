@@ -148,6 +148,28 @@ describe("ci-agent-hover-ts extractor, Vue SFCs (§18.8 Vue phase)", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  it.each(["docker", "substrate"])("locates Vue and TS file imports in the same nested project on %s", async route => {
+    const project = path.join(dir, route);
+    const nativeVueWorkspace = route === "substrate";
+    const prefix = "packages/ui/src/";
+    await writeTree(project, {
+      "packages/ui/tsconfig.json": tsconfig,
+      "packages/ui/node_modules/vue/package.json": JSON.stringify({ name: "vue", version: "3.5.42" }),
+      [prefix + "Panel.vue"]: '<script setup lang="ts">\nimport Child from "./Child.vue";\nimport { label } from "./label";\n</script>\n<template><Child />{{ label }}</template>',
+      [prefix + "Child.vue"]: '<template><span /></template>',
+      [prefix + "label.ts"]: 'export const label = "synthetic";',
+    }, nativeVueWorkspace ? [] : ["vue-tsc"]);
+    const files = ["Panel.vue", "Child.vue", "label.ts"].map(name => ({ path: prefix + name, lines: [1, 2, 3], added: [1] }));
+    const { head } = extract({ head: { dir: project, files }, fallbackTypescript: repoRoot, nativeVueWorkspace, references: { budgetMs: 30_000 } });
+    const tokens = head.files[prefix + "Panel.vue"]!.tokens;
+    for (const [name, line] of [["Child.vue", 2], ["label.ts", 3]] as const) {
+      expect(tokens.filter(token => token.line === line)).toContainEqual(expect.objectContaining({
+        def: expect.objectContaining({ path: prefix + name, module: true }),
+      }));
+      expect(head.references?.[prefix + name + ":file"]?.refs).toMatchObject([{ path: prefix + "Panel.vue", line }]);
+    }
+  }, 60_000);
+
   it("loads @vue/language-core through the repo's vue-tsc", () => {
     expect(result.vue?.version).toBe("2.1.10");
     expect(result.head.unindexed).toEqual([]);

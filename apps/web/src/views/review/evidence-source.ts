@@ -43,7 +43,7 @@ export interface EvidenceRow {
  * the next new-side line), old line numbers on every other line. Without
  * `hunks` (a file outside the diff) every row is plain context with no old number.
  */
-export function evidenceRows(source: Pick<ReviewViewDefinitionSource, "start" | "lines"> & { totalLines?: number | undefined }, cited: { start: number; end: number }, hunks: readonly DiffHunk[] | null): EvidenceRow[] {
+export function evidenceRows(source: Pick<ReviewViewDefinitionSource, "start" | "lines"> & { totalLines?: number | undefined }, cited: { start: number; end: number }, hunks: readonly DiffHunk[] | null, includeDeleted = true): EvidenceRow[] {
   const added = new Set<number>();
   const oldOf = new Map<number, number>();
   const deletedBefore = new Map<number, DiffLine[]>();
@@ -52,7 +52,7 @@ export function evidenceRows(source: Pick<ReviewViewDefinitionSource, "start" | 
       let pending: DiffLine[] = [];
       for (const line of hunk.lines ?? []) {
         if (line.kind === "del") {
-          pending.push(line);
+          if (includeDeleted) pending.push(line);
           continue;
         }
         if (line.newLine === undefined) continue;

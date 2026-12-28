@@ -283,6 +283,13 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => !preview() && !code.hasAttribute("data-cited"), "hover left stale code marks");
   citation().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
   await wait(() => preview()?.textContent.includes("new line"), "cached hover failed");
+  const copy = document.createRange();
+  copy.selectNodeContents(preview().querySelector(".rv-ev-cited code"));
+  selection.removeAllRanges();
+  selection.addRange(copy);
+  preview().querySelector(".rv-ev-cited code").click();
+  if (detail() || !selection.toString().includes("new line")) throw new Error("copying the preview opened the dialog");
+  selection.removeAllRanges();
   await captureChat("preview");
   if (!${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) {
     const foot = preview().querySelector(".rv-ev-preview-foot");
@@ -419,12 +426,33 @@ if (location.pathname === "/reviews/signed-out") {
   if (!addBlock || !addFile().previousElementSibling.matches(".rv-file-stats") ||
       addBlock.dataset.tip !== "添加此变更块到智能问答" || addFile().dataset.tip !== "添加此文件到智能问答")
     throw new Error("context actions missing at end of header information");
+  for (const button of [addFile(), addBlock]) {
+    const before = button.getBoundingClientRect();
+    const label = button.previousElementSibling.getBoundingClientRect();
+    const seen = button.parentElement.querySelector(".rv-viewed-label,.rv-hunk-seen").getBoundingClientRect();
+    if (before.left - label.right > 16 || before.left < label.right || before.right >= seen.left)
+      throw new Error("plus escaped the left header group");
+    button.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+    await wait(() => document.querySelector("#rv-tooltip")?.textContent === button.dataset.tip, "add tooltip missing");
+    if (button.getBoundingClientRect().left !== before.left) throw new Error("add tooltip moved controls");
+    pressKey(button, "Escape");
+    await wait(() => !document.querySelector("#rv-tooltip"), "Escape left the add tip visible");
+  }
   addBlock.click();
   await wait(() => references.querySelectorAll("details").length === 3, "hunk was not added");
   addBlock.click();
   if (!addBlock.isConnected || document.querySelector(".rv-hunk-seen input").checked ||
       !addBlock.previousElementSibling.matches(".rv-mono") || references.querySelectorAll("details").length !== 3)
     throw new Error("adding a hunk toggled viewed/fold or duplicated it");
+  document.querySelector('[aria-label="折叠此 hunk"]').click();
+  const foldedAdd = () => document.querySelector(".rv-hunk-folded .rv-question-add");
+  await wait(foldedAdd, "collapsed hunk lost its add button");
+  foldedAdd().focus();
+  foldedAdd().click();
+  if (!foldedAdd() || references.querySelectorAll("details").length !== 3 || editor.value !== "Keep this draft")
+    throw new Error("collapsed add opened the hunk or changed the draft");
+  document.querySelector('[aria-label="展开此 hunk"]').click();
+  await wait(() => !foldedAdd(), "hunk did not reopen");
   submit.click();
   await wait(() => dialog.textContent.includes("此审查版本已不可提问"), "stale notice not displayed");
   const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled && dialog.textContent.includes("重新选择代码行") &&

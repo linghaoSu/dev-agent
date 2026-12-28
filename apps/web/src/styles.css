@@ -11306,7 +11306,9 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view .rv-hunk-heading .rv-question-add{height:22px}
 .review-view .rv-question-add:is(:focus-visible,:hover){background:var(--accent-soft)}
 .review-view .rv-question-add+.rv-viewed-label,.review-view .rv-question-add+.rv-hunk-seen{padding-left:0;margin-inline-start:auto}
-.review-view .rv-question-add{margin-right:18px}
+.review-view .rv-file-header:has(>.rv-question-add){flex-wrap:nowrap}
+.review-view .rv-file-header:has(>.rv-question-add)>.rv-file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
+.review-view .rv-file-header:has(>.rv-question-add)>.rv-text-button{white-space:nowrap}
 .review-view .rv-btn.rv-chat-add{position:fixed;z-index:45;width:124px;height:36px;min-height:36px;box-shadow:var(--shadow-md)}
 .review-view .rv-chat-context,.review-view .rv-private-images{display:flex;flex-wrap:wrap;gap:5px;max-width:100%;min-width:0;overflow:visible;padding:0}
 .review-view .rv-private-images img{display:block;object-fit:contain}
@@ -12691,7 +12693,7 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view .rv-fold-header:hover:not(:has(:is(a,button,input,select,textarea,label,summary,[tabindex],[role=button],code,.rv-mono,.rv-aside-strip):hover)){background:var(--surface-3)}
 .review-view .rv-fold-header .rv-aside-strip{cursor:auto}
 /* The `@@` range is selectable text: it no longer stretches over the row, so the rest of the row is blank. */
-.review-view .rv-hunk-heading.rv-fold-header>.rv-mono{flex:0 1 auto}
+.review-view .rv-hunk-heading:is(.rv-fold-header,:has(>.rv-question-add))>.rv-mono{flex:0 1 auto}
 .review-view .rv-hunk-heading.rv-fold-header>.rv-hunk-seen{margin-left:auto}
 .review-view .rv-hunk-folded.rv-fold-header>.rv-hunk-folded-range{flex:0 1 auto}
 .review-view .rv-hunk-folded.rv-fold-header>.rv-hunk-folded-stats{margin-left:auto}

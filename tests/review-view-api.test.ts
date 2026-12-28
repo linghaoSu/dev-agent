@@ -505,6 +505,8 @@ describe("§18.8.3 hover index in the view and file responses", () => {
     });
     expect((await read(20)).json().capabilities.rebuildTypes).toBeUndefined();
     expect((await read(30)).json().capabilities.rebuildTypes).toBe(true);
+    const limited = await app!.inject({ method: "GET", url, headers: { "x-level": 30, "x-user": "read_api" } });
+    expect(limited.json().capabilities.rebuildTypes).toBeUndefined();
     expect((await rebuild(20)).statusCode).toBe(403);
     expect((await rebuild(30, "stale")).statusCode).toBe(409);
     expect((await rebuild(30, HEAD, "stale-task")).statusCode).toBe(409);

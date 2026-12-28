@@ -1611,6 +1611,22 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
   };
   const url = (viewId: string, query: string) => `/api/review-views/${viewId}/references?${query}`;
 
+  it.each([false, true])("keeps an import and its file header pending while replacing the index (native=%s)", async native => {
+    const { view, store } = await setupRefs({ native });
+    await store.saveReviewViewHover(view.id, { status: "pending", summary: summary("pending"), files: {} });
+    for (const token of ["file", "0"]) {
+      const response = await inject("GET", url(view.id, "fileId=f1&token=" + token), undefined, READER);
+      expect(response.json()).toMatchObject({ status: "pending", sha: HEAD, files: [] });
+    }
+    await store.saveReviewViewHover(view.id, {
+      status: "unavailable", summary: { ...summary("ready"), status: "unavailable", reason: "依赖缓存不可用" }, files: {},
+    });
+    for (const token of ["file", "0"]) {
+      const failed = await inject("GET", url(view.id, "fileId=f1&token=" + token), undefined, READER);
+      expect(failed.json()).toMatchObject({ status: "none", indexError: "依赖缓存不可用" });
+    }
+  });
+
   it.each([false, true])("binds both file-reference entrances and their source to the published head (native=%s)", async native => {
     const { view, gitlab, store } = await setupRefs({ native });
     const def = { path: "src/a.ts", fileId: "f1", line: 1, module: true } as const;

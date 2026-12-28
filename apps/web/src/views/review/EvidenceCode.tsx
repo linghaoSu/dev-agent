@@ -367,11 +367,10 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById, onOpen }: {
   } else if (read.state === "error") {
     body = <p className="rv-ev-message">{read.message}</p>;
   } else if (read.source.lines.length === 0 || cited.start > (read.source.totalLines ?? read.source.end)) {
-    body = <p className="rv-ev-message">这几行在 head 上不存在</p>;
+    body = <p className="rv-ev-message">这几行在 {read.source.side === "old" ? "base" : "head"} 上不存在</p>;
   } else {
-    const rows = evidenceRows(read.source, cited, read.hunks);
-    // Interleaved deletions in a replacement can push the entire citation below the fold.
-    const shown = previewRows(backend.question ? rows.filter(row => row.index !== undefined) : rows, cited);
+    // An answer cites one revision. Interleaved deletions can hide all its cited lines.
+    const shown = previewRows(evidenceRows(read.source, cited, read.hunks, !backend.question), cited);
     body = (
       <>
         <div className="rv-ev-preview-code">
@@ -470,10 +469,8 @@ function EvidenceCodeBody({
   const cited = citedRange(evidence);
   const source = read.state === "ready" ? read.source : null;
   const hunks = read.state === "ready" ? read.hunks : null;
-  const rows = useMemo(() => {
-    const rows = source ? evidenceRows(source, cited, hunks) : [];
-    return backend.question ? rows.filter(row => row.index !== undefined) : rows;
-  }, [source, hunks, cited.start, cited.end, backend.question]);
+  const rows = useMemo(() => source ? evidenceRows(source, cited, hunks, !backend.question) : [],
+    [source, hunks, cited.start, cited.end, backend.question]);
   const inDiff = Boolean(source?.fileId);
   const lastChain = chain[chain.length - 1];
 

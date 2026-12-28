@@ -841,9 +841,14 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     if (!selected) return unavailable("missing_index");
     const { def, comparison, symbol } = selected;
     // Rebuilding drops the old import token slice before its replacement is published.
-    if (!def && list && side === "new" && !comparison && (await readHoverSummary(store, ctx.view, deps.hoverConfig))?.status === "pending") {
-      reply.header("cache-control", "private, no-store").send({ ...emptyReferences("pending"), side, sha: ctx.view.headSha });
-      return undefined;
+    if (!def && list && side === "new" && !comparison && token !== "file") {
+      const summary = await readHoverSummary(store, ctx.view, deps.hoverConfig);
+      if (summary?.status === "pending" || summary?.status === "unavailable") {
+        const answer = summary.status === "pending" ? emptyReferences("pending")
+          : { ...emptyReferences("none", "unavailable"), indexError: summary.reason };
+        reply.header("cache-control", "private, no-store").send({ ...answer, side, sha: ctx.view.headSha });
+        return undefined;
+      }
     }
     if (!def || typeof def.path !== "string" || def.path === "" || !positiveInteger(def.line)) return unavailable(comparison ? "missing_index" : "no_def");
     if ((def.side === "base") !== (side === "old")) return unavailable("old_side");
