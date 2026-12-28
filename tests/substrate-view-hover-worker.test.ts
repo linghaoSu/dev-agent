@@ -83,35 +83,6 @@ describe("native early hover preparation", () => {
 });
 
 
-it("yields a pending prewarm to a competing review and resumes the same reservation when ready", async () => {
-  const project = { id: 18, pathWithNamespace: "sample/priority" };
-  const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
-  const headSha = "a".repeat(40), baseSha = "b".repeat(40);
-  const task = await new InMemoryStore().createTask({ project, mergeRequest, headSha, generation: 1, trigger: "MR_REVIEW_VIEW_HOVER",
-    agent: "codex", payload: { reviewViewHover: { reviewTaskId: "source", prewarm: { baseSha } } } });
-  const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
-  const order: string[] = [];
-  const start = vi.fn().mockImplementation(async () => { order.push("start"); });
-  const result = { status: "prewarmed", preparedRoots: 1 };
-  const dispatcher = new SubstrateViewHoverDispatcher({
-    project, language: "go", gitlabBaseUrl: "https://gitlab.example.test", actors: { start },
-    gitlab: {
-      getProject: vi.fn().mockResolvedValue({ id: project.id, path_with_namespace: project.pathWithNamespace }),
-      getMergeRequest: vi.fn().mockResolvedValue({ iid: mergeRequest.iid, project_id: project.id, source_project_id: project.id,
-        state: "opened", diff_refs: { head_sha: headSha, base_sha: baseSha } }),
-    },
-    receipts: { stage: vi.fn(), read: vi.fn() },
-    prewarmReceipts: { stage: vi.fn().mockResolvedValue({ runId: "warm" }),
-      read: vi.fn().mockImplementation(async () => ({ result: start.mock.calls.length ? result : null })) },
-    runs: { get: vi.fn().mockResolvedValue({ progress: { state: "starting" } }) },
-    plan: vi.fn().mockResolvedValue({ rules: [] }),
-    reviewWaiting: async () => { order.push("check"); return order.length === 1; },
-  });
-  await expect(dispatcher.runPrewarm(ctx, { baseSha, startSha: baseSha, budgetMs: 30_000 })).resolves.toEqual(result);
-  expect(order).toEqual(["check", "check", "start"]);
-  expect(start).toHaveBeenCalledWith(expect.objectContaining({ runId: "warm" }), expect.any(AbortSignal));
-});
-
 it.each([false, true])("publishes an authenticated checkpoint with reviewStoreOnly=%s and preserves the Actor cap", async reviewStoreOnly => {
   const store = new InMemoryStore();
   const project = { id: 18, pathWithNamespace: "sample/cache" };
@@ -125,11 +96,24 @@ it.each([false, true])("publishes an authenticated checkpoint with reviewStoreOn
     actorTemplate: { atespace: "ci", name: "go-cache" }, templateVersion: "fixture", planHash: "fixture",
     revision: 4, progress: { state: "running" as const, actorUid: "87654321-1234-1234-1234-123456789012" } };
   const publish = vi.fn().mockResolvedValue({ atespace: "ci", uid: "tag", name: "tag", cacheKey: "cache" });
-  const actors = { start: vi.fn() };
+  const reviewWaiting = vi.fn().mockResolvedValue(false);
+  const admissions: boolean[] = [];
+  const actors = { start: vi.fn().mockImplementation(async (
+    _plan: unknown, _signal: unknown, _owner: unknown, deferResume: () => Promise<boolean>,
+  ) => {
+    admissions.push(!(await deferResume()));
+  }) };
+  const get = vi.fn().mockResolvedValue(prior);
+  const read = vi.fn();
+  if (!reviewStoreOnly) {
+    // A digest arrives after allocation but before the first RUNNING poll.
+    get.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ ...prior, progress: { state: "starting" } });
+    read.mockResolvedValueOnce({ result: null }).mockResolvedValueOnce({ result: null });
+  }
   const result = { status: "prewarmed" as const, preparedRoots: 1, dependencyDigest };
   const stage = vi.fn().mockResolvedValue({ runId, headSha, baseSha, startSha });
   const dispatcher = new SubstrateViewHoverDispatcher({
-    project, reviewStoreOnly, language: reviewStoreOnly ? "vue" : "go", gitlabBaseUrl: "https://gitlab.example.test", actors,
+    project, reviewStoreOnly, reviewWaiting, language: reviewStoreOnly ? "vue" : "go", gitlabBaseUrl: "https://gitlab.example.test", actors,
     gitlab: {
       getProject: vi.fn().mockResolvedValue({ id: project.id, path_with_namespace: project.pathWithNamespace }),
       getMergeRequest: vi.fn().mockResolvedValue({ iid: mergeRequest.iid, project_id: project.id, source_project_id: project.id,
@@ -138,9 +122,9 @@ it.each([false, true])("publishes an authenticated checkpoint with reviewStoreOn
     receipts: { stage: vi.fn(), read: vi.fn() },
     prewarmReceipts: {
       stage,
-      read: vi.fn().mockResolvedValue({ result }),
+      read: read.mockResolvedValue({ result }),
     },
-    plan: vi.fn(), runs: { get: vi.fn().mockResolvedValue(prior) },
+    plan: vi.fn().mockResolvedValue({ rules: [] }), runs: { get },
     preparedCache: { publisher: { publish }, templateUid: async () => templateUid, imageDigest: "e".repeat(64),
       preparerDigest: "f".repeat(64), networkDigest: "0".repeat(64) },
   });
@@ -159,7 +143,8 @@ it.each([false, true])("publishes an authenticated checkpoint with reviewStoreOn
   expect(publish).toHaveBeenCalledWith(expect.objectContaining({ producer: prior, runOwner: ctx.runOwner, templateUid,
     scope: expect.objectContaining({ projectId: project.id, headSha, baseSha, startSha, dependencyDigest }) }), expect.any(AbortSignal));
   expect(publish.mock.calls[0]![0].scope.reviewTaskId).toBe(reviewStoreOnly ? undefined : "review");
-  expect(actors.start).not.toHaveBeenCalled();
+  expect(admissions).toEqual(reviewStoreOnly ? [] : [true, false]);
+  expect(reviewWaiting).toHaveBeenCalledTimes(reviewStoreOnly ? 0 : 1);
   expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
 });
 
