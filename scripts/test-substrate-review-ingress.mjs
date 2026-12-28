@@ -11,6 +11,8 @@ const discovery = "/internal/substrate/run/input";
 const run = "/internal/substrate/runs/receipt-fixture";
 const gitCandidate = run + "/git-candidate";
 const gitCandidateBodyLimit = Math.ceil(8 * 1024 * 1024 * 4 / 3) + 2048;
+const mrWorkspace = run + "/mr-workspace";
+const mrWorkspaceLimit = 13 * 1024 * 1024;
 const browserArtifacts = run + "/browser-artifacts";
 const testRequest = run + "/test-request";
 const recording = run + "/browser-recording";
@@ -42,7 +44,7 @@ const upstream = createServer((request, response) => {
     const { url, method, headers } = request;
     received.push({ url, method, authorization: headers.authorization, bodyBytes });
     if (headers.authorization !== authorization) return response.writeHead(401).end();
-    if (url === testRequest || url === gitCandidate || url === browserArtifacts || url === recording) {
+    if (url === mrWorkspace || url === testRequest || url === gitCandidate || url === browserArtifacts || url === recording) {
       return response.writeHead(headers["x-dev-agent-manager-signature"] === "synthetic-signature" ? 204 : 403).end();
     }
     if (url === model || url === sessionModel || url === claude || url === geminiStream) {
@@ -139,6 +141,10 @@ http {
   assert.equal((await call(gitCandidate, { method: "PUT", headers })).status, 403);
   assert.equal((await call(gitCandidate, { method: "PUT" })).status, 401);
   const browserHeaders = { ...headers, "x-dev-agent-manager-signature": "synthetic-signature", "content-type": "application/json" };
+  assert.equal((await call(mrWorkspace, { method: "POST", headers: browserHeaders, body: Buffer.alloc(mrWorkspaceLimit) })).status, 204);
+  assert.deepEqual(received.at(-1), { url: mrWorkspace, method: "POST", authorization, bodyBytes: mrWorkspaceLimit });
+  assert.equal((await call(mrWorkspace, { method: "POST", headers })).status, 403);
+  assert.equal((await call(mrWorkspace, { method: "POST" })).status, 401);
   assert.equal((await call(testRequest, { method: "POST", headers: browserHeaders, body: Buffer.alloc(768 * 1024) })).status, 204);
   assert.deepEqual(received.at(-1), { url: testRequest, method: "POST", authorization, bodyBytes: 768 * 1024 });
   assert.equal((await call(testRequest, { method: "POST", headers })).status, 403);
@@ -155,6 +161,9 @@ http {
   assert.equal((await call(recording, { method: "PUT", headers })).status, 403);
   assert.equal((await call(recording, { method: "PUT" })).status, 401);
   const calls = received.length;
+  assert.equal((await call(mrWorkspace, { method: "POST", headers: browserHeaders, body: Buffer.alloc(mrWorkspaceLimit + 1) })).status, 413);
+  assert.equal((await call(mrWorkspace, { headers: browserHeaders })).status, 404);
+  assert.equal((await call(mrWorkspace + "/alias", { method: "POST", headers: browserHeaders })).status, 404);
   assert.equal((await call(geminiStream, { headers })).status, 404);
   for (const url of [gemini + ":embedContent", gemini + "/other:generateContent", gemini + ":generateContent/other"]) {
     assert.equal((await call(url, { method: "POST", headers })).status, 404);
