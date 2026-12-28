@@ -18,7 +18,7 @@ import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { enforceGateDeps, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import type { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { isPinnedSubstrateReview, payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
-import { WorkspaceProvider } from "../apps/server/src/workspace.ts";
+import { approvedMrWorkspacePath, WorkspaceProvider } from "../apps/server/src/workspace.ts";
 import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import type { MergeRequestAutoFixDecider } from "../apps/server/src/auto-fix-decider.ts";
@@ -377,13 +377,15 @@ describe("task execution evidence", () => {
 
 describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
   it.each([
-    "review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker",
+    "review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker", "restart",
+    ...(backend === "docker" ? ["restart_again", "restart_missing"] : []),
     "agy_proposal", "retry_preview", "concurrent_push_retry_preview", "retry_git_readback", "agy_retry_preview", "agy_retry_git_readback",
   ])("binds the first %s to a plan, then publishes only after approval", async scenario => {
     const agy = scenario.startsWith("agy_");
     const retained = scenario === "slash_fix_after_docker";
     const retryPreview = scenario.endsWith("retry_preview") || scenario.endsWith("retry_git_readback");
-    const kind = retained || agy || retryPreview ? "slash_fix" : scenario === "cancel_preview" ? "pipeline_auto_fix" : scenario;
+    const restart = scenario.startsWith("restart");
+    const kind = restart || retained || agy || retryPreview ? "slash_fix" : scenario === "cancel_preview" ? "pipeline_auto_fix" : scenario;
     const native = backend === "substrate";
     const pipeline = kind === "pipeline_auto_fix";
     const browser = kind === "slash_fix";
@@ -421,6 +423,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       await writeCredentialMaterial(join(config.credentialsRoot, credential.id), agent, "apiKey", "synthetic-model-key");
       await store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { perAgent: { [agent]: { model: "gemini-3.8-flash" } } });
     }
+    if (restart) config.workspaceRoot = join(sandbox, "recovery");
     const ref = "refs/heads/" + source;
     const file = join(root, "sum.js");
     const proposal = JSON.parse(await readFile("fixtures/agy-addon/proposal.json", "utf8"));
@@ -467,7 +470,8 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       events.onStdout(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: markdown }) + "\n");
       return 0;
     });
-    const runner = { executePrompt, executePromptInContainer, ensurePersistentContainer: vi.fn(), stopPersistentContainer: vi.fn() } as unknown as DockerAgentRunner;
+    const inspectMrExecution = vi.fn<DockerAgentRunner["inspectMrExecution"]>().mockResolvedValue("stopped");
+    const runner = { inspectMrExecution, executePrompt, executePromptInContainer, ensurePersistentContainer: vi.fn(), stopPersistentContainer: vi.fn() } as unknown as DockerAgentRunner;
     await git(root, "init", "--initial-branch=main", "--template=");
     await writeFile(file, before + "\n");
     await git(root, "add", "sum.js");
@@ -532,6 +536,8 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     });
     start.mockImplementation(async ({ taskId }) => {
       if (inputs.get(taskId)?.outputKind !== "approved-mr-implementation") return;
+      if (restart) await store.setTaskPayloadKeyIfStatus({ id: taskId, status: "RUNNING",
+        key: "mrRestartRequest", value: "private-actor-uid" });
       const candidateSha = await repair();
       await git(root, "update-ref", "refs/ci-agent/candidate", candidateSha);
       await git(root, "bundle", "create", "candidate.bundle", "refs/ci-agent/candidate", "^main");
@@ -581,6 +587,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
           prepareMergeRequest,
           fetchMergeRequestCommits: async (cwd, _project, _mr, shas) => { await git(cwd, "fetch", "--no-tags", "--", root, ...shas); },
           readDockerHead: workspace.readDockerHead.bind(workspace),
+          restoreMrChanges: workspace.restoreMrChanges.bind(workspace),
           exportDockerCommitsCandidate: async (cwd, _, candidateSha) => {
             await git(cwd, "update-ref", "refs/ci-agent/candidate", candidateSha);
             await git(cwd, "bundle", "create", "candidate.bundle", "refs/ci-agent/candidate", "^main");
@@ -683,6 +690,56 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       const approved = await post(approval);
       expect(approved.status).toBe("queued");
       expect(await effect(approved.taskId)).toBeUndefined();
+      if (restart && !native) {
+        const taskId = approved.taskId, runOwner = "interrupted-worker";
+        const workspacePath = approvedMrWorkspacePath(config.workspaceRoot, 123, 45, 1, { taskId, runOwner });
+        const original = { taskId, runOwner, workspacePath, containerName: "original", headSha: base, serverPublishedMr: true as const,
+          execId: "3".repeat(64), commandHash: "2".repeat(64), engineId: "local", containerId: "1".repeat(64), imageId: "sha256:" + "4".repeat(64) };
+        const missing = scenario === "restart_missing";
+        if (!missing) {
+          await git(root, "clone", "--local", "--", root, workspacePath);
+          for (let i = 0; i < 17; i++) await writeFile(join(workspacePath, "draft-" + i), "preserved");
+          await git(workspacePath, "add", "draft-0");
+          await writeFile(join(workspacePath, "draft-0"), "edited");
+        }
+        const second = scenario === "restart_again";
+        const prior = await store.getTask(taskId);
+        await store.updateTask(taskId, { status: "RUNNING", workerPhase: "EXECUTING", runOwner,
+          workspacePath, containerId: original.containerName, runClaimUntil: new Date(Date.now() + 60_000).toISOString(),
+          ...(second && { payload: { ...prior!.payload as object, mrRecovery: { automatic: true, mode: "inherit",
+            prior: { ...original, runOwner: "very-first-attempt" } } } }) });
+        expect(await store.recordDockerRetainedExecution(original)).toBe(true);
+        const expire = async () => store.updateTask(taskId, { runClaimUntil: new Date(0).toISOString() });
+        inspectMrExecution.mockResolvedValueOnce("running").mockResolvedValueOnce("unknown");
+        for (const reason of ["仍在运行", "无法核实"]) {
+          await expire();
+          await worker.processTask(taskId);
+          const waiting = await store.getTask(taskId);
+          expect(waiting?.status).toBe("RUNNING");
+          expect(waiting?.errorMessage).toContain(reason);
+          expect(prepareMergeRequest).toHaveBeenCalledTimes(1);
+          expect(pushes).toEqual([]);
+        }
+        await expire();
+        if (second) {
+          await worker.processTask(taskId);
+          expect(await store.getTask(taskId)).toMatchObject({ status: "FAILED", errorMessage: expect.stringContaining("1/1") });
+          expect(prepareMergeRequest).toHaveBeenCalledTimes(1);
+          expect(executePromptInContainer).toHaveBeenCalledTimes(1);
+          expect(await readFile(join(workspacePath, "draft-0"), "utf8")).toBe("edited");
+          expect(pushes).toEqual([]);
+          return;
+        }
+        duringRepair = async () => {
+          const recovery = (await store.getTask(taskId))!.payload;
+          expect(recovery).toMatchObject({ mrRecovery: { automatic: true, prior: original, missing, mode: missing ? "fresh" : "inherit" } });
+          if (missing) return;
+          expect(await git(root, "show", ":draft-0")).toBe("preserved");
+          expect(await readFile(join(root, "draft-0"), "utf8")).toBe("edited");
+          for (let i = 1; i < 17; i++) expect(await readFile(join(root, "draft-" + i), "utf8")).toBe("preserved");
+          await git(root, "restore", "--staged", "draft-0");
+        };
+      }
       if (scenario === "slash_fix") {
         // The question has a different MR and uses the fixture's read-only fetch.
         duringRepair = async () => {
@@ -825,6 +882,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       }
       const implementation = retryPreview ? (await store.getTask(approved.taskId))! : await run(approved.taskId);
       expect(implementation.status).toBe("COMPLETED");
+      if (restart) expect(implementation.payload).toMatchObject({ mrRecovery: { automatic: true } });
       expect(pushes).toEqual([await head()]);
       if (!native && !agy) {
         expect(implementation.payload).toMatchObject({ mrPublication: { published: true, headSha: await head(), approverUserId: 79 } });

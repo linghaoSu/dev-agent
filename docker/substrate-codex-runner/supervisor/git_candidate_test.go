@@ -109,8 +109,7 @@ func TestImplementationCandidateExportsChangesWithoutMovingHead(t *testing.T) {
 	<-resumed.done
 	second, status := resumed.Start("original", input)
 	if status != AlreadyStarted || first.ProcessGroup != second.ProcessGroup || second.WorkspaceDigest == "" ||
-		git("diff", "--cached", "--name-only") != "change-1" || len(strings.Split(git("status", "--porcelain"), "
-")) != 17 {
+		git("diff", "--cached", "--name-only") != "change-1" || len(strings.Split(git("status", "--porcelain"), "\n")) != 17 {
 		t.Fatalf("replayed MR lost its checkpoint or launched twice: %+v", second)
 	}
 	second.State, second.WorkspaceDigest = "running", ""
