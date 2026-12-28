@@ -3,6 +3,8 @@
 # eab2114), BEFORE the prompt-contract / prompt-methodology split.
 #
 # Intentional regenerations since then:
+#  - Reviews respect verified /fix decisions and their direct consequences
+#    in both discussion comments and the change summary.
 #  - #1509: omit the browser instruction for explicit --no-integration.
 #    The integration opt-out and evidence requirement remain in force.
 #  - #1402: optional language preferences and task-scoped browser instructions.
