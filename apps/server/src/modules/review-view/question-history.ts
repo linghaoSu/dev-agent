@@ -8,6 +8,18 @@ type Turn = { id: string; parent: string | null; question: string; answer: strin
 const maxTurns = 8;
 const maxBytes = 16 * 1024;
 
+// Older turns could only use the viewer's own credential. Allow that exact
+// choice to continue after the gateway upgrade, without mixing project grants.
+export function sameQuestionProvider(previous: Prisma.Sql, current: Prisma.Sql) {
+  const unpinned = Prisma.sql`((${current}) - 'credentialBindingId' - 'credentialOwnerGitlabUserId')`;
+  return Prisma.sql`((${previous}) = (${current}) OR (
+    (${current})->>'credentialOwnerGitlabUserId' = q."gitlabUserId"::text
+    AND (${previous}) = CASE WHEN (${current})->>'gateway' = 'codex-native-oauth'
+      THEN (${unpinned} - 'gateway') || '{"actual":"native"}'::jsonb
+      ELSE ${unpinned} END
+  ))`;
+}
+
 // Walk only explicit parents. Never infer a conversation from other questions
 // in the same view or the order in which parallel requests happened to finish.
 export async function privateQuestionContext(db: Pick<PrismaClient, "$queryRaw">,
@@ -53,7 +65,7 @@ async function privateHistory(db: Pick<PrismaClient, "$queryRaw">, questionId: s
           AND current_task."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb)
         OR (previous."payloadJson"->>'runnerRoute' = 'docker' AND current_task."payloadJson"->>'runnerRoute' = 'docker'
           AND previous."payloadJson"->'runnerSubstratePrivateQuestion' IS NULL))
-      AND previous."payloadJson"->'providerResolved' = current_task."payloadJson"->'providerResolved'
+      AND ${sameQuestionProvider(Prisma.sql`previous."payloadJson"->'providerResolved'`, Prisma.sql`current_task."payloadJson"->'providerResolved'`)}
     ORDER BY chain.depth`);
   return encodeHistory(questionId, parentId, rows);
 }

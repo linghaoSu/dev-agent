@@ -1,4 +1,4 @@
-import { questionReads, reviewResponse } from "./question-reads.ts";
+import { privateQuestionRequest, questionReads, reviewResponse } from "./question-reads.ts";
 import type { createLiveAnswerBridge, LiveAnswerBinding } from "../../runtime/substrate/live-answer-bridge.ts";
 import { createHash } from "node:crypto";
 import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
@@ -31,6 +31,8 @@ interface ReviewBinding extends PrivateReviewQuestionPromptInput {
   gitlabUserId: number;
   selection: ReviewViewAskSelection;
   credentialId: string;
+  credentialBindingId?: string;
+  credentialOwnerGitlabUserId?: number;
   method: "oauth" | "apikey";
   model: string;
   inputSha256: string | null;
@@ -42,7 +44,10 @@ function live(binding: Binding, signal: AbortSignal) {
 }
 
 function owner(binding: Binding) {
-  return { gitlabUserId: binding.gitlabUserId, projectId: "kind" in binding ? binding.projectId : binding.selection.projectId, credentialId: binding.credentialId };
+  const { gitlabUserId, credentialId } = binding;
+  if ("kind" in binding) return { gitlabUserId, credentialId, projectId: binding.projectId };
+  return { gitlabUserId, credentialId, projectId: binding.selection.projectId,
+    credentialBindingId: binding.credentialBindingId, credentialOwnerGitlabUserId: binding.credentialOwnerGitlabUserId };
 }
 
 /** Every model request needs a fresh owner-authorized snapshot and its own
@@ -126,14 +131,12 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     const reads = "kind" in binding ? undefined : questionReads(access, binding,
       () => deps.store.getTask(binding.taskId), current, binding);
     function payload(prompt: string) {
-      const messages = [questionMessage(prompt, images), ...directions.map(text => questionMessage(text))];
-      return oauth ? {
-      model: binding.model, store: false, stream: true, tools: [],
-      instructions: "kind" in binding
-        ? "Answer the public question using only the approved evidence. Never quote terminal contents. Return only the answer."
-        : "Use the private review read protocol in the prompt. Return only a read request or the final answer.",
-      input: messages,
-      } : { model: binding.model, input: images.length || directions.length ? messages : prompt, store: false };
+      if (!("kind" in binding)) return privateQuestionRequest(binding.model, prompt, images, oauth, directions);
+      return {
+        model: binding.model, store: false, stream: true, tools: [],
+        instructions: "Answer the public question using only the approved evidence. Never quote terminal contents. Return only the answer.",
+        input: [questionMessage(prompt), ...directions.map(text => questionMessage(text))],
+      };
     }
     // A consumed OAuth grant can be diagnosed at most once. Never log a request,
     // an upstream field, an exception or an identifier, even on parse failure.

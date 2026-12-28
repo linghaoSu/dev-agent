@@ -1,5 +1,7 @@
-import { reviewResponse, type NextQuestionPrompt } from "./question-reads.ts";
-import { questionMessage, type ReviewQuestionImage } from "../../review-question-images.ts";
+import { privateQuestionRequest, reviewResponse, type NextQuestionPrompt } from "./question-reads.ts";
+import type { ReviewQuestionImage } from "../../review-question-images.ts";
+import type { NativeCodexModelAuthorization } from "../../agents/codex/native-oauth-gateway.ts";
+import { normalizePrivateQuestionStream } from "./substrate-question-stream.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { type IncomingMessage, type ServerResponse } from "node:http";
@@ -62,7 +64,7 @@ function normalizeTextInput(input: unknown) {
   return items;
 }
 
-async function readPayload(request: IncomingMessage, stateless?: { model: string; inputSha256: string; images?: ReviewQuestionImage[] }) {
+async function readPayload(request: IncomingMessage, stateless?: { model: string; inputSha256: string; images?: ReviewQuestionImage[]; oauth?: true }) {
   if (!/^application\/json(?:;|$)/i.test(request.headers["content-type"] ?? "")) return;
   const chunks: Buffer[] = [];
   let size = 0;
@@ -77,8 +79,7 @@ async function readPayload(request: IncomingMessage, stateless?: { model: string
         body.store !== false || typeof body.input !== "string" || Buffer.byteLength(body.input) > maxPromptBytes ||
         createHash("sha256").update(body.input).digest("hex") !== stateless.inputSha256) return;
     // The container supplies only the authenticated prompt. Attach the pinned private bytes on the host.
-    const input = stateless.images?.length ? [questionMessage(body.input, stateless.images)] : body.input;
-    return JSON.stringify({ model: stateless.model, input, store: false });
+    return JSON.stringify(privateQuestionRequest(stateless.model, body.input, stateless.images, Boolean(stateless.oauth)));
   }
   if (!body || typeof body !== "object" || Array.isArray(body) || body.model !== "gpt-6.2-sol" ||
       body.previous_response_id != null || body.conversation != null || body.prompt != null || body.background === true ||
@@ -104,17 +105,19 @@ export function createDockerQuestionResponsesRelay(options: {
   scope: DockerQuestionScope;
   grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
   upstream: URL;
-  upstreamAuthorization: string | ((signal: AbortSignal) => Promise<string | undefined>);
+  upstreamAuthorization: string | ((signal: AbortSignal) => Promise<string | NativeCodexModelAuthorization | undefined>);
   fetchUpstream?: typeof fetch;
-  stateless?: { model: string; images?: ReviewQuestionImage[]; reads?: NextQuestionPrompt };
+  stateless?: { model: string; images?: ReviewQuestionImage[]; reads?: NextQuestionPrompt; oauth?: true };
 }) {
-  const upstreamUrl = new URL(options.upstream);
+  const oauth = Boolean(options.stateless?.oauth);
+  const upstreamUrl = new URL(oauth ? "https://chatgpt.com/backend-api/codex/responses" : options.upstream);
   const upstreamAuthorization = options.upstreamAuthorization;
   const fetchUpstream = options.fetchUpstream ?? fetch;
   const validAuthorization = (value: string) => /^Bearer [!-~]{1,4096}$/.test(value);
   const statelessModel = options.stateless?.model;
   const localHttp = upstreamUrl.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(upstreamUrl.hostname);
-  if ((!localHttp && upstreamUrl.protocol !== "https:") || upstreamUrl.pathname !== "/v1/responses" ||
+  if ((!localHttp && upstreamUrl.protocol !== "https:") || (!oauth && upstreamUrl.pathname !== "/v1/responses") ||
+      (oauth && !options.stateless?.reads) ||
       upstreamUrl.username || upstreamUrl.password || upstreamUrl.search || upstreamUrl.hash ||
       (typeof upstreamAuthorization === "string" && !validAuthorization(upstreamAuthorization)) ||
       (statelessModel !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(statelessModel))) {
@@ -159,7 +162,7 @@ export function createDockerQuestionResponsesRelay(options: {
       let body: string | undefined;
       try {
         body = await readPayload(request, statelessModel === undefined ? undefined : {
-          model: statelessModel, inputSha256: owned.identity.inputSha256, images: options.stateless?.images,
+          model: statelessModel, inputSha256: owned.identity.inputSha256, images: options.stateless?.images, oauth: options.stateless?.oauth,
         });
       } catch {
         return reject(response, 400);
@@ -169,35 +172,40 @@ export function createDockerQuestionResponsesRelay(options: {
         if (!await authorized() || signal.aborted) return reject(response, 401);
         const authorization = typeof upstreamAuthorization === "string"
           ? upstreamAuthorization : await upstreamAuthorization(signal);
-        if (!authorization || !validAuthorization(authorization) || signal.aborted) return reject(response, 401);
+        if (!authorization || oauth !== (typeof authorization !== "string") || signal.aborted) return reject(response, 401);
+        const bearer = typeof authorization === "string" ? authorization : "Bearer " + authorization.bearer;
+        if (!validAuthorization(bearer)) return reject(response, 401);
+        const headers = new Headers({
+          "Content-Type": "application/json",
+          Accept: oauth ? "text/event-stream" : statelessModel === undefined ? "text/event-stream, application/json" : "application/json",
+          Authorization: bearer,
+        });
+        if (typeof authorization !== "string" && authorization.accountId) headers.set("chatgpt-account-id", authorization.accountId);
         forwarding = new Promise<void>(resolve => { finishForwarding = resolve; });
         modelHttpError = false;
         const upstream: Response = await fetchUpstream(upstreamUrl, {
-          method: "POST", redirect: "error", signal, body,
-          headers: {
-            "Content-Type": "application/json",
-            Accept: statelessModel === undefined ? "text/event-stream, application/json" : "application/json",
-            Authorization: authorization,
-          },
+          method: "POST", redirect: "error", signal, body, headers,
         });
-        const contentType = upstream.headers.get("content-type")?.split(";", 1)[0];
-        const acceptedTypes = statelessModel === undefined ? ["text/event-stream", "application/json"] : ["application/json"];
-        if (!upstream.ok || !upstream.body || !acceptedTypes.includes(contentType ?? "")) {
+        const contentType = upstream.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+        const acceptedTypes = oauth ? ["text/event-stream", "", "text/plain", "application/octet-stream"]
+          : statelessModel === undefined ? ["text/event-stream", "application/json"] : ["application/json"];
+        if (!upstream.ok || upstream.redirected || !upstream.body || !acceptedTypes.includes(contentType)) {
           modelHttpError = upstream.status >= 400 && !signal.aborted;
           await upstream.body?.cancel();
           return reject(response, 502);
         }
+        const stream = oauth ? await normalizePrivateQuestionStream(upstream.body, signal, headers) : upstream.body;
+        if (!stream) return reject(response, 502);
         const reads = options.stateless?.reads;
-        const result = reads ? await reviewResponse(upstream.body, false, reads, signal) : { stream: upstream.body };
+        const result = reads ? await reviewResponse(stream, oauth, reads, signal, oauth) : { stream };
         if ("prompt" in result && result.prompt) {
           const images = options.stateless?.images;
-          const input = images?.length ? [questionMessage(result.prompt, images)] : result.prompt;
           finishForwarding?.();
           forwarding = undefined;
-          body = JSON.stringify({ model: statelessModel, input, store: false });
+          body = JSON.stringify(privateQuestionRequest(statelessModel!, result.prompt, images, oauth));
           continue;
         }
-        response.writeHead(200, { "Content-Type": contentType!, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        response.writeHead(200, { "Content-Type": oauth ? "application/json" : contentType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
         await pipeline(Readable.fromWeb(result.stream as NodeReadableStream<Uint8Array>), response, { signal });
         return;
       }

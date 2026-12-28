@@ -6,6 +6,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_REVIEW_VIEW_CONFIG, type AppConfig, type ReviewViewConfig } from "../apps/server/src/config.ts";
+import { createCodexNativeOAuthCredentialDelivery, createCredentialDeliveryRegistry } from "../apps/server/src/credential-delivery.ts";
+import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { requestCompareExplanation } from "../apps/server/src/modules/review-view/compare-task.ts";
 import { createReviewViewTask, startDeferredReviewView, supersedeQueuedReviewViews } from "../apps/server/src/modules/review-view/task.ts";
@@ -251,7 +253,11 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
   // §17.2: a review view runs in a disposable container (executePrompt); everything else in the MR's.
   (runner as unknown as { executePrompt: unknown }).executePrompt = (runner as unknown as { executePromptInContainer: unknown }).executePromptInContainer;
   const enqueued: Array<{ taskId: string; delayMs?: number }> = [];
+  const workerConfig = config(reviewView);
+  const delivery = createCodexNativeOAuthCredentialDelivery({ config: workerConfig, tokens: createProxyTaskTokenService(store) });
   const deps: WorkerPreparationDependencies = {
+    credentialDelivery: delivery,
+    credentialDeliveries: createCredentialDeliveryRegistry([delivery]),
     workspaceProvider: {
       prepareMergeRequest: vi.fn(async () => ({ workspacePath: repo.workspace, headSha: current.head })),
       prepareIssue: vi.fn(async () => { throw new Error("unexpected"); }),
@@ -301,7 +307,7 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
       enqueued.push({ taskId, ...(options?.delayMs !== undefined ? { delayMs: options.delayMs } : {}) });
     },
   };
-  const worker = await createEnforceWorker(store, config(reviewView), runner, reporter, deps);
+  const worker = await createEnforceWorker(store, workerConfig, runner, reporter, deps);
   /** A push of `head`: the review is reserved (moving the lifecycle head) and run to its writeback. */
   const review = async (head: string, trigger: "MR_ASSIGNED_REVIEW" | "MR_UPDATED_REVIEW") => {
     current.head = head;
@@ -681,7 +687,9 @@ describe("「生成说明」 through the worker (§15.3.4)", () => {
 
     await worker.processTask(requested.task.id);
 
-    expect((await store.getTask(requested.task.id))?.status).toBe("COMPLETED");
+    expect(await store.getTask(requested.task.id)).toMatchObject({
+      status: "COMPLETED", payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth" } },
+    });
     expect(prompts.slice(promptsBefore)).toHaveLength(1);
     expect(prompts.at(-1)).toContain(native ? "/run/ci-agent-output/compare.json" : ".ci-agent/review-view/compare/compare.json");
     // A cold start: no session is resumed.

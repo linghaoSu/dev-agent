@@ -332,7 +332,7 @@ describe("AX MR /ask diff context", () => {
       selection: selected.selection, stagedExecution: null }));
     const authenticateUserId = vi.fn(async () => ({ id: 77, username: "viewer", scopes: ["read_api"],
       accessToken: "synthetic-access-token", accessTokenExpiresAt: "2030-01-01T00:00:00Z" }));
-    const projectAccess = vi.fn(async () => 20);
+    const projectAccess = vi.fn(async () => 30);
     const gitlabForUser = vi.fn(() => input.gitlab);
     const read = createPrivateQuestionEvidenceReader({ questions: { load }, userAuth: { authenticateUserId },
       projectAccess, gitlabForUser });
@@ -343,7 +343,7 @@ describe("AX MR /ask diff context", () => {
     expect(JSON.parse(evidence!)).toMatchObject({ selection: { status: "available", lines: [{ kind: "-", oldLine: 1, text: "old" }] } });
     expect(JSON.parse(evidence!).files.map((file: { newPath: string }) => file.newPath)).toEqual(["src/run.ts", "generated.txt", "large.txt"]);
     expect(evidence).not.toContain("synthetic-access-token");
-    projectAccess.mockResolvedValueOnce(10);
+    projectAccess.mockResolvedValueOnce(20);
     const count = input.gitlab.getMergeRequest.mock.calls.length;
     await expect(read(task, task.runOwner)).resolves.toBeUndefined();
     expect(input.gitlab.getMergeRequest).toHaveBeenCalledTimes(count);

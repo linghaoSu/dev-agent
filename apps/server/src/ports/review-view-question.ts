@@ -51,6 +51,8 @@ export interface PrivateQuestionRoute {
 
 export interface DockerPrivateQuestionLaunch {
   credentialId: string;
+  credentialBindingId?: string;
+  credentialOwnerGitlabUserId?: number;
   model: string;
   oauth?: true;
   promptLanguage?: PromptLanguage;

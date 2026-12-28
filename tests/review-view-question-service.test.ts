@@ -40,7 +40,7 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
     source_project_id: 4, source_branch: "fork-edits", target_branch: "main",
     diff_refs: { head_sha: headSha, base_sha: baseSha, start_sha: startSha } };
   const getMergeRequest = vi.fn(async () => mr);
-  const getProjectAccessLevel = vi.fn(async (_project: number | string, userId?: number) => userId === 23 ? 10 : 20);
+  const getProjectAccessLevel = vi.fn(async (_project: number | string, userId?: number) => userId === 23 ? 10 : 30);
   const projectAccess = vi.fn(async (project: number, userId: number): Promise<number | "unavailable"> => getProjectAccessLevel(project, userId));
   const getProject = vi.fn(async (id: number | string) => ({
     id: Number(id), path_with_namespace: id === projectId ? "sample/review" : "sample/fork",
@@ -270,11 +270,11 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
     const docker = vi.fn(async () => ({ questionId: "docker", taskId: "d" }));
     const native = vi.fn(async () => ({ questionId: "native", taskId: "n" }));
     const cancel = vi.fn(async () => true);
-    const direct = vi.fn(async () => true);
+    const direct = vi.fn(async (scope: { gitlabUserId: number }) => scope.gitlabUserId === 21);
     const project = { id: 3, pathWithNamespace: "sample/review" };
     const admission = {
       create: docker, allowNativeOAuth: true, preferences: new InMemoryStore(),
-      resolveOwnerCredential: async (): Promise<CredentialResolution> => ({
+      resolveProjectCredential: async (): Promise<CredentialResolution> => ({
         ok: true, credentialId: "mine", ownerGitlabUserId: 21, ownerUsername: "viewer",
         bindingId: "project", label: "Fixture binding", method: "oauth", source: "project", exclusions: [],
       }),
@@ -361,7 +361,11 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
       expect((await steer(21, {}, "https://other.example.test")).statusCode).toBe(403);
       expect((await steer(21, { viewTaskId: "outdated" })).statusCode).toBe(409);
       expect((await steer(21, { text: " " })).statusCode).toBe(422);
-      expect(direct).not.toHaveBeenCalled();
+      // The other developer shares the credential. The direction store still checks the question owner.
+      expect(direct).toHaveBeenCalledTimes(mode === "native" ? 1 : 0);
+      if (mode === "native") {
+        expect(direct.mock.calls[0]?.[0]).toMatchObject({ gitlabUserId: 22, questionId: id, credentialId: "mine" });
+      }
       const receipt = await steer();
       expect(receipt.statusCode).toBe(mode === "native" ? 202 : 409);
       if (mode !== "native") expect(direct).not.toHaveBeenCalled();
@@ -466,7 +470,7 @@ it("requires actual Docker admission before writing or enqueueing a private revi
   let enabled = false;
   const test = await fixture(undefined, { tasks: { enqueue: submitTask }, docker: {
     create, available: async () => enabled, allowNativeOAuth: true, preferences: new InMemoryStore(),
-    resolveOwnerCredential: async (scope): Promise<CredentialResolution> => ({
+    resolveProjectCredential: async (scope): Promise<CredentialResolution> => ({
       ok: true, credentialId: "bound-credential", ownerGitlabUserId: scope.gitlabUserId, ownerUsername: "viewer",
       bindingId: "project-binding", label: "Fixture binding", method: "oauth", source: "project", exclusions: [],
     }),
@@ -549,20 +553,20 @@ it("requires actual Docker admission before writing or enqueueing a private revi
   }
 });
 
-it("uses the same owner and selection to admit only a ready Docker Responses choice", async () => {
+it("uses the project binding for a developer and keeps a reporter read-only", async () => {
   const preferences = new InMemoryStore();
   await preferences.updateSystemSettings({ promptLanguage: "en" });
   await preferences.updateProjectSettings(3, { promptLanguage: "none" });
   const createDocker = vi.fn(async () => ({ questionId: "private-docker", taskId: "hidden-docker" }));
   const enqueue = vi.fn(async () => {});
   let method: "apikey" | "oauth" | "copilot" = "apikey";
-  const resolveOwnerCredential = vi.fn(async (scope: { gitlabUserId: number }): Promise<CredentialResolution> =>
+  const resolveProjectCredential = vi.fn(async (scope: { gitlabUserId: number }): Promise<CredentialResolution> =>
     scope.gitlabUserId === 21 ? {
-      ok: true, credentialId: "bound-credential", ownerGitlabUserId: 21, ownerUsername: "viewer",
+      ok: true, credentialId: "bound-credential", ownerGitlabUserId: 41, ownerUsername: "maintainer",
       bindingId: "project-binding", label: "Fixture binding", method, source: "project", exclusions: [],
     } : { ok: false, reason: "explicit_not_allowed", retryable: false, exclusions: [] });
   const test = await fixture(undefined, { tasks: { enqueue },
-    docker: { preferences, resolveOwnerCredential, create: createDocker } });
+    docker: { preferences, resolveProjectCredential, create: createDocker } });
   const submit = (user: number, startSha = test.view.startSha) => test.app.inject({
     method: "POST", url: `/api/review-views/${test.view.id}/questions`,
     headers: { origin: "https://console.example.test", "test-user": String(user) },
@@ -581,6 +585,12 @@ it("uses the same owner and selection to admit only a ready Docker Responses cho
     });
     expect(await capability(22)).toBeUndefined();
     expect((await submit(22)).statusCode).toBe(422);
+    test.projectAccess.mockResolvedValueOnce(20);
+    const readOnly = await test.app.inject({ method: "GET", url: `/api/review-views/${test.view.id}`, headers: { "test-user": "21" } });
+    expect(readOnly.json().capabilities).toMatchObject({ reviewQuestionsReadOnly: true });
+    expect(readOnly.json().capabilities.privateQuestions).toBeUndefined();
+    test.projectAccess.mockResolvedValueOnce(20);
+    expect((await submit(21)).statusCode).toBe(422);
     for (const unsupported of ["oauth", "copilot"] as const) {
       method = unsupported;
       expect(await capability(21)).toBeUndefined();
@@ -601,7 +611,8 @@ it("uses the same owner and selection to admit only a ready Docker Responses cho
       expect.objectContaining({ projectId: 3, generation: 1, viewTaskId: "producer",
         position: expect.objectContaining({ headSha: test.view.headSha, baseSha: test.view.baseSha, startSha: test.view.startSha }) }),
       test.input.question, expect.any(Date), expect.objectContaining({ project: expect.objectContaining({ id: 3 }) }),
-      { model: "selected-project-model", credentialId: "bound-credential" },
+      { model: "selected-project-model", credentialId: "bound-credential",
+        credentialBindingId: "project-binding", credentialOwnerGitlabUserId: 41 },
     );
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect(enqueue).toHaveBeenCalledWith("hidden-docker");

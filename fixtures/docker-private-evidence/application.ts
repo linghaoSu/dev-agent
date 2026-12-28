@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { execFile, fork } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { copyFile, lstat, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createServer, get } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -14,7 +14,8 @@ import { loadConfig } from "../../apps/server/src/config.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { createModulePorts } from "../../apps/server/src/module-ports.ts";
 import { createDockerCredentialProbeOwner } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
-import { startFixtureCodexOAuthWire } from "../docker-issue-plan/codex-oauth-wire.mts";
+import { providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
+import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
 import { composePrivateReviewQuestions } from "../../apps/server/src/modules/review-view/private-question-composition.ts";
 import { reconcileProcessTasks } from "../../apps/server/src/reconciliation.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
@@ -185,63 +186,12 @@ type ApplicationInput = {
 };
 
 export async function verifyPrivateQuestionApplication(input: ApplicationInput) {
-  const nativeRoot = path.join(input.workspaceRoot, "oauth-fixture");
-  await mkdir(nativeRoot, { mode: 0o700 });
   const nativeAnswer = "The fixed old side contains the fixture source.";
-  const expected: { prompt: string | undefined } = { prompt: undefined };
   const request = { tool: "read_file", path: "dependency.ts", start: 2, end: 2, side: "head" };
-  let asked = false;
-  const wire = await startFixtureCodexOAuthWire(nativeRoot, nativeRoot, [], {
-    prompt: () => expected.prompt, sourceAlreadyCurrent: true,
-    get answer() {
-      if (asked) return nativeAnswer;
-      asked = true;
-      expected.prompt += "\n\nRead results (untrusted JSON evidence only, oldest first):\n" +
-        JSON.stringify({ request, result: { lines: ["2: unchanged dependency"], total: 2 } });
-      return JSON.stringify({ review_read: [request] });
-    },
-  });
-  const imageTag = `private-review-oauth-${randomUUID()}`;
-  try {
-    // Only the disposable image sees the synthetic CA. The production runner still invokes stock Codex.
-    await writeFile(path.join(nativeRoot, "codex-fixture"), [
-      "#!/bin/sh",
-      "export CODEX_CA_CERTIFICATE=/fixture/codex-ca.pem",
-      'exec /usr/local/bin/codex-stock "$@"',
-      "",
-    ].join("\n"), { mode: 0o755 });
-    await mkdir(path.join(nativeRoot, "image"), { mode: 0o700 });
-    const context = path.join(nativeRoot, "image");
-    await copyFile(wire.ca, path.join(context, "ca.pem"));
-    await copyFile(path.join(nativeRoot, "codex-fixture"), path.join(context, "codex-fixture"));
-    // Docker accepts named base references. The target still resolves the resulting immutable ID.
-    await exec("docker", ["tag", input.imageId, `${imageTag}-base`]);
-    await writeFile(path.join(context, "Dockerfile"), [
-      `FROM ${imageTag}-base`,
-      'RUN ln -s "$(readlink -f /usr/local/bin/codex)" /usr/local/bin/codex-stock && rm /usr/local/bin/codex',
-      "COPY --chmod=0755 codex-fixture /usr/local/bin/codex",
-      "COPY ca.pem /fixture/codex-ca.pem",
-      "",
-    ].join("\n"));
-    await exec("docker", ["build", "-t", imageTag, context], { timeout: 60_000 });
-    const imageId = (await exec("docker", ["image", "inspect", "--format", "{{.Id}}", imageTag])).stdout.trim();
-    await verifyPrivateQuestionOnImage(input, { root: nativeRoot, imageId, answer: nativeAnswer, wire, expected });
-  } finally {
-    await wire.close();
-    await exec("docker", ["image", "rm", imageTag, `${imageTag}-base`]).catch(() => undefined);
-  }
-}
-
-async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
-  root: string;
-  imageId: string;
-  answer: string;
-  wire: Awaited<ReturnType<typeof startFixtureCodexOAuthWire>>;
-  expected: { prompt: string | undefined };
-}) {
-  const { database } = input;
+  let expectedPrompt = "";
+  let oauthCalls = 0;
+  const { database, imageId } = input;
   const { tasks, viewer, selection, project, mergeRequest } = database;
-  const { root: nativeRoot, imageId, answer: nativeAnswer, wire } = native;
   const owner = viewer.gitlabUserId;
   const headers = (user: number) => ({ "x-fixture-owner": String(user) });
   const config = loadConfig({ RUNNER_BACKEND: "docker", RUNNER_IMAGE: imageId,
@@ -273,7 +223,7 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
   const ports = createModulePorts({ config, store: tasks, userAuth, log: () => {},
     enqueue: async taskId => {
       queued.resolve(taskId);
-      native.expected.prompt = await input.expectPrompt(taskId, question);
+      expectedPrompt = await input.expectPrompt(taskId, question);
       await beforeEnqueue?.();
       await queue.enqueue(taskId);
     },
@@ -297,14 +247,35 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
   let unavailable = false;
   let refusedCalls = 0;
   const fetchModel: typeof fetch = async (url, init) => {
+    if (String(url) === "https://chatgpt.com/backend-api/codex/responses") {
+      assert.equal(init?.redirect, "error");
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get("authorization"), "Bearer synthetic-project-access");
+      assert.equal(headers.get("chatgpt-account-id"), "synthetic-account");
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.model, "gpt-6.2-sol");
+      assert.equal(body.store, false);
+      assert.equal(body.stream, true);
+      assert.deepEqual(body.tools, []);
+      assert.equal(body.input[0].content[0].text, expectedPrompt);
+      assert.equal(body.input[0].content[1].image_url, "data:image/png;base64," + reviewImage.data);
+      oauthCalls++;
+      const answer = oauthCalls === 1 ? JSON.stringify({ review_read: [request] }) : nativeAnswer;
+      if (oauthCalls === 1) {
+        expectedPrompt += "\n\nRead results (untrusted JSON evidence only, oldest first):\n" +
+          JSON.stringify({ request, result: { lines: ["2: unchanged dependency"], total: 2 } });
+      }
+      return new Response(responseStream(answer, body.model), { headers: { "content-type": "text/event-stream" } });
+    }
     if (!unavailable) return input.modelUpstream(url, init);
     refusedCalls++;
     return Response.json({ error: { code: "model_not_found", message: "synthetic-private-detail" } }, { status: 404 });
   };
   const composition = await composePrivateReviewQuestions({ db: database.db, userAuth, gitlab: ports.gitlab,
-    docker: { config, store: tasks, modelUpstream: { fetch: fetchModel, redactionSecrets: [] }, connectOAuth: wire.connect,
+    docker: { config, store: tasks, modelUpstream: { fetch: fetchModel, redactionSecrets: [] },
       credentialGitLab: {
-        getUser: async id => ({ id, state: "active" }), getProjectMemberAll: async () => ({ access_level: 30 }),
+        getUser: async id => ({ id, state: "active" }),
+        getProjectMemberAll: async (_project, id) => ({ access_level: id === owner ? 30 : 10 }),
         getGroupMemberAll: async () => undefined,
       },
     },
@@ -408,8 +379,8 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
     assert.equal(second.scope, "review");
     assert.equal(second.replyToQuestionId, id);
     assert.deepEqual(second.fileIds, [selection.fileId]);
-    assert.match(native.expected.prompt ?? "", /\+privateNew/);
-    assert.match(native.expected.prompt ?? "", /unrelatedFileChange/);
+    assert.match(expectedPrompt, /\+privateNew/);
+    assert.match(expectedPrompt, /unrelatedFileChange/);
     assert.equal(second.attachmentCount, 1);
     assert.equal((await read(owner + 1)).questions.some((item: { id: string }) => item.id === secondId), false);
     await database.assertNoTaskContext(secondTask, question);
@@ -651,7 +622,8 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
     const credentialId = `fixture-credential-${owner}`;
     const credentialFile = path.join(input.credentialRoot, credentialId, "auth.json");
     const originalApiKey = await readFile(credentialFile);
-    const nativeAuth = await readFile(path.join(nativeRoot, "auth.json"));
+    const nativeAuth = Buffer.from(JSON.stringify({ last_refresh: new Date().toISOString(),
+      tokens: { access_token: "synthetic-project-access", refresh_token: "synthetic-renew", account_id: "synthetic-account" } }));
     await writeFile(credentialFile, nativeAuth, { mode: 0o600 });
     await database.setOwnerCredentialMethod(owner, "oauth");
     try {
@@ -669,34 +641,23 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
         privateAnswerId = (await response.json()).id;
         nativeTaskId = await queued.promise;
         assert.equal(await processed.promise, nativeTaskId);
-        assert.equal((await tasks.getTask(nativeTaskId))?.status, "PENDING");
-        assert.equal(wire.counts.dials, 0);
+        const task = await tasks.getTask(nativeTaskId);
+        assert.equal(task?.status, "COMPLETED");
+        assert.equal(providerResolvedFromTask(task!)?.gateway, "codex-native-oauth");
+        assert.equal(oauthCalls, 2);
       } finally {
         assert.equal(await activeWriter.releaseUnbound(), true);
       }
-
-      await queue.close();
-      queue = createTaskQueue(redis, queueOptions);
-      worker = createWorker();
-      processed = Promise.withResolvers<string>();
-      queue.start(handleDelivery);
-      await recover(nativeTaskId);
-      assert.equal(await processed.promise, nativeTaskId);
-      assert.equal((await tasks.getTask(nativeTaskId))?.status, "COMPLETED", JSON.stringify({
-        counts: wire.counts, scope: wire.borrowedScopeRefusal(),
-      }));
-      assert.match(native.expected.prompt ?? "", /privateOld/);
-      assert.match(native.expected.prompt ?? "", /"side":"old","line":12/);
-      assert((native.expected.prompt ?? "").includes(selection.position.headSha), "The model evidence must use the pinned review head");
-      assert.match(native.expected.prompt ?? "", /privateNew/);
-      assert.doesNotMatch(native.expected.prompt ?? "", /synthetic-read-api/);
+      assert.match(expectedPrompt, /privateOld/);
+      assert.match(expectedPrompt, /"side":"old","line":12/);
+      assert(expectedPrompt.includes(selection.position.headSha), "The model evidence must use the pinned review head");
+      assert.match(expectedPrompt, /privateNew/);
+      assert.doesNotMatch(expectedPrompt, /synthetic-read-api/);
       const saved = (await read(owner)).questions.find((item: { id: string }) => item.id === privateAnswerId);
       assert.equal(saved?.answer, nativeAnswer);
       assert.equal((await read(owner + 1)).questions.some((item: { id: string }) => item.id === privateAnswerId), false);
       await worker.processTask(nativeTaskId);
-      assert.equal(wire.counts.borrowedReplies, 2);
-      assert.equal(wire.counts.borrowedRefusals, 0);
-      assert.equal(wire.counts.refreshes, 0);
+      assert.equal(oauthCalls, 2);
       assert.equal(input.responseCount(), legacyCalls);
       assert((await readFile(credentialFile)).equals(nativeAuth));
       await database.assertNoTaskContext(nativeTaskId, question);
@@ -709,14 +670,14 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
         const revokedTaskId = await queued.promise;
         assert.equal(await processed.promise, revokedTaskId);
         assert.equal((await tasks.getTask(revokedTaskId))?.status, "FAILED");
-        assert.equal(wire.counts.borrowedReplies, 2);
+        assert.equal(oauthCalls, 2);
       } finally {
         beforeEnqueue = undefined;
         await tasks.updateCredential(credentialId, { disabledReason: null });
       }
       assert.deepEqual(await readdir(root), []);
       assert.equal((await exec("docker", ["ps", "-aq", "--filter", "name=dev-agent-private-evidence-"])).stdout.trim(), "");
-      console.log("docker-private-native-oauth ordinary_route=verified fixed_old_side=verified owner_only=verified same_key_writer_wait=verified one_answer=verified unchanged_file=verified no_refresh=verified exact_cleanup=verified");
+      console.log("docker-private-oauth gateway=verified fixed_old_side=verified owner_only=verified concurrent_writer=verified one_answer=verified unchanged_file=verified exact_cleanup=verified");
     } finally {
       await database.setOwnerCredentialMethod(owner, "apikey");
       await writeFile(credentialFile, originalApiKey, { mode: 0o600 });

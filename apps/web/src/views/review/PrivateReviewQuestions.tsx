@@ -451,7 +451,7 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
         ? "本轮暂不接受引导，已保留草稿。请核对回答状态。"
         : "未确认引导是否送达，已保留草稿。请先核对回答，系统不会自动重发。");
       else setError(failure instanceof ApiError && failure.status === 422
-        ? "无法提交。请检查当前引用、追问关联与个人凭证后重试。" : "提交失败，已保留草稿，请重试。");
+        ? "无法提交。请检查当前引用、追问关联和项目的 Codex 凭证后重试。" : "提交失败，已保留草稿，请重试。");
     } finally {
       setBusy(false);
     }
@@ -539,14 +539,13 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
             <Conversation.Content scrollClassName="rv-dialog-body" className="rv-chat-messages" role="log" aria-label="问答记录">
               {!revision && <div className="rv-chat-empty"><MessagesSquare size={24} />
                 <h3>本次审查暂时无法提问</h3>
-                <p>请确认这是最新的审查版本，并检查个人 Codex 凭证是否已绑定此项目。仍不可用时，请管理员检查问答执行器。</p>
-                <a className="rv-btn" href="/settings/credentials" target="_blank" rel="noreferrer">查看我的凭证 ↗</a>
+                <p>请确认这是最新的审查版本，并请项目维护者检查 Codex 凭证和问答执行器。</p>
               </div>}
               {denied && <p role="status">无法读取智能问答。请确认登录账号和项目权限。草稿已清除，关闭后重新打开可重试。</p>}
               {available && !verified && !loadError && <p role="status">正在读取智能问答…</p>}
               {verified && archived && !questions.length && !loadError && <p>此版本没有保留的问答。</p>}
               {verified && readOnly && !questions.length && !loadError &&
-                <p>暂无可查看的会话。绑定个人 Codex 凭证后可在已启用问答的项目中提问。</p>}
+                <p>暂无可查看的会话。提问需要项目 Developer 权限和可用的 Codex 凭证。</p>}
               {verified && !archived && !readOnly && !selection && !loadError &&
                 <p>在差异中选择代码行，再点击「添加到对话」。</p>}
               {loadError === "retrying" && <p role="status">暂时无法读取智能问答，正在重试。</p>}

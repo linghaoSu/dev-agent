@@ -2043,7 +2043,6 @@ export class Worker {
         const addon = isCodingAgentAddon(executionTask.agent);
         // A recovery may have resolved a different grant. Check before replacing the original stamp.
         if (addon && recorded) await this.assertCredentialResolutionStillUsable(executionTask, routableCredential);
-        const controlled = (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend;
         const codexNativeOAuthGateway = routableCredential?.method === "oauth" && this.usesCodexNativeOAuthGateway(executionTask);
         if (recorded?.gateway === "codex-native-oauth" &&
             (!codexNativeOAuthGateway || routableCredential.credentialId !== recorded.credentialId)) {
@@ -2060,9 +2059,7 @@ export class Worker {
         // 令牌时被路由函数的前置校验直接拒掉。解析不出 method 时才回落读快照。
         const credentialDelivery = this.preparation.credentialDelivery;
         // phase2 2.8 N7b: the delivery that issues this task's token, by the credential's method (Copilot, custom gateway).
-        // Existing controlled sandboxes and sealed native executions retain their launch contract.
-        const codexApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "codex"
-          && controlled === undefined;
+        const codexApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "codex";
         const claudeApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "claude";
         const dockerGeminiReview = usesDockerGeminiReview(this.config, executionTask);
         if (dockerGeminiReview && (routableCredential?.method !== "apikey" || !routableCredential.bindingId)) {
@@ -6869,13 +6866,8 @@ export class Worker {
    * userMessage（会经终态备注外泄给项目 REPORTER+）。
    */
   private usesCodexNativeOAuthGateway(task: Task): boolean {
-    const recorded = providerResolvedFromTask(task);
-    const controlled = task.agent === "codex" &&
-      (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined;
-    if (controlled && recorded) return recorded.gateway === "codex-native-oauth";
-    return (controlled || isOrdinaryCodexGatewayTask(task)) &&
-      (recorded?.gateway === "codex-native-oauth" ||
-        Boolean(this.preparation.credentialDeliveries?.forMethod("codex-native-oauth")));
+    return task.agent === "codex" && (providerResolvedFromTask(task)?.gateway === "codex-native-oauth" ||
+      Boolean(this.preparation.credentialDeliveries?.forMethod("codex-native-oauth")));
   }
 
   private async requireInjection(
@@ -7799,15 +7791,6 @@ function copilotCredentialIdForTask(task: Task): string | undefined {
  */
 function nativeMethodOf(method: CredentialMethod): "apiKey" | "oauth" | "unknown" {
   return method === "apikey" ? "apiKey" : method === "oauth" ? "oauth" : "unknown";
-}
-
-function isOrdinaryCodexGatewayTask(task: Task): boolean {
-  if (task.agent !== "codex" ||
-      (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined) return false;
-  if (task.trigger === "PROFILE_HARVEST" || task.trigger === "PROFILE_CHANGE_NOTICE") return true;
-  return task.mergeRequest
-    ? task.trigger === "SLASH_REVIEW" || task.trigger === "SESSION_ASK" || isAutomaticMergeRequestReviewTask(task) || isStandaloneMergeRequestFixTask(task)
-    : Boolean(task.issue && isIssueContextTask(task));
 }
 
 /** The old review's view link must not ride along into the review of a new head. */

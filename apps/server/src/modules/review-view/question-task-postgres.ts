@@ -1,5 +1,5 @@
 import type { ChatActivity } from "../../review-question-context.ts";
-import { privateQuestionContext } from "./question-history.ts";
+import { privateQuestionContext, sameQuestionProvider } from "./question-history.ts";
 import { sealReviewQuestionImages, type ReviewQuestionImage } from "../../review-question-images.ts";
 import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
@@ -27,7 +27,17 @@ const newestReadyView = Prisma.sql`NOT EXISTS (
 const currentBinding = Prisma.sql`${pinnedReviewQuestion} AND ${currentReviewQuestionView}`;
 const credentialReleased = Prisma.sql`NOT EXISTS (SELECT 1 FROM "AxCredentialReservation" r WHERE r."taskId" = t.id)`;
 
-export const questionSql = { binding, currentBinding, newestReadyView };
+// Legacy private questions only had the viewer's own credential. New tasks pin
+// the exact project binding and its owner independently of the conversation.
+const credentialOwner = Prisma.sql`(
+  (t."payloadJson"#>>'{providerResolved,credentialBindingId}' IS NULL
+    AND t."payloadJson"#>>'{providerResolved,credentialOwnerGitlabUserId}' IS NULL
+    AND c."ownerGitlabUserId" = q."gitlabUserId")
+  OR (c."ownerGitlabUserId"::text = t."payloadJson"#>>'{providerResolved,credentialOwnerGitlabUserId}'
+    AND EXISTS (SELECT 1 FROM "CredentialBinding" b
+      WHERE b.id = t."payloadJson"#>>'{providerResolved,credentialBindingId}' AND b."credentialId" = c.id))
+)`;
+export const questionSql = { binding, currentBinding, newestReadyView, credentialOwner };
 
 const dueDockerTask = Prisma.sql`${binding}
   AND t.status = 'PENDING' AND t."startedAt" IS NULL AND t."runOwner" IS NULL AND t."runClaimUntil" IS NULL
@@ -36,6 +46,7 @@ const dueDockerTask = Prisma.sql`${binding}
   AND q."stagedAnswer" IS NULL AND ${credentialReleased}
   AND t."payloadJson"->>'runnerRoute' = 'docker'
   AND (t."payloadJson" @> '{"providerResolved":{"actual":"custom","gateway":"codex-apikey","nativeMethod":"apiKey"}}'::jsonb
+    OR t."payloadJson" @> '{"providerResolved":{"actual":"custom","gateway":"codex-native-oauth","nativeMethod":"oauth"}}'::jsonb
     OR t."payloadJson" @> '{"providerResolved":{"actual":"native","nativeMethod":"oauth"}}'::jsonb)
   AND jsonb_typeof(t."payloadJson"#>'{providerResolved,credentialId}') = 'string'
   AND jsonb_typeof(t."payloadJson"#>'{providerResolved,model}') = 'string'`;
@@ -46,6 +57,8 @@ function dockerAdmissionMatches(admission: DockerPrivateQuestionAdmission) {
   return Prisma.sql`q.id = ${admission.questionId} AND q."gitlabUserId" = ${admission.gitlabUserId}
     AND q.selection = ${JSON.stringify(admission.selection)}::jsonb
     AND t."payloadJson"#>>'{providerResolved,credentialId}' = ${admission.credentialId}
+    AND t."payloadJson"#>>'{providerResolved,credentialBindingId}' IS NOT DISTINCT FROM ${admission.credentialBindingId ?? null}::text
+    AND t."payloadJson"#>>'{providerResolved,credentialOwnerGitlabUserId}' IS NOT DISTINCT FROM ${admission.credentialOwnerGitlabUserId ?? null}::text
     AND t."payloadJson"#>>'{providerResolved,model}' = ${admission.model}
     AND t."payloadJson"#>>'{providerResolved,nativeMethod}' = ${admission.oauth ? "oauth" : "apiKey"}`;
 }
@@ -60,6 +73,9 @@ function lockedTask(taskId: string) {
 }
 
 function validDockerLaunch(launch: DockerPrivateQuestionLaunch) {
+  if (launch.credentialBindingId !== undefined || launch.credentialOwnerGitlabUserId !== undefined) {
+    if (!launch.credentialBindingId || !Number.isSafeInteger(launch.credentialOwnerGitlabUserId) || !launch.credentialOwnerGitlabUserId) return false;
+  }
   return /^[A-Za-z0-9_-]{1,128}$/.test(launch.credentialId) && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(launch.model);
 }
 
@@ -85,15 +101,17 @@ export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, 
     if ((images.length && !imageKey) || images.length !== (selection.imageHashes?.length ?? 0) ||
         images.some((image, index) => image.sha256 !== selection.imageHashes?.[index])) return;
     if (!route || !validDockerLaunch(launch) || (native && (route.project.id !== native.id || route.project.pathWithNamespace !== native.pathWithNamespace))) return;
-    const payload = JSON.stringify({
-      ...(native ? { runnerSubstratePrivateQuestion: true } : { runnerRoute: "docker" }),
-      providerResolved: {
-        ...(launch.oauth
-          ? { actual: "native", nativeMethod: "oauth" }
-          : { actual: "custom", gateway: "codex-apikey", nativeMethod: "apiKey" }),
-        model: launch.model, credentialId: launch.credentialId,
-      },
-    });
+    const runner = native ? { runnerSubstratePrivateQuestion: true } : { runnerRoute: "docker" };
+    const providerResolved = {
+      ...(launch.oauth
+        ? { actual: "custom", gateway: "codex-native-oauth", nativeMethod: "oauth" }
+        : { actual: "custom", gateway: "codex-apikey", nativeMethod: "apiKey" }),
+      model: launch.model, credentialId: launch.credentialId,
+      credentialBindingId: launch.credentialBindingId, credentialOwnerGitlabUserId: launch.credentialOwnerGitlabUserId,
+    };
+    const payload = JSON.stringify({ ...runner, providerResolved });
+    const matches = Prisma.sql`(t."payloadJson" @> ${JSON.stringify(runner)}::jsonb AND
+      ${sameQuestionProvider(Prisma.sql`t."payloadJson"->'providerResolved'`, Prisma.sql`${JSON.stringify(providerResolved)}::jsonb`)})`;
     if (route.project.id !== selection.projectId || route.mergeRequest.iid !== selection.iid ||
         !route.project.pathWithNamespace || !route.mergeRequest.sourceBranch || !route.mergeRequest.targetBranch) return;
     const fork = route?.mergeRequest.sourceProject;
@@ -101,7 +119,7 @@ export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, 
       const created = await postgresReviewViewQuestions(tx).create(scope, requestId, selection, question, expiresAt);
       if (!created) return;
       const [row] = await tx.$queryRaw<Array<{ taskId: string | null; matches: boolean | null }>>(Prisma.sql`
-        SELECT q."taskId", t."payloadJson" @> ${payload}::jsonb AS matches
+        SELECT q."taskId", ${matches} AS matches
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
         LEFT JOIN "Task" t ON ${binding}
         WHERE q.id = ${created.id} AND q."gitlabUserId" = ${scope.gitlabUserId}
@@ -124,7 +142,7 @@ export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, 
             AND q.status IN ('COMPLETED', 'CANCELLED') AND (q.status = t.status::text
               OR (q.status = 'CANCELLED' AND t.status = 'RUNNING' AND t."payloadJson"->>'runnerRoute' = 'docker'
                 AND t."runClaimUntil" <= (clock_timestamp() AT TIME ZONE 'UTC')))
-            AND t."payloadJson" @> ${payload}::jsonb FOR SHARE OF q`);
+            AND ${matches} FOR SHARE OF q`);
         if (!parent) throw new QuestionProducerUnavailable();
       }
       const taskId = randomUUID();
@@ -149,7 +167,7 @@ export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, 
             AND source.generation = q.generation AND source."projectPath" = ${native.pathWithNamespace}
             AND source."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
             AND EXISTS (SELECT 1 FROM "AgentCredential" c WHERE c.id = ${launch.credentialId}
-              AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.agent = 'codex'
+              AND c."ownerGitlabUserId" = ${launch.credentialOwnerGitlabUserId ?? scope.gitlabUserId} AND c.agent = 'codex'
               AND c.method::text = ${launch.oauth ? "oauth" : "apikey"} AND c."disabledReason" IS NULL)` : Prisma.empty}`);
       if (count !== 1) throw new QuestionProducerUnavailable();
       const ciphertext = images.length ? sealReviewQuestionImages(images, imageKey, {
@@ -232,12 +250,16 @@ export function postgresPrivateQuestionTasks(db: QuestionDb, imageKey?: Buffer):
       const [row] = await db.$queryRaw<Array<Omit<DockerPrivateQuestionAdmission, "oauth"> & { oauth: boolean }>>(Prisma.sql`
         SELECT t.id AS "taskId", q.id AS "questionId", q."gitlabUserId", q.selection,
           t."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId",
+          t."payloadJson"#>>'{providerResolved,credentialBindingId}' AS "credentialBindingId",
+          (t."payloadJson"#>>'{providerResolved,credentialOwnerGitlabUserId}')::int AS "credentialOwnerGitlabUserId",
           t."payloadJson"#>>'{providerResolved,model}' AS model,
           t."payloadJson"#>>'{providerResolved,nativeMethod}' = 'oauth' AS oauth
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId" JOIN "Task" t ON t.id = q."taskId"
         WHERE t.id = ${taskId} AND ${pendingDockerBinding}`);
       if (!row) return;
-      const { oauth, ...launch } = row;
+      const { oauth, credentialBindingId, credentialOwnerGitlabUserId, ...base } = row;
+      const launch = { ...base, ...(credentialBindingId != null || credentialOwnerGitlabUserId != null
+        ? { credentialBindingId, credentialOwnerGitlabUserId } : {}) };
       const admission: DockerPrivateQuestionAdmission = oauth ? { ...launch, oauth: true } : launch;
       return validDockerLaunch(admission) ? admission : undefined;
     },
@@ -253,7 +275,7 @@ export function postgresPrivateQuestionTasks(db: QuestionDb, imageKey?: Buffer):
         (t."payloadJson"->'projectCapacityWait'->>'taskId' = t.id AND
           t."payloadJson"->'projectCapacityWait'->>'priorDelay' IS NULL)) AND ${currentDockerView}
         AND EXISTS (SELECT 1 FROM "AgentCredential" c WHERE c.id = ${admission.credentialId}
-          AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.agent = 'codex'
+          AND c."ownerGitlabUserId" = ${admission.credentialOwnerGitlabUserId ?? admission.gitlabUserId} AND c.agent = 'codex'
           AND c.method::text = ${admission.oauth ? "oauth" : "apikey"} AND c."disabledReason" IS NULL)` : Prisma.sql`FALSE`;
       await db.$executeRaw(Prisma.sql`
         WITH candidate AS MATERIALIZED (
@@ -288,8 +310,9 @@ export function postgresPrivateQuestionTasks(db: QuestionDb, imageKey?: Buffer):
           "payloadJson" = (t."payloadJson" - 'projectCapacityWait') || jsonb_build_object('privateDockerRuntimeId', ${runtimeId ?? null}::text),
           "runClaimUntil" = ${claimUntil}, "startedAt" = clock_timestamp() AT TIME ZONE 'UTC', "workerPhase" = 'PREPARING'
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
-          JOIN credential c ON c."ownerGitlabUserId" = q."gitlabUserId"
+          CROSS JOIN credential c
         WHERE t.id = ${admission.taskId} AND ${dockerAdmissionMatches(admission)} AND ${pendingDockerBinding}
+          AND ${credentialOwner}
           AND ${claimUntil} > (clock_timestamp() AT TIME ZONE 'UTC')`);
     },
   };

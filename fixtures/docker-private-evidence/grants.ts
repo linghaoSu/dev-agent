@@ -35,7 +35,7 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     }] }),
   };
   let userId = scope.gitlabUserId;
-  let role = 20;
+  let role = 30;
   const access = {
     getTask: database.tasks.getTask.bind(database.tasks),
     userAuth: { authenticateUserId: async () => ({
@@ -70,7 +70,7 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
   userId--;
   role = 10;
   assert.equal(await primary.authorize(scope, identity, signal), null);
-  role = 20;
+  role = 30;
 
   const grants = await Promise.all([
     primary.authorize(scope, identity, signal),
@@ -86,7 +86,7 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
   await database.assertGrantStoredOnlyAsHash(scope.questionId, live.bearer);
   role = 10;
   assert.equal(await secondary.verifyResponses(scope, identity, live.bearer), false);
-  role = 20;
+  role = 30;
   const receipt = { ...identity, exitCode: 0, removed: true } as const;
   const failure = { ...identity, outcome: "failed", removed: true } as const;
   assert.equal(await database.secondary.stage(scope, receipt, "private answer"), false);
@@ -211,7 +211,7 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     role = 10;
     staleRequest.end(payload.slice(1));
     assert.equal(await staleResponse.promise, 401);
-    role = 20;
+    role = 30;
     assert.equal(posts, 0);
     const encodedPrompt = JSON.stringify({ model: "gpt-6.2-sol", input: "\u0000".repeat(128 * 1024) });
     assert(Buffer.byteLength(encodedPrompt) > 768 * 1024);
