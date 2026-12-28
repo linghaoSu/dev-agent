@@ -432,6 +432,17 @@ describe("generic private OAuth Responses are validated before the CLI sees any 
     expect(f.record).not.toHaveBeenCalled();
   });
 
+  it("resolves a read from an output item when the terminal event omits output", async () => {
+    const f = await fixture("oauth");
+    const item = { type: "message", role: "assistant", content: [{ type: "output_text",
+      text: JSON.stringify({ review_read: [{ tool: "list_changed_files" }] }) }] };
+    f.fetch.mockResolvedValueOnce(new Response(frame("response.output_item.done", { item }) + "\n\n" +
+      frame("response.completed", { response: { id: "resp_bound" } }) + "\n\n"));
+    expect(await new Response((await f.send())?.stream).text()).toBe("synthetic output");
+    expect(f.fetch).toHaveBeenCalledTimes(2);
+    expect(f.consume).toHaveBeenCalledOnce();
+  });
+
   it("accepts the v0.174 minimal completed stream and never promotes commentary", async () => {
     const f = await fixture("oauth");
     const item = { type: "message", role: "assistant", content: [{ type: "output_text", text: answer }] };

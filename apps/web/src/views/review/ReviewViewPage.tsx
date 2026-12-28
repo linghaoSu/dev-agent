@@ -988,7 +988,7 @@ function ReviewWorkspace({
       setQuestionDialog(current => current && { ...current, open: false });
     } else if (findChatCode(mainRef.current, target).length) return;
     openAndScroll([hunkId, fileFoldKey(target.fileId)], null);
-    const next = new URLSearchParams(searchParams);
+    const next = new URLSearchParams(fromAnswer ? filesSearch(target.fileId) : searchParams);
     next.set("hunk", hunkId);
     next.set("side", side);
     next.set("line", String(line));

@@ -1,6 +1,6 @@
 import { cn } from "../../lib/utils.ts";
 import { CodeBlock, CodeBlockCopyButton } from "./code-block.tsx";
-import { Children, Suspense, isValidElement, lazy, type ComponentProps, type ReactNode } from "react";
+import { Children, Suspense, createContext, isValidElement, lazy, useContext, type ComponentProps, type ReactNode } from "react";
 
 /**
  * Streaming markdown for agent prose (assistant messages, reasoning, subagent
@@ -111,7 +111,7 @@ function textOf(children: ReactNode): string {
  * fenced code, so this one component has to split the two cases. Supplying
  * `code` replaces Streamdown's handling of both.
  */
-export function MarkdownCode({ children, className, ...props }: ComponentProps<"code"> & { "data-block"?: unknown }) {
+export function MarkdownCode({ children, className, ...props }: ComponentProps<"code"> & { node?: unknown; "data-block"?: unknown }) {
   if (!("data-block" in props)) {
     // Inline code keeps the PROSE pill.
     return <code className={className}>{children}</code>;
@@ -125,6 +125,14 @@ export function MarkdownCode({ children, className, ...props }: ComponentProps<"
 }
 
 const COMPONENTS = { code: MarkdownCode };
+const PrivateLink = createContext<MarkdownProps["privateLink"]>(undefined);
+
+// Stable component identity keeps the citation button focused when the code dialog closes.
+function PrivateAnchor({ href, children }: ComponentProps<"a"> & { node?: unknown }) {
+  const render = useContext(PrivateLink);
+  return <>{href && render ? render(href, children) : children}</>;
+}
+const PRIVATE_COMPONENTS = { ...COMPONENTS, a: PrivateAnchor };
 const PRIVATE_PROSE = {
   skipHtml: true, unwrapDisallowed: true,
   allowedElements: ["a", "p", "strong", "em", "s", "del", "code", "pre", "ul", "ol", "li", "blockquote",
@@ -135,18 +143,19 @@ export function Markdown({ children, className, isStreaming = false, privateAnsw
   return (
     <div className={cn(PROSE, className)} {...props}>
       <Suspense fallback={<PlainText>{children}</PlainText>}>
-        <Streamdown
-          {...(privateAnswer ? PRIVATE_PROSE : {})}
-          components={privateAnswer ? { ...COMPONENTS, a: ({ href, children }: ComponentProps<"a"> & { node?: unknown }) =>
-            <>{href && privateLink ? privateLink(href, children) : children}</> } : COMPONENTS}
-          // Streamdown's code header/copy/download chrome is replaced wholesale
-          // by CodeBlock's own copy button, so its controls must be off or both
-          // would render.
-          controls={{ code: false }}
-          parseIncompleteMarkdown={isStreaming}
-        >
-          {children}
-        </Streamdown>
+        <PrivateLink.Provider value={privateLink}>
+          <Streamdown
+            {...(privateAnswer ? PRIVATE_PROSE : {})}
+            components={privateAnswer ? PRIVATE_COMPONENTS : COMPONENTS}
+            // Streamdown's code header/copy/download chrome is replaced wholesale
+            // by CodeBlock's own copy button, so its controls must be off or both
+            // would render.
+            controls={{ code: false }}
+            parseIncompleteMarkdown={isStreaming}
+          >
+            {children}
+          </Streamdown>
+        </PrivateLink.Provider>
       </Suspense>
     </div>
   );

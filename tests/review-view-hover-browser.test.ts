@@ -235,12 +235,16 @@ if (location.pathname === "/reviews/signed-out") {
   const citation = () => document.querySelector(questionDialog + ' .rv-claim[data-evidence-id="chat-private-answer-0"]');
   await wait(citation, "answer citations missing");
   const detail = () => document.querySelector(".rv-ev-dialog[open]");
+  if (matchMedia("(hover: hover)").matches) {
+    citation().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+    await wait(() => document.querySelector(".rv-ev-preview")?.textContent.includes("new line"), "citation hover preview missing");
+  }
   citation().focus();
   citation().click();
   await wait(() => detail()?.textContent.includes("new line"), "changed source did not open");
   detail().querySelector('[aria-label="下一条证据"]').click();
   await wait(() => detail()?.textContent.includes("unchanged caller") && detail().textContent.includes("diff 外"), "unchanged source missing");
-  detail().querySelector('[aria-label="上一条证据"]').click();
+  pressKey(detail().querySelector(".rv-ev-frame"), "ArrowLeft");
   await wait(() => detail()?.textContent.includes("new line"), "first source not restored");
   detail().querySelector('[aria-label="关闭证据详情"]').click();
   await wait(() => !detail() && document.activeElement === citation(), "code dialog did not return focus to the answer");

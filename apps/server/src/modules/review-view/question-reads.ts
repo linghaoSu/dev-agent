@@ -156,15 +156,21 @@ export async function reviewResponse(stream: ReadableStream<Uint8Array>, sse: bo
   let response;
   try {
     if (sse) {
+      const finished: unknown[] = [];
       for (const frame of raw.split(/\r?\n\r?\n/)) {
         const data = frame.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
         if (!data || data === "[DONE]") continue;
         const event = JSON.parse(data);
-        if (event.type === "response.completed") response = event.response;
+        // A minimal Codex stream only sends the final message in output_item.done.
+        if (event.type === "response.output_item.done") finished.push(event.item);
+        if (event.type === "response.completed" && event.response) {
+          response = { status: "completed", output: finished, ...event.response };
+        }
       }
     } else response = JSON.parse(raw);
   } catch { response = undefined; }
-  const messages = Array.isArray(response?.output) && response.output.filter((item: {type?: string}) => item?.type !== "reasoning");
+  const messages = Array.isArray(response?.output) && response.output.filter(
+    (item: { type?: string; phase?: string }) => item?.type !== "reasoning" && item?.phase !== "commentary");
   const message = messages?.length === 1 ? messages[0] : undefined;
   if (response?.status === "completed" && message?.type === "message" && message.role === "assistant" &&
       message.content?.length === 1 && message.content[0]?.type === "output_text" && typeof message.content[0].text === "string") {
