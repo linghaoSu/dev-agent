@@ -149,6 +149,9 @@ if (location.pathname === "/reviews/signed-out") {
   history.back();
   await wait(() => history.state?.usr?.rvReturn?.anchor?.id === "origin-note" &&
     Math.abs(thread().getBoundingClientRect().top - beforeThread) <= 2, "discussion was not restored on return");
+  // Headless Chromium has no pointing device. Exercise the desktop pointer path.
+  const media = window.matchMedia.bind(window);
+  window.matchMedia = query => media(query === "(hover: hover)" ? "all" : query);
   await render("private-selection", 14);
   const questionDialog = 'dialog[aria-label="智能问答"][open]';
   const openQuestions = () => [...document.querySelectorAll(".rv-main-inner .rv-chat-launcher")]
@@ -246,12 +249,13 @@ if (location.pathname === "/reviews/signed-out") {
     await document.fonts.ready;
     if (!(await fetch("/private-dialog-" + name)).ok) throw new Error("Private dialog capture failed: " + name);
   };
-  if (matchMedia("(hover: hover)").matches) {
-    citation().scrollIntoView({ block: "center" });
-    citation().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
-    await wait(() => document.querySelector(".rv-ev-preview")?.textContent.includes("new line"), "citation hover preview missing");
-    await captureChat("preview");
-  }
+  window.matchMedia = media;
+  citation().scrollIntoView({ block: "center", behavior: "instant" });
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  citation().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+  await wait(() => document.querySelector(".rv-ev-preview")?.textContent.includes("new line"), "citation hover preview missing");
+  await captureChat("preview");
+  citation().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
   citation().focus();
   citation().click();
   await wait(() => detail()?.textContent.includes("new line"), "changed source did not open");
