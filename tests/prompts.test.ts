@@ -833,7 +833,7 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("Match the root cause, trigger and impact");
     expect(prompt).toContain("even on an open thread");
     expect(prompt).toContain("A bot, automatic or unknown resolution is not a human decision");
-    expect(prompt).toContain("Report distinct risks independently");
+    expect(prompt).toContain("Report distinct risks independently outside the accepted scope");
     expect(prompt).toContain("new evidence materially changes the risk");
   });
 

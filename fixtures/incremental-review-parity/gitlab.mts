@@ -70,6 +70,7 @@ export async function startIncrementalGitLab(input: {
     created_at: new Date().toISOString() };
   let nextReviewNoteId = sourceNote.id + 1;
   const notes = new Map([[sourceNote.id, sourceNote]]);
+  notes.set(70, { ...sourceNote, id: 70, body: "/fix Users validate custom configuration" });
   const updates = new Map<number, Set<string>>();
   const completedNotes: string[] = [];
   const recordCompletedNote = (body: string) => {

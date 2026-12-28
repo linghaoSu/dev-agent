@@ -142,7 +142,9 @@ export async function reviewCases(mode, root, compiler) {
       } else await storage.publishNewTransferred(1, previous, old.index, 128 << 20);
       const impact = codeImpactProvider(storage);
       const input = { config, task: { trigger: "MR_UPDATED_REVIEW", headSha: head }, cwd, baseSha: base,
-        previous: { headSha: previous, findings: [], streak: 0 } };
+        previous: { headSha: previous, findings: [
+          { title: "Custom configuration cannot be exported", body: "Export failed", location: { path: "src/fees.ts", line: 3 } },
+        ], streak: 0 } };
       let first;
       for (const round of [1, 2]) {
         const full = await decideIncrementalReview({ ...input, config: { ...config, enabled: false } });
@@ -165,6 +167,8 @@ export async function reviewCases(mode, root, compiler) {
         const selected = narrowed ? [...new Set([...scope.files, ...scope.affected].map(entry => entry.path))].sort() : current.files;
         if (narrowed) {
           const prompt = incrementalReviewStatement(scope);
+          assert(prompt.includes("outside the scope of verified /fix decisions"));
+          assert(prompt.includes("Custom configuration cannot be exported"));
           assert.equal(selected.length, 2 * changed.length);
           for (const mod of changed) {
             assert(prompt.includes("packages/" + mod + "/index.ts: lines 2"));
