@@ -28,7 +28,7 @@ func TestBoundedCandidateOutput(t *testing.T) {
 
 func TestImplementationCandidateExportsChangesWithoutMovingHead(t *testing.T) {
 	if os.Geteuid() != 0 {
-		t.Skip("the Runner must launch Git with its configured unprivileged UID")
+		t.Skip("the Runner requires its configured UID")
 	}
 	root, err := os.MkdirTemp("", "substrate-git-candidate-")
 	if err != nil {
@@ -77,6 +77,52 @@ func TestImplementationCandidateExportsChangesWithoutMovingHead(t *testing.T) {
 	if _, err := runner.exportImplementationCandidate(strings.Repeat("a", 40)); err == nil {
 		t.Fatal("implementation cannot export a different base")
 	}
+	checkpoint, err := runner.mrWorkspace(base)
+	if err != nil || len(checkpoint.Work) == 0 || len(checkpoint.Staged) > 0 {
+		t.Fatalf("expected an unstaged checkpoint: %v", err)
+	}
+	git("clean", "-fd")
+	if !runner.importMRWorkspace(base, checkpoint) || runner.importMRWorkspace(strings.Repeat("b", 40), checkpoint) {
+		t.Fatal("MR workspace was not bound to the original base")
+	}
+	// A restarted supervisor can continue the pinned process once, preserving both index and working tree.
+	for i := 1; i < 17; i++ {
+		if err := os.WriteFile(filepath.Join(workdir, fmt.Sprintf("change-%d", i)), []byte("draft"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", "change-1")
+	input := StartRequest{Implementation: true, TargetSHA: base, MRScope: strings.Repeat("c", 64), RetryMR: true, Prompt: "approved"}
+	runner.current = &Receipt{RunID: "original", State: "running", TargetSHA: base, Implementation: true,
+		MRScope: input.MRScope, PromptDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(input.Prompt))), ProcessGroup: 9999999}
+	if err := runner.persist(); err != nil {
+		t.Fatal(err)
+	}
+	resumed := New(workdir, output, "/bin/false")
+	if err := resumed.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	first, status := resumed.Start("original", input)
+	if status != Started || first.Interrupted == nil || first.Interrupted.ProcessGroup != 9999999 {
+		t.Fatalf("expected one replacement process, got %v", status)
+	}
+	<-resumed.done
+	second, status := resumed.Start("original", input)
+	if status != AlreadyStarted || first.ProcessGroup != second.ProcessGroup || second.WorkspaceDigest == "" ||
+		git("diff", "--cached", "--name-only") != "change-1" || len(strings.Split(git("status", "--porcelain"), "\n")) != 17 {
+		t.Fatalf("replayed MR lost its checkpoint or launched twice: %+v", second)
+	}
+	second.State, second.WorkspaceDigest = "running", ""
+	resumed.current = &second
+	if err := resumed.persist(); err != nil {
+		t.Fatal(err)
+	}
+	if err := resumed.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if prior, status := resumed.Start("original", input); status != AlreadyStarted || prior.WorkspaceDigest == "" {
+		t.Fatal("a second interruption must preserve changes for a manual retry")
+	}
 	applied, err := runner.exportImplementationCandidate(base)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +168,7 @@ func TestImplementationExportIsUnavailableInProfileAndClaude(t *testing.T) {
 func newCommitsRunner(t *testing.T) (*Runner, func(...string) string) {
 	t.Helper()
 	if os.Geteuid() != 0 {
-		t.Skip("the Runner must launch Git with its configured unprivileged UID")
+		t.Skip("the Runner requires its configured UID")
 	}
 	root, err := os.MkdirTemp("", "substrate-commits-candidate-")
 	if err != nil {

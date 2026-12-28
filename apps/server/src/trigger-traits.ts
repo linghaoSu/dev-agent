@@ -83,7 +83,7 @@ export const TRIGGER_TRAITS = {
 
   MR_FIX_PLAN: { writesToRepo: false, pushesFromContainer: false, noPlanCapable: false, mrContext: "fix" },
   MR_FIX_PLAN_REVISED: { writesToRepo: false, pushesFromContainer: false, noPlanCapable: false, mrContext: "fix" },
-  MR_FIX_PLAN_APPROVED_IMPLEMENTATION: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: false, mrContext: "fix" },
+  MR_FIX_PLAN_APPROVED_IMPLEMENTATION: { writesToRepo: true, pushesFromContainer: false, noPlanCapable: false, mrContext: "fix" },
 
   // MR_REVIEW_FOLLOWUP and SLASH_BATCH push the MR branch but historically
   // fetch no MR context snapshot; mrContext stays null to preserve that.

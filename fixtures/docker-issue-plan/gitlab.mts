@@ -119,6 +119,11 @@ export async function startIssueGitLab(
           if (rebase) {
             supplied[`${mrPath}/notes`] = notes;
             const sourcePath = `/api/v4/projects/${sourceProjectId}`;
+            const commit = revision("feature");
+            if (url.pathname === `${sourcePath}/repository/commits/${commit}`) {
+              const [parent, author_email, committer_email] = git("--git-dir", sourceBare, "show", "-s", "--format=%P%n%ae%n%ce", commit).split("\n");
+              return json(reply, { id: commit, parent_ids: [parent], author_email, committer_email });
+            }
             supplied[`${sourcePath}/repository/branches/feature`] = { name: "feature", commit: { id: revision("feature") },
               can_push: request.headers.authorization === "Bearer synthetic-oauth" };
             supplied[`${path}/repository/branches/main`] = { name: "main", commit: { id: targetRevision("main") }, can_push: false };

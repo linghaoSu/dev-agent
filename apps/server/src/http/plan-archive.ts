@@ -9,7 +9,8 @@ import { readFile } from "node:fs/promises";
 import { Marked } from "marked";
 import { decodeHTMLAttribute } from "entities";
 import { buildLocalPlannotatorProxyUrl } from "../local-plannotator.ts";
-import { planReviewUrl } from "../plan-artifacts.ts";
+import { taskConsoleUrl } from "../reporter.ts";
+import { planHash, planReviewUrl } from "../plan-artifacts.ts";
 import type { AppConfig } from "../config.ts";
 import type { IssuePlanAction, IssuePlanArtifact, MergeRequestPlanAction, MergeRequestPlanArtifact, PlanArtifactStore, TaskStore } from "../store.ts";
 import type { FastifyReply } from "fastify";
@@ -60,6 +61,9 @@ export async function loadPlanArchiveContext(store: TaskStore, artifactId: strin
   let markdown = "";
   try {
     markdown = await readFile(artifact.sourcePath, "utf8");
+    if (isMergeRequestPlanArtifact(artifact) && artifact.approvedAt && planHash(markdown) !== artifact.planHash) {
+      markdown = "The original approved plan is unavailable. Its content does not match the approved version.";
+    }
   } catch {
     markdown = "Plan source file is no longer available.";
   }
@@ -337,6 +341,9 @@ export function renderPlanArchivePage(input: PlanArchiveDisplay & {
   scriptNonce: string;
 }): string {
   const artifact = input.artifact;
+  const implementation = artifact.implementationTaskId;
+  const implementationUrl = implementation && isMergeRequestPlanArtifact(artifact)
+    ? taskConsoleUrl(input.publicBaseUrl, implementation) : undefined;
   const targetTitle = isMergeRequestPlanArtifact(artifact)
     ? input.task.mergeRequest?.title
       ? `!${artifact.mergeRequestIid} ${input.task.mergeRequest.title}`
@@ -432,7 +439,9 @@ export function renderPlanArchivePage(input: PlanArchiveDisplay & {
           <dt>Archive</dt><dd><a href="${escapeHtml(input.archiveUrl)}">${escapeHtml(input.archiveUrl)}</a></dd>
           <dt>Review</dt><dd>${reviewUrl ? `<a href="${escapeHtml(reviewUrl)}">${escapeHtml(reviewUrl)}</a>`
             : input.localAnnotationUnavailable ? "Unavailable" : "generating"}</dd>
-          <dt>Implementation</dt><dd>${artifact.implementationTaskId ? `<code>${escapeHtml(artifact.implementationTaskId)}</code>` : "not queued"}</dd>
+          <dt>Implementation</dt><dd>${implementationUrl && implementation
+            ? `<a href="${escapeHtml(implementationUrl)}">${escapeHtml(implementation)}</a>`
+            : implementation ? `<code>${escapeHtml(implementation)}</code>` : "not queued"}</dd>
           ${isMergeRequestPlanArtifact(artifact) ? "" : `<dt>Draft MR</dt><dd>${artifact.draftMergeRequestWebUrl ? `<a href="${escapeHtml(artifact.draftMergeRequestWebUrl)}">${escapeHtml(artifact.draftMergeRequestWebUrl)}</a>` : "not created"}</dd>`}
         </dl>
       </section>

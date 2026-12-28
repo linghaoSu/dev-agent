@@ -11,6 +11,8 @@ import { loadConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import type { CredentialAttributionWithMethod } from "../../apps/server/src/credential-gate.ts";
 import { cancelMergeRequestReviewTask } from "../../apps/server/src/http/task-enqueue.ts";
+import { planHash } from "../../apps/server/src/plan-artifacts.ts";
+import { createDockerMrWorkspaceFence } from "../../apps/server/src/runtime/docker/mr-workspace-fence.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
@@ -198,7 +200,14 @@ async function runWorker(root: string, origin: string, image: string, taskId: st
     return run(...args);
   };
   router.executePrompt = async () => { throw Error("Unexpected one-shot execution"); };
-  const worker = await createEnforceWorker(store, config, router, undefined, { workspaceProvider, gitlabClient });
+  const worker = await createEnforceWorker(store, config, router, undefined, { workspaceProvider, gitlabClient,
+    ...(origin.startsWith("https:") ? {
+      ownDockerMrWorkspace: createDockerMrWorkspaceFence(db),
+      userAuth: { hasWriteScope: () => true, authenticateUserId: async (id: number) => id === 1 ? {
+        id, username: "fixture", name: "Fixture", email: "fixture@example.com", accessToken: "synthetic-oauth",
+        scopes: ["api", "write_repository"], accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+      } : undefined },
+    } : {}) });
   const queue = createTaskQueue(undefined);
   let done!: () => void;
   const completed = new Promise<void>(resolve => { done = resolve; });
@@ -282,20 +291,43 @@ async function verifyNativeShutdown(git: Awaited<ReturnType<typeof startIssueGit
   }
 }
 
+async function approvedTask(root: string, git: Awaited<ReturnType<typeof startIssueGitLab>>, iid: number) {
+  const project = { id: 1, pathWithNamespace: "synthetic/project", defaultBranch: "main" };
+  const mergeRequest = { iid, sourceBranch: "feature", targetBranch: "main",
+    sourceProject: { id: git.sourceProjectId, pathWithNamespace: git.sourceProjectPath, defaultBranch: "main" }, targetProject: project };
+  const actor = { gitlabUserId: 1, username: "fixture" };
+  const scope = { projectId: project.id, mergeRequestIid: iid, generation: 1, headSha: git.head };
+  await store.upsertMergeRequestLifecycle({ ...scope, status: "OPEN", workspacePath: "", containerId: "" });
+  const common = { project, mergeRequest, headSha: git.head, generation: 1, agent: "codex" as const, triggerActor: actor };
+  const plan = await store.createTask({ ...common, trigger: "MR_FIX_PLAN", payload: {} });
+  await store.updateTask(plan.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+  const sourcePath = join(root, "approved.md"), text = "# Fix the retained draft";
+  await writeFile(sourcePath, text);
+  const artifact = await store.createMergeRequestPlanArtifact({ ...scope, taskId: plan.id, sourcePath,
+    sourceBranch: "feature", targetBranch: "main", planHash: planHash(text), sourceTokenHash: planHash("synthetic"),
+    publicSourceUrl: "https://dev-agent.example/source", plannotatorUrl: "https://dev-agent.example/plan" });
+  const pin = { artifactId: artifact.id, approvalNoteId: "42", planHash: artifact.planHash };
+  const task = await store.createTask({ ...common, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: actor,
+    payload: { approvedPlan: { ...pin, ...scope, publicSourceUrl: artifact.publicSourceUrl, plannotatorUrl: artifact.plannotatorUrl } } });
+  assert.equal((await store.approveMergeRequestPlanArtifact({ ...pin, approvalActor: actor, implementationTaskId: task.id })).status, "approved");
+  return { task };
+}
+
 async function scenario(
-  mode: "complete" | "caller-loss" | "stream-loss" | "start-reply-loss" | "receipt-recover" | "receipt-closed" | "capture-recover",
+  mode: "approved" | "complete" | "caller-loss" | "stream-loss" | "start-reply-loss" | "receipt-recover" | "receipt-closed" | "capture-recover",
   loseCancellationReply = false,
 ) {
+  const approved = mode === "approved";
   const complete = mode === "complete";
   const interruptedConnection = mode === "stream-loss" || mode === "start-reply-loss";
   const delegated = mode === "capture-recover";
   const receipt = mode === "receipt-closed" ? "closed" : mode === "receipt-recover" || delegated ? "recover" : undefined;
-  const iid = loseCancellationReply ? 8 : delegated ? 7 : receipt === "closed" ? 4 : receipt === "recover" ? 3 : mode === "start-reply-loss" ? 6 : mode === "stream-loss" ? 5 : complete ? 2 : 1;
+  const iid = approved ? 9 : loseCancellationReply ? 8 : delegated ? 7 : receipt === "closed" ? 4 : receipt === "recover" ? 3 : mode === "start-reply-loss" ? 6 : mode === "stream-loss" ? 5 : complete ? 2 : 1;
   const root = await realpath(await mkdtemp(join(tmpdir(), "retained-worker-")));
   const gitRoot = join(root, "git");
   await mkdir(gitRoot);
   await mkdir(join(root, "credentials", enforceCredentialId("codex")), { recursive: true });
-  const git = await startIssueGitLab(gitRoot, true, iid);
+  const git = await startIssueGitLab(gitRoot, true, iid, undefined, approved ? "commits" : false);
   const image = "dev-agent-retained-worker:fixture";
   const children = new Set<ReturnType<typeof spawn>>();
   const containers = new Set<string>();
@@ -322,7 +354,7 @@ async function scenario(
     execFileSync("docker", ["build", "--network", "none", "-t", image, "-f", "-", "fixtures/docker-retained-worker"], {
       input: `FROM ${baseImage}\nCOPY codex.mjs /opt/retained-fixture/codex.mjs\n`, timeout: 90_000, stdio: ["pipe", "inherit", "inherit"],
     });
-    const { task } = await store.reserveMergeRequestReviewTask({
+    const { task } = approved ? await approvedTask(root, git, iid) : await store.reserveMergeRequestReviewTask({
       trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
       project: { id: 1, pathWithNamespace: "synthetic/project", defaultBranch: "main" },
       mergeRequest: { iid, sourceBranch: "feature", targetBranch: "main", title: "Synthetic retained review" },
@@ -331,7 +363,8 @@ async function scenario(
     const start = async (mode: string) => {
       if (delegated) return startService(mode, ["/app/fixtures/docker-retained-worker/reclaim.mts", root, git.origin, image, task.id, mode], {});
       const child = spawn(process.execPath, ["--import", "tsx", process.argv[1]!, root, git.origin, image, task.id, mode],
-        { stdio: mode === "receipt-owner" ? ["ignore", "inherit", "inherit", "ipc"] : ["ignore", "inherit", "inherit"] });
+        { ...(approved && { env: { ...process.env, NODE_EXTRA_CA_CERTS: process.env.GIT_SSL_CAINFO } }),
+          stdio: mode === "receipt-owner" ? ["ignore", "inherit", "inherit", "ipc"] : ["ignore", "inherit", "inherit"] });
       children.add(child);
       const exit = once(child, "exit").finally(() => children.delete(child));
       return { child, exit, container: undefined };
@@ -534,6 +567,39 @@ async function scenario(
     assert.deepEqual(await second.exit, [0, null]);
     const retained = await store.getTask(task.id);
     assert(retained);
+    if (approved) {
+      assert.match(retained.errorMessage ?? "", /仍在运行/);
+      assert.equal(git.authorizedPushes, 0);
+      docker("rm", "-f", original.id);
+      await writeFile(join(original.workspace, "resume-approved-mr"), "resume");
+      await writeFile(join(original.workspace, "draft-0"), "staged");
+      execFileSync("git", ["-C", original.workspace, "add", "draft-0"]);
+      for (let i = 0; i < 17; i++) await writeFile(join(original.workspace, "draft-" + i), "original-" + i);
+      await db.task.update({ where: { id: task.id }, data: { runClaimUntil: new Date(0) } });
+      const replacement = await start("recover");
+      await observe("approved implementation recovery", async () => replacement.child.exitCode ?? undefined);
+      assert.deepEqual(await replacement.exit, [0, null]);
+      const completed = (await store.getTask(task.id))!;
+      if (completed.status !== "COMPLETED") {
+        const logs = await store.getLogs(task.id);
+        console.log("Approved MR recovery", JSON.stringify({
+          status: completed.status, pushes: git.authorizedPushes,
+          diagnostics: logs.filter(log => log.stream === "system" || log.stream === "stderr").slice(-8)
+            .map(log => log.message.replaceAll("synthetic-oauth", "[fixture]").replaceAll("synthetic-retained-token", "[fixture]").slice(0, 180)),
+        }));
+      }
+      assert.equal(completed.status, "COMPLETED", completed.errorMessage);
+      assert.notEqual(completed.workspacePath, original.workspace);
+      assert.equal((completed.payload as { mrRecovery: { automatic: boolean } }).mrRecovery.automatic, true);
+      assert.equal(await readFile(sentinel, "utf8"), "original working tree");
+      assert.equal(git.authorizedPushes, 1);
+      assert.equal(git.sourceParent(), git.head);
+      assert.equal(git.targetRevision("feature"), git.head);
+      assert.equal(git.targetRevision("main"), git.targetHead);
+      assert.equal(completed.reportableHeadSha, git.revision("feature"));
+      console.log("Approved MR recovered 17 files once and published only to the authorized fork");
+      return;
+    }
     assert.equal(retained.errorMessage,
       "A previous retained Docker execution is unconfirmed. Retained Docker recovery is unavailable on this worker. Its workspace was preserved without restarting it.");
     assert.equal(retained.status, "RUNNING");
@@ -566,6 +632,11 @@ async function scenario(
         const assembly = await prepareDockerRetainedExecAssembly({ workspaceRoot: join(root, "workspaces"), db: storeClient });
         assert(assembly);
         const apiRunner = assembly.runner;
+        const bound = { taskId: task.id, containerId: original.id, containerName: retained.containerId!,
+          imageId: docker("inspect", "--format", "{{.Image}}", original.id), engineId: docker("info", "--format", "{{.ID}}"),
+          execId: stored.execId, commandHash: stored.commandHash };
+        assert.equal(await apiRunner.inspectMrExecution(bound), "running");
+        assert.equal(await apiRunner.inspectMrExecution({ ...bound, engineId: "different-engine" }), "unknown");
         const cancelQueue = createTaskQueue(undefined);
         try {
           const config = loadConfig({ GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-retained-token",
@@ -601,6 +672,10 @@ async function scenario(
           assert.equal(stopped.ContainerID, original.id);
           assert.equal((await engine.inspectContainer(original.id)).State.Running, true);
           assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
+          assert.equal(await apiRunner.inspectMrExecution(bound), "stopped");
+          assert.equal((await engine.inspectContainer(original.id)).State.Running, true);
+          assert.equal(await apiRunner.inspectMrExecution(bound, true), "stopped");
+          assert.equal(await apiRunner.inspectMrExecution(bound), "stopped");
           console.log("Ordinary Docker review cancellation stopped the original Exec after loss of the Start reply");
           if (loseCancellationReply) {
             assert.equal(stopRequests, 1);
@@ -632,6 +707,8 @@ async function scenario(
     }));
     for (const id of docker("ps", "-aq", "--filter", `ancestor=${image}`).split("\n").filter(Boolean)) docker("rm", "-f", id);
     await git.close();
+    // Git object directories were created by the disposable Runner UID.
+    if (approved) execFileSync("sudo", ["chown", "--no-dereference", "-R", String(process.getuid!()), root]);
     await rm(root, { recursive: true, force: true });
   }
 }
@@ -651,6 +728,7 @@ try {
     }
     await scenario("complete");
     await scenario("caller-loss");
+    await scenario("approved");
     await scenario("stream-loss");
     await scenario("start-reply-loss");
     await store.createCredential(copilotCredential);

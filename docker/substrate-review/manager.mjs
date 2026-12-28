@@ -9,6 +9,8 @@ import { prepareProjectNotice } from "./profile-input.mjs";
 import { actorOrigin, checkoutReceipt, runnerFailureStage, validViewRound, discoverReview, poll, readSmall, request, startRunnerRun } from "./actor-io.mjs";
 
 let runnerVerified = false;
+let mrWorkspace;
+let cancelledMr = false;
 let activityReader;
 let finalAnswerFailure;
 let finalAnswerDeclineReason;
@@ -297,6 +299,17 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
     } : {}),
   };
   if (Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) throw new Error("Review input exceeds Runner request limit");
+  if (mrWorkspace) {
+    body.mrScope = createHash("sha256").update(JSON.stringify([runId, input.actorUid, input.approvedPlan.artifactId,
+      input.approvedPlan.planHash, targetSha])).digest("hex");
+    const { workspace, cancelled } = await mrWorkspace("open");
+    if (cancelled) throw new Error("MR implementation cancelled");
+    if (workspace) {
+      if (createHash("sha256").update(workspace.changes).digest("hex") !== workspace.digest) throw new Error("Invalid workspace proof");
+      body.mrWorkspace = JSON.parse(workspace.changes);
+      if (body.mrWorkspace.baseSha !== targetSha) throw new Error("Invalid workspace baseline");
+    }
+  }
   const { status, start } = await startRunnerRun(runUrl, { body, token, signal: execution, browserPending });
   if (status === browserPending) {
     if (browserHandoff) stage = "browser-start";
@@ -316,10 +329,33 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
       return undefined;
     });
   }
+  let lastStatus = 0;
   const terminal = await poll(async () => {
     const status = await request(runUrl, { signal: execution, token });
     if (!status) return undefined;
     validateReceipt(status, input, digest);
+    if (mrWorkspace) {
+      if (status.mrScope !== body.mrScope) throw new Error("MR execution identity changed");
+      if (status.state === "running" && Date.now() - lastStatus >= 3000) {
+        lastStatus = Date.now();
+        if ((await mrWorkspace("status")).cancelled) {
+          cancelledMr = true;
+          await request(runUrl, { method: "DELETE", token, signal: execution, codeOnly: true });
+        }
+      }
+      if (status.state === "failed" && status.error === "runner_restarted" && !status.interrupted && !status.candidate) {
+        const prior = JSON.parse(await readSmall(`${output}/result.json`, 16 * 1024));
+        validateReceipt(prior, input, digest);
+        if (prior.mrScope !== body.mrScope || prior.interrupted || prior.error !== status.error || prior.state !== status.state ||
+          prior.processGroup !== status.processGroup || !prior.processGroup) throw new Error("Unconfirmed MR runner exit");
+        const grant = await mrWorkspace("restart");
+        if (grant.waiting) return;
+        if (!grant.recover) throw new Error("MR recovery refused");
+        await waitForCheckout(input, execution);
+        await startRunnerRun(runUrl, { body: { ...body, retryMr: true }, token, signal: execution, browserPending });
+        return;
+      }
+    }
     await activityReader?.prepare?.().catch(() => undefined);
     if (status.state === "running") activityReader?.tick();
     return status.state === "running" ? undefined : status;
@@ -329,6 +365,15 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
   validateReceipt(saved, input, digest);
   if (saved.state !== terminal.state || saved.exitCode !== terminal.exitCode || saved.signal !== terminal.signal
     || !["exited", "failed", "cancelled"].includes(saved.state)) throw new Error("Runner result was not durable");
+  if (mrWorkspace) {
+    if (saved.mrScope !== body.mrScope || saved.workspaceDigest !== terminal.workspaceDigest ||
+        Boolean(saved.interrupted) !== Boolean(terminal.interrupted)) throw new Error("MR workspace identity changed");
+    if (saved.workspaceDigest && !saved.candidate) {
+      const changes = await readSmall(output + "/mr-workspace.json", 12 * 1024 * 1024);
+      if (createHash("sha256").update(changes).digest("hex") !== saved.workspaceDigest) throw new Error("Invalid MR changes");
+      if (!(await mrWorkspace("save", { digest: saved.workspaceDigest, changes })).saved) throw new Error("MR changes not saved");
+    }
+  }
   runnerVerified = true;
   if (browserHandoff) {
     stage = "browser-artifacts";
@@ -496,6 +541,15 @@ try {
   const wantsPreview = preview?.acceptsBrowserPreview(input);
   const bound = await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey, projectEnvironmentRevision: input.projectEnvironmentRevision }, signal,
     codeOnly: true, pending: [404], ...(wantsPreview && { responseHeader: preview.browserPreviewNonceHeader }) }), signal);
+  if (input.outputKind === "approved-mr-implementation" && input.supportsMrRecovery === true) {
+    mrWorkspace = (op, extra = {}) => {
+      const body = JSON.stringify({ op, targetSha: input.targetSha, ...extra });
+      return poll(() => request(runPath + "/mr-workspace", {
+        method: "POST", body, signature: signManagerBody(key, input, "mr-workspace", body), signal,
+        maxJsonBytes: 13 * 1024 * 1024, pending: [404],
+      }), signal);
+    };
+  }
   const issueRecording = (input.outputKind === "approved-issue-implementation" || input.outputKind === "direct-issue-implementation")
     && input.supportsBrowserRecording === true;
   const seal = issueRecording && input.outputKind === "approved-issue-implementation" && input.browserArtifactsVersion === 1 && input.supportsBrowserSeal === true
@@ -588,7 +642,7 @@ try {
     if (seal?.requested.aborted) await seal.finish(`${runnerUrl}/runs/${input.runId}`, token);
     await previewDone;
   }
-  if (!seal?.requested.aborted) {
+  if (!seal?.requested.aborted && !cancelledMr) {
     await publishResult(runPath, key, input, result, controller.signal, trustedGitRewrite, rebaseRole, environment);
   }
 } catch { console.error("Review manager failed"); process.exitCode = 1; }

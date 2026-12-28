@@ -189,6 +189,9 @@ export interface TaskExecutionEvidence {
 
 export interface Task {
   id: string;
+  /** Public, version-pinned MR plan reference. No source or annotation tokens. */
+  approvedMrPlan?: { artifactId: string; planHash: string; archivePath: string };
+  mrRecovery?: { mode: "inherit" | "fresh"; automatic: boolean; missing: boolean };
   /** Internal execution envelope; never visible through ordinary Task APIs. */
   privateReviewQuestion?: true;
   trigger: TriggerType;

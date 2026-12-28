@@ -160,15 +160,21 @@ describe("operator review rerun API", () => {
     } finally { await app.close(); }
   });
 
-  it.each(["MR_FIX_PLAN_REVISED", "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"] as const)(
-    "passes native admission after real console POST for %s without changing the approved source", async trigger => {
+  it.each([
+    ["MR_FIX_PLAN_REVISED", "substrate"],
+    ["MR_FIX_PLAN_APPROVED_IMPLEMENTATION", "substrate"],
+    ["MR_FIX_PLAN_APPROVED_IMPLEMENTATION", "docker"],
+  ] as const)("passes admission after console POST for %s on %s without changing the approved source", async (trigger, backend) => {
+      const native = backend === "substrate";
+      const route = (payload: object) => native ? payloadWithSubstrateReview(payload) : { ...payload, runnerRoute: "docker" };
       const store = new InMemoryStore();
       const queue = createQueue();
       const headSha = "a".repeat(40);
       const details = { state: "opened", iid: 45, project_id: 123, source_project_id: 123, source_branch: "feature",
         target_branch: "main", sha: headSha, diff_refs: { head_sha: headSha, base_sha: "b".repeat(40) } };
       const getMergeRequest = vi.fn(async () => details);
-      const app = await createEnforceServerApp({ config: createConfig(), store, queue,
+      let nativeAvailable = native;
+      const app = await createEnforceServerApp({ config: createConfig(), store, queue, nativeReviewScope: () => nativeAvailable,
         runner: createRunner() as unknown as DockerAgentRunner, gitlabClient: { getMergeRequest } });
       try {
         const projectId = 123, mergeRequestIid = 45, generation = 1;
@@ -188,23 +194,43 @@ describe("operator review rerun API", () => {
         const pinned = approved ? { ...base, approvedPlan: { artifactId, planHash, approvalNoteId } }
           : mergeRunnerContextReusePayload({ ...base, mrFixPlan: { previousArtifactId: artifactId, previousPlanHash: planHash } },
             runnerContextReuseEnabled("mr_fix_plan", { ...scope, source: "plan_artifact", taskId: plan.id, artifactId, planHash }));
-        const source = await store.createTask(createReviewInput({ trigger, headSha, payload: payloadWithSubstrateReview(pinned),
+        const source = await store.createTask(createReviewInput({ trigger, headSha, payload: route(pinned),
           ...(approved ? { approvalActor } : { command: { kind: "plan" as const, action: "revise" as const, feedback: "adjust" } }) }));
         await store.updateTask(source.id, { status: "FAILED" });
         if (approved) await store.approveMergeRequestPlanArtifact({ artifactId, approvalActor, approvalNoteId, implementationTaskId: source.id });
         const submit = () => app.inject({ method: "POST", url: `/api/tasks/${source.id}/rerun`, payload: { agent: "codex" } });
         getMergeRequest.mockResolvedValueOnce({ ...details, source_branch: "changed" });
         expect((await submit()).statusCode).toBe(409);
-        await store.updateTask(source.id, { payload: payloadWithSubstrateReview({ ...pinned, providerRequest: { provider: "copilot" } }) });
-        expect((await submit()).statusCode).toBe(409);
+        if (native) {
+          await store.updateTask(source.id, { payload: route({ ...pinned, providerRequest: { provider: "copilot" } }) });
+          expect((await submit()).statusCode).toBe(409);
+          await store.updateTask(source.id, { payload: route(pinned) });
+          if (approved) {
+            nativeAvailable = false;
+            expect((await submit()).statusCode).toBe(409);
+            expect((await store.getMergeRequestPlanArtifact(artifactId))?.implementationTaskId).toBe(source.id);
+            nativeAvailable = true;
+          }
+        } else {
+          await store.updateTask(source.id, { status: "CANCELLED" });
+          const invalid = await app.inject({ method: "POST", url: '/api/tasks/' + source.id + '/rerun', payload: { workspaceMode: "drop" } });
+          expect(invalid.statusCode).toBe(400);
+        }
         expect(queue.enqueue).not.toHaveBeenCalled();
-        await store.updateTask(source.id, { payload: payloadWithSubstrateReview(pinned) });
         const clicks = await Promise.all([submit(), submit()]);
         const response = clicks.find(reply => reply.statusCode === 200 && !reply.json().deduped)!;
         expect(response, clicks.map(reply => reply.body).join(",")).toBeDefined();
         expect(queue.enqueue).toHaveBeenCalledTimes(1);
         const { taskId } = response.json<{ taskId: string }>();
         const task = (await store.getTask(taskId))!;
+        if (!native) {
+          expect(task).toMatchObject({ headSha, generation, approvalActor, payload: {
+            runnerRoute: "docker", mrWorkspaceMode: "inherit", approvedPlan: { artifactId, planHash, approvalNoteId, retryOfTaskId: source.id },
+          } });
+          expect(await store.getMergeRequestPlanArtifact(artifactId)).toMatchObject({ implementationTaskId: taskId, approvalActor, approvalNoteId });
+          expect((await submit()).statusCode).toBe(409);
+          return;
+        }
         expect(task.payload).toMatchObject({ providerPreResolved: { agent: "codex", method: "oauth", resolvedAt: expect.not.stringMatching(/^old$/) } });
         expect(task.payload).not.toHaveProperty("providerRequest");
         const dispatcher = new SubstrateReviewDispatcher({ project: source.project, modelProvider: "codex-native-oauth",
@@ -213,6 +239,7 @@ describe("operator review rerun API", () => {
         dispatcher.assertPlanPrerequisites(task, false);
         expect(dispatcher.supports(task)).toBe(true);
         if (approved) {
+          expect(task.payload).toMatchObject({ runnerSubstrateReview: true });
           expect(task.approvalActor).toMatchObject(approvalActor);
           expect(await store.getMergeRequestPlanArtifact(artifactId)).toMatchObject({ implementationTaskId: taskId, approvalActor, approvalNoteId });
           const stale = await submit();

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { exhausted } from "./credential-quota.ts";
 import { projectCapacityDelay, runningProjectTasks } from "./project-capacity.ts";
@@ -166,6 +167,7 @@ import {
   type CreateTaskInput,
   type PendingPlanVersion,
   type PlanRevisionTaskInput,
+  matchesApprovedRetry,
   matchesPendingPlanVersion,
   type FinalizeMergeRequestReviewTaskInput,
   type FinalizeMergeRequestReviewTaskResult,
@@ -1086,6 +1088,35 @@ export class PrismaTaskStore implements TaskStore {
     );
   }
 
+  // A PENDING task is visible to the reclaim sweep even before queue.enqueue.
+  // Insert it and move the approval in one commit, preserving the original actor.
+  async tryCreateApprovedMrRetry(input: CreateTaskInput, expected: MergeRequestPlanArtifact) {
+    return this.withSerializableRetry(() => this.prisma.$transaction(async tx => {
+      const latest = await tx.mergeRequestPlanArtifact.findFirst({
+        where: { projectId: expected.projectId, mergeRequestIid: expected.mergeRequestIid,
+          headSha: expected.headSha, generation: expected.generation, approvalStatus: { not: "SUPERSEDED" } },
+        orderBy: { createdAt: "desc" },
+      });
+      if (!latest || !matchesApprovedRetry(mergeRequestPlanArtifactFromRow(latest), expected)) return undefined;
+      // Keep the binding until the old Actor seals its workspace or is confirmed released.
+      const [prior] = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT t.id FROM "Task" t
+        LEFT JOIN "SubstrateReviewReceipt" receipt ON receipt."taskId" = t.id AND receipt."runId" = t."substrateReviewRunId"
+        LEFT JOIN "SubstrateActorRun" actor ON actor."taskId" = t.id AND actor."runId" = t."substrateReviewRunId"
+        WHERE t.id = ${latest.implementationTaskId} AND t.trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION'
+          AND t.status IN ('FAILED', 'CANCELLED') AND NOT (t."payloadJson" ?| ARRAY['mrPublication', 'substrateApprovedMrPublication'])
+          AND receipt."gitCandidate" IS NULL
+          AND (actor."runId" IS NULL OR actor.state = 'released' OR receipt."mrWorkspace" IS NOT NULL)
+        FOR UPDATE OF t`;
+      if (!prior) return undefined;
+      const result = await this.findOrCreateTask(tx, input, makeTaskDedupeKey(input));
+      if (result.created) await tx.mergeRequestPlanArtifact.update({
+        where: { id: latest.id }, data: { implementationTaskId: result.task.id },
+      });
+      return result;
+    }, { isolationLevel: "Serializable" }));
+  }
+
   async tryCreatePlanRevisionTask(input: PlanRevisionTaskInput, expected: PendingPlanVersion): Promise<CreateTaskResult | undefined> {
     const dedupeKey = makeTaskDedupeKey(input);
     return this.withSerializableRetry(() =>
@@ -1696,9 +1727,16 @@ export class PrismaTaskStore implements TaskStore {
         const payload = current && typeof current === "object" && !Array.isArray(current)
           ? current as Record<string, unknown>
           : {};
+        if (input.ifAbsent && Object.hasOwn(payload, input.key)) return;
+        if (input.retireApprovedExecution) {
+          const intent = input.retireApprovedExecution;
+          if (!input.liveRunOwner || row.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || !intent.serverPublishedMr
+            || payload.mrPublication || !isDeepStrictEqual(row.dockerRetainedExecutionJson, intent)) return;
+        }
         const updated = await tx.task.update({
           where: { id: input.id },
-          data: taskPatchData({ payload: { ...payload, [input.key]: input.value } }),
+          data: { ...taskPatchData({ payload: { ...payload, [input.key]: input.value } }),
+            ...(input.retireApprovedExecution && { dockerRetainedExecutionJson: Prisma.DbNull, workerPhase: "PREPARING" as const }) },
         });
         return taskFromRow(updated);
       }, { isolationLevel: "Serializable" }),
@@ -1725,9 +1763,12 @@ export class PrismaTaskStore implements TaskStore {
   async recordDockerRetainedExecution(input: import("./store.ts").DockerRetainedExecutionIntent): Promise<boolean> {
     if (!this.prisma.$executeRaw) return false;
     const intent = JSON.stringify(input);
-    const updated = await this.prisma.$executeRaw`UPDATE "Task" SET "dockerRetainedExecutionJson" = ${intent}::jsonb
+    const approved = input.serverPublishedMr === true;
+    const updated = await this.prisma.$executeRaw`UPDATE "Task" SET "dockerRetainedExecutionJson" = ${intent}::jsonb,
+        "payloadJson" = CASE WHEN ${approved} THEN jsonb_set("payloadJson", '{mrImplementation}', ${intent}::jsonb) ELSE "payloadJson" END
       WHERE id = ${input.taskId} AND status = 'RUNNING' AND "workerPhase" = 'EXECUTING'
         AND "runOwner" = ${input.runOwner} AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND (NOT ${approved} OR trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION')
         AND "containerId" = ${input.containerName} AND "workspacePath" = ${input.workspacePath} AND "headSha" = ${input.headSha}
         AND "runnerExecutionJson" IS NULL
         AND ("dockerRetainedExecutionJson" IS NULL OR "dockerRetainedExecutionJson" = ${intent}::jsonb)`;

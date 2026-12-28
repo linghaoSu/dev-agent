@@ -32,7 +32,7 @@ Open `/api/projects/123/gitlab-notes/741` on the Dev Agent console host while si
 - Follow `taskId` to the corresponding `tasks[].id`. The task's `status` describes execution. `statusNoteId` and `statusNoteState` track the GitLab status comment. `reportStatus` and `reportAttempts` track result delivery. `RETRY_SCHEDULED` means a retry is pending, while `REPORTED` confirms delivery. Fields appear as work progresses. The trace omits comment text and credentials.
 - Verified `/review` comments can share an active task for the same MR revision and agent. Check `events[].gitlabUserId` for the requester of each comment. The original task owner stays the same. A new comment on a different known commit gets a separate task. Redelivering an existing comment still points to its original task.
 
-For a plan command, `duplicate` means the original task already exists. Redelivering its comment cannot approve a later plan. After a failed implementation, resolve the error, check `/plan status` and review the current plan. To retry, post `/plan approve` in a **new comment**.
+For a plan command, `duplicate` means the original task already exists. Redelivering its comment cannot approve a later plan. After a failed implementation, resolve the error, check `/plan status` and review the current plan. For an MR, use **Rerun** on the implementation task to keep the original approval. A **new comment** with `/plan approve` is a new approval.
 
 ## Overview
 
@@ -222,7 +222,10 @@ For an approved MR plan on Substrate, CI Agent checks the live source branch aga
   - the plan has already been approved;
   - the current head commit was already implemented directly via `--no-plan`;
   - a plan, implementation or write task is already running on the MR (deferred).
-- After an MR fix plan implementation failed (including being cancelled), sending `approve` again retries the implementation.
+- After a failed or cancelled MR implementation, open the approved plan from the GitLab status note or task details. The archive links to the current implementation. The version code on older tasks keeps pointing to the approved text they used.
+- To keep the approver and approval comment, rerun the current implementation in the console. **Resume work** starts a new session with verified staged, unstaged, deleted and untracked project files. Choose **Start over** to use the approved commit. A confirmed missing workspace also starts over. The console shows who requested the retry and how it started.
+- An interrupted task can restart automatically once after the original process stops. A running process is observed. Unknown ownership, a changed source branch, a revoked grant or an unconfirmed push prevents a new implementation. A manual cancellation never triggers automatic recovery.
+- For approved MR fixes, Docker makes a local commit and Substrate exports a candidate. The server checks the original approval and publishes to the MR source branch. Once publication starts, CI Agent checks the remote result before any further action. Use **Retry preview** if only verification failed.
 - Clicking feedback / approve on the Plannotator page or the Dev Agent archive page goes through the same flow, except that the action is written back to a GitLab comment before it is executed.
 
 ### `/session`

@@ -358,6 +358,7 @@ if (process.argv[2] === "--docker") {
   const inFlight = new Map();
   const groups = new Map([
     ["codegraph", launches.filter(launch => !isSecondaryAgent(launch.mode))],
+    ["mr-recovery", []],
     ["opencode", launches.filter(launch => launch.mode === "opencode")],
     ["claude", launches.filter(launch => launch.mode === "claude")],
   ]);
@@ -371,6 +372,13 @@ if (process.argv[2] === "--docker") {
       inFlight.set(mode, { status: 202, body: "" });
       console.log(`${mode}-fixture-start`);
       void (async () => {
+        if (mode === "mr-recovery") {
+          const name = "TestImplementationCandidateExportsChangesWithoutMovingHead";
+          const { stdout } = await exec("/fixture/mr-recovery.test", ["-test.v", "-test.run=^" + name + "$", "-test.timeout=60s"])
+            .catch(error => { throw new Error((error.stdout || error.message).slice(0, 3000)); });
+          assert.ok(stdout.includes("--- PASS: " + name), "The isolated Runner recovery test must run to completion");
+          return [{ mode, preserved: true }];
+        }
         const receipts = [];
         for (const launch of group) receipts.push(await testLaunch(launch));
         return receipts;

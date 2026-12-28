@@ -29,7 +29,7 @@ const EXPECTED: Record<TriggerType, TriggerTraits> = {
   ISSUE_PLAN_REVISED: { writesToRepo: false, pushesFromContainer: false, noPlanCapable: false, mrContext: null },
   MR_FIX_PLAN: { writesToRepo: false, pushesFromContainer: false, noPlanCapable: false, mrContext: "fix" },
   MR_FIX_PLAN_REVISED: { writesToRepo: false, pushesFromContainer: false, noPlanCapable: false, mrContext: "fix" },
-  MR_FIX_PLAN_APPROVED_IMPLEMENTATION: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: false, mrContext: "fix" },
+  MR_FIX_PLAN_APPROVED_IMPLEMENTATION: { writesToRepo: true, pushesFromContainer: false, noPlanCapable: false, mrContext: "fix" },
   MR_REVIEW_FOLLOWUP: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: false, mrContext: null },
   MR_AUTO_FIX: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: false, mrContext: "fix" },
   ISSUE_PLAN_APPROVED_IMPLEMENTATION: { writesToRepo: true, pushesFromContainer: false, noPlanCapable: false, mrContext: null },
@@ -80,7 +80,7 @@ describe("TRIGGER_TRAITS", () => {
     }
     // Issue implementation and commit reorganization use the server publisher.
     expect(TRIGGERS.filter((trigger) => triggerTraits(trigger).writesToRepo && !triggerTraits(trigger).pushesFromContainer))
-      .toEqual(["ISSUE_PLAN_APPROVED_IMPLEMENTATION", "ISSUE_PLANNED_IMPLEMENTATION", "CI_COMMITS"]);
+      .toEqual(["MR_FIX_PLAN_APPROVED_IMPLEMENTATION", "ISSUE_PLAN_APPROVED_IMPLEMENTATION", "ISSUE_PLANNED_IMPLEMENTATION", "CI_COMMITS"]);
   });
 
   it("backs taskWritesToRepo and the MR review predicate", () => {

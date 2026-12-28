@@ -456,10 +456,10 @@ export function App() {
   const changeApprovalActorFilter = useCallback((actor: ApprovalActorFilter) => setDefaultedParam("aactor", actor, "mine"), [setDefaultedParam]);
 
   const rerunSelectedTask = useCallback(
-    async (task: Task, agent?: Task["agent"]) => {
+    async (task: Task, agent?: Task["agent"], workspaceMode?: "inherit" | "fresh") => {
       setRerunningTaskId(task.id);
       try {
-        const result = await rerunTask(task.id, agent ? { agent } : {});
+        const result = await rerunTask(task.id, { agent, workspaceMode });
         setTasksError(null);
         await refreshTasks();
         if (result.status === "verified") {
@@ -951,7 +951,7 @@ export function App() {
                   approval={approvals.find(item => item.task.id === selectedId)}
                   onFilterChange={changeFilter}
                   projectScope={projectId === undefined ? { starredOnly, change: changeProjectScope } : undefined}
-                  onRerunTask={(task, agent) => void rerunSelectedTask(task, agent)}
+                  onRerunTask={(task, agent, mode) => void rerunSelectedTask(task, agent, mode)}
                   onSelectTask={selectTask}
                   onSessionChange={() => refreshDetail(true)}
                   currentUsername={auth.user.username}

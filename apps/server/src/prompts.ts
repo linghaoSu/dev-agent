@@ -546,9 +546,11 @@ function buildPromptInternal(
         ? "Modify files and run focused verification. Leave changes in the working tree. Do not commit, push, or use GitLab write APIs."
       : options.nativeApprovedPlanMarkdown
         ? "Implement the approved plan locally. Leave the changes in the working tree without committing, pushing, or using GitLab write APIs."
+      : task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"
+        ? "Make one local commit for the server to verify and publish. Never push, fetch, or use GitLab write APIs."
         : isFixWritingTask(task) ? FIX_WRITING_PUSH_PERMISSION
         : READ_ONLY_PUSH_BOUNDARY,
-    ...(triggerTraits(task.trigger).writesToRepo && task.trigger !== "CI_COMMITS" && !options.axRebaseCandidate && !serverPublishesDirect && !options.nativeApprovedPlanMarkdown ? [
+    ...(triggerTraits(task.trigger).writesToRepo && task.trigger !== "CI_COMMITS" && task.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && !options.axRebaseCandidate && !serverPublishesDirect && !options.nativeApprovedPlanMarkdown ? [
       "For GitLab REST API requests, use the existing `GITLAB_TOKEN` environment variable in the `Authorization: Bearer $GITLAB_TOKEN` header; Bearer supports both OAuth access tokens and personal access tokens. Do not use bot token aliases, HTTP Basic authentication, or `PRIVATE-TOKEN` guesses for API requests, and do not extract API credentials with `git credential fill`; Git transport authentication is already configured separately. Never print token values, dump credential files, or include authentication headers in logs or the final answer.",
     ] : []),
     // #60 T3.0: `header` is element 0 of every trigger's prompt array, so the
@@ -748,7 +750,7 @@ function buildPromptInternal(
       ...projectProfile(),
       statement(options.nativeApprovedPlanMarkdown
         ? "Modify files and run focused verification. Leave the working tree changes for the CI Agent publisher."
-        : "Modify files as needed, run focused verification, commit with a commitlint-compatible Conventional Commit message, and push the MR source branch."),
+        : "Check HEAD against the approved SHA. Inspect staged, unstaged and untracked files first. Preserve existing work, finish the remaining steps, run focused verification and create a single local Conventional Commit on the approved base. Leave a clean working tree. The server verifies the source branch and publishes."),
       options.nativeApprovedPlanMarkdown
         ? track("approved-plan-source", options.nativeApprovedPlanMarkdown)
         : track("approved-plan", renderApprovedPlan(task)),

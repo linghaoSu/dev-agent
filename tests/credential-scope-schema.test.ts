@@ -48,7 +48,11 @@ describe("BLOCKED_CREDENTIAL_SCOPE status wiring", () => {
 
   it("stays retryable so a user can rerun after binding a credential", () => {
     expect(isRetryableIssuePlanImplementationTask(taskWith("ISSUE_PLAN_APPROVED_IMPLEMENTATION"))).toBe(true);
-    expect(isRetryableMergeRequestPlanImplementationTask(taskWith("MR_FIX_PLAN_APPROVED_IMPLEMENTATION"))).toBe(true);
+    const implementation = taskWith("MR_FIX_PLAN_APPROVED_IMPLEMENTATION");
+    expect(isRetryableMergeRequestPlanImplementationTask(implementation)).toBe(true);
+    for (const key of ["mrPublication", "substrateApprovedMrPublication"]) {
+      expect(isRetryableMergeRequestPlanImplementationTask({ ...implementation, payload: { [key]: { published: false } } })).toBe(false);
+    }
   });
 
   it("has a web label instead of falling back to the raw status", () => {

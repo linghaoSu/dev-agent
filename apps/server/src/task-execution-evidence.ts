@@ -9,6 +9,7 @@ import type { AuditEvent, TaskStore } from "./store.ts";
 import { isPinnedSubstrateReview, savedRunnerRoute } from "./runner-route.ts";
 import { readPlanArchive } from "./runtime/substrate/approved-implementation.ts";
 import { readCommitsPublication, readPublishedRebase } from "./runtime/substrate/rebase-publication.ts";
+import { readDockerMrPublication } from "./runtime/docker/approved-mr.ts";
 import { readSubstrateMrPublication } from "./runtime/substrate/approved-mr-publication.ts";
 import { isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
 import { readTaskBranchHead } from "./worker-support/branch-readback.ts";
@@ -109,7 +110,7 @@ function readTaskWriteEffect(task: Task): TaskEffectEvidence | undefined {
   const approved = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
   if ((!approved && !(native && isNativeDirectMr(task))) || !gitSha.test(task.headSha)) return;
   const publisher = native || isAgyPatchTask(task, "publish");
-  const publication = publisher ? readSubstrateMrPublication(task) : undefined;
+  const publication = publisher ? readSubstrateMrPublication(task) : readDockerMrPublication(task);
   if (publisher && (!publication || publication.headSha === task.headSha)) return;
   if (publication && !publication.published) return gitEffect(publication.headSha, false);
   const preview = approved ? readFixPreviewReceipt(task.id, task.payload) : undefined;

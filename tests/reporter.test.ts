@@ -13,6 +13,7 @@ import {
   notableEventText,
 } from "../apps/server/src/reporter.ts";
 import { DOCKER_LIVE_QUESTION_KEY } from "../apps/server/src/review-question/public-task.ts";
+import { taskForOperatorApi } from "../apps/server/src/http/operator-api.ts";
 import { ensureSingleStatusNote } from "../apps/server/src/status-note.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { reviewResultOfLogs } from "../apps/server/src/review-result.ts";
@@ -831,6 +832,18 @@ describe("GitLabReporter", () => {
       expect(body).toContain("新评论发送 `/plan approve`");
     },
   );
+
+  it.each(["PENDING", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"])("keeps the approved version on %s", status => {
+    const pin = { artifactId: "approved-v1", planHash: "a".repeat(64), publicSourceUrl: "https://example.org/source.md?token=secret" };
+    const task = baseTask({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION",
+      payload: { approvedPlan: pin, runnerContextReuse: { previous: { plannotatorUrl: pin.publicSourceUrl } } } });
+    const note = formatGitLabTaskNote({ task, status, title: status, taskUrl: "https://example.org/agent/?task=a" });
+    expect(note).toContain("[已批准计划 · aaaaaaaa](https://example.org/agent/web/plans/approved-v1)");
+    expect(note).not.toContain("/plan approve");
+    const visible = taskForOperatorApi(task);
+    expect(visible.approvedMrPlan?.archivePath).toBe("/web/plans/approved-v1");
+    expect(JSON.stringify([note, visible])).not.toContain("token=secret");
+  });
 
   it("writes bounded failure and auth notes through the digest formatter", async () => {
     const calls: Array<{ projectId: number | string; mergeRequestIid: number; body: string }> = [];

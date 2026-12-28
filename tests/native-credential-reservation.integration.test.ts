@@ -114,6 +114,81 @@ integration("Native credential ownership in PostgreSQL", () => {
     await sweep(false);
   });
 
+  it("releases an abandoned preparing writer only for its approved manual retry", async () => {
+    const store = new PrismaTaskStore(first);
+    const fence = createDockerMrWorkspaceFence(second);
+    const claim = async (retryOfTaskId?: string) => {
+      const runOwner = randomUUID();
+      const task = await store.createTask({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", agent: "codex",
+        project: { id: 1, pathWithNamespace: "test/docker" }, dedupeSuffix: runOwner,
+        mergeRequest: { iid: 22, sourceBranch: "feature", targetBranch: "main" },
+        payload: { approvedPlan: retryOfTaskId ? { retryOfTaskId } : {} } });
+      const owner = await store.claimProcessTask({ taskId: task.id, runOwner, now: new Date().toISOString(),
+        claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "PREPARING" });
+      expect(owner?.runOwner).toBe(runOwner);
+      return { task, release: await fence(task, runOwner) };
+    };
+    const previous = await claim();
+    expect(previous.release).toBeDefined();
+    await store.updateTask(previous.task.id, { status: "FAILED" });
+    const unrelated = await claim(randomUUID());
+    expect(unrelated.release).toBeUndefined();
+    await store.updateTask(unrelated.task.id, { status: "FAILED" });
+    const retry = await claim(previous.task.id);
+    expect(retry.release).toBeDefined();
+    await retry.release!();
+    expect(await first.axCredentialReservation.count()).toBe(0);
+  });
+
+  it("hands off a confirmed stopped MR writer once and retires it after a recovered publication", async () => {
+    const store = new PrismaTaskStore(first);
+    const project = { id: 1, pathWithNamespace: "test/docker" };
+    const mergeRequest = { iid: 22, sourceBranch: "feature", targetBranch: "main" };
+    const approvedPlan = { artifactId: randomUUID(), planHash: "a".repeat(64), approvalNoteId: "123" };
+    const headSha = "a".repeat(40), publishedSha = "b".repeat(40);
+    const task = await store.createTask({ project, mergeRequest, headSha, generation: 1, agent: "codex",
+      trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: { gitlabUserId: 7, username: "alice" },
+      containerId: "fixture", workspacePath: root, payload: { approvedPlan } });
+    const claim = async (runOwner: string) => store.claimProcessTask({ taskId: task.id, runOwner,
+      now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(),
+      workerPhase: "PREPARING", preserveDockerRetainedPhase: true });
+    const preparing = randomUUID(), original = randomUUID(), replacement = randomUUID();
+    const intent = { taskId: task.id, runOwner: original, containerName: "fixture", workspacePath: root, headSha,
+      serverPublishedMr: true as const, containerId: "d".repeat(64), imageId: "sha256:" + "e".repeat(64),
+      execId: "3".repeat(64), commandHash: "4".repeat(64), engineId: "fixture" };
+    const fence = createDockerMrWorkspaceFence(second);
+    await claim(preparing);
+    const abandoned = await fence(task, preparing);
+    expect(abandoned).toBeDefined();
+    await store.updateTask(task.id, { runClaimUntil: new Date(0).toISOString() });
+    expect(await fence(task, original)).toBeUndefined(); // Expiry alone cannot transfer the writer.
+    expect((await claim(original))?.workerPhase).toBe("PREPARING");
+    expect(await fence(task, original)).toBeDefined();
+    await abandoned!();
+    await store.updateTask(task.id, { workerPhase: "EXECUTING" });
+    expect(await store.recordDockerRetainedExecution({ ...intent, runOwner: preparing })).toBe(false);
+    expect(await store.recordDockerRetainedExecution(intent)).toBe(true);
+    await store.updateTask(task.id, { runClaimUntil: new Date(0).toISOString() });
+    await claim(replacement);
+    expect(await fence(task, replacement)).toBeUndefined();
+    expect(await fence(task, replacement, intent)).toBeDefined();
+    const handoff = () => store.setTaskPayloadKeyIfStatus({ id: task.id, liveRunOwner: replacement,
+      status: "RUNNING", key: "mrRecovery", value: { automatic: true, prior: intent }, retireApprovedExecution: intent });
+    expect((await handoff())?.workerPhase).toBe("PREPARING");
+    expect(await handoff()).toBeUndefined();
+    await store.updateTask(task.id, { workerPhase: "EXECUTING" });
+    expect(await store.recordDockerRetainedExecution({ ...intent, runOwner: replacement })).toBe(true);
+    const publish = () => store.setTaskPayloadKeyIfStatus({ id: task.id, liveRunOwner: replacement, status: "RUNNING",
+      key: "mrPublication", ifAbsent: true, value: { ...approvedPlan, ...mergeRequest, approverUserId: 7, taskId: task.id,
+        generation: 1, baseSha: headSha, headSha: publishedSha, published: true, projectId: project.id,
+        sourceId: project.id, sourcePath: project.pathWithNamespace } });
+    expect((await Promise.all([publish(), publish()])).filter(Boolean)).toHaveLength(1);
+    await store.updateTask(task.id, { status: "COMPLETED", completedAt: new Date().toISOString(),
+      reportableHeadSha: publishedSha, reportableGeneration: 1, runClaimUntil: new Date(0).toISOString() });
+    await reconcileDockerCredentialReservations(second);
+    expect(await first.axCredentialReservation.count()).toBe(0);
+  });
+
   it("only retires the published Docker commits writer and lets a terminal bind after recovery", async () => {
     const { store, task, key } = await commitsWriter(72);
     const worker = await claimed("other-worker", 73);

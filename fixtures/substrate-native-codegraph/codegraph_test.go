@@ -162,6 +162,11 @@ func TestSubstrateNativeCodeGraph(t *testing.T) {
 			t.Fatal("CodeGraph changed an existing optional startup setting or another configured MCP")
 		}
 	}
+	recovery := waitForReceipts("mr-recovery", ref)
+	if len(recovery) != 1 || recovery[0].Mode != "mr-recovery" || !recovery[0].Preserved {
+		t.Fatal("missing approved MR recovery and candidate proof")
+	}
+	t.Log("verified interrupted MR changes, one replacement and candidate export in gVisor")
 	removeActor(ref)
 	openCodeRef, _, openCodePlacement := startActor("opencode")
 	defer func() {

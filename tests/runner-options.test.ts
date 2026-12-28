@@ -32,6 +32,8 @@ describe("server runner options", () => {
       project: { id: 1, pathWithNamespace: "test/project" }, mergeRequest: { iid: 3 },
     } as Parameters<typeof runnerEnvForTask>[0];
     expect(runnerEnvForTask(ask, config)).toHaveProperty("GITLAB_TOKEN", "fixture-bot-token");
+    expect(runnerEnvForTask({ ...ask, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" }, config))
+      .toMatchObject({ GITLAB_TOKEN: "", GITLAB_FE_PR_TOKEN: "" });
     expect(runnerEnvForTask({ ...ask, trigger: "SLASH_REVIEW" }, config))
       .toHaveProperty("GITLAB_TOKEN", "fixture-bot-token");
   });

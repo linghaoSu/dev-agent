@@ -30,7 +30,7 @@ export interface TasksViewProps {
   stale?: boolean;
   approval?: ApprovalItem;
   onFilterChange: (filter: Filter) => void;
-  onRerunTask: (task: Task, agent?: Task["agent"]) => void;
+  onRerunTask: (task: Task, agent?: Task["agent"], workspaceMode?: "inherit" | "fresh") => void;
   onSelectTask: (taskId: string) => void;
   onSessionChange?: () => Promise<TaskDetailData | void>;
   currentUsername?: string;

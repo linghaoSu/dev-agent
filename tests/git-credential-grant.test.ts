@@ -364,6 +364,7 @@ describe("git credential route", () => {
       { ...runningFix, trigger: "MR_UPDATED_REVIEW" },
       // Writes to the repo, but the server pushes it; the container never needs the token.
       { ...runningFix, trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION" },
+      { ...runningFix, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" },
       // Reclaimed by another worker after the lease lapsed: the old run's grant must die.
       { ...runningFix, runOwner: "owner-b" },
       { ...runningFix, runClaimUntil: new Date(now.getTime() - 1).toISOString() },

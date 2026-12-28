@@ -199,6 +199,7 @@ export async function failNoPlanTask(taskId: string, errorMessage: string, store
 
 export function isRetryableMergeRequestPlanImplementationTask(task: Task | undefined): task is Task {
   return task?.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" &&
+    !Object.hasOwn(task.payload ?? {}, "mrPublication") && !Object.hasOwn(task.payload ?? {}, "substrateApprovedMrPublication") &&
     (task.status === "FAILED" ||
       task.status === "FAILED_POLICY" ||
       task.status === "BLOCKED_AUTH" ||

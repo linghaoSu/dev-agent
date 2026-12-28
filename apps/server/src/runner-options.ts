@@ -33,7 +33,7 @@ export function runnerEnvForTask(
   // token, git identity or integration params: an MR description it reads cannot steer it into
   // acting as the bot.
   if (task.trigger === "PROFILE_CHANGE_NOTICE") return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
-  if (task.trigger === "CI_COMMITS") {
+  if (task.trigger === "CI_COMMITS" || task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
     // The server publishes the candidate. Keep the execution token-free too.
     return { ...runnerEnvForMergeRequest(config, injection), ...EMPTY_GITLAB_TOKEN_ENV };
   }

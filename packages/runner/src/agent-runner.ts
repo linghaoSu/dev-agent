@@ -262,6 +262,7 @@ export interface PersistentContainerOptions {
 export interface RetainedContainerExecution {
   containerName: string;
   bindEngineExec?: boolean;
+  serverPublishedMr?: boolean;
   /** Request exact Engine exit inspection before releasing a shared workspace. */
   onWorkspaceExitProof?: (proof: "confirmed" | "unconfirmed") => void;
   /** Original owner's redactor for the complete private receipt. */
@@ -271,7 +272,7 @@ export interface RetainedContainerExecution {
   beforeRetainedDispatch?: (identity: {
     containerId: string;
     imageId: string;
-    engine?: { execId: string; commandHash: string };
+    engine?: { execId: string; commandHash: string; engineId?: string };
   }) => Promise<boolean>;
 }
 
@@ -283,6 +284,8 @@ export interface RetainedContainerExecution {
  * `DockerAgentRunner` — see it for the per-method semantics.
  */
 export interface AgentRunner {
+  inspectMrExecution?(identity: { taskId: string; containerId: string; containerName: string; imageId: string;
+    execId: string; commandHash: string; engineId: string }, retire?: boolean): Promise<"running" | "stopped" | "unknown">;
   /** Launch facts of a retained sandbox; undefined when it does not exist. */
   containerLaunch(containerName: string): Promise<{
     image: string;

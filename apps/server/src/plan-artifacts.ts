@@ -207,6 +207,16 @@ export function extractPlannotatorUrlFromText(value: string): string | undefined
   return validCandidates.find(isPlannotatorShareUrl) ?? validCandidates[0];
 }
 
+export function approvedMrPlanReference(task: Task): Task["approvedMrPlan"] {
+  if (task.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || !isRecord(task.payload)) return;
+  const pin = task.payload.approvedPlan;
+  if (!isRecord(pin) || typeof pin.artifactId !== "string" || !/^[a-zA-Z0-9_-]+$/.test(pin.artifactId) ||
+      typeof pin.planHash !== "string" || !/^[a-f0-9]{64}$/.test(pin.planHash) ||
+      (pin.headSha !== undefined && pin.headSha !== task.headSha) ||
+      (pin.generation !== undefined && pin.generation !== task.generation)) return;
+  return { artifactId: pin.artifactId, planHash: pin.planHash, archivePath: "/web/plans/" + pin.artifactId };
+}
+
 export function planHash(markdown: string): string {
   return createHash("sha256").update(markdown).digest("hex");
 }

@@ -211,7 +211,7 @@ export const NATIVE_APPROVED_IMPLEMENTATION_RESULT_CONTRACT = [
 ].join("\n");
 
 export const APPROVED_PLAN_RESULT_CONTRACT =
-  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the approved plan (note any unrun or failed checks in the summary rather than refusing); start with `拒绝修复:` or `无法安全修复:` only when no valid change could be made, and explain the reason."
+  "Final response result contract: start with `已修复:` when you completed the approved plan in a local commit for the server to publish (note any unrun or failed checks in the summary rather than refusing); start with `拒绝修复:` or `无法安全修复:` only when no valid change could be made, and explain the reason."
   + STRUCTURED_RESULT_SUFFIX;
 
 export const CI_REBASE_RESULT_CONTRACT =
