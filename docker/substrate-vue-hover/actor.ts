@@ -7,10 +7,11 @@ import { promisify } from "node:util";
 import { actorOrigin, poll, request } from "../substrate-review/actor-io.mjs";
 import { runHoverPrewarm } from "../substrate-review/hover-prewarm.ts";
 import { materializeHoverSnapshots } from "../substrate-review/hover-snapshots.ts";
-import { omitUnavailableVueBase, vueHoverSnapshots } from "./snapshots.ts";
+import { extractVueSnapshots, vueHoverSnapshots } from "./snapshots.ts";
+import type { ExtractorResult } from "../../apps/server/src/modules/review-view/hover-index.ts";
 import { parseSubstrateViewHoverInput, supportsNativeVueWorkspace } from "../../apps/server/src/modules/review-view/hover-workload-contract.ts";
-import { parseSubstrateViewPrewarmInput, VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_RESULT_MAX_BYTES, type VueWarmReason } from "../../apps/server/src/ports/review-view-hover.ts";
-import { combinedDigest, inspectVueWorkspace, prepareVueWorkspace, prewarmReviewRoot, prewarmVueSnapshots, vuePrewarmScope } from "./prepare.ts";
+import { parseSubstrateViewPrewarmInput, VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_RESULT_MAX_BYTES } from "../../apps/server/src/ports/review-view-hover.ts";
+import { type prepareVueWorkspace, prewarmReviewRoot, prewarmVueSnapshots, vuePrewarmScope } from "./prepare.ts";
 
 const signal = AbortSignal.timeout(10 * 60_000);
 const exec = promisify(execFile);
@@ -75,33 +76,20 @@ try {
           ? changedOptions(workspace, changed, deadline, "offline")
           : [dependencyOptions(workspace, "head", head.files.map(file => file.path), deadline),
             ...(base ? [dependencyOptions(workspace, "base", base.files.map(file => file.path), deadline)] : [])];
-        const expected = restored ? await Promise.all(dependencies.map(inspectVueWorkspace)) : undefined;
-        if (restored && (!expected?.length || combinedDigest(expected.map(item => item.dependencyDigest!)) !== restored.dependencyDigest)) {
-          throw new Error("Restored Vue dependency digest differs from the pinned snapshot");
-        }
-        for (const [index, options] of dependencies.entries()) {
-          let reason: VueWarmReason = "inspect";
-          try {
-            await prepareVueWorkspace({ ...options, stage: value => { reason = value; }, ...(expected && { verifyDigest: digest => {
-              if (digest !== expected[index]?.dependencyDigest) throw new Error("Restored Vue workspace descriptors changed");
-            } }) });
-          } catch (error) {
-            signal.throwIfAborted();
-            if (omitUnavailableVueBase(snapshots, options.root, error)) continue;
-            const side = options.root === head.dir ? "head" : "base";
-            return { status: "workspace-dependencies-required", vueFailure: `${side}-${reason}` };
-          }
-        }
-        const budget = Math.floor(deadline - performance.now());
-        if (budget < 1000) throw new Error("Native Vue extraction exceeded its time budget");
-        const file = join(workspace, "extract.json");
-        await writeFile(file, JSON.stringify({ ...snapshots, references: input.references,
-          fallbackTypescript: "/opt/ci-agent-hover", budgetMs: budget, maxTokensPerFile: input.maxTokensPerFile,
-          fullMaxLines: input.fullFileMaxLines }), { flag: "wx", mode: 0o600 });
-        const { stdout } = await exec("timeout", ["--kill-after=2s", `${budget / 1000}s`, "node", "--max-old-space-size=3072",
-          "/usr/local/lib/ci-agent/ci-agent-hover-ts.mjs", file], { cwd: workspace,
-          env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: workspace }, maxBuffer: VIEW_HOVER_RESULT_MAX_BYTES, encoding: "utf8" });
-        return { status: "ready", result: JSON.parse(stdout) as unknown };
+        return extractVueSnapshots(snapshots, { dependencies, restoredDigest: restored?.dependencyDigest, signal,
+          extract: async request => {
+            const budget = Math.floor(deadline - performance.now());
+            if (budget < 1000) throw new Error("Native Vue extraction exceeded its time budget");
+            const file = join(workspace, request.base ? "extract-base.json" : "extract-head.json");
+            await writeFile(file, JSON.stringify({ ...request, references: request.base ? undefined : input.references,
+              fallbackTypescript: "/opt/ci-agent-hover", budgetMs: budget, maxTokensPerFile: input.maxTokensPerFile,
+              fullMaxLines: input.fullFileMaxLines }), { flag: "wx", mode: 0o600 });
+            const { stdout } = await exec("timeout", ["--kill-after=2s", `${budget / 1000}s`, "node", "--max-old-space-size=3072",
+              "/usr/local/lib/ci-agent/ci-agent-hover-ts.mjs", file], { cwd: workspace,
+              env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: workspace }, maxBuffer: VIEW_HOVER_RESULT_MAX_BYTES, encoding: "utf8" });
+            return JSON.parse(stdout) as ExtractorResult;
+          },
+        });
       };
       const failure = JSON.stringify({ ...identity, status: "failed" });
       const result = JSON.stringify({ ...identity, ...await work().catch(() => ({ status: "failed" })) });
