@@ -123,6 +123,12 @@ it("binds Docker and Substrate to the same compact private follow-up without los
   });
   expect(await verify(after.inputSha256)).toBe(true);
   expect(await verify(before.inputSha256)).toBe(false);
+  binding.history = encodeHistory("follow", "0", [{ ...rows[0]!, answer: "答".repeat(6000) }, ...rows.slice(1)])!;
+  const clipped = (await prompt(binding.history))!;
+  expect(clipped.prompt).toContain('"answerTailOmitted":true');
+  expect(await verify(clipped.inputSha256)).toBe(true);
+  expect(await verify(after.inputSha256)).toBe(false);
+  binding.history = history;
   // Neither adapter may reuse the prompt after the pinned file changes.
   f.version.diffs[0]!.diff += "-changed";
   expect(await verify(after.inputSha256)).toBe(false);

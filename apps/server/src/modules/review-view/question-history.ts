@@ -67,15 +67,27 @@ export function encodeHistory(questionId: string, parentId: string, rows: Turn[]
     expected = row.parent;
   }
   if (!rows.length || rows.length > maxTurns || (expected !== null && (rows.length < maxTurns || seen.has(expected)))) return;
-  // Validate the whole chain before choosing evidence. The direct parent must
-  // fit intact. Reserve space for interrupted questions before older answers.
+  // Validate the whole chain before choosing evidence. Prioritize the direct
+  // parent, then interrupted questions, then older answers.
   const turns = rows.map(({ question, answer }) => ({ question, answer }));
   const complete = JSON.stringify(turns.slice().reverse());
   if (Buffer.byteLength(complete) <= maxBytes) return complete;
   let kept = [0];
   let history = JSON.stringify([turns[0]]);
-  // Do not silently start an unrelated turn when the immediate parent alone is too large.
-  if (Buffer.byteLength(history) > maxBytes) return;
+  if (Buffer.byteLength(history) > maxBytes) {
+    const { question, answer } = turns[0]!;
+    if (answer === null) return;
+    const parent = { question, answer: "", answerTailOmitted: true };
+    let remaining = maxBytes - Buffer.byteLength(JSON.stringify([parent]));
+    if (remaining < 0) return;
+    // Count escaped JSON bytes per Unicode code point, excluding the two quotes.
+    for (const char of answer) {
+      remaining -= Buffer.byteLength(JSON.stringify(char)) - 2;
+      if (remaining < 0) break;
+      parent.answer += char;
+    }
+    return JSON.stringify([parent]);
+  }
   for (const interrupted of [true, false]) {
     for (let i = 1; i < turns.length; i++) {
       if ((turns[i]!.answer === null) !== interrupted) continue;
