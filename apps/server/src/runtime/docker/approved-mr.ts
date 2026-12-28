@@ -1,4 +1,4 @@
-import type { GitLabClient } from "@ci-agent/gitlab";
+import type { GitLabClient, GitLabCommit } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
 import { isAgyPatchTask } from "../../agy-mr-patch.ts";
 import { isPinnedSubstrateReview, savedRunnerRoute } from "../../runner-route.ts";
@@ -71,7 +71,7 @@ export async function publishDockerMr(task: Task, owner: string, deps: {
     const auth = await deps.authorize(current);
     if (readDockerMrPublication(current)?.headSha !== headSha) throw new Error("无法确认原发布记录。");
     try {
-      const commit = await deps.readCommit(scope.project.id, headSha, signal);
+      const commit: GitLabCommit = await deps.readCommit(scope.project.id, headSha, signal);
       if (commit.id === headSha && commit.parent_ids?.length === 1 && commit.parent_ids[0] === scope.baseSha
         && commit.author_email === auth.email && commit.committer_email === auth.email
         && await deps.readSource(current, auth.token, signal) === headSha) {
