@@ -166,6 +166,7 @@ import {
   type CreateTaskInput,
   type PendingPlanVersion,
   type PlanRevisionTaskInput,
+  matchesApprovedRetry,
   matchesPendingPlanVersion,
   type FinalizeMergeRequestReviewTaskInput,
   type FinalizeMergeRequestReviewTaskResult,
@@ -1084,6 +1085,24 @@ export class PrismaTaskStore implements TaskStore {
         return this.findOrCreateTask(tx, input, dedupeKey);
       }, { isolationLevel: "Serializable" }),
     );
+  }
+
+  // A PENDING task is visible to the reclaim sweep even before queue.enqueue.
+  // Insert it and move the approval in one commit, preserving the original actor.
+  async tryCreateApprovedMrRetry(input: CreateTaskInput, expected: MergeRequestPlanArtifact) {
+    return this.withSerializableRetry(() => this.prisma.$transaction(async tx => {
+      const latest = await tx.mergeRequestPlanArtifact.findFirst({
+        where: { projectId: expected.projectId, mergeRequestIid: expected.mergeRequestIid,
+          headSha: expected.headSha, generation: expected.generation, approvalStatus: { not: "SUPERSEDED" } },
+        orderBy: { createdAt: "desc" },
+      });
+      if (!latest || !matchesApprovedRetry(mergeRequestPlanArtifactFromRow(latest), expected)) return undefined;
+      const result = await this.findOrCreateTask(tx, input, makeTaskDedupeKey(input));
+      if (result.created) await tx.mergeRequestPlanArtifact.update({
+        where: { id: latest.id }, data: { implementationTaskId: result.task.id },
+      });
+      return result;
+    }, { isolationLevel: "Serializable" }));
   }
 
   async tryCreatePlanRevisionTask(input: PlanRevisionTaskInput, expected: PendingPlanVersion): Promise<CreateTaskResult | undefined> {

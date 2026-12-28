@@ -82,6 +82,7 @@ export function parseReviewRerunRequestBody(body: unknown): ReviewRerunOptions {
 }
 
 export interface TaskRerunOptions {
+  workspaceMode?: "inherit" | "fresh";
   /** Run the copy on a different agent than the source task. */
   agent?: AgentName;
 }
@@ -97,13 +98,19 @@ export function parseTaskRerunRequestBody(body: unknown, source?: Task): TaskRer
   if (source && isAgyPatchTask(source, "publish") && Object.keys(record).length) {
     throw new Error("AGY 已发布提交仅支持原配置复验，不接受重跑参数");
   }
-  if (record.agent === undefined) {
-    return {};
+  const options: TaskRerunOptions = {};
+  if (record.agent !== undefined) {
+    if (!isAgentName(record.agent)) throw new Error("agent must be a supported coding agent");
+    options.agent = record.agent;
   }
-  if (!isAgentName(record.agent)) {
-    throw new Error("agent must be a supported coding agent");
+  if (record.workspaceMode !== undefined) {
+    if (source?.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ||
+        (record.workspaceMode !== "inherit" && record.workspaceMode !== "fresh")) {
+      throw new Error("仅已批准的 MR 实施任务支持 inherit 或 fresh 工作区模式");
+    }
+    options.workspaceMode = record.workspaceMode;
   }
-  return { agent: record.agent as AgentName };
+  return options;
 }
 
 /** The `/review` focus a task carries; undefined for a bare or automatic review. */
@@ -147,13 +154,13 @@ async function liveMrHead(input: NativeReviewRerunDeps, lifecycleHead?: string) 
   return (await liveMrDetails(input, lifecycleHead))?.diff_refs?.head_sha ?? null;
 }
 
-async function liveMrDetails(input: NativeReviewRerunDeps, lifecycleHead?: string) {
+async function liveMrDetails(input: NativeReviewRerunDeps, lifecycleHead?: string, sourceId = input.sourceTask.project.id) {
   const { project, mergeRequest } = input.sourceTask;
   if (!mergeRequest || !input.gitlabClient) return null;
   const mr = await input.gitlabClient.getMergeRequest(project.id, mergeRequest.iid).catch(() => undefined);
   const sha = mr?.diff_refs?.head_sha;
   if (!mr || mr.state !== "opened" || mr.iid !== mergeRequest.iid || mr.project_id !== project.id ||
-      mr.source_project_id !== project.id || mr.target_branch !== mergeRequest.targetBranch ||
+      mr.source_project_id !== sourceId || mr.target_branch !== mergeRequest.targetBranch ||
       mr.source_branch !== mergeRequest.sourceBranch || !sha || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha) ||
       (mr.sha !== undefined && mr.sha !== sha) || (lifecycleHead && lifecycleHead !== sha)) return null;
   return mr;
@@ -333,7 +340,7 @@ async function canVerifyAgyPublication(input: PlanRerunDeps, artifact: MergeRequ
 async function checkNativeMrPlan(input: PlanRerunDeps, legacyPlan: boolean, previewHead?: string):
   Promise<TaskRerunResult | { approved?: MergeRequestPlanArtifact; revision?: MergeRequestPlanArtifact; current?: GitLabMergeRequestDetails }> {
   const { sourceTask: task, store } = input;
-  if (!previewHead && !legacyPlan && (!nativePlanOrWrite(task) || !task.trigger.startsWith("MR_FIX_PLAN"))) return {};
+  if (task.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && !previewHead && !legacyPlan && (!nativePlanOrWrite(task) || !task.trigger.startsWith("MR_FIX_PLAN"))) return {};
   const mr = task.mergeRequest;
   const head = task.headSha;
   const expected = previewHead ?? head;
@@ -341,7 +348,9 @@ async function checkNativeMrPlan(input: PlanRerunDeps, legacyPlan: boolean, prev
   if (!mr || !head || !lifecycle || (lifecycle.status !== "OPEN" && !(legacyPlan && lifecycle.status === "CLOSED")) ||
       lifecycle.generation !== task.generation ||
       lifecycle.headSha !== expected) return unverifiedHead;
-  const current = await liveMrDetails(input, expected);
+  const sourceId = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && !isPinnedSubstrateReview(task)
+    ? mr.sourceProject?.id : undefined;
+  const current = await liveMrDetails(input, expected, sourceId);
   if (!current || current.diff_refs?.head_sha !== expected) return unverifiedHead;
   const latest = await store.getLatestMergeRequestPlanArtifact(task.project.id, mr.iid, head, task.generation);
   const changed = { statusCode: 409, body: { error: "修复计划已变更或已批准，请查看当前计划后再操作" } };
@@ -487,7 +496,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   }));
   const mrPlan = await checkNativeMrPlan(input, legacyPlan);
   if ("statusCode" in mrPlan) return mrPlan;
-  const generation = legacyPlan || (nativePlanOrWrite(sourceTask) && sourceTask.trigger.startsWith("MR_FIX_PLAN"))
+  const generation = legacyPlan || mrPlan.approved || (nativePlanOrWrite(sourceTask) && sourceTask.trigger.startsWith("MR_FIX_PLAN"))
     ? sourceTask.generation
     : await rerunGeneration(sourceTask, store, gitlabClient);
   if (generation === "closed") {
@@ -550,6 +559,19 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
       createInput.headSha = headSha;
       createInput.generation ??= 1;
     }
+  }
+  if (mrPlan.approved) {
+    const plan = mrPlan.approved;
+    const pin = { artifactId: plan.id, planHash: plan.planHash, approvalNoteId: plan.approvalNoteId,
+      publicSourceUrl: plan.publicSourceUrl, plannotatorUrl: plan.plannotatorUrl, headSha: plan.headSha,
+      generation: plan.generation, retryOfTaskId: sourceTask.id };
+    const prior = isRecord(createInput.payload) ? createInput.payload : {};
+    const payload = { ...prior, approvedPlan: pin, runnerContextReuse: runnerContextReuseDisabled("mr_fix_plan"),
+      mrWorkspaceMode: input.options?.workspaceMode ?? "inherit" };
+    for (const key of ["taskBranchReadback", "mrImplementation", "mrPublication", "nativeResume"]) {
+      delete (payload as Record<string, unknown>)[key];
+    }
+    createInput.payload = payload;
   }
   const priorContext = approvedPlan ? runnerContextReuseFromPayload(createInput.payload)?.previous : undefined;
   const nativeSource = isPinnedSubstrateReview(sourceTask);
@@ -636,8 +658,11 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
         ...requested, trigger: "MR_FIX_PLAN_REVISED", mergeRequest: sourceTask.mergeRequest!,
         generation: mrPlan.revision.generation, headSha: mrPlan.revision.headSha, dedupeSuffix: `rerun:${sourceTask.id}`,
       }, { artifactId: mrPlan.revision.id, planHash: mrPlan.revision.planHash })
+    : mrPlan.approved ? await store.tryCreateApprovedMrRetry(requested, mrPlan.approved)
     : await store.tryCreateTask(requested);
-  if (!reservation) return { statusCode: 409, body: { error: "修订的计划版本已失效，请刷新当前计划" } };
+  if (!reservation) return { statusCode: 409, body: {
+    error: mrPlan.approved ? "实施任务绑定已变更，请刷新当前计划" : "修订的计划版本已失效，请刷新当前计划",
+  } };
   if (!reservation.created && requested.trigger === "SLASH_REVIEW" && !matchesRetryPreferences(reservation.task, requested)) {
     return { statusCode: 409, body: { error: "Merge request review with different preferences already active", taskId: reservation.task.id } };
   }
@@ -649,19 +674,6 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
       statusCode: 409,
       body: { error: "Merge request plan or write task already active", taskId: reservation.task.id },
     };
-  }
-  if (mrPlan.approved && reservation.created) {
-    const artifact = mrPlan.approved;
-    const retry = await store.retryMergeRequestPlanArtifactImplementation({
-      artifactId: artifact.id, implementationTaskId: reservation.task.id,
-      expectedPrevious: { taskId: sourceTask.id, updatedAt: artifact.updatedAt },
-      expectedHeadSha: artifact.headSha, expectedGeneration: artifact.generation,
-      approvedByUsername: artifact.approvedByUsername, approvalNoteId: artifact.approvalNoteId!,
-    });
-    if (retry?.implementationTaskId !== reservation.task.id) {
-      await supersedeRejectedRerun(reservation.task.id, store, "MR implementation binding changed");
-      return { statusCode: 409, body: { error: "实施任务绑定已变更，请刷新当前计划" } };
-    }
   }
   if (approvedPlan && approvedPlanArtifact) {
     const retry = await store.retryIssuePlanArtifactImplementation({

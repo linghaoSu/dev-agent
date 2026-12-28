@@ -2462,7 +2462,15 @@ export function matchesPendingPlanVersion<T extends { id: string; planHash: stri
   return artifact?.id === expected.artifactId && artifact.planHash === expected.planHash && artifact.approvalStatus === "PENDING";
 }
 
+export function matchesApprovedRetry(current: MergeRequestPlanArtifact | undefined, expected: MergeRequestPlanArtifact) {
+  return current?.id === expected.id && current.approvalStatus === "APPROVED" &&
+    current.updatedAt === expected.updatedAt && current.planHash === expected.planHash &&
+    current.approvalNoteId === expected.approvalNoteId && current.approvalActor?.gitlabUserId === expected.approvalActor?.gitlabUserId &&
+    !!expected.implementationTaskId && current.implementationTaskId === expected.implementationTaskId;
+}
+
 export interface PlanArtifactStore {
+  tryCreateApprovedMrRetry(input: CreateTaskInput, expected: MergeRequestPlanArtifact): Promise<CreateTaskResult | undefined>;
   tryCreatePlanRevisionTask(input: PlanRevisionTaskInput, expected: PendingPlanVersion): Promise<CreateTaskResult | undefined>;
   createIssuePlanArtifact(input: CreateIssuePlanArtifactInput): Promise<IssuePlanArtifact>;
   getIssuePlanArtifact(id: string): Promise<IssuePlanArtifact | undefined>;
@@ -2985,6 +2993,16 @@ export class InMemoryStore implements TaskStore {
 
   async tryCreateTask(input: CreateTaskInput): Promise<CreateTaskResult> {
     return this.tryCreateTaskUnlocked(input);
+  }
+
+  async tryCreateApprovedMrRetry(input: CreateTaskInput, expected: MergeRequestPlanArtifact) {
+    const latest = this.latestMergeRequestPlanArtifact(expected.projectId, expected.mergeRequestIid, expected.headSha, expected.generation);
+    if (!latest || !matchesApprovedRetry(latest, expected)) return undefined;
+    const result = this.tryCreateTaskUnlocked(input);
+    if (result.created) this.mergeRequestPlanArtifacts.set(latest.id, {
+      ...latest, implementationTaskId: result.task.id, updatedAt: new Date().toISOString(),
+    });
+    return result;
   }
 
   async tryCreatePlanRevisionTask(input: PlanRevisionTaskInput, expected: PendingPlanVersion): Promise<CreateTaskResult | undefined> {

@@ -1270,7 +1270,6 @@ export class Worker {
         await readFixPreviewMr(gitlab as FixPreviewClient, { ...runnableTask.mergeRequest, projectId: runnableTask.project.id, check },
           runnerAbortController.signal);
       }
-      if (!admitted.substrateReview && !agyPatch) await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
     const substrateIssueContext = admitted.substrateReview &&
       (isIssuePlanTask(runnableTask) || isIssueImplementationTask(runnableTask));
@@ -5475,6 +5474,7 @@ export class Worker {
       "Task cancelled before merge request preparation started",
       runOwner,
     );
+    if (isApprovedMergeRequestPlanImplementationTask(task)) await this.ensureApprovedMergeRequestPlanFresh(task, runOwner);
     await this.store.addLog(task.id, "system", "Preparing merge request workspace");
     if (!task.mergeRequest) throw new Error("WorkspaceProvider is required to prepare merge request tasks");
     const preparedWorkspace = await this.dockerTaskRuntime.prepareMergeRequestWorkspace({
@@ -5486,8 +5486,9 @@ export class Worker {
     }
     await this.seedCodegraphIndex(task, preparedWorkspace.workspacePath);
     const reviewNote = task.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON;
-    if (task.headSha && task.headSha !== preparedWorkspace.headSha && (reviewNote || isNoPlanTask(task))) {
+    if (task.headSha && task.headSha !== preparedWorkspace.headSha && (reviewNote || isNoPlanTask(task) || isApprovedMergeRequestPlanImplementationTask(task))) {
       const reason = reviewNote ? "Merge request head changed after the GitLab review note was verified"
+        : isApprovedMergeRequestPlanImplementationTask(task) ? "MR 源提交已变化，请重新核对修复计划。"
         : "MR 源提交已变化，未执行直接写入。请核对当前版本后重新发送 --no-plan 命令。";
       await this.cancelRunningTask(task.id, reason, runOwner);
       throw new Error(reason);
