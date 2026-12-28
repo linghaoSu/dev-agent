@@ -183,6 +183,8 @@ export interface CreateTaskResult {
   task: Task;
   created: boolean;
   conflict?: boolean;
+  /** A previous delivery of this GitLab comment already reserved its task. */
+  noteReplay?: boolean;
 }
 
 export interface MergeRequestLifecycle {
@@ -1534,6 +1536,8 @@ export interface RetryMergeRequestPlanArtifactImplementationInput {
 }
 
 export interface RetryIssuePlanArtifactImplementationInput {
+  /** A webhook must enqueue only when it wins the binding transition. */
+  requireTransition?: boolean;
   artifactId: string;
   expectedPreviousImplementationTaskId: string;
   approvalNoteId: string;
@@ -1666,6 +1670,8 @@ export const AUDIT_ACTIONS = [
   "task_superseded",
   "phase_entered",
   "runner_auth_checked",
+  "execution_receipt",
+  "execution_failure",
   "credential_create",
   "credential_update",
   "credential_delete",
@@ -1687,6 +1693,7 @@ export const AUDIT_ACTIONS = [
   "skill_import",
   "skill_binding_update",
   "webhook_replay",
+  "gitlab_note",
   "project_setting_update",
   "group_setting_update",
   "system_setting_update",
@@ -1766,6 +1773,7 @@ export interface AuditEventCursor {
 
 export interface AuditEventFilter {
   taskId?: string;
+  detail?: string;
   actorGitLabUserId?: number;
   actorUsername?: string;
   projectId?: number;
@@ -2420,7 +2428,7 @@ export interface PlanArtifactStore {
   retryIssuePlanArtifactImplementation(input: RetryIssuePlanArtifactImplementationInput): Promise<IssuePlanArtifact | undefined>;
   completeIssuePlanDraftMergeRequest(input: CompleteIssuePlanDraftMergeRequestInput): Promise<IssuePlanArtifact | undefined>;
   createIssuePlanAction(input: CreateIssuePlanActionInput): Promise<IssuePlanAction>;
-  listIssuePlanActions(projectId: number, issueIid: number): Promise<IssuePlanAction[]>;
+  listIssuePlanActions(projectId: number, issueIid: number, gitlabNoteId?: string): Promise<IssuePlanAction[]>;
   createMergeRequestPlanArtifact(input: CreateMergeRequestPlanArtifactInput): Promise<MergeRequestPlanArtifact>;
   getMergeRequestPlanArtifact(id: string): Promise<MergeRequestPlanArtifact | undefined>;
   getMergeRequestPlanArtifactForTask(taskId: string): Promise<MergeRequestPlanArtifact | undefined>;
@@ -2442,7 +2450,7 @@ export interface PlanArtifactStore {
     input: RetryMergeRequestPlanArtifactImplementationInput,
   ): Promise<MergeRequestPlanArtifact | undefined>;
   createMergeRequestPlanAction(input: CreateMergeRequestPlanActionInput): Promise<MergeRequestPlanAction>;
-  listMergeRequestPlanActions(projectId: number, mergeRequestIid: number): Promise<MergeRequestPlanAction[]>;
+  listMergeRequestPlanActions(projectId: number, mergeRequestIid: number, gitlabNoteId?: string): Promise<MergeRequestPlanAction[]>;
 }
 
 export interface AgentCredentialStore {
@@ -2523,6 +2531,8 @@ export interface GitLabUserCredentialStore {
 }
 
 export interface PreferenceSettingsStore {
+  /** Explicit language choices (including "none") stop inheritance. No project instructions are needed. */
+  listPromptLanguageOverrides(): Promise<{ projectIds: number[]; groupPaths: string[] }>;
   // ---- Run preference (#82) ----
 
   getRunPreference(scope: RunPreferenceScope): Promise<RunPreferenceRecord | undefined>;
@@ -2973,6 +2983,14 @@ export class InMemoryStore implements TaskStore {
       const replay = this.lookupGitLabReviewNote(input, reviewNoteId);
       if (replay) return { task: replay, created: false };
     }
+    const note = gitLabCommandNote(input);
+    if (note) {
+      const replay = Array.from(this.tasks.values()).find((task) =>
+        task.project.id === input.project.id && task.trigger === input.trigger &&
+        task.issue?.iid === input.issue?.iid && task.mergeRequest?.iid === input.mergeRequest?.iid &&
+        gitLabCommandNote(task)?.id === note.id);
+      if (replay) return { task: replay, created: false, noteReplay: true };
+    }
     if (input.dedupeAcrossStatuses || isAxPublicMrQuestionNoteInput(input) ||
         (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {
       const replay = Array.from(this.tasks.values()).find((task) => task.dedupeKey === dedupeKey);
@@ -3046,6 +3064,7 @@ export class InMemoryStore implements TaskStore {
     const matched = [...this.auditEvents.values()]
       .filter((event) =>
         (filter.taskId === undefined || event.taskId === filter.taskId) &&
+        (filter.detail === undefined || event.detail === filter.detail) &&
         (filter.projectId === undefined || event.projectId === filter.projectId) &&
         (filter.credentialId === undefined || event.credentialId === filter.credentialId) &&
         (actions === undefined || actions.has(event.action)) &&
@@ -4443,6 +4462,13 @@ export class InMemoryStore implements TaskStore {
     return this.runPreferences.delete(runPreferenceKey(scope));
   }
 
+  async listPromptLanguageOverrides() {
+    return {
+      projectIds: [...this.projectSettings.values()].filter(row => row.promptLanguage).map(row => row.projectId),
+      groupPaths: [...this.groupSettings.values()].filter(row => row.promptLanguage).map(row => row.groupPath),
+    };
+  }
+
   async getProjectSettings(projectId: number): Promise<ProjectSettingsRecord> {
     const record = this.projectSettings.get(projectId);
     return record ? { ...record } : defaultProjectSettings(projectId);
@@ -5164,22 +5190,33 @@ export class InMemoryStore implements TaskStore {
   }
 
   async listPendingPlanArtifacts(): Promise<PendingPlanArtifact[]> {
+    const directTasks = Array.from(this.tasks.values()).filter((task) =>
+      (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION" || isNoPlanTask(task)) && isEffectiveNoPlanTask(task));
     const issueArtifacts = Array.from(this.issuePlanArtifacts.values())
       .filter((artifact) => artifact.approvalStatus === "PENDING")
+      .filter((artifact) => !directTasks.some((task) => task.trigger === "ISSUE_PLANNED_IMPLEMENTATION" &&
+        task.project.id === artifact.projectId && task.issue?.iid === artifact.issueIid && task.createdAt > artifact.createdAt))
       .flatMap((artifact) => {
         const task = this.tasks.get(artifact.taskId);
         return task ? [{ type: "issue" as const, artifact, task }] : [];
       });
     const mergeRequestArtifacts: PendingPlanArtifact[] = [];
+    // The latest published plan is a boundary even after it has been archived.
+    // With no live head, looking up the latest *unarchived* plan revives an older head.
+    const latestByMr = new Map<string, MergeRequestPlanArtifact>();
     for (const artifact of this.mergeRequestPlanArtifacts.values()) {
+      const key = makeMergeRequestLifecycleKey(artifact.projectId, artifact.mergeRequestIid);
+      const prior = latestByMr.get(key);
+      if (!prior || prior.generation <= artifact.generation) latestByMr.set(key, artifact);
+    }
+    for (const artifact of latestByMr.values()) {
       if (artifact.approvalStatus !== "PENDING") continue;
       const { projectId, mergeRequestIid, headSha, generation } = artifact;
       const current = this.mergeRequestLifecycles.get(makeMergeRequestLifecycleKey(projectId, mergeRequestIid));
       if (current && (current.status !== "OPEN" || current.generation !== generation)) continue;
-      if (current?.headSha ? current.headSha !== headSha
-        : this.latestMergeRequestPlanArtifact(projectId, mergeRequestIid)?.id !== artifact.id) continue;
-      const direct = await this.getLatestMergeRequestNoPlanTask(projectId, mergeRequestIid, headSha, generation);
-      if (direct && direct.createdAt > artifact.createdAt && isEffectiveNoPlanTask(direct)) continue;
+      if (current?.headSha && current.headSha !== headSha) continue;
+      if (directTasks.some((task) => task.project.id === projectId && task.mergeRequest?.iid === mergeRequestIid &&
+        task.headSha === headSha && (task.generation ?? 1) === generation && task.createdAt > artifact.createdAt)) continue;
       const task = this.tasks.get(artifact.taskId);
       if (task) mergeRequestArtifacts.push({ type: "merge_request", artifact, task });
     }
@@ -5260,7 +5297,7 @@ export class InMemoryStore implements TaskStore {
     ) {
       return undefined;
     }
-    if (artifact.implementationTaskId === input.implementationTaskId) return artifact;
+    if (artifact.implementationTaskId === input.implementationTaskId) return input.requireTransition ? undefined : artifact;
     if (artifact.draftMergeRequestIid || artifact.implementationTaskId !== input.expectedPreviousImplementationTaskId) {
       return undefined;
     }
@@ -5315,9 +5352,10 @@ export class InMemoryStore implements TaskStore {
     return action;
   }
 
-  async listIssuePlanActions(projectId: number, issueIid: number): Promise<IssuePlanAction[]> {
+  async listIssuePlanActions(projectId: number, issueIid: number, gitlabNoteId?: string): Promise<IssuePlanAction[]> {
     return Array.from(this.issuePlanActions.values())
       .filter((action) => action.projectId === projectId && action.issueIid === issueIid)
+      .filter((action) => gitlabNoteId === undefined || action.gitlabNoteId === gitlabNoteId)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
@@ -5535,9 +5573,10 @@ export class InMemoryStore implements TaskStore {
     return action;
   }
 
-  async listMergeRequestPlanActions(projectId: number, mergeRequestIid: number): Promise<MergeRequestPlanAction[]> {
+  async listMergeRequestPlanActions(projectId: number, mergeRequestIid: number, gitlabNoteId?: string): Promise<MergeRequestPlanAction[]> {
     return Array.from(this.mergeRequestPlanActions.values())
       .filter((action) => action.projectId === projectId && action.mergeRequestIid === mergeRequestIid)
+      .filter((action) => gitlabNoteId === undefined || action.gitlabNoteId === gitlabNoteId)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
@@ -6915,6 +6954,28 @@ export function verifiedGitLabReviewNoteId(input: CreateTaskInput): number | und
       input.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON) return gitLabWebhookNoteId(input.payload);
 }
 
+// These webhook producers retain the note at one of two paths. Never treat a
+// manual rerun (which can copy the entire original payload) as another delivery.
+const GITLAB_COMMAND_REASONS: Partial<Record<TriggerType, string[]>> = {
+  ISSUE_PLAN_REVISED: ["plan_revision"],
+  ISSUE_PLAN_APPROVED_IMPLEMENTATION: ["plan_approved", "plan_approved_retry"],
+  MR_FIX_PLAN: ["mr_fix_plan"],
+  MR_FIX_PLAN_REVISED: ["mr_plan_revision"],
+  MR_FIX_PLAN_APPROVED_IMPLEMENTATION: ["mr_plan_approved", "mr_plan_approved_retry"],
+  SLASH_FIX: ["mr_fix_no_plan"],
+  SLASH_BATCH: ["mr_fix_no_plan"],
+  CI_REBASE: ["ci_rebase"],
+  CI_COMMITS: ["ci_commits"],
+};
+
+export function gitLabCommandNote(input: Pick<CreateTaskInput, "trigger" | "payload" | "rerunReason">) {
+  const reasons = GITLAB_COMMAND_REASONS[input.trigger];
+  if (!input.rerunReason || !reasons?.includes(input.rerunReason)) return;
+  const root = input.trigger === "ISSUE_PLAN_REVISED";
+  const id = gitLabWebhookNoteId(root ? input.payload : (input.payload as { webhook?: unknown } | undefined)?.webhook);
+  if (id !== undefined) return { id, reasons, path: root ? ["object_attributes"] : ["webhook", "object_attributes"] };
+}
+
 export function gitLabReviewNoteSource(payload: unknown): { userId: number; username: string; body: string } | undefined {
   const webhook = payload as GitLabWebhookPayload | undefined;
   const userId = webhook?.user?.id;
@@ -6974,11 +7035,12 @@ export function isNoPlanTask(task: Pick<Task, "trigger" | "command">): boolean {
     task.command.noPlan === true;
 }
 
+export const EFFECTIVE_DIRECT_IMPLEMENTATION_STATUSES: readonly Task["status"][] = [
+  "PENDING", "RUNNING", "COMPLETED", "COMPLETED_WITH_POLICY_VIOLATION",
+];
+
 export function isEffectiveNoPlanTask(task: Pick<Task, "status">): boolean {
-  return task.status === "PENDING" ||
-    task.status === "RUNNING" ||
-    task.status === "COMPLETED" ||
-    task.status === "COMPLETED_WITH_POLICY_VIOLATION";
+  return EFFECTIVE_DIRECT_IMPLEMENTATION_STATUSES.includes(task.status);
 }
 
 /** A delivery can only reserve its original, public AX question for this pinned note. */

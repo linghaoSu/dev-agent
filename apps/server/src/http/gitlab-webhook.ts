@@ -9,6 +9,7 @@ import { ISSUE_PLAN_TRIGGER_LABELS, ISSUE_PLANNED_IMPLEMENTATION_LABELS } from "
 import { SessionCredentialDeniedError } from "../session.ts";
 import { cancelActiveMergeRequestTasks, enqueueWithQueuedStatusNote, failTaskSetup, lifecycleEventTimeFromPayload, loadSkillsForTask, stopMergeRequestContainer, type CancelTaskOptions } from "./task-enqueue.ts";
 import { handleIssuePlanCommand, postIssueAssignmentHandoff, queueIssueAutomationFromLabel } from "./issue-plan.ts";
+import { traceGitLabNote, type WebhookReply } from "./gitlab-note-trace.ts";
 import { headShaFromMergeRequestDetails, interruptWorkOnMergeRequestPush, liveBotReviewAssignment, queueAssignedMergeRequestReview, closeTimeForConfirmedRemoval, queueMergeRequestReviewFollowup, resolveAssignedReviewTask, resolveAutoAssignedBotReviewerTask } from "./merge-request-review.ts";
 import { handleMergeRequestPlanCommand, isMergeRequestPlanCommandPayload, queueMergeRequestPlanFromSlashCommand } from "./merge-request-plan.ts";
 import { queueCiCommitsFromSlashCommand, queueCiRebaseFromSlashCommand, queueMergeRequestAutoFixFromComment, queueMergeRequestPipelineAutoFix } from "./merge-request-auto-fix.ts";
@@ -16,6 +17,7 @@ import { DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LI
   isRemovedTerminalTurnCommand, isRetiredTerminalTurnQuestion } from "../review-question/public-task.ts";
 import { agentFromCommand, formatSessionAgentMismatchNote, sessionCommandOwner, formatNoResumableSessionOpenNote, resolveAskAgent, formatSessionUrlNote, handleClearContextCommand, handleExistingSessionOpenCommand, handleHelpCommand, helpMergeRequestFromPayload, handleSessionCloseCommand, handleSessionUrlCommand, sessionOpenContextFromLifecycle, triggerFromCommand } from "./slash-commands.ts";
 import { buildProviderRequest, deniedCommandNote, deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
+import { payloadWithoutProviderPreResolved, payloadWithoutProviderResolved } from "../provider-config.ts";
 import { resolveGitLabActor } from "../actor-identity.ts";
 import { tryAcquireWorkspaceLease } from "../workspace-lease.ts";
 import { isTransactionConflictError } from "../transaction-retry.ts";
@@ -32,12 +34,6 @@ import { queueSubstratePublicMrQuestion } from "./substrate-public-mr-question.t
 import { isPinnedSubstrateReview } from "../runner-route.ts";
 
 const REQUEST_PATH_WRITEBACK = { writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } as const;
-
-/** The part of a Fastify reply the webhook dispatcher uses, so a replay can capture it. */
-interface WebhookReply {
-  code(statusCode: number): WebhookReply;
-  send(body?: unknown): unknown;
-}
 
 /** `reply`, except that an answer saying the bot no longer works on the MR first runs `explain`. */
 function replyExplainingClosedCommand(reply: WebhookReply, explain: () => Promise<void>): WebhookReply {
@@ -255,12 +251,14 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
   };
   const webhookInboxConfig = config.webhookInbox ?? DEFAULT_WEBHOOK_INBOX_CONFIG;
 
-  fastify.post("/gitlab/webhook", async (request, reply) => {
+  fastify.post("/gitlab/webhook", async (request, response) => {
     const secret = request.headers["x-gitlab-token"];
     if (config.webhookSecret && secret !== config.webhookSecret) {
-      return reply.code(401).send({ error: "Invalid GitLab webhook token" });
+      return response.code(401).send({ error: "Invalid GitLab webhook token" });
     }
 
+    const payload = request.body as GitLabWebhookPayload;
+    const reply: WebhookReply = await traceGitLabNote(response, payload, store, webhookDecisionConfig, fastify.log) ?? response;
     const validation = validateActionableWebhookPayload(request.body, webhookDecisionConfig);
     if (!validation.valid) {
       return reply.code(400).send({
@@ -269,7 +267,6 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       });
     }
 
-    const payload = request.body as GitLabWebhookPayload;
     const webhookAuthenticated = Boolean(config.webhookSecret);
     try {
       return await dispatchGitLabWebhook(payload, reply, webhookAuthenticated);
@@ -278,9 +275,13 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       // policy (transaction-retry.ts) are parked instead of answered 5xx:
       // GitLab never redelivers a failed webhook and auto-disables a hook that
       // keeps failing. Nothing goes to the merge request; the replay does.
-      if (!isTransactionConflictError(error)) throw error;
-      const entry = await parkWebhook({ store, payload, webhookAuthenticated, error, config: webhookInboxConfig, logger: fastify.log });
-      if (!entry) throw error;
+      const entry = isTransactionConflictError(error)
+        ? await parkWebhook({ store, payload, webhookAuthenticated, error, config: webhookInboxConfig, logger: fastify.log })
+        : undefined;
+      if (!entry) {
+        await reply.failed?.();
+        throw error;
+      }
       return reply.code(202).send({ status: "accepted", reason: "deferred_transaction_conflict", inboxId: entry.id });
     }
   });
@@ -291,7 +292,12 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
    * function. The replay passes the original note verification state so paths
    * that use the commenter's OAuth can reject legacy entries without proof.
    */
-  const dispatchGitLabWebhook = async (payload: GitLabWebhookPayload, reply: WebhookReply, webhookAuthenticated: boolean): Promise<unknown> => {
+  const dispatchGitLabWebhook = async (delivery: GitLabWebhookPayload, reply: WebhookReply, webhookAuthenticated: boolean): Promise<unknown> => {
+    // Only a parsed command and server-side decisions may supply launch fields.
+    // Apply the same boundary to a fresh delivery and an inbox replay.
+    const {
+      providerRequest: _request, runnerContextReuse: _reuse, runnerSubstratePrivateQuestion: _private, ...payload
+    } = payloadWithoutProviderPreResolved(payloadWithoutProviderResolved(delivery)) as GitLabWebhookPayload & Record<string, unknown>;
     const decisionConfig = webhookDecisionConfig;
 
     if (shouldStopMergeRequestLifecycle(payload, decisionConfig)) {
@@ -461,6 +467,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       if (!command) {
         return reply.send({ status: "ignored" });
       }
+      await reply.matched?.(command);
       if (command.kind === "help") {
         return reply.send(await handleHelpCommand({
           command,
@@ -610,6 +617,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
             return commandReply.send(await handleSubstrateMrSessionCommand({
               payload, action: command.action, publicBaseUrl: config.publicBaseUrl, projectId: project.id, mergeRequestIid: mergeRequest.iid,
               requestedAgent: command.action === "open" ? command.agent : undefined, webhookAuthenticated, webhookDecisionConfig,
+              codingAgentAddons: config.codingAgentAddons,
               store, sessions, gitlabClient, gitlabUserClientFactory, userAuth,
             }));
           } finally {
@@ -758,6 +766,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         agent,
         trigger,
         explicit,
+        payload: providerRequest,
         ...(preflightHead ? { headSha: preflightHead } : {}),
         // And a session-bound askAgent is obey-proof for the same reason it is
         // not explicit: it is a resolution, but one whose continuity the
@@ -962,13 +971,6 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
   const webhookInbox = new WebhookInboxReplayer({
     store,
     dispatch: async (payload, webhookAuthenticated) => {
-      const stale = gitlabClient
-        ? await staleMergeRequestHead(payload, async (projectId, mergeRequestIid) =>
-          headShaFromMergeRequestDetails(await gitlabClient.getMergeRequest(projectId, mergeRequestIid)))
-        : undefined;
-      if (stale) {
-        return { statusCode: 200, body: { status: "ignored", reason: "stale_merge_request_head", ...stale } };
-      }
       const captured = { statusCode: 200, body: undefined as unknown };
       const reply: WebhookReply = {
         code(statusCode) {
@@ -980,7 +982,18 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           return reply;
         },
       };
-      await dispatchGitLabWebhook(payload, reply, webhookAuthenticated);
+      const traced = await traceGitLabNote(reply, payload, store, webhookDecisionConfig, fastify.log, true) ?? reply;
+      try {
+        const stale = gitlabClient
+          ? await staleMergeRequestHead(payload, async (projectId, mergeRequestIid) =>
+            headShaFromMergeRequestDetails(await gitlabClient.getMergeRequest(projectId, mergeRequestIid)))
+          : undefined;
+        if (stale) await traced.send({ status: "ignored", reason: "stale_merge_request_head", ...stale });
+        else await dispatchGitLabWebhook(payload, traced, webhookAuthenticated);
+      } catch (error) {
+        await traced.failed?.();
+        throw error;
+      }
       return captured;
     },
     config: webhookInboxConfig,

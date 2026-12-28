@@ -8,6 +8,7 @@ import { createCredentialResolverCache, resolveCredential } from "./credential-r
 import { createTaskCredentialQuotaRefresher, quotaObserver } from "./credential-quota.ts";
 import { createCredentialVerification } from "./http/credential-verification.ts";
 import { createTaskLaunchGate } from "./task-launch-request.ts";
+import { createAddonRunnerSupport } from "./launch-runner-support.ts";
 import { createRunnerMergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
 import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewTtlDays, loadConfig, reviewViewHoverConfig } from "./config.ts";
 import { assertCredentialScopeConfig } from "./credential-injection.ts";
@@ -106,18 +107,7 @@ if (config.runnerBackend === "docker" && !retainedDockerReceipts) {
 const plannotatorProxy = new LocalPlannotatorProxy();
 const gitlabClient = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
 const reporter = new GitLabReporter(gitlabClient, config.publicBaseUrl);
-// The gate is built unconditionally; `legacy` is handled inside `preflight`
-// (first line, no store or GitLab access) rather than by omitting the gate, so
-// there is exactly one place that reads the mode. `createServerApp` refuses to
-// start if a non-legacy deployment ever reaches it without one.
 const credentialResolverCache = createCredentialResolverCache();
-const launchGate = createTaskLaunchGate({
-  config,
-  store,
-  gitlab: gitlabClient,
-  cache: credentialResolverCache,
-  statusReporter: reporter,
-});
 const gitlabContextProvider = new GitLabContextProvider(gitlabClient, {
   botUsername: config.botUsername,
   integrationParamPrefixes: config.integrationParamPrefixes ?? [],
@@ -189,6 +179,15 @@ const substrateRuntime = substrateActorCleanupConfigFile
     ...(goHoverNetwork ? { goHoverNetwork } : {}),
     onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
   })) : undefined;
+const runnerSupport = createAddonRunnerSupport(config, substrateRuntime?.dispatcher);
+const launchGate = createTaskLaunchGate({
+  config,
+  store,
+  gitlab: gitlabClient,
+  cache: credentialResolverCache,
+  statusReporter: reporter,
+  runnerSupport,
+});
 // Task handlers by trigger (consolidation-plan-2026-11「1.3 的 MR 拆分」H1): the capability modules' handlers through the
 // composition root; every other trigger stays with the worker's own paths. Throws at startup on a conflict.
 // Phase-1 exit X2: one set of platform dependencies; the composition root (modules/index.ts moduleTaskHandlers) builds each
@@ -325,6 +324,7 @@ const autoFixDecider = createRunnerMergeRequestAutoFixDecider({
 const modulePorts = createModulePorts({
   store,
   config,
+  runnerSupport,
   substrateChangeNoticeProject: substrateRuntime?.changeNoticeProject,
   userAuth,
   enqueue: (taskId) => queue.enqueue(taskId),
@@ -519,11 +519,18 @@ const app = await createServerApp({
   modelUpstream,
   nativeCodexRefreshDb: prisma,
   nativeSymbolProjects: substrateRuntime?.nativeSymbolProjects,
+  addonReviewBackend: project => {
+    // Initial review routing is shared by all addon IDs, including those without a compatible image.
+    const agent = config.codingAgentAddons?.[0]?.id;
+    if (!dispatcher || !agent) return "docker";
+    const scope = { project, agent, trigger: "MR_ASSIGNED_REVIEW" as const, payload: {} };
+    return dispatcher.forTask(scope).requiresInitialReview(scope) ? "substrate" : "docker";
+  },
   ...(dispatcher && !Object.keys(config.integrationParams ?? {}).length
     ? { nativeReviewScope: task => dispatcher.forTask(task).supportsScope(task) } : {}),
   ...(config.substrateActorJwtIssuer && substrateRuntime?.modelGatewayProject
     ? { substrateCodexModel: { issuer: config.substrateActorJwtIssuer, project: substrateRuntime.modelGatewayProject,
-      additional: substrateRuntime.additionalGatewayProjects } } : {}),
+      additional: substrateRuntime.additionalGatewayProjects, scopedMrImplementation: substrateRuntime.scopedMrImplementation } } : {}),
   substrateSessionIssuer: substrateRuntime?.interactive?.issuer,
   profileOutputFilter,
   restoredFindingReporter: reporter,
@@ -547,7 +554,8 @@ if (config.substrateActorJwtIssuer && reviewIntake) {
     const { registerReviewCheckoutIntake } = await import("./runtime/substrate/review-checkout-intake.ts");
     const { SubstrateReviewReceipts } = await import("./runtime/substrate/review-receipt.ts");
     registerReviewCheckoutIntake(app, { projects: substrateRuntime.checkoutProjects,
-      verify: substrateActorVerifier(config.substrateActorJwtIssuer), receipts: new SubstrateReviewReceipts(prisma),
+      verify: substrateActorVerifier(config.substrateActorJwtIssuer),
+      receipts: new SubstrateReviewReceipts(prisma, undefined, substrateRuntime.scopedMrImplementation),
       gitlab: gitlabClient, gitlabOrigin: new URL(config.gitlabUrl).origin, tasks: store, workspace: workspaceProvider });
   }
   if (substrateRuntime?.scanReceipts) {

@@ -188,8 +188,8 @@ export function ReferencesPane(props: ReferencesProps & { state: ReferencesState
     );
   }
   if (state.state === "unavailable") {
-    const text = state.reason === "old_side"
-      ? { title: "删除行不提供引用", detail: "引用只为新文件一侧的标识符计算。" }
+    const text = state.reason === "old_side" || state.reason === "missing_index"
+      ? { title: state.reason === "old_side" ? "旧版本引用不可用" : "此提交的引用不可用", detail: "没有找到与该提交和定义匹配的代码索引。" }
       : state.reason === "not_current"
         ? { title: "历史版本不提供类型信息", detail: "只有当前版本的视图有类型信息与引用。" }
         : { title: "没有定义位置", detail: "这个标识符没有可查的定义。" };
@@ -316,7 +316,9 @@ function ReferencesLists(props: ReferencesProps & { answer: ReviewViewReferences
               <span className="rv-muted">{answer.computing === "ondemand" ? "算完后自动换成精确结果" : "类型信息算完后自动换成精确结果"}</span>
             </p>
           ) : null}
-          <p className="rv-refs-summary">{referencesSummary(answer)}</p>
+          <p className="rv-refs-summary">{referencesSummary(answer)}
+            {answer.sha && <span title={answer.sha}> · {answer.side === "old" ? "原提交" : "当前提交"} {answer.sha.slice(0, 8)}</span>}
+          </p>
           <div className="rv-refs-tools">
             <label className="rv-refs-toggle">
               <input checked={changedOnly} onChange={(event) => setChangedOnly(event.target.checked)} type="checkbox" />

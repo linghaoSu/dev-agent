@@ -20,14 +20,13 @@ const SWEEP_TIMEOUT_MS = 5_000;
 const NAMES = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const FILE_FIELDS = ["caFile", "tokenFile", "certFile", "keyFile"] as const;
 
-export function parseSubstrateCleanupConfig(input: unknown): CleanupConfig {
+export function parseSubstrateConnection(input: unknown): Omit<CleanupConfig, "atespace"> {
   const error = () => new Error("Invalid Substrate Actor cleanup configuration");
   if (typeof input !== "object" || input === null || Array.isArray(input)) throw error();
-  const { address, authority, atespace, ...files } = input as Record<string, unknown>;
+  const { address, authority, ...files } = input as Record<string, unknown>;
   if (typeof address !== "string" || !/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\]):\d{1,5}$/i.test(address)
     || Number(address.slice(address.lastIndexOf(":") + 1)) <= 0
-    || Number(address.slice(address.lastIndexOf(":") + 1)) > 65535
-    || typeof atespace !== "string" || !NAMES.test(atespace)) throw error();
+    || Number(address.slice(address.lastIndexOf(":") + 1)) > 65535) throw error();
   if (authority !== undefined && (typeof authority !== "string" || authority.length > 253 || isIP(authority)
     || !authority.split(".").every(label => NAMES.test(label)))) throw error();
   if (Object.keys(files).some(key => !(FILE_FIELDS as readonly string[]).includes(key))) throw error();
@@ -35,7 +34,14 @@ export function parseSubstrateCleanupConfig(input: unknown): CleanupConfig {
     if (typeof file !== "string" || !isAbsolute(file) || /[\0\r\n]/.test(file)) throw error();
   }
   if (Boolean(files.certFile) !== Boolean(files.keyFile) || (!files.tokenFile && !files.certFile)) throw error();
-  return { address, atespace, ...(authority && { authority }), ...files } as CleanupConfig;
+  return { address, ...(authority && { authority }), ...files } as Omit<CleanupConfig, "atespace">;
+}
+
+export function parseSubstrateCleanupConfig(input: unknown): CleanupConfig {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid Substrate Actor cleanup configuration");
+  const { atespace, ...connection } = input as Record<string, unknown>;
+  if (typeof atespace !== "string" || !NAMES.test(atespace)) throw new Error("Invalid Substrate Actor cleanup configuration");
+  return { ...parseSubstrateConnection(connection), atespace };
 }
 
 type ReaperDb = Pick<PrismaClient, "$queryRaw" | "$transaction">;

@@ -6,6 +6,7 @@ import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts"
 import type { DiffSnapshot } from "../packages/shared/src/index.ts";
 import { SubstrateMixedViewHover } from "../apps/server/src/modules/review-view/view-hover-mixed.ts";
 import { SubstrateViewHoverDispatcher } from "../apps/server/src/runtime/substrate/view-hover-dispatch.ts";
+import { hoverPreparedCacheKey } from "../apps/server/src/runtime/substrate/hover-prepared-cache.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
 describe("Substrate bundled hover lane", () => {
@@ -128,10 +129,65 @@ it.each([false, true])("publishes an authenticated checkpoint with reviewStoreOn
   } finally { timer.mockRestore(); }
   expect(publish).toHaveBeenCalledWith(expect.objectContaining({ producer: prior, runOwner: ctx.runOwner, templateUid,
     scope: expect.objectContaining({ projectId: project.id, headSha, baseSha, startSha, dependencyDigest }) }), expect.any(AbortSignal));
+  expect(publish.mock.calls[0]![0].scope.reviewTaskId).toBe(reviewStoreOnly ? undefined : "review");
   expect(actors.start).not.toHaveBeenCalled();
   expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
 });
 
+it("restores each Vue review's own cache for two MRs with identical commits and keeps delivery inside the cap", async () => {
+  const project = { id: 17, pathWithNamespace: "sample/vue" };
+  const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+  const dependencyDigest = "d".repeat(64), templateUid = "12345678-1234-1234-1234-123456789012";
+  const diff = { headSha, baseSha, startSha, files: [], truncated: false };
+  const targets = [{ fileId: "app", path: "App.vue", oldPath: null, lines: [1], addedLines: [1], deletedLines: [] }];
+  const timer = vi.spyOn(AbortSignal, "timeout");
+  const run = async (iid: number) => {
+    const reviewTaskId = "review-" + iid;
+    const mergeRequest = { iid, sourceBranch: "feature-" + iid, targetBranch: "main" };
+    const task = await new InMemoryStore().createTask({ project, mergeRequest, headSha, generation: 1, trigger: "MR_REVIEW_VIEW_HOVER",
+      agent: "codex", payload: { reviewViewHover: { reviewTaskId, prewarm: { baseSha, startSha } } } });
+    const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
+    const publish = vi.fn().mockResolvedValue({ uid: "cache-" + iid });
+    const get = vi.fn(), start = vi.fn(), stage = vi.fn().mockResolvedValue({ runId: "hover-" + iid });
+    const failure = { status: "workspace-dependencies-required", vueFailure: "base-offline-miss" };
+    const dispatcher = new SubstrateViewHoverDispatcher({
+      project, language: "vue", partition: "vue", gitlabBaseUrl: "https://gitlab.example.test", actors: { start },
+      gitlab: {
+        getProject: vi.fn().mockResolvedValue({ id: project.id, path_with_namespace: project.pathWithNamespace }),
+        getMergeRequest: vi.fn().mockResolvedValue({ iid, project_id: project.id, source_project_id: project.id,
+          state: "opened", diff_refs: { head_sha: headSha, base_sha: baseSha, start_sha: startSha } }),
+      },
+      receipts: { stage, preparedDependencyDigest: vi.fn().mockResolvedValue(dependencyDigest),
+        read: vi.fn().mockResolvedValueOnce({ result: null }).mockResolvedValueOnce({ result: null }).mockResolvedValue({ result: failure }) },
+      prewarmReceipts: { stage: vi.fn().mockResolvedValue({ ...diff, runId: "warm-" + iid }),
+        read: vi.fn().mockResolvedValue({ result: { status: "prewarmed", preparedRoots: 1, dependencyDigest } }) },
+      runs: { get: vi.fn().mockResolvedValueOnce({ progress: { state: "running" } }) },
+      plan: vi.fn().mockResolvedValue({ rules: [] }),
+      preparedCache: { publisher: { publish }, store: { get }, templateUid: async () => templateUid,
+        imageDigest: "e".repeat(64), preparerDigest: "f".repeat(64), networkDigest: "0".repeat(64) },
+    });
+    await dispatcher.runPrewarm(ctx, { startSha, baseSha, budgetMs: 60_000 });
+    const scope = publish.mock.calls[0]![0].scope;
+    expect(scope.reviewTaskId).toBe(reviewTaskId);
+    const cacheKey = hoverPreparedCacheKey(scope);
+    const sourceCache = { uid: "cache-" + iid, cacheKey, name: "tag", atespace: "example" };
+    get.mockResolvedValue(sourceCache);
+    const hover = { ...ctx, task: { ...task, id: "extract-" + iid, payload: {
+      reviewViewHover: { reviewTaskId, viewId: "view-" + iid, viewTaskId: "generator", handoff: "published" },
+    } } };
+    await expect(dispatcher.run(hover, { targets, diff, budgetMs: 300_000, maxTokensPerFile: 100, fullFileMaxLines: 0 }))
+      .resolves.toEqual(failure);
+    expect(stage).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ budgetMs: 285_000 }), diff, "vue");
+    expect(get).toHaveBeenCalledWith(cacheKey, templateUid);
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sourceCache }), expect.any(AbortSignal));
+    return cacheKey;
+  };
+  try {
+    const [first, second] = await Promise.all([run(2), run(3)]);
+    expect(second).not.toBe(first);
+    expect(timer).toHaveBeenCalledWith(300_000);
+  } finally { timer.mockRestore(); }
+});
 
 it("keeps published mixed Go and Vue hover under one claim and persists both native lanes", async () => {
   const store = new InMemoryStore();
@@ -178,6 +234,10 @@ it("keeps published mixed Go and Vue hover under one claim and persists both nat
   await expect(nativeViewHover.run(ctx, { diff, targets: planned, budgetMs: 1000, maxTokensPerFile: 100, fullFileMaxLines: 0 }))
     .resolves.toMatchObject({ status: "ready", result: { go: goResult.go,
       head: { unindexed: [{ path: "b.vue" }, { path: "c.ts" }] } } });
+  const missing = { status: "workspace-dependencies-required", vueFailure: "base-offline-miss" };
+  vue.mockResolvedValueOnce(missing);
+  await expect(nativeViewHover.run(ctx, { diff, targets: planned.slice(1), budgetMs: 1000, maxTokensPerFile: 100, fullFileMaxLines: 0 }))
+    .resolves.toEqual(missing);
 });
 
 it("warm-prepares both languages under the same mixed task without requesting a local workspace", async () => {
@@ -205,6 +265,8 @@ it("warm-prepares both languages under the same mixed task without requesting a 
   vue.mockResolvedValueOnce({ status: "partial", preparedRoots: 1, vueFailure: "base-lockfile" });
   expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED",
     log: "包代理预热未全部完成（3 处），Vue 缓存未发布（base-lockfile）" });
+  for (const prepare of [go, vue]) prepare.mockRejectedValueOnce(new Error("private backend details"));
+  expect(await handler.run(ctx, ports)).toMatchObject({ status: "FAILED", reason: "Task failed: Go 和 Vue 依赖预热均未返回结果" });
   const warm = vi.fn();
   const reporting = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined,
     nativeViewHover: { ...lane, language: "mixed", runPrewarm: warm } });

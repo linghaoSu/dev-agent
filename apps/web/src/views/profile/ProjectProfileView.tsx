@@ -15,6 +15,7 @@ import { HarvestCard, HarvestRunsSection, HarvestSettingsPage } from "./ProfileH
 import { OutputFilterCard, OutputFilterPage } from "./ProfileOutputFilter.tsx";
 import { ProjectSummary } from "./ProjectSummary.tsx";
 import { ProjectReviewReadiness } from "./ProjectReviewReadiness.tsx";
+import { ProjectIntro } from "../../components/onboarding/ProjectGuide.tsx";
 import { PromptPreviewPage } from "./ProfilePromptPreview.tsx";
 import { conventionPages, ProfileConventionsLayout, ProfileConventionsOverview } from "./ProfileConventions.tsx";
 import { CandidateQueuePage } from "./ProfileQueue.tsx";
@@ -76,6 +77,7 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
   // Keep the last explicit connection check within this project. Other tabs never probe GitLab.
   const [connection, setConnection] = useState<ProjectConnectPreviewItem | null>();
   const [error, setError] = useState<string | null>(null);
+  const [accessDenied, setAccessDenied] = useState(false);
 
   const [harvest, setHarvest] = useState<ProfileHarvestView | null>(null);
   const [harvestError, setHarvestError] = useState<string | null>(null);
@@ -90,9 +92,11 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
       if (request !== profileRequest.current) return;
       if (String(next.projectId) !== projectId) throw new Error("项目编号不匹配");
       setProfile(next);
+      setAccessDenied(false);
       setError(null);
     } catch (caught) {
       if (request !== profileRequest.current) return;
+      setAccessDenied(caught instanceof ApiError && (caught.status === 403 || caught.status === 404));
       if (caught instanceof ApiError && [401, 403, 404].includes(caught.status)) {
         setProfile(null);
         onUnauthorized?.(caught);
@@ -150,6 +154,7 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
           {error}
         </InlineNotice>
         <p className="pp-note"><Link to="/projects/manage">换一个项目</Link></p>
+        <ProjectIntro restricted unavailable denied={accessDenied} />
       </div>
     );
   }
@@ -193,8 +198,8 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
         </ProjectRunnerSettings>
       } />
       <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />
-      <Route path="connection" element={<ProjectConnectionTab projectId={profile.projectId}
-        status={connection} setStatus={setConnection} />} />
+      <Route path="connection" element={<ProjectConnectionTab key={location.key} projectId={profile.projectId}
+        status={connection} setStatus={setConnection} canConfigure={profile.role !== "reporter"} />} />
       <Route path="conventions" element={<ProfileConventionsOverview context={context} />} />
       <Route path="rules" element={<RuleListPage context={context} />} />
       <Route path="rules/new" element={<RuleEditorPage context={context} />} />
@@ -228,6 +233,7 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
         {tab("/usage", "用量")}
         {tab("/connection", "接入")}
       </nav>
+      {(!activeTab || profile.role === "reporter") && <ProjectIntro restricted={profile.role === "reporter"} />}
       {inConventions
         ? <ProfileConventionsLayout activePage={activeTab} context={context}>{routes}</ProfileConventionsLayout>
         : activeTab === "settings" ? <ProjectSettingsFields>{routes}</ProjectSettingsFields>

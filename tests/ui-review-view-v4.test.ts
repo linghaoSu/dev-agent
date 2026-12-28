@@ -535,6 +535,7 @@ describe("threads and drafts in the diff", () => {
   it("words the original position of an outdated discussion (§13.8-6)", () => {
     expect(originalPositionText({ newLine: 21, headSha: "3f9c2e1aa" })).toBe("原位于 3f9c2e1 第 21 行");
     expect(originalPositionText({ oldLine: 8, headSha: "3f9c2e1aa" })).toBe("原位于 3f9c2e1 旧代码第 8 行");
+    expect(originalPositionText({ oldLine: 8, baseSha: "e0f8d34aa", headSha: "3f9c2e1aa" })).toBe("原位于 e0f8d34 旧代码第 8 行");
     expect(originalPositionText({ headSha: "3f9c2e1aa" })).toBe("原位于 3f9c2e1");
     expect(originalPositionText(undefined)).toBe("位置已过期");
     expect(resolvedSummary(discussion("d", { resolved: true, notes: [note("wangbo"), note("dev")] }))).toBe("已解决 · @wangbo 等 2 条");

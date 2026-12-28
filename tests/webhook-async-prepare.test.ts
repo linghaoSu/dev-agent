@@ -153,19 +153,26 @@ describe("authenticated native MR review", () => {
         payload.object_attributes!.id = 417;
         payload.merge_request!.last_commit = { id: headSha };
       }
-      const request = { method: "POST" as const, url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload };
+      const request = { method: "POST" as const, url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload: {
+        ...payload, runnerRoute: "docker", runnerSubstrateReview: false, runnerContextReuse: { inheritContext: true },
+        providerRequest: { agent: "addon-uninstalled" }, providerPreResolved: { agent: "claude" }, providerResolved: { actual: "custom" },
+      } };
       expect((await app.inject({ ...request, headers: { "x-gitlab-token": "invalid" } })).statusCode).toBe(401);
       const response = await app.inject(request);
       const body = response.json<{ status: string; taskId: string }>();
       expect(response.statusCode).toBe(200);
       expect(body.status).toBe("queued");
       expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
+      const queued = await store.getTask(body.taskId);
+      for (const field of ["runnerRoute", "runnerSubstrateReview", "runnerContextReuse", "providerPreResolved", "providerResolved"]) {
+        expect(queued?.payload).not.toHaveProperty(field);
+      }
       if (assigned) {
-        expect(await store.getTask(body.taskId)).toMatchObject({ headSha, generation: 1, trigger: "MR_ASSIGNED_REVIEW", agent: "codex" });
+        expect(queued).toMatchObject({ headSha, generation: 1, trigger: "MR_ASSIGNED_REVIEW", agent: "codex" });
+        expect(queued?.payload).not.toHaveProperty("providerRequest");
       } else {
         const explicit = command === "/review" ? undefined : { agent: "codex" };
         expect(preflight).toHaveBeenCalledWith(expect.objectContaining({ headSha, trigger: "SLASH_REVIEW", explicit: explicit ?? {} }));
-        const queued = await store.getTask(body.taskId);
         expect(queued).toMatchObject({ headSha, generation: 1, trigger: "SLASH_REVIEW", agent: "codex" });
         expect((queued?.payload as { providerRequest?: unknown })?.providerRequest).toEqual(explicit);
 
@@ -267,6 +274,33 @@ describe("authenticated first native MR plan", () => {
   });
 });
 
+describe("task execution evidence", () => {
+  it("rejects missing, spoofed, contradictory or mixed execution records without breaking historical reads", async () => {
+    const store = new InMemoryStore();
+    const app = await createServerApp({ config: createConfig(), store, queue: createQueue(), runner: {} as DockerAgentRunner });
+    const task = await store.createTask({ ...createIssuePlanTaskInput(), payload: {
+      runnerSubstrateReview: true, execution: { backend: "substrate", runId: "a".repeat(64) },
+    } });
+    await store.updateTask(task.id, { status: "COMPLETED" });
+    const check = (expected?: string) => app.inject({ url: `/api/tasks/${task.id}${expected ? "?expectedBackend=" + expected : ""}` });
+    const event = { taskId: task.id, projectId: task.project.id, action: "execution_receipt", source: "system",
+      result: "substrate", detail: "a".repeat(64) } as const;
+    try {
+      await store.createAuditEvent({ ...event, source: "gitlab" });
+      await store.createAuditEvent({ ...event, projectId: task.project.id + 1 });
+      await store.createAuditEvent({ ...event, detail: "invalid" });
+      expect((await check()).json()).toMatchObject({ task: { execution: { backend: "unknown" } } });
+      expect((await check("substrate")).statusCode).toBe(409);
+      expect((await check("other")).statusCode).toBe(400);
+      await store.createAuditEvent({ ...event, result: "docker" });
+      expect((await check("docker")).statusCode).toBe(409);
+      await store.createAuditEvent(event);
+      expect((await check()).json()).toMatchObject({ task: { execution: { backend: "mixed" } } });
+      for (const backend of ["docker", "substrate"]) expect((await check(backend)).statusCode).toBe(409);
+    } finally { await app.close(); }
+  });
+});
+
 describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
   it.each(["review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker"])("binds the first %s to a plan, then publishes only after approval", async scenario => {
     const retained = scenario === "slash_fix_after_docker";
@@ -352,7 +386,11 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     const dispatcher = new SubstrateReviewDispatcher({
       project: { id: 123, pathWithNamespace: "group/project" }, gitlab: gitlabClient, gitlabOrigin: config.gitlabUrl,
       modelProvider: "codex-native-oauth", allowMrFixPlan: true, allowApprovedMrImplementation: true, allowRebase: true,
-      actors: { start }, runs: { get: async () => undefined },
+      actors: { start }, runs: { get: async runId => start.mock.calls.some(([plan]) => plan.runId === runId) ? {
+        taskId: runId, runId, targetSha: base, revision: 1, templateVersion: "v1", planHash: "fixture",
+        actor: { atespace: "ci", name: "fixture" }, actorTemplate: { atespace: "ci", name: "codex" },
+        progress: { state: "running", actorUid: "private-actor-uid" },
+      } : undefined },
       receipts: {
         stageInput: async (id, _owner, _run, input) => { inputs.set(id, input); return true; },
         stagedInput: async id => inputs.get(id),
@@ -417,6 +455,17 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         await worker.processTask(id);
         const task = (await store.getTask(id))!;
         expect(task.status, task.errorMessage).toBe("COMPLETED");
+        const check = (expected: string) => app.inject({ url: `/api/tasks/${id}?expectedBackend=${expected}` });
+        const detail = await check(backend);
+        if (retained && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
+          expect(detail.statusCode).toBe(409);
+          expect(detail.json()).toMatchObject({ taskId: id, execution: { backend: "unknown" } });
+        } else {
+          expect(detail.statusCode).toBe(200);
+          expect(detail.json()).toMatchObject({ task: { id, execution: { backend, runId: expect.stringMatching(/^[a-f0-9]{64}$/) } } });
+          expect(detail.body).not.toContain("private-actor-uid");
+          expect((await check(native ? "docker" : "substrate")).statusCode).toBe(409);
+        }
         expect(isPinnedSubstrateReview(task)).toBe(native);
         expect(Boolean(task.containerId)).toBe(!native);
         if (retained) {
@@ -462,6 +511,14 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         expect(gitlabClient.listPipelineJobsWithArtifacts).toHaveBeenCalledTimes(1);
         expect(reportSuccess).toHaveBeenCalledTimes(1);
         return;
+      }
+      if (retained) {
+        // A missing audit makes strict acceptance fail. The publication still runs exactly once.
+        const audit = store.createAuditEvent.bind(store);
+        vi.spyOn(store, "createAuditEvent").mockImplementation(async event => {
+          if (event.action === "execution_receipt") throw new Error("fixture receipt unavailable");
+          return audit(event);
+        });
       }
       const implementation = await run(approved.taskId);
       expect(implementation).toMatchObject({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: { gitlabUserId: 79 },
@@ -517,6 +574,184 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       await rm(root, { recursive: true, force: true });
     }
   }, 20_000);
+});
+
+describe("GitLab comment delivery", () => {
+  it.each(["issue", "merge_request"] as const)("resumes a parked %s approval and retry after reservation exactly once", async target => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const mr = target === "merge_request";
+    const source = await store.createTask(mr ? createReviewInput({
+      trigger: "MR_FIX_PLAN", headSha: "sha-from-payload", generation: 1,
+    }) : createIssuePlanTaskInput());
+    await store.updateTask(source.id, { status: "COMPLETED" });
+    const common = {
+      taskId: source.id, projectId: 123, planHash: "plan-sha", sourcePath: "/tmp/fixture/plan.md",
+      sourceTokenHash: "fixture", publicSourceUrl: "https://robot.example/plan.md",
+      plannotatorUrl: "https://plannotator.example/plan", plannotatorJson: { url: "https://plannotator.example/plan" },
+    };
+    const artifact = mr ? await store.createMergeRequestPlanArtifact({
+      ...common, mergeRequestIid: 45, headSha: "sha-from-payload", generation: 1, sourceBranch: "feature", targetBranch: "main",
+    }) : await store.createIssuePlanArtifact({ ...common, issueIid: 7 });
+    const read = () => mr ? store.getMergeRequestPlanArtifact(artifact.id) : store.getIssuePlanArtifact(artifact.id);
+    const write = vi.fn(async () => ({ id: 901 }));
+    const app = await createServerApp({
+      config: { ...createConfig(), webhookInbox: { maxAttempts: 3, pollIntervalMs: 60_000, baseDelayMs: 2, maxDelayMs: 4 } },
+      store, queue, runner: {} as DockerAgentRunner, gitlabClient: {
+        getMergeRequest: async () => ({ sha: "sha-from-payload", state: "opened" }),
+        createIssueNote: write, createMergeRequestNote: write,
+      },
+    });
+    try {
+      for (const [index, noteId] of [741, 742].entries()) {
+        const payload = mr ? reviewNotePayload("/plan approve") : issuePlanNotePayload("/plan approve");
+        payload.object_attributes!.id = noteId;
+        const post = (body = payload) => app.inject({ method: "POST", url: "/gitlab/webhook", payload: body });
+        const conflict = Object.assign(new Error("fixture conflict"), { code: "P2034" });
+        const before = await read();
+        if (index === 0) {
+          if (mr) vi.spyOn(store, "approveMergeRequestPlanArtifact").mockRejectedValueOnce(conflict);
+          else vi.spyOn(store, "approveIssuePlanArtifact").mockRejectedValueOnce(conflict);
+        } else {
+          if (mr) vi.spyOn(store, "retryMergeRequestPlanArtifactImplementation").mockRejectedValueOnce(conflict);
+          else vi.spyOn(store, "retryIssuePlanArtifactImplementation").mockRejectedValueOnce(conflict);
+        }
+        expect((await post()).statusCode).toBe(202);
+        const reservations = (await store.listTasks()).filter(task => task.status === "PENDING");
+        expect(reservations).toHaveLength(1);
+        const taskId = reservations[0]!.id;
+        expect((await post({ ...payload, user: { id: 8, username: "other" } })).json()).toMatchObject({ status: "duplicate" });
+        expect(await read()).toEqual(before);
+        expect(queue.enqueue).toHaveBeenCalledTimes(index);
+        await vi.waitFor(async () => {
+          await app.webhookInbox.tick();
+          expect(await read()).toMatchObject({ approvalStatus: "APPROVED", implementationTaskId: taskId,
+            approvalNoteId: String(noteId), approvalActor: { gitlabUserId: 7 } });
+        });
+        expect(queue.enqueue).toHaveBeenCalledWith(taskId);
+        await store.updateTask(taskId, { status: "FAILED", completedAt: new Date().toISOString() });
+        expect((await post()).json()).toMatchObject({ status: "duplicate", taskId });
+        expect(queue.enqueue).toHaveBeenCalledTimes(index + 1);
+        expect(await store.listTasks()).toHaveLength(index + 2);
+      }
+      expect(write).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it("checks Reporter access on the requested project before reading the trace", async () => {
+    const store = new InMemoryStore();
+    const user = { id: 42, username: "reader", scopes: ["api"], accessToken: "fixture",
+      accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const hasProjectAccess = vi.fn(async () => false);
+    const app = await createServerApp({
+      config: createConfig(), store, queue: createQueue(), runner: {} as DockerAgentRunner,
+      userAuth: { enabled: true, authenticate: async () => user, authenticateUserId: async () => user,
+        hasProjectAccess } as unknown as Parameters<typeof createServerAppBase>[0]["userAuth"],
+    });
+    try {
+      const lookup = vi.spyOn(store, "listAuditEvents");
+      const response = await app.inject({ method: "GET", url: "/api/projects/123/gitlab-notes/741" });
+      expect(response.statusCode).toBe(404);
+      expect(hasProjectAccess).toHaveBeenCalledWith(user, 123, 20);
+      expect(lookup).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it.each(["issue", "merge_request"] as const)("traces a %s command through its status note without exposing comment text", async target => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const write = vi.fn(async () => ({ id: 900 }));
+    const app = await createServerApp({
+      config: { ...createConfig(), webhookSecret: "synthetic-token" }, store, queue, runner: {} as DockerAgentRunner,
+      gitlabClient: { getMergeRequest: async () => ({ state: "opened", sha: "sha-from-payload" }),
+        createIssueNote: write, createMergeRequestNote: write },
+    });
+    const privateText = "synthetic-private-feedback";
+    const payload = target === "issue" ? issuePlanNotePayload(`/plan revise ${privateText}`) : reviewNotePayload(`/fix ${privateText}`);
+    payload.object_attributes!.id = 741;
+    const post = (input = payload, token = "synthetic-token") => app.inject({
+      method: "POST", url: "/gitlab/webhook", payload: input, headers: { "x-gitlab-token": token },
+    });
+    const trace = (projectId = 123) => app.inject({ method: "GET", url: `/api/projects/${projectId}/gitlab-notes/741` });
+    try {
+      expect((await post(payload, "invalid")).statusCode).toBe(401);
+      expect((await trace()).statusCode).toBe(404);
+      const first = (await post()).json<{ status: string; taskId: string }>();
+      expect(first.status).toBe("queued");
+      expect((await post()).json()).toMatchObject({ status: "duplicate", taskId: first.taskId });
+      await store.updateTask(first.taskId, { status: "COMPLETED", statusNoteId: "987", statusNoteState: "CREATED", reportStatus: "REPORTED" });
+      expect((await post()).json()).toMatchObject({ taskId: first.taskId });
+      await store.enqueueWebhookInboxEntry({ eventKind: "verified:note", projectId: 123, payload,
+        lastError: "synthetic conflict", nextAttemptAt: new Date(0).toISOString() });
+      await app.webhookInbox.tick();
+      expect(queue.enqueue).toHaveBeenCalledOnce();
+      expect(write).not.toHaveBeenCalled();
+      expect((await trace(456)).statusCode).toBe(404);
+      await post({ ...payload, project: { id: 456, path_with_namespace: "group/other" },
+        object_attributes: { id: 741, note: `/unrecognized ${privateText}` } });
+      const other = (await trace(456)).json<{ tasks: unknown[]; events: { result: string }[] }>();
+      expect(other.tasks).toEqual([]);
+      expect(other.events.map(event => event.result)).toContain("ignored:unknown_command");
+      const response = (await trace()).json<{ tasks: unknown[]; events: { result: string }[] }>();
+      expect(response.tasks).toEqual([expect.objectContaining({
+        id: first.taskId, status: "COMPLETED", statusNoteState: "CREATED", statusNoteId: "987", reportStatus: "REPORTED",
+      })]);
+      expect(response.events.map(event => event.result)).toEqual(expect.arrayContaining([
+        "received", target === "issue" ? "matched:plan_revise" : "matched:fix", "queued", "duplicate", "replayed",
+      ]));
+      const serialized = JSON.stringify([response, other, await store.listAuditEvents({ actions: ["gitlab_note"] })]);
+      expect(serialized).not.toContain(privateText);
+      expect(serialized).not.toContain("synthetic-token");
+    } finally { await app.close(); }
+  });
+
+  it.each(["issue", "merge_request"] as const)("pins a %s approval to its original plan and only retries on a new comment", async target => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const write = vi.fn(async () => ({ id: 901 }));
+    const app = await createServerApp({
+      config: createConfig(), store, queue, runner: {} as DockerAgentRunner,
+      gitlabClient: { getMergeRequest: async () => ({ state: "opened", sha: "sha-from-payload" }),
+        createIssueNote: write, createMergeRequestNote: write },
+    });
+    const approve = async (id: number) => {
+      const payload = target === "issue" ? issuePlanNotePayload() : reviewNotePayload("/plan approve");
+      payload.object_attributes!.id = id;
+      return (await app.inject({ method: "POST", url: "/gitlab/webhook", payload })).json<{
+        status: string; taskId: string; reason?: string; retried?: boolean;
+      }>();
+    };
+    const publish = async (planHash: string) => {
+      const task = await store.createTask(target === "issue" ? createIssuePlanTaskInput()
+        : createReviewInput({ trigger: "MR_FIX_PLAN", generation: 1, headSha: "sha-from-payload" }));
+      await store.updateTask(task.id, { status: "COMPLETED" });
+      const input = { taskId: task.id, projectId: 123, planHash, sourcePath: "/tmp/plan.md", sourceTokenHash: planHash,
+        publicSourceUrl: "https://robot.example/plans/source.md", plannotatorUrl: "https://plannotator.example/a/plan" };
+      return target === "issue" ? store.createIssuePlanArtifact({ ...input, issueIid: 7 })
+        : store.createMergeRequestPlanArtifact({ ...input, mergeRequestIid: 45, headSha: "sha-from-payload",
+            generation: 1, sourceBranch: "feature", targetBranch: "main" });
+    };
+    try {
+      expect(await approve(801)).toMatchObject({ reason: "missing_plan" });
+      await publish("first");
+      expect(await approve(801)).toMatchObject({ reason: "stale_plan" });
+      const first = await approve(802);
+      expect(first.status).toBe("queued");
+      await store.updateTask(first.taskId, { status: "FAILED" });
+      expect(await approve(802)).toMatchObject({ status: "duplicate", taskId: first.taskId });
+      const retry = await approve(803);
+      expect(retry).toMatchObject({ status: "queued", retried: true });
+      expect(retry.taskId).not.toEqual(first.taskId);
+      await store.updateTask(retry.taskId, { status: "COMPLETED" });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const newer = await publish("second");
+      expect(await approve(802)).toMatchObject({ reason: "stale_plan" });
+      expect(await approve(803)).toMatchObject({ reason: "stale_plan" });
+      expect((await store.listPendingPlanArtifacts()).map(item => item.artifact.id)).toEqual([newer.id]);
+      expect(queue.enqueue).toHaveBeenCalledTimes(2);
+      expect(write).toHaveBeenCalledOnce();
+    } finally { await app.close(); }
+  });
 });
 
 describe("webhook async preparation", () => {
@@ -1893,7 +2128,7 @@ describe("webhook async preparation", () => {
     const order: string[] = [];
     const createAuditEvent = store.createAuditEvent.bind(store);
     vi.spyOn(store, "createAuditEvent").mockImplementation(async (input) => {
-      order.push("audit");
+      if (input.action === "fix_approve") order.push("audit");
       return createAuditEvent(input);
     });
     const queue = createQueue();
@@ -1935,7 +2170,7 @@ describe("webhook async preparation", () => {
         },
       },
     });
-    expect(await store.listAuditEvents({ taskId: task?.id })).toEqual([
+    expect(await store.listAuditEvents({ taskId: task?.id, actions: ["fix_approve"] })).toEqual([
       expect.objectContaining({
         actor: expect.objectContaining({ gitlabUserId: 7, username: "alice" }),
         action: "fix_approve",
@@ -1995,7 +2230,7 @@ describe("webhook async preparation", () => {
       status: "FAILED",
       errorMessage: expect.stringContaining("No-plan enqueue failed"),
     });
-    expect(await store.listAuditEvents({ taskId: body.taskId })).toHaveLength(1);
+    expect(await store.listAuditEvents({ taskId: body.taskId, actions: ["fix_approve"] })).toHaveLength(1);
 
     await app.close();
   });
@@ -5499,6 +5734,12 @@ describe("webhook async preparation", () => {
       gitlabClient,
     });
 
+    const mismatch = await app.inject({
+      method: "POST", url: "/gitlab/webhook",
+      payload: issuePlanNotePayload("/plan --agent codex revise change the rollout"),
+    });
+    expect(mismatch.json()).toMatchObject({ status: "ignored", reason: "plan_agent_mismatch" });
+    expect(await store.listActiveIssuePlanTasks(123, 7)).toEqual([]);
     const revised = await app.inject({
       method: "POST",
       url: "/gitlab/webhook",
@@ -5781,6 +6022,25 @@ describe("webhook async preparation", () => {
     });
 
     await app.close();
+  });
+
+  it("queues a first manual Issue plan for the explicitly selected Codex agent only", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createServerApp({ config: { ...createConfig(), defaultAgent: "claude" }, store, queue,
+      runner: { ensurePersistentContainer: vi.fn(), stopPersistentContainer: vi.fn() } as unknown as DockerAgentRunner });
+    try {
+      const text = "/plan --agent codex revise add rollback";
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", payload: issuePlanNotePayload(text) });
+      const { taskId } = response.json<{ taskId: string }>();
+      expect(await store.getTask(taskId)).toMatchObject({
+        agent: "codex", trigger: "ISSUE_PLAN_REVISED", command: { kind: "plan", action: "revise", feedback: "add rollback" },
+        payload: { providerRequest: { agent: "codex" }, runnerContextReuse: { target: "issue_plan", inheritContext: true } },
+      });
+      const mr = await app.inject({ method: "POST", url: "/gitlab/webhook", payload: reviewNotePayload(text) });
+      expect(mr.json()).toMatchObject({ status: "ignored", reason: "mr_plan_agent_unsupported" });
+      expect(queue.enqueue).toHaveBeenCalledOnce();
+    } finally { await app.close(); }
   });
 
   it("queues a revised issue plan from bare /plan revise", async () => {

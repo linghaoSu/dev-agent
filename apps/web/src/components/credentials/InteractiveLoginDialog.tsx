@@ -1,5 +1,6 @@
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
+import { GuideButton } from "../onboarding/Guide.tsx";
 
 import {
   stopInteractiveLogin,
@@ -161,6 +162,7 @@ export function InteractiveLoginDialog({
       ref={dialogRef}
     >
       <h4>交互登录 · {credential.label}</h4>
+      <GuideButton resumeOnly />
       <p className="cred-hint">
         请在下面的终端里完成登录（通常需要在浏览器另开一个页面输入设备码）；完成后点「完成并验证」，系统会自动重新验证该凭证。
         中途想退出请点「放弃登录」，凭证保持原状、不会记为验证失败。会话将于 {formatExpiry(session.expiresAt)} 超时。

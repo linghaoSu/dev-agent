@@ -1,8 +1,10 @@
-import { isCodingAgentAddon, type AgentName, type CodingAgentAddonId } from "@ci-agent/shared";
+import { ADDON_OPERATIONS, isCodingAgentAddon, type AddonCapabilities, type AddonOperation, type AgentName,
+  type CodingAgentAddonId, type TriggerType } from "@ci-agent/shared";
 import { z } from "zod";
 
 import type { AppConfig } from "./config.ts";
 import { AGENT_NAMES } from "./default-agent.ts";
+import { triggerTraits } from "./trigger-traits.ts";
 
 const pinnedImage = z.string().regex(/^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$/);
 const addon = z.object({
@@ -12,6 +14,8 @@ const addon = z.object({
   image: pinnedImage,
   substrateAnthropicImage: pinnedImage.optional(),
   substrateGeminiImage: pinnedImage.optional(),
+  operations: z.array(z.enum(ADDON_OPERATIONS)).min(1).max(ADDON_OPERATIONS.length)
+    .refine(values => new Set(values).size === values.length).optional(),
   login: z.array(z.enum(["apikey", "json", "interactive"])).min(1).max(3).refine(values => new Set(values).size === values.length),
 }).strict()
   .refine(entry => entry.id !== "addon-agy" || (entry.login.length === 1 && entry.login[0] === "apikey"), { path: ["login"] })
@@ -44,7 +48,9 @@ export function parseCodingAgentAddons(raw: string | undefined, defaultAgent?: s
     if (parsed.success) entries.push(parsed.data);
     else for (const { path: [field] } of parsed.error.issues) {
       // Raw values and Zod messages can contain credentials or private registry names.
-      if (field === "login") errors.add(at + ".login: missing, duplicate or unsupported login method");
+      if (field === "login") errors.add(at + ".login: missing, duplicate or unsupported adapter login method");
+      else if (field === "serviceId") errors.add(at + ".serviceId: invalid service identity");
+      else if (field === "operations") errors.add(at + ".operations: empty, duplicate or unsupported operation");
       else if (field === "image" || field === "substrateAnthropicImage" || field === "substrateGeminiImage") {
         errors.add(at + "." + field + ": missing image or invalid SHA-256 pin");
       } else if (field === "substrate") errors.add(at + ": incompatible Substrate image type");
@@ -79,7 +85,63 @@ export function addonCredentialIssue(config: Pick<AppConfig, "codingAgentAddons"
   if (installed.serviceId !== credential.addonServiceId) return "addon_service_changed";
 }
 
+// The review gateway and its operator probe must use the same fixed service origins.
+export const REVIEW_API_KEY_ORIGINS = {
+  "claude-apikey": "https://api.anthropic.com",
+  "gemini-apikey": "https://generativelanguage.googleapis.com",
+} as const;
+
 export function substrateAddonGateway(entry: CodingAgentAddon | undefined) {
+  if (entry?.operations && !entry.operations.includes("review")) return;
   if (entry?.substrateGeminiImage) return { gateway: "gemini-apikey" as const, image: entry.substrateGeminiImage };
   if (entry?.substrateAnthropicImage) return { gateway: "claude-apikey" as const, image: entry.substrateAnthropicImage };
+}
+
+/** A declaration can narrow the adapter contract, never enable a new native route. */
+export function addonCapabilities(entry: CodingAgentAddon, nativeReviewEnabled: boolean): AddonCapabilities {
+  return {
+    docker: entry.operations ?? ADDON_OPERATIONS,
+    substrate: nativeReviewEnabled && substrateAddonGateway(entry) ? ["review"] : [],
+  };
+}
+
+function addonOperation(trigger: TriggerType): AddonOperation | undefined {
+  switch (trigger) {
+    case "SESSION_CLOSE": // Cleanup must remain possible after disabling an adapter.
+    case "MR_REVIEW_VIEW_HOVER":
+    case "PROFILE_DEPENDENCY_SCAN":
+    case "SKILL_COMMAND":
+      return;
+    case "SESSION_OPEN":
+    case "SESSION_ASK":
+      return "session";
+    case "MR_FIX_PLAN":
+    case "MR_FIX_PLAN_REVISED":
+    case "ISSUE_ASSIGNED_PLAN":
+    case "ISSUE_PLAN_REVISED":
+      return "implementation";
+    default:
+      return triggerTraits(trigger).writesToRepo ? "implementation" : "review";
+  }
+}
+
+const operationLabels = { review: "评审", implementation: "实施", session: "交互会话" };
+
+export function addonOperationRefusal(config: Pick<AppConfig, "codingAgentAddons">,
+  agent: AgentName | undefined, trigger: TriggerType, backend: keyof AddonCapabilities): string | undefined {
+  if (!isCodingAgentAddon(agent)) return;
+  const operation = addonOperation(trigger);
+  if (!operation) return;
+  const entry = codingAgentAddon(config, agent);
+  if (!entry) return addonCredentialMessages.addon_unavailable;
+  const capabilities = addonCapabilities(entry, true);
+  if (backend === "substrate" && trigger !== "MR_ASSIGNED_REVIEW" && trigger !== "SLASH_REVIEW") {
+    return `Substrate 扩展仅支持指派首评和 /review，无法使用 ${agent} 执行此${operationLabels[operation]}操作。`;
+  }
+  if (!capabilities[backend].includes(operation)) {
+    if (backend === "substrate" && capabilities.docker.includes("review")) {
+      return `未为 ${agent} 配置兼容的 Substrate 评审镜像，请联系部署管理员。`;
+    }
+    return `${agent} 在 ${backend === "docker" ? "Docker" : "Substrate"} 未启用${operationLabels[operation]}，请联系部署管理员检查 operations。`;
+  }
 }

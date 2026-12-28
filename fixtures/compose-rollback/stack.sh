@@ -20,7 +20,7 @@ printf '%s\n' '#!/bin/sh' 'exec node /fixture/substrate-claude-review.mjs "$@" -
 chmod 755 "$fixture/ci-agent-claude-review"
 for dir in "$@"; do
   cp -R deploy/. "$dir/deploy/"
-  cp scripts/github-release-manifest.sh "$dir/scripts/"
+  cp scripts/github-release-manifest.sh scripts/deploy-wait-idle.sh "$dir/scripts/"
 done
 
 compose() { (cd deploy && docker compose --project-name dev-agent --env-file .env "$@"); }

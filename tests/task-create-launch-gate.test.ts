@@ -5,12 +5,13 @@ import { describe, expect, it, vi } from "vitest";
 import { createServerApp as createServerAppBase } from "../apps/server/src/app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { createCredentialResolverCache } from "../apps/server/src/credential-resolver.ts";
+import { createAddonRunnerSupport } from "../apps/server/src/launch-runner-support.ts";
 import { createTaskLaunchGate, type LaunchIntent, type PreflightResult, type TaskLaunchGate } from "../apps/server/src/task-launch-request.ts";
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
-import { ENFORCE_FIXTURE_OWNER, enforceCredentialId, seedSystemCredentials } from "./helpers/enforce-fixture.ts";
+import { ENFORCE_FIXTURE_OWNER, enforceCredentialId, enforceGitLabStub, seedSystemCredentials } from "./helpers/enforce-fixture.ts";
 import type { AgentName, GitLabWebhookPayload } from "../packages/shared/src/index.ts";
 
 /**
@@ -98,6 +99,35 @@ describe("createServerApp launch gate wiring", () => {
 });
 
 describe("enforce mode rejects at the creation site", () => {
+  it("rejects an unsupported preferred assignment before reservation and an explicit addon before credential lookup", async () => {
+    const h = createHarness();
+    const agent = "addon-ink";
+    const config: AppConfig = { ...createConfig(), codingAgentAddons: [{
+      id: agent, displayName: "Ink", image: "example.org/ink@sha256:" + "a".repeat(64), login: ["json"], operations: ["session"],
+    }] };
+    h.launchGate = createTaskLaunchGate({ config, store: h.store, gitlab: enforceGitLabStub(),
+      cache: createCredentialResolverCache(), runnerSupport: createAddonRunnerSupport(config) });
+    const app = await createApp(h, config);
+    try {
+      const reserve = vi.spyOn(h.store, "reserveMergeRequestReviewTask");
+      const credentials = vi.spyOn(h.store, "listCredentialBindingsForTargets");
+      await h.store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { defaultAgent: agent });
+      const send = async (payload: GitLabWebhookPayload) =>
+        (await app.inject({ method: "POST", url: "/gitlab/webhook", payload })).json();
+      const blocked = { status: "blocked", reason: "runner_environment_unsupported", message: expect.stringMatching(/addon-ink.*Docker.*评审/) };
+      expect(await send(assignedMergeRequestPayload())).toMatchObject(blocked);
+      await h.store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { defaultAgent: "codex" });
+      expect(await send(reviewNotePayload("/review --agent addon-ink"))).toMatchObject(blocked);
+      expect(h.gitlabClient.createMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringMatching(/addon-ink.*评审/) }));
+      expect(reserve).not.toHaveBeenCalled();
+      expect(credentials).not.toHaveBeenCalled();
+      expect(h.queue.enqueue).not.toHaveBeenCalled();
+      expect(await h.store.listTasks()).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("releases the lifecycle slot when it cancels the reserved review", async () => {
     // Regression: the reserved review was cancelled by a plain status flip,
     // leaving the lifecycle's activeTaskId on a CANCELLED row. A console rerun

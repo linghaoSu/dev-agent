@@ -4,16 +4,16 @@
 import { commandInheritsContext, mergeRunnerContextReusePayload, runnerContextReuseDisabled, runnerContextReuseEnabled } from "../context-reuse.ts";
 import { approvedPlanRerunPayload, buildIssueRunnerContextReuse, contextAfterClearMarker } from "./task-rerun.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
-import { issueFromPayload, projectFromPayload } from "@ci-agent/gitlab";
+import { gitLabWebhookNoteId, issueFromPayload, projectFromPayload } from "@ci-agent/gitlab";
 import { planReviewUrl } from "../plan-artifacts.ts";
 import type { ServerAppDependencies } from "../app.ts";
-import { matchesPendingPlanVersion, type IssuePlanActionSource, type IssuePlanArtifact, type PendingPlanVersion, type PlanRevisionTaskInput } from "../store.ts";
+import { gitLabCommandNote, matchesPendingPlanVersion, type IssuePlanActionSource, type IssuePlanArtifact, type PendingPlanVersion, type PlanRevisionTaskInput } from "../store.ts";
 import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 import { resolveGitLabActor } from "../actor-identity.ts";
 import { buildProviderRequest, deniedCommandNote, deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
 import { explicitFromCommand, noteIdFromPayload, enqueueWithQueuedStatusNote, type TaskCreationDeps } from "./task-enqueue.ts";
 import { isPlanAnnotationPending, buildPlanArchiveUrl } from "./plan-archive.ts";
-import { attachReservedPlanStatusNote, issueImplementationRetryDedupeSuffix, taskPlanContext, planChainAgent, takePlanStatusNote } from "./plan-chain.ts";
+import { attachReservedPlanStatusNote, canResumeApproval, issueImplementationRetryDedupeSuffix, replayedPlanApproval, taskPlanContext, planChainAgent, takePlanStatusNote } from "./plan-chain.ts";
 
 import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-plan.ts";
 
@@ -102,6 +102,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     const activePlanTasks = await input.store.listActiveIssuePlanTasks(project.id, issue.iid);
     const activePlanTask = activePlanTasks.find((task) => task.id !== latest?.taskId);
     if (activePlanTask) {
+      if (gitLabCommandNote(activePlanTask)?.id.toString() === noteId) return { status: "duplicate", taskId: activePlanTask.id };
       if (expected) return { status: "deferred", reason: "active_plan_task" };
       await writeCommandNote(
         [
@@ -129,7 +130,11 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
       }
     }
     const sourcePlanTask = latest ? await input.store.getTask(latest.taskId) : undefined;
-    const reviseAgent = sourcePlanTask?.agent ?? input.config.defaultAgent;
+    if (sourcePlanTask && input.command.agent && input.command.agent !== sourcePlanTask.agent) {
+      await writeCommandNote("本次修订需沿用原计划的 Agent。请使用 `/plan revise <修改意见>`。");
+      return recordAction({ status: "ignored", reason: "plan_agent_mismatch" }, latest);
+    }
+    const reviseAgent = sourcePlanTask?.agent ?? input.command.agent ?? input.config.defaultAgent;
     const reviseExplicit = explicitFromCommand(input.command);
     // Ahead of takePlanStatusNote: a denial after the takeover would leave the
     // plan's note owned by a task that is never going to run.
@@ -178,6 +183,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     }
     if (!reservation.created) {
       await statusNoteTakeover.restore();
+      if (reservation.noteReplay) return { status: "duplicate", taskId: reservation.task.id };
       if (expected) return { status: "deferred", reason: "active_plan_task" };
       await writeCommandNote(
         [
@@ -214,6 +220,10 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     );
     return recordAction({ status: "ignored", reason: "missing_plan" }, undefined);
   }
+  if (source === "gitlab" && gitLabWebhookNoteId(input.payload) !== undefined) {
+    const replay = replayedPlanApproval(latest, noteId, await input.store.listIssuePlanActions(project.id, issue.iid, noteId));
+    if (replay) return replay;
+  }
   if (isPlanAnnotationPending(latest)) {
     await writeCommandNote(
       "### CI Agent 计划审批被拒绝\n\n计划批注链接仍在生成。请稍后运行 `/plan status` 查看最新计划。",
@@ -245,6 +255,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
           )
         : runnerContextReuseDisabled("issue_plan");
       const retryApprovedPlan = {
+        retryOfTaskId: previousTaskId,
         artifactId: latest.id,
         planHash: latest.planHash,
         plannotatorUrl: latest.plannotatorUrl,
@@ -302,7 +313,12 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
         rerunReason: "plan_approved_retry",
         statusNoteId: statusNoteTakeover.statusNoteId,
       });
+      if (reservation.noteReplay && !canResumeApproval(reservation.task, latest, noteId, actor)) {
+        await statusNoteTakeover.restore();
+        return { status: "duplicate", taskId: reservation.task.id };
+      }
       const retry = await input.store.retryIssuePlanArtifactImplementation({
+        requireTransition: true,
         artifactId: latest.id,
         expectedPreviousImplementationTaskId: previousTaskId,
         approvalNoteId: noteId,
@@ -311,6 +327,8 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
         implementationTaskId: reservation.task.id,
       });
       if (!retry || retry.implementationTaskId !== reservation.task.id) {
+        const current = await input.store.getIssuePlanArtifact(latest.id);
+        if (current?.implementationTaskId === reservation.task.id) return { status: "duplicate", taskId: reservation.task.id };
         if (reservation.created) {
           await input.store.updateTask(reservation.task.id, {
             status: "SUPERSEDED",
@@ -319,7 +337,6 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
           });
         }
         await statusNoteTakeover.restore();
-        const current = await input.store.getIssuePlanArtifact(latest.id);
         const boundTaskId = current?.implementationTaskId ?? previousTaskId;
         await writeCommandNote(
           `### CI Agent 计划审批已存在\n\n实现任务 \`${boundTaskId}\` 已绑定到计划 \`${latest.planHash}\`。`,
@@ -395,6 +412,14 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     rerunReason: "plan_approved",
     statusNoteId: statusNoteTakeover.statusNoteId,
   });
+  if (reservation.noteReplay && !canResumeApproval(reservation.task, latest, noteId, actor)) {
+    await statusNoteTakeover.restore();
+    return { status: "duplicate", taskId: reservation.task.id };
+  }
+  if (!reservation.created && approvedPlanRerunPayload(reservation.task)?.artifactId !== latest.id) {
+    await statusNoteTakeover.restore();
+    return recordAction({ status: "deferred", reason: "active_implementation_task", taskId: reservation.task.id }, latest);
+  }
   const approval = await input.store.approveIssuePlanArtifact({
     artifactId: latest.id,
     approvalNoteId: noteId,
@@ -404,6 +429,8 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     expectedPendingPlan: expected,
   });
   if (approval.status !== "approved") {
+    if (approval.status === "duplicate" && approval.artifact.implementationTaskId === reservation.task.id &&
+        approval.artifact.approvalNoteId === noteId) return { status: "duplicate", taskId: reservation.task.id };
     if (reservation.created && approval.artifact.implementationTaskId !== reservation.task.id) {
       await input.store.updateTask(reservation.task.id, {
         status: "SUPERSEDED",

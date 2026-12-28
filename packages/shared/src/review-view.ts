@@ -233,6 +233,21 @@ export interface DiffFile {
   oldSameAsBase?: boolean;
 }
 
+/** File ids are local to one diff. Match each unchanged side by its own path,
+ * including a deletion before a rename. Used by the summary and the reader. */
+export function comparisonHoverSources(full: DiffSnapshot) {
+  const head = new Map<string, string>();
+  const base = new Map<string, string>();
+  for (const file of full.files) {
+    if (file.newPath && file.change !== "deleted") head.set(file.newPath, file.fileId);
+    if (file.oldPath && file.change !== "added") base.set(file.oldPath, file.fileId);
+  }
+  return (file: DiffFile) => ({
+    newId: file.newSameAsHead && file.newPath && file.change !== "deleted" ? head.get(file.newPath) : undefined,
+    oldId: file.oldSameAsBase && file.oldPath && file.change !== "added" ? base.get(file.oldPath) : undefined,
+  });
+}
+
 /**
  * V3's sources, in the order they are tried: a pure rename, a lock file,
  * `REVIEW_VIEW_GENERATED_GLOBS`, `linguist-generated` / `gitlab-generated` in
@@ -1920,6 +1935,8 @@ export interface ReviewViewOriginalPosition {
   newPath?: string;
   oldLine?: number;
   newLine?: number;
+  /** The actual commit of a deleted line, when GitLab supplied it. */
+  baseSha?: string;
   headSha: string;
 }
 
@@ -2018,12 +2035,15 @@ export interface ReviewViewDefinitionSource {
 }
 
 /**
- * §18.8.18 `GET /api/review-views/:id/references?fileId=&side=new&token=[&symbol=]`:
+ * §18.8.18 `GET /api/review-views/:id/references?fileId=&side=&token=[&symbol=]`:
  * who uses the definition of a token (or a reached symbol), for the peek's
  * 「引用」 tab. `precise` comes from the extractors' references pass,
- * `index` from the head's code index (line-level, TS / Vue repo symbols).
+ * `index` from the selected commit's code index (line-level, TS / Vue repo symbols).
  */
 export interface ReviewViewReferences {
+  /** Bound by the references route. Other sources can omit these fields. */
+  sha?: string;
+  side?: "new" | "old";
   /** `pending`: the hover index is still being computed (an index answer may come along); `none`: neither source has it, see `reason`. */
   status: "ready" | "pending" | "none";
   /** §18.8.19 `ondemand`: computed by a lookup session for this request. */
@@ -2124,7 +2144,7 @@ export type ReviewViewLookupResponse =
   | { status: "busy" | "unavailable"; reason: string };
 
 /** §18.8.18 why `GET …/references` has nothing to say (404 `references_unavailable`). */
-export type ReviewViewReferencesUnavailable = "no_def" | "not_current" | "old_side";
+export type ReviewViewReferencesUnavailable = "no_def" | "not_current" | "old_side" | "missing_index";
 
 /** §18.8.14 why `GET …/definition` has no source (404 `definition_unavailable`). */
 export type ReviewViewDefinitionUnavailable = "no_def" | "no_source" | "not_current";

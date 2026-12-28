@@ -192,6 +192,19 @@ window.fetch = (input, options) => {
     return Promise.resolve(Response.json(reviewSettings));
   }
   if (url.pathname === "/api/preferences/project/123/prompt-language" || url.pathname === "/api/preferences/project/789/prompt-language") {
+    if (url.searchParams.has("preview")) {
+      const candidate = url.searchParams.get("preview");
+      const selected = candidate === "inherit" ? null : candidate;
+      const system = { layer: "system" };
+      const group = { layer: "group", groupPath: "sample/moved" };
+      const project = { layer: "project" };
+      const inherited = { value: "en", source: group };
+      return Promise.resolve(Response.json({ layers: [
+        { scope: system, promptLanguage: "zh-CN", effective: { value: "zh-CN", source: system } },
+        { scope: group, promptLanguage: "en", effective: inherited },
+        { scope: project, promptLanguage: selected, effective: selected ? { value: selected, source: project } : inherited },
+      ], impact: { changed: selected === promptLanguage ? 0 : 1, unknown: 0 } }));
+    }
     if (options?.method === "PUT") {
       const patch = JSON.parse(options.body);
       if (Object.keys(patch).join() !== "promptLanguage") throw new Error("Language save overwrote another setting");
@@ -844,10 +857,15 @@ try {
         select.value = choice;
         select.dispatchEvent(new Event("change", { bubbles: true }));
         const save = select.closest(".group-preference-field").querySelector(".btn-primary");
-        await waitFor(() => !save.disabled, "Language selection did not mark the field dirty");
+        await waitFor(() => {
+          const preview = select.closest(".group-preference-field").querySelector('[aria-label="输出语言生效范围"]')?.textContent;
+          return !save.disabled && preview?.includes("平台 · 简体中文") && preview.includes("群组 sample/moved · English") &&
+            preview.includes("1 个已接入项目") && preview.includes(choice ? "不注入语言指令" : "继承 · English");
+        }, "Language preview did not show every level and the affected project count");
         save.click();
         await waitFor(() => !editor("language") && row("输出语言").textContent.includes(label) &&
-          row("输出语言").textContent.includes(origin), "Language opt-out or inheritance failed");
+          row("输出语言").textContent.includes(origin) &&
+          row("输出语言").textContent.includes("未注入语言指令") === Boolean(choice), "Language opt-out or inheritance failed");
       }
     }
     row("默认 Agent").click();

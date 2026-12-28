@@ -6,6 +6,9 @@ import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession
 import { isTaskDetailStable } from "./components/shared.ts";
 import { QuickAccessPalette, isMacPlatform } from "./components/QuickAccessPalette.tsx";
 import { TaskLocaleContext, useBrowserTaskLocale } from "./components/task-i18n.ts";
+import { GuideButton, GuideProvider } from "./components/onboarding/Guide.tsx";
+import { QueueGuide } from "./components/onboarding/QueueGuide.tsx";
+import { OAuthHelp } from "./components/onboarding/ConnectionChecks.tsx";
 import { getQuickAccessMessages } from "./components/quick-access-i18n.ts";
 import { ProjectStarsContext, useProjectStars } from "./use-project-stars.ts";
 import { useTheme, usePolling } from "./hooks.ts";
@@ -611,6 +614,7 @@ export function App() {
         <h1>使用 GitLab 登录</h1>
         <p>授权 CI Agent 读取项目并以你的身份执行写操作；项目权限仍由你的 GitLab 成员权限决定。</p>
         <a className="text-button" href={`/api/auth/gitlab/start?returnTo=${returnTo}`}>使用 GitLab 登录</a>
+        <TaskLocaleContext.Provider value={taskLocale}><OAuthHelp /></TaskLocaleContext.Provider>
       </main>
     );
   }
@@ -737,6 +741,7 @@ export function App() {
                 : null}
           </div>
           <div className="topbar-actions">
+            <GuideButton />
             <button
               aria-keyshortcuts="Meta+K Control+K"
               aria-label={quickAccessMessages.triggerLabel}
@@ -964,6 +969,8 @@ export function App() {
           </Routes>
         </div>
       </section>
+      {activeView === "tasks" && !quickAccessOpen && <QueueGuide accountOpen={accountOpen}
+        openAccount={() => setAccountOpen(true)} task={visibleDetail?.task} />}
       <QuickAccessPalette
         approvals={approvals}
         auth={auth}
@@ -983,7 +990,13 @@ export function App() {
   );
   return <CodingAgentAddons.Provider value={auth?.codingAgentAddons ?? []}>
     <TaskLocaleContext.Provider value={taskLocale}>
-      <ProjectStarsContext.Provider value={projectStars}>{shell}</ProjectStarsContext.Provider>
+      <ProjectStarsContext.Provider value={projectStars}>
+        <GuideProvider key={auth.user.id} userId={auth.user.id} docsUrl={auth.docsUrl}
+          empty={!selectedId && !starredOnly && projectId === undefined && filter === "all" && queue.loaded
+            && !queue.error && queue.statusCounts?.all === 0 && !queue.groups.length && !quickAccessOpen}>
+          {shell}
+        </GuideProvider>
+      </ProjectStarsContext.Provider>
     </TaskLocaleContext.Provider>
   </CodingAgentAddons.Provider>;
 }

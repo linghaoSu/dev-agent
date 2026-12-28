@@ -321,6 +321,7 @@ export interface GitLabProjectHookInput {
 }
 
 export interface GitLabMergeRequestDetails {
+  draft?: boolean;
   labels?: string[];
   id?: number;
   iid?: number;

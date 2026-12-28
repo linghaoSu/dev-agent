@@ -54,6 +54,8 @@ export interface EffectiveSetting {
 
 export interface EffectiveSettingsResponse {
   projectId: number;
+  /** Assigned and slash reviews only. A selected native route may still lack the addon's image. */
+  addonReviewBackend?: "docker" | "substrate";
   /** Null when no task recorded it and GitLab could not be asked or did not answer in time: the group layers are then not consulted. */
   projectPath: string | null;
   /** Where `projectPath` came from: a task of the project, GitLab (asked with the caller's token), or nowhere. */
@@ -72,7 +74,8 @@ export interface SettingsEffectiveRoutesDeps {
     TaskStore,
     "getSystemSettings" | "listGroupSettings" | "getProjectSettings" | "getKnownProjectPath" | "listRunPreferences" | "getProfileSettings" | "getProfileHarvestState" | "listSkillBindings" | "getSkillSource"
   >;
-  config: Pick<AppConfig, "defaultAgent" | "agentAuthManagerUsers">;
+  config: Pick<AppConfig, "defaultAgent" | "agentAuthManagerUsers" | "codingAgentAddons">;
+  addonReviewBackend?(project: { id: number; pathWithNamespace: string }): "docker" | "substrate";
   userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel">;
   moduleSettings?: readonly ModuleSettingsResolver[];
   /** The console's credential routing preview (`TaskLaunchGate`); absent when the deployment has no launch gate. */
@@ -319,6 +322,9 @@ export async function effectiveSettings(
     return deps.resolveScopeCredential ? "取不到项目路径（没有任务记录过，也没能向 GitLab 查到），群组层无从判断" : "此部署未接入凭证路由";
   };
   const response: EffectiveSettingsResponse = { projectId, projectPath, projectPathSource, settings: [], unresolved: [] };
+  if (projectPath && deps.config.codingAgentAddons?.length && deps.addonReviewBackend) {
+    response.addonReviewBackend = deps.addonReviewBackend({ id: projectId, pathWithNamespace: projectPath });
+  }
   for (const setting of settingsRegistry.all) {
     if (setting.visibility === "internal" || !setting.scopes.includes("project")) continue;
     const resolve = resolvers.get(setting.key);

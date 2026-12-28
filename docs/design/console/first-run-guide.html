@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Dev Agent 首次部署与登录引导</title>
+<style>
+/* ============================================================
+   Dev Agent design tokens
+
+   Layer 1 defines the theme primitives:
+   surfaces, lines, text ramp, accent and status hues.
+   Layer 2 (semantic aliases) maps the primitives onto the names the
+   component rules below already speak, so there is exactly one place
+   to retune a colour.
+   ============================================================ */
+:root {
+  /* -- layer 1: primitives (dark is the default theme) -- */
+  --bg: #0d0e12;
+  --bg-side: #0a0b0e;
+  --bg-raise: #111218;
+  --panel: #16171d;
+  --panel-hi: #1b1d24;
+  --panel-grad: linear-gradient(180deg, #191b22, #15161c);
+  --line: #23252d;
+  --line-hi: #2f323c;
+  --t1: #e8eaee;
+  --t2: #9ba1ad;
+  --t3: #7d8290;
+  --ac: #7c88dd;
+  --ac-strong: #8f9af0;
+  --sb-thumb: #31343e;
+  --sb-hover: #424652;
+  --ac-bg: rgba(124, 136, 221, 0.13);
+  --ac-line: rgba(124, 136, 221, 0.4);
+  --ok: #5cb894;
+  --ok-soft: rgba(92, 184, 148, 0.11);
+  --warn: #d2a24c;
+  --warn-soft: rgba(210, 162, 76, 0.11);
+  --err: #d97a7a;
+  --err-soft: rgba(217, 122, 122, 0.11);
+  --mut: #8b909c;
+  --mut-soft: rgba(139, 144, 156, 0.1);
+  --sh: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --sh-lg: 0 4px 24px rgba(0, 0, 0, 0.3);
+  --tty-bg: #101116;
+  --tty-line: #22242c;
+  --seg-active: #262933;
+  --seg-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), inset 0 0 0 1px var(--line-hi);
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --body-font: system-ui, "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+
+  /* -- layer 2: semantic aliases consumed by the component rules -- */
+  --surface: var(--panel);
+  --surface-2: var(--bg-raise);
+  --surface-3: var(--panel-hi);
+  --surface-muted: var(--panel-hi);
+  --border: var(--line);
+  --border-strong: var(--line-hi);
+  --text: var(--t1);
+  --text-muted: var(--t2);
+  --text-faint: var(--t3);
+  --accent: var(--ac);
+  --accent-strong: var(--ac-strong);
+  --accent-contrast: #ffffff;
+  --accent-soft: var(--ac-bg);
+  --accent-border: var(--ac-line);
+  --sidebar-bg: var(--bg-side);
+  --sidebar-surface: transparent;
+  --sidebar-hover: var(--panel-hi);
+  --sidebar-border: var(--line);
+  --sidebar-text: var(--t2);
+  --sidebar-text-strong: var(--t1);
+  --ok-fg: var(--ok);
+  --ok-bg: var(--ok-soft);
+  --warn-fg: var(--warn);
+  --warn-bg: var(--warn-soft);
+  --danger-fg: var(--err);
+  --danger-bg: var(--err-soft);
+  --neutral-fg: var(--t2);
+  --neutral-bg: var(--mut-soft);
+  --code-bg: var(--tty-bg);
+  --code-fg: #c2c7d2;
+  --shadow-sm: var(--sh);
+  --shadow-md: var(--sh-lg);
+  --radius: 12px;
+  --radius-sm: 8px;
+  --radius-pill: 999px;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #f7f7f8;
+  --bg-side: #f2f2f4;
+  --bg-raise: #fbfbfc;
+  --panel: #ffffff;
+  --panel-hi: #f5f5f7;
+  --panel-grad: linear-gradient(180deg, #ffffff, #fcfcfd);
+  --line: #e5e6e9;
+  --line-hi: #d4d6db;
+  --t1: #25272d;
+  --t2: #5a5e68;
+  --t3: #6d717b;
+  --ac: #5e6ad2;
+  --ac-strong: #4f5bc4;
+  --sb-thumb: #d0d2d8;
+  --sb-hover: #b4b7c0;
+  --ac-bg: rgba(94, 106, 210, 0.1);
+  --ac-line: rgba(94, 106, 210, 0.35);
+  --ok: #1d8a63;
+  --ok-soft: rgba(29, 138, 99, 0.09);
+  --warn: #966a12;
+  --warn-soft: rgba(150, 106, 18, 0.09);
+  --err: #c04f4f;
+  --err-soft: rgba(192, 79, 79, 0.08);
+  --mut: #666b76;
+  --mut-soft: rgba(102, 107, 118, 0.08);
+  --sh: 0 1px 2px rgba(30, 32, 40, 0.06);
+  --sh-lg: 0 6px 24px rgba(30, 32, 40, 0.08);
+  --tty-bg: #15161b;
+  --tty-line: #2a2c34;
+  --seg-active: #ffffff;
+  --seg-active-shadow: 0 1px 3px rgba(30, 32, 40, 0.12), inset 0 0 0 1px var(--line-hi);
+  color-scheme: light;
+}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t1);font:14px/1.65 var(--body-font);min-width:1200px}
+button,select,textarea{background:transparent;color:inherit;font:inherit;border:none;border-radius:7px}button,select,.flex{display:inline-flex;gap:8px;align-items:center}button,select{font-size:13px;cursor:pointer;min-height:32px;padding:5px 10px;justify-content:center;white-space:nowrap}
+button:hover,select:hover,button:focus-visible{background:var(--panel-hi)}:focus-visible{outline:2px solid var(--ac-strong);outline-offset:2px}
+option{background:var(--panel)}button:disabled{opacity:.48;cursor:default}
+.primary,.primary:hover,.primary:focus-visible{color:var(--bg-side);background:var(--ac);font-weight:600}.primary:hover{background:var(--ac-strong)}small,header,nav,footer{color:var(--t2);font-size:12px}strong{font-weight:600;color:var(--t1)}
+code,pre{font:12px/1.65 var(--mono);overflow-wrap:anywhere;white-space:pre-wrap}svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.7;flex:none}
+hr{border:0;border-top:1px solid var(--line-hi);margin:18px 0}.space{flex:1}.box,.solid{border:1px solid var(--line-hi)}.box{background:var(--panel);border-radius:10px}
+header,.bar,footer{display:flex;align-items:center;gap:8px}
+
+body{min-width:1040px;--ink:var(--ac-strong);--quiet:var(--t2);-webkit-font-smoothing:antialiased}
+body,button,select{letter-spacing:.005em}button,select{border:1px solid transparent}button:disabled{opacity:.5}button.primary{color:#fff;background:#515fc4;padding:7px 16px;min-height:37px}button.primary:hover{background:#424eae}
+button.soft{color:var(--t1);border:1px solid var(--line-hi);background:var(--panel)}button.soft:hover,button.path:hover{background:var(--ac-bg);border-color:var(--ac-line)}
+button.link{padding-inline:5px;color:var(--ink)}button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--ac);outline-offset:3px}
+header{height:61px;background:var(--panel);border-bottom:1px solid var(--line);padding:0 24px;gap:16px}
+header nav{display:flex;background:var(--bg-side);gap:2px;border-radius:9px;padding:3px}
+nav button{color:var(--t2);padding:5px 15px}
+nav button.here{color:var(--t1);font-weight:600;background:var(--seg-active);box-shadow:var(--seg-active-shadow)}
+.brand{display:flex;align-items:center;gap:9px;letter-spacing:-.04em;color:var(--t1);font-size:17px;font-weight:700;margin-right:18px}
+.logo,.ico{display:grid;place-items:center;border-radius:8px}.logo{width:31px;height:31px;background:#5e6ad2;color:white}.logo svg{width:21px;height:21px}
+.ico{width:42px;height:42px;background:var(--ac-bg);color:var(--ink)}.ico svg{width:25px;height:25px}
+select{background-color:var(--panel);color:var(--t1);border:1px solid var(--line-hi);padding-right:5px}label{display:flex;align-items:center;gap:9px;color:var(--t2);font-size:13px}
+main{max-width:1104px;margin:0 auto;padding:35px 38px 48px}h1,h2,h3,p{margin:0}h1{font-size:26px;font-weight:650;letter-spacing:-.025em;line-height:1.35}h1:focus{outline:0}
+h2{font-size:18px;letter-spacing:-.02em;font-weight:620}h3{font-size:15px;font-weight:620}p{color:var(--quiet);line-height:1.75}h1+p,h2+p,h3+p{margin-top:7px}p+div,div+p{margin-top:18px}
+.topline{display:flex;justify-content:space-between;align-items:center;gap:18px;margin-bottom:24px}.topline .bar{margin-top:0}
+.mini{color:var(--quiet);font-size:12px}.tag{font-size:12px;display:inline-flex;align-items:center;padding:3px 9px;border-radius:5px;color:var(--ink);background:var(--ac-bg);font-weight:540;gap:7px}.ok{color:var(--ok)}.tag.done{color:var(--ok);background:var(--ok-soft)}.tag.warn{color:var(--warn);background:var(--warn-soft)}
+.paths{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:21px 0 28px}
+button.path{display:block;width:100%;font-size:14px;padding:25px 26px 23px;text-align:left;border:1px solid var(--line-hi);background:var(--panel);border-radius:12px;white-space:normal;transition:background .12s,border-color .12s}
+.path .tt,.path .go{display:flex;align-items:center;gap:13px}.path .tt{font-size:20px;font-weight:625}.path .go{color:var(--ink);font-weight:600;margin-top:25px;justify-content:space-between}
+.path .hint{display:block;color:var(--quiet);margin:15px 0 18px;min-height:48px;max-width:38em}
+.path .req{display:block;color:var(--t1);padding-top:15px;font-size:13px}
+.path .req span{display:block;color:var(--t2);font-size:12px;margin-bottom:4px}.path .req b{font-weight:550}.path .go svg{width:20px;height:20px}
+.diagram{height:94px;display:flex;align-items:center;justify-content:center;gap:9px;background:var(--bg);border:1px solid var(--line);border-radius:8px;margin-top:20px}
+.node{display:grid;place-items:center;font-size:11px;color:var(--t2);gap:4px;min-width:72px}.node svg{height:25px;width:25px;color:var(--ink)}
+.flow{display:grid;grid-template-columns:234px minmax(0,1fr);border:1px solid var(--line-hi);border-radius:12px;background:var(--panel);min-height:385px;overflow:hidden;box-shadow:var(--sh)}
+aside{background:var(--bg-raise);padding:22px 15px;border-right:1px solid var(--line)}.steps{list-style:none;margin:13px 0 0;padding:0}
+.steps li{display:flex;align-items:center;gap:12px;position:relative;min-height:50px;padding:7px 10px;font-size:13px;color:var(--t2)}
+.steps li:not(:last-child):before{content:"";position:absolute;height:27px;width:1px;background:var(--line-hi);left:22px;top:37px}
+.steps span{border-radius:50%;display:inline-grid;place-items:center;width:25px;height:25px;border:1px solid var(--line-hi);font-size:12px;background:var(--panel);flex-shrink:0}
+.steps .on{font-weight:600;color:var(--ink)}.steps .on span{background:#5e6ad2;color:white;border-color:transparent}
+.steps .past span{color:var(--ok);background:var(--ok-soft);border-color:transparent}.steps .past svg{width:15px;height:15px}
+article{display:flex;flex-direction:column;min-width:0;padding:29px 33px 25px}article h2{font-size:21px}article>.actions{margin-top:auto;padding-top:26px}
+.actions,.bar{display:flex;flex-wrap:wrap;gap:9px;align-items:center}.line{display:flex;gap:18px;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:12px 0;font-size:13px}.line:last-child{border-bottom:none}
+.line span:first-child{color:var(--quiet)}.line strong{font-weight:550}.line strong code{color:var(--t1)}.line strong{text-align:right}
+.unit{border-block:1px solid var(--line);margin-top:18px}.unit p{margin:9px 0 13px}.notice{display:flex;gap:11px;align-items:flex-start;background:var(--ac-bg);border-radius:8px;color:var(--t1);padding:13px 16px;font-size:13px;margin-top:17px}
+.notice svg{color:var(--ink);margin-top:2px}.notice.warning{background:var(--warn-soft)}.notice.warning svg{color:var(--warn)}.notice strong{display:block;margin-bottom:2px}
+pre{padding:14px 17px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--tty-bg);color:#eef0fa;border-radius:8px;margin:15px 0 5px;font:13px/1.8 var(--mono);user-select:all}
+pre span{color:#9eddbd}.danger{color:var(--err)}.badge{background:var(--ok-soft);color:var(--ok);border-radius:6px;font-size:12px;padding:3px 7px}
+.foot{border-top:1px solid var(--line-hi);margin-top:26px;padding-top:15px;gap:11px;line-height:1.6}
+summary{font-weight:550;cursor:pointer;color:var(--t2);font-size:13px}details{margin-top:16px}details p{font-size:13px;margin:9px 0}
+.scenes{display:flex;align-items:center;justify-content:space-between;margin-bottom:23px;font-size:13px;color:var(--t2);gap:14px}
+.box{padding:23px 27px}.box>.actions{margin-top:19px}.box .diff{margin-bottom:15px}.queue{display:grid;grid-template-columns:222px 1fr;gap:20px}.queue aside{padding:15px 16px;border:1px solid var(--line);border-radius:10px}.queue aside div,.queue aside button{margin:4px 0;width:100%;justify-content:flex-start;text-align:left;display:flex;align-items:center;gap:11px;padding:10px 11px;font-size:13px}
+.queue aside div{background:var(--ac-bg);color:var(--ink);border-radius:6px}.diff{background:var(--bg-side);border:1px solid var(--line-hi);border-radius:8px;padding:9px;white-space:pre-wrap;line-height:2}
+.diff>span{display:block;padding:2px 12px}.minus{color:var(--err);background:var(--err-soft)}.plus{color:var(--ok);background:var(--ok-soft)}
+code{background:var(--bg-side);padding:2px 5px;border-radius:4px}pre code{background:none;padding:0}.nowrap{white-space:nowrap}
+.copy{display:block;background:var(--bg-side);padding:13px 16px;margin-top:14px;border:1px solid var(--line);border-radius:8px;color:var(--t1);user-select:all;line-height:1.8}#toast:empty{display:none}#toast{color:var(--ok);font-size:13px;min-height:18px;margin-top:12px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head>
+<body><header id="head"></header><main id="screen"></main><script>
+
+'use strict';
+const $=id=>document.getElementById(id);
+const shapes={
+bot:'<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>',
+arrow:'<path d="M4 12h16m-6-6 6 6-6 6"/>',ok:'<path d="m5 12 4 4L20 5"/>',
+info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/>',theme:'<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 010 18Z" fill="currentColor"/>',
+reset:'<path d="M3 11a9 9 0 112 7M3 4v7h7"/>',
+cluster:'<rect x="8" y="2" width="8" height="6" rx="1.5"/><rect x="2" y="16" width="8" height="6" rx="1.5"/><rect x="14" y="16" width="8" height="6" rx="1.5"/><path d="M12 8v4m0 0H6v4m6-4h6v4"/>',
+box:'<path d="m12 2 9 5v10l-9 5-9-5V7l9-5zm0 20V12l9-5M3 7l9 5m-4.5-7.5 9 5"/>',
+web:'<rect x="2" y="4" width="20" height="16" rx="2.6"/><path d="M2 9h20M6 6.5h.1m3 0h.1"/>',
+server:'<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.1M7 17.5h.1"/>',
+repo:'<path d="M5 19c0-2 1-3 3-3h11V3H8C6 3 5 4 5 6v13c0 1 1 2 3 2h11m-1-4v4M9 7h6"/>',
+merge:'<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M18 17v-6q0-6-6-6h-1l3-3m-3 3 3 3"/>'
+};
+const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${shapes[n]}</svg>`;
+const button=(label,go,style='soft')=>`<button type="button" data-act="${go}" class="${style}">${label}</button>`;
+const option=(label,id,items,now)=>`<label>${label}<select id="${id}">${items.map(([k,t])=>`<option value="${k}"${k===now?' selected':''}>${t}</option>`).join('')}</select></label>`;
+const group=(...kv)=>`<div class="unit">${kv.map(([k,v])=>`<div class="line"><span>${k}</span><strong>${v}</strong></div>`).join('')}</div>`;
+const callout=(h,p,w=false)=>`<div class="notice${w?' warning':''}">${ic('info')}<div><strong>${h}</strong>${p}</div></div>`;
+const pill=(t,style='')=>`<span class="tag ${style}">${t}</span>`;
+const code=t=>`<pre>${t}</pre>`;
+const title=(a,b,right='')=>`<div class="topline"><div><h1 tabindex="-1">${a}</h1><p>${b}</p></div>${right}</div>`;
+const lead=(a,b)=>`<h2>${a}</h2><p>${b}</p>`;
+const details=(a,b)=>`<details><summary>${a}</summary><p>${b}</p></details>`;
+const action=(label,go,extra='')=>`<div class="actions">${button(label,go,'primary')}${extra}</div>`;
+const roles=[['owner','项目维护者'],['admin','平台管理员'],['member','普通成员']];
+const deployCases=[['new','全新安装'],['configured','已有基础配置'],['upgrade','官方版本升级'],['pending','日版更新中断'],['network','网关回调失败']];
+const appCases=[['fresh','首次进入'],['empty','没有可见项目'],['denied','没有维护权限'],['noModel','尚未绑定模型'],['noRoute','缺少项目路由'],['noTask','已接入但无任务'],['hook','Webhook 未到达'],['filtered','筛选结果为空'],['done','已有审查结果']];
+const start=()=>({tab:'deploy',kind:'',env:'new',stage:0,role:'owner',scene:'fresh',page:'project',fixed:false,request:false,later:false,sample:false,project:'tools/atlas-ui',bound:false,ready:false});
+let s=start();
+const backend=()=>s.kind==='sub'?'已有 Substrate 集群':s.kind==='docker'?'Docker':'按项目设置';
+const projects=()=>option('选择项目','project',[['tools/atlas-ui','tools/atlas-ui'],['tools/orbit-api','tools/orbit-api']],s.project);
+function frame(list,idx,html,last=false){
+ return `<section class="flow"><aside><div class="mini" style="padding:6px 10px">已完成 ${last?list.length:Math.max(0,idx)} / ${list.length}</div><ol class="steps">${list.map((x,i)=>`<li class="${last||i<idx?'past':i===idx?'on':''}"${!last&&i===idx?' aria-current="step"':''}><span>${last||i<idx?ic('ok'):i+1}</span>${x}</li>`).join('')}</ol></aside><article>${html}</article></section>`
+}
+function path(id,h,copy,req,end){
+return `<button class="path" data-act="${id}" type="button"><span class="tt"><span class="ico">${ic(end[0])}</span>${h}</span><span class="hint">${copy}</span><span class="diagram">${[['web','控制台'],['server','服务端'],end].map(([i,n])=>`<span class="node">${ic(i)}${n}</span>`).join(ic('arrow'))}</span><span class="req"><span>需要准备</span><b>${req}</b></span><span class="go">选择此方式 ${ic('arrow')}</span></button>`
+}
+
+
+function deploy(){
+ const sub=s.kind==='sub',cas=s.env;
+ const top='<div class="scenes">'+(s.kind?button('重新选择部署方式','choose','link'):'安装准备')+'<div class="space"></div>'+option('演示环境','env',deployCases,cas)+'</div>';
+ if(!s.kind)return top+title('任务在哪里运行？','两种方式都通过 Compose 部署 Dev Agent 服务。先选择任务执行的位置，再核对所需配置。')+
+ '<div class="paths">'+path('docker','Docker','在部署主机上运行任务容器。适合已有独立 Docker 主机的团队。','主机上的 Docker 服务和任务网络',['box','任务容器'])+path('sub','已有 Substrate 集群','任务交给已部署 Substrate 的外部 Kubernetes 集群，保留现有运维方式。','控制面地址、Atespace 和受限凭据目录',['cluster','外部执行器'])+'</div>'+
+ callout('两种方式共同需要','独立的 Linux amd64 主机、Docker Compose v2、已核验的发布标签、站点 HTTPS 地址、GitLab OAuth 应用与机器人。')+'<div class="bar" style="margin-top:19px">已有可登录的站点？'+button('直接体验首次登录','home','link')+'</div>';
+ const intro=top+title(backend(),sub?'接入已有控制面。项目执行权限单独配置。':'在主机上运行任务，不需要集群和出口网关配置。',pill('本地演示'));
+ if(cas==='pending')return intro+'<section class="box">'+lead('先核对上次更新的结果','检测到未完成的日版更新记录。上次启动可能已执行数据库迁移。')+callout('保留原配置','对照运行镜像、数据库迁移和健康记录。确认实际版本后由管理员恢复和归档，不要直接重复启动。',true)+action('返回环境选择','freshInstall',button('查看登录后引导','home','link'))+'</section>';
+ const upgrading=cas==='upgrade',configured=cas==='configured'||cas==='network';
+ const groups=[['base',upgrading?'备份和升级':configured?'核对已有配置':'准备基础配置'],...(sub?[['connect','连接控制面'],['targets','项目与出口']]:[]),['check','检查变更'],['launch','启动服务']];
+ const current=groups[s.stage]?.[0];
+ const back=s.stage?button('上一步','prev','link'):button('返回选择','choose','link');
+ const next=t=>action(t,'next',back);
+ let x='';
+ if(current==='base'){
+ if(upgrading)x=lead('在新目录准备升级','备份数据库、配置和凭据，排空已有任务。保留原目录，在新版本检出目录运行命令。')+code('bash deploy/release.sh upgrade "$tag" "$previous"')+group(['$previous','旧 deploy/.env 的绝对路径'],['原镜像和配置','保留到恢复演练结束'])+callout('自定义部署需人工检查','含自定义镜像、相对挂载或自定义 Compose 文件时走手工升级流程。换回旧镜像不会自动还原数据库。',true)+next('演示已完成升级准备');
+ else if(configured)x=lead('保留已有部署配置','已找到基础配置。跳过初始化，核对当前版本和已有挂载，再检查缺项。')+group(['发布清单','与检出提交匹配'],['配置文件','已存在，保留'],['站点','https://dev.example.invalid'])+next('继续核对');
+ else x=lead('从发布版本初始化','将目标发布标签赋给 $tag。在匹配版本的检出目录执行初始化。')+code('bash deploy/release.sh init "$tag"')+group(['站点地址和 GitLab','在部署机的 deploy/.env 填写'],['OAuth 应用和机器人','只在部署机配置'],['数据库口令和 Webhook 密钥','初始化时生成'])+callout('配置仅在部署机上保存','已有配置不会被覆盖。此处只用合成数据展示步骤，请勿粘贴密钥。')+next('演示已填好基础配置');
+ }else if(current==='connect'){
+ x=lead('核对控制面连接','确认集群兼容 Substrate v1.1.0。使用获授权的 Atespace，令牌与 mTLS 证书二选一。')+group(['控制面','control.example.invalid:443'],['Atespace','review-demo'],['凭据目录','/secure/demo-substrate'])+
+ (upgrading||cas==='network'?callout('保留已有连接','请核对当前挂载。若仍有任务记录，不能直接变更控制面或 Atespace。'):code('bash deploy/release.sh connect control.example.invalid:443 review-demo /secure/demo-substrate')+details('证书名称和连接地址不同？','在命令末尾补充证书覆盖的 DNS 名。私有 CA 放在凭据目录的 ca.crt，继续保留证书校验。'))+
+ callout('连接成功后还需配置项目','首次连接先做只读查询。通过后创建 config.json 并启用 Compose 覆盖，默认不开通项目。')+next('模拟验证连接');
+ }else if(current==='targets'){
+ x=lead('按实际来源核对出口','准备项目评审路由、只读检出凭据、执行镜像和签发方。使用同版 Server 镜像在部署机列出目标。')+code('bash deploy/release.sh targets')+group(['Dev Agent 服务端','Control、签发方和模型入口'],['集群网关的实际出口','Web 回调、GitLab 和依赖源'],['浏览器任务','启用时再核对预览与接口域'])+callout('使用网关的实际出口地址','按来源分别检查端口和 TLS。部署站点域名无法推导出口 IP。此清单不会操作防火墙。')+details('网关上线前如何确认出口？','由集群管理员在任务实际使用的网络发起连接，核对目标端看到的来源地址。按域名、端口和来源配置允许列表，再用签名任务验证回调。固定出口应由集群网络设置 NAT。SERVER_EGRESS_PROXY 只用于支持代理的模型请求，不转发控制面连接或任务回调。')+next('演示已核对路由和出口');
+ }else if(current==='check'){
+ x=lead('启动前先检查','核对发布标签、镜像摘要与当前生效配置。预检可能拉取 Server 镜像，不执行数据库迁移。')+code('bash deploy/release.sh check "$tag"')+group(['镜像和清单',pill('匹配','done')],...(sub?[['控制面只读访问',pill('通过','done')],['签名任务回调',pill('启动后用首评验证','warn')]]:[['执行网络','与 Runner 网络一致']]))+
+ callout('下一步需要管理员确认','将拉取镜像、启动数据库和 Redis、执行数据库迁移，再检查 Server 与 Web。已有服务需完成备份并排空在途任务。',true)+next('查看启动步骤');
+ }else if(current==='launch'){
+ x=lead('确认本次启动范围','仅展示正式发布版的启动命令。实际环境需经管理员确认，原型不会执行命令。')+code('bash deploy/release.sh up "$tag"')+group(['执行位置',backend()],['将启动','PostgreSQL、Redis、Server 与 Web'],['将执行','数据库迁移和健康检查'])+details('何时使用 --prepull？','先拉齐固定摘要的主镜像和扩展时，在 up 命令末尾追加 --prepull。Docker 镜像在部署主机预拉。外部集群的扩展由集群管理员预热目标节点并提供匹配回执。')+next('模拟确认并启动');
+ }else if(sub&&cas==='network'&&!s.fixed){
+ x=lead('服务已启动，集群回调被拒','部署预检通过。首次审查时，Web 入口拒绝了集群网关发来的签名回调。')+
+ group(['Web 响应','HTTP 200'],['控制面只读访问',pill('通过','done')],['签名任务回调',pill('来源被拒','warn')])+
+ callout('核对来源和回调路径','按 Web 入口记录核实网关实际出口和允许来源。保留 /internal/substrate/ 路径和签名头，检查签发方。无需重新初始化。',true)+
+ details('匿名请求返回 401 就能通过吗？','401 只能说明匿名访问被拒。修复后仍要在相同项目重新发起受控首评，核对签名、提交与回传结果。')+action('模拟修复并重查','repair',button('返回环境选择','freshInstall','link'));
+ }else{
+ x=lead('服务已就绪，接下来完成首次评审','服务启动完成。还需在控制台接入项目、检查模型绑定并核对审查结果。')+group(['Server 健康检查',pill('通过','done')],['Web 响应','HTTP 200'],...(sub?[['集群签名回调',pill(s.fixed?'已调整来源，待任务复验':'待首评验证','warn')]]:[]),['项目首评',pill('待发起','warn')])+action('进入首次登录','home',cas==='network'?button('返回环境选择','freshInstall','link'):back);
+ }
+ return intro+frame(groups.map(i=>i[1]),s.stage,x,!current)
+}
+
+
+function home(){
+ const guest=s.role==='member',admin=s.role==='admin',p=s.project;
+ const scene='<div class="scenes">'+option('体验身份','role',roles,s.role)+option('起始场景','scene',guest?appCases.filter(([key])=>['empty','denied','filtered','done'].includes(key)):appCases,s.scene)+'<div class="space"></div>'+pill('合成数据')+'</div>';
+ const hdr=title('任务队列',guest?'项目接入后，你可以查看有权访问的审查结果。':'从自己的 GitLab 项目开始，完成一次只读审查。',!s.later&&!s.sample&&s.page!=='result'&&!['empty','filtered','denied'].includes(s.scene)?button('稍后继续','later','link'):'');
+ const box=x=>'<section class="box">'+x+'</section>';
+
+ const project='<div class="bar" style="margin:18px 0 0">'+projects()+pill('合成项目')+'</div>';
+ if(s.sample||s.page==='result'){
+ const file=s.sample?'sample/number-kit':p;
+ return scene+title(s.sample?'示例审查':'首次审查结果',s.sample?'此示例不连接 GitLab，也不计入首次接入进度。':'核对任务与 MR 的项目、版本、执行端和回执。',pill(s.sample?'合成示例':'模拟已完成','done'))+
+ '<div class="queue"><aside><div>'+ic('merge')+'审查结果</div>'+button(ic('repo')+'查看变更','showDiff','link')+'</aside>'+box(lead(file+' !24','避免空列表的总数显示异常')+
+ group(['目标提交','a26de51'],['执行端',s.sample?'示例环境':backend()],['结果',s.sample?'仅在本页显示':'任务完成，源 MR 已收到审查反馈'])+
+ '<div class="unit"><h3 style="margin-top:18px">缺少总数时会显示空白</h3><p>请为缺失值提供默认值，并保留服务返回的 0。</p><div class="diff" id="diff" tabindex="-1"><code>src/list.ts &nbsp; 第 8 行</code><span class="minus">− return response.total</span><span class="plus">+ return response.total ?? 0</span></div></div>'+
+ (s.sample?action('返回接入指引','exitSample'):action('返回任务队列','queue')))+ '</div>';
+ }
+ if(s.scene==='empty')return scene+hdr+box(lead('没有找到你能访问的项目','先核对登录的 GitLab 账号和站点。项目还没开放时，可以向维护者申请访问，或用合成示例了解审查流程。')+
+ (s.request?'<div class="copy" tabindex="0">请协助确认我对目标项目的访问权限，并告知如何在 Dev Agent 查看审查结果。请勿转发凭据。</div><p class="mini">复制后补充目标项目。尚未向任何人发送。</p>':'')+
+ action(s.request?'收起申请内容':'生成接入申请','request',button('体验示例审查','sample')+button('模拟刷新项目列表','refreshProjects','link')));
+ if(s.scene==='filtered')return scene+title('任务队列','已接入项目的任务仍然存在。',pill('只看星标'))+box(lead('没有符合筛选条件的任务','当前没有星标任务。清除筛选即可显示全部可见任务。')+action('清除筛选','queue'));
+ if(s.page==='queue')return scene+title('任务队列','你可以继续查看已有项目的审查。')+box(group([ic('merge')+' '+p+' !24','避免空列表的总数显示异常'],['执行状态',pill('审查已完成','done')])+action('打开审查结果','result'));
+ if(s.later)return scene+hdr+box(lead('首次审查尚未完成','你可以在本次演示中回到当前步骤，已完成的步骤无需重做。')+action('继续上次引导','resume'));
+ if(s.page==='denied'||(guest&&s.page==='project')){
+ const note=s.request?'<div class="copy" tabindex="0">请帮我接入项目 '+p+'。请由项目维护者核对 Webhook 和模型绑定，再确认成员可以查看只读审查结果。无需提供密钥。</div><p class="mini">选中文字可复制。尚未向任何人发消息。</p>':'';
+ return scene+hdr+box(lead('需要项目维护者协助接入','你目前没有此项目的维护权限。请把接入请求交给项目的 Maintainer 或 Owner，也可以先体验示例。')+project+note+
+ action(s.request?'收起申请内容':'生成接入申请','request',button('体验示例审查','sample'))+
+ details('获得权限后如何继续？','管理员完成接入后重新打开任务页。若你已成为项目维护者，检查权限后从原项目继续。演示中可切换上方身份。'));
+ }
+ const pages=['project','model','task','receipt'];
+ const idx=pages.indexOf(s.page);
+ const labels=['接入 GitLab 项目','核对模型与权限','发起首次审查','确认审查回执'];
+ let inner='';
+ if(s.page==='project'){
+ inner=lead('接入你的第一个项目','选择你有维护权限的 GitLab 项目。接入前先核对会发生的变更。')+project+
+ group(['GitLab 角色',admin?'Maintainer，已单独核对':'Maintainer'],['项目访问','仅此项目'],['项目代码','不会自动提交或合并'])+
+ (s.ready?callout('等待确认','将为所选项目建立评审所需的 Webhook 与机器人访问。已有设置先核对，其他项目不受影响。',true)+action('模拟确认接入','model',button('返回选择','unready','link')):
+ action('核对接入条件','ready',button('查看无权限场景','denied','link')));
+ if(admin)inner+=details('管理员还需要检查什么？','平台管理员身份不等于 GitLab 项目权限。先核对站点入口、回调和执行端，再由有项目权限的人确认接入。');
+ }else if(s.page==='model'){
+ const route=s.scene==='noRoute', needs=!s.bound;
+ if(route)inner=lead('先补齐该项目的执行路由','服务已经在线，但项目尚未获准使用外部执行端。')+group(['项目',p],['控制面连接',pill('通过','done')],['项目路由',pill('待配置','warn')])+callout('交给平台管理员','核对项目、只读检出权限、镜像和签名回调。不要改动其他项目的默认路由。',true)+
+ (s.request?'<div class="copy">请核对 '+p+' 的 Substrate 只读评审路由、检查控制面访问与网关回调，不申请写入权限。</div>':'')+
+ action(admin?'演示已配置并复查':'生成路由申请',admin?'routeOK':'request',admin?'':button('模拟管理员已处理','routeOK','link'));
+ else inner=lead('核对本次使用的模型','GitLab 登录和模型授权分别管理。只使用已获授权的绑定。')+group(['项目',p],['编码助手','Codex'],['项目凭据',needs?pill('尚未绑定','warn'):pill('当前生效','done')])+
+ (needs?callout('在个人凭证中授权，再绑定项目','在项目设置的 Runner 凭证路由中选择已授权的 Codex 凭据。此处不会收集凭证或打开登录页面。')+action('模拟绑定并复查','bound'):action('继续到首次审查','task'));
+ }else if(s.page==='task'){
+ inner=lead('用一个小型 MR 发起审查','在目标 MR 的评论区发送下方指令。它会触发模型调用，并将审查结论写回 MR，不修改源文件。')+
+ group(['项目和 MR',p+' !24'],['提交','a26de51'],['任务执行',backend()] )+code('/review')+callout('在正式环境中由你发出指令','确认项目和允许使用的模型额度。没有合适的 MR 时，先准备一个小型草稿。')+action('模拟已评论，查看回执','receipt',button('模拟未收到事件','hook','link'));
+ }else{
+ const fail=s.scene==='hook';
+ inner=lead(fail?'尚未收到 Webhook 事件':'核对任务和 MR 的结果',fail?'没有发现对应事件时，先检查投递记录，不要反复发送 /review。':'收到事件后还要核对任务状态与 MR 反馈。')+
+ group(['Webhook',fail?pill('未投递','warn'):pill('已接收','done')],['审查任务',fail?'未创建':'已完成，提交 a26de51'],['MR 反馈',fail?'等待任务':'已在同一 MR 读回'] )+
+ (fail?callout('检查项目设置中的 Webhook','核对站点地址、/gitlab/webhook 路径、评论事件与密钥。由维护者修复后再检查同一次投递。',true)+action('模拟修复并复查','hookOK'):action('查看本次审查结果','result'));
+ }
+ return scene+hdr+frame(labels,idx,inner);
+}
+
+
+function scenario(value){
+ s.scene=value;s.request=false;s.later=false;s.ready=false;s.sample=false;s.bound=false;
+ if(value==='denied')s.role='member';
+ if(value==='noRoute'&&s.kind!=='sub'){s.kind='sub';s.stage=0;s.fixed=false}
+ s.page=({fresh:'project',denied:'denied',noModel:'model',noRoute:'model',noTask:'task',hook:'receipt',filtered:'queue',done:'queue'})[value]||'project'
+}
+function draw(focus){
+ const nav=(name,id)=>button(name,id,s.tab===id?'here':'');
+ $('head').innerHTML='<div class="brand"><span class="logo">'+ic('bot')+'</span>Dev Agent</div><nav aria-label="演示章节">'+nav('部署准备','deploy')+nav('首次登录','home')+'</nav><span class="space"></span><small>桌面交互稿</small>'+button(ic('theme')+(document.documentElement.dataset.theme==='light'?'深色':'浅色'),'theme','link')+button(ic('reset')+'重新体验','reset','soft');
+ $('screen').innerHTML=(s.tab==='deploy'?deploy():home())+'<footer class="foot">'+ic('info')+'仅演示流程。所有内容均为合成数据，不会执行部署、访问仓库或发送申请。<span class="space"></span>'+button(s.tab==='deploy'?'体验首次登录':'查看部署准备',s.tab==='deploy'?'home':'deploy','link')+'</footer>';
+ if(focus&&$(focus))$(focus).focus({preventScroll:true});else if(focus){window.scrollTo(0,0);document.querySelector('h1').focus({preventScroll:true})}
+}
+document.addEventListener('click',e=>{
+ const trigger=e.target.closest('[data-act]');if(!trigger)return;
+ const a=trigger.dataset.act;
+ if(a==='reset')s=start();
+ else if(a==='theme'){document.documentElement.dataset.theme=document.documentElement.dataset.theme==='light'?'dark':'light';draw();document.querySelector('[data-act=theme]').focus();return}
+ else if(a==='home'||a==='deploy')s.tab=a;
+ else if(a==='choose'||a==='freshInstall'){s.stage=0;s.kind='';s.fixed=false;if(a==='freshInstall')s.env='new'}
+ else if(a==='sub'||a==='docker'){s.kind=a;s.stage=0;s.fixed=false;if(a==='docker'&&s.env==='network')s.env='new';scenario(s.role==='member'?'denied':'fresh')}
+ else if(a==='next')s.stage++;
+ else if(a==='prev')s.stage=Math.max(0,s.stage-1);
+ else if(a==='repair')s.fixed=true;
+ else if(a==='later'||a==='resume')s.later=a==='later';
+ else if(a==='request')s.request=!s.request;
+ else if(a==='sample'||a==='exitSample')s.sample=a==='sample';
+ else if(a==='ready'||a==='unready')s.ready=a==='ready';
+ else if(a==='refreshProjects')scenario(s.role==='member'?'denied':'fresh');
+ else if(a==='model')s.page='model';
+ else if(a==='routeOK')scenario('noModel');
+ else if(a==='bound')s.bound=true;
+ else if(a==='denied'||a==='hook')scenario(a);
+ else if(a==='hookOK'){s.scene='done';s.page='receipt'}
+ else if(a==='queue')scenario('done');
+ else if(a==='result'){s.scene='done';s.page='result'}
+ else if(a==='task'||a==='receipt')s.page=a;
+ else if(a==='showDiff'){$('diff').focus();return}
+ draw(true);
+});
+document.addEventListener('change',e=>{
+ const {id,value}=e.target;
+ if(id==='role'){s.role=value;scenario(value==='member'?'denied':'fresh')}
+ else if(id==='env'){s.env=value;s.stage=0;s.fixed=false;if(value==='network'){s.kind='sub';s.stage=5;scenario(s.role==='member'?'denied':'noTask')}}
+ else if(id==='scene')scenario(value);
+ else if(id==='project'){s.project=value;s.ready=false;s.request=false}
+ draw(id);
+});
+if(location.hash==='#login')s.tab='home';
+draw();
+</script></body></html>

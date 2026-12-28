@@ -1,5 +1,6 @@
 import { nativePlaywrightPreviewUrl } from "./playwright-preview.ts";
-import { isPinnedSubstrateReview } from "../runner-route.ts";
+import { isPinnedSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
+import { taskExecutionEvidence } from "../task-execution-evidence.ts";
 // Console task detail: the task with its logs, usage, subagent threads and
 // browser artifacts, plus the on-demand sub-resources (a skill's SKILL.md, a
 // prompt block, the rebuilt prompt segments, a browser artifact file, the
@@ -20,6 +21,7 @@ import { hasWriteScope, oauthUserFromRequest } from "./gitlab-user-auth.ts";
 import { sessionSummary } from "./task-session.ts";
 import { matchesTaskSessionLifecycle } from "./task-session-open.ts";
 import { DEVELOPER_ACCESS, REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
+import { registerGitLabNoteTraceRoute } from "./gitlab-note-trace.ts";
 
 export interface TaskDetailRouteDeps {
   readSubagentThreads(task: Task, logs: AgentLog[], debug: (fields: Record<string, unknown>, message: string) => void): Promise<AgentSubagentThread[]>;
@@ -42,10 +44,23 @@ export interface TaskDetailRouteDeps {
 export function registerTaskDetailRoutes(fastify: FastifyInstance, {
   config, store, sessions, playwrightPreviewEnabled, nativeFrames, readSubagentThreads, taskForUser, hasProjectAccess, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
 }: TaskDetailRouteDeps): void {
+  registerGitLabNoteTraceRoute(fastify, store, hasProjectAccess);
   fastify.get("/api/tasks/:taskId", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
     const task = await taskForUser(request, reply, taskId, REPORTER_ACCESS);
     if (!task) return reply;
+    const { expectedBackend } = request.query as { expectedBackend?: unknown };
+    if (expectedBackend !== undefined && expectedBackend !== "docker" && expectedBackend !== "substrate") {
+      return reply.code(400).send({ error: "expectedBackend must be docker or substrate" });
+    }
+    const events = await store.listAuditEvents({ taskId });
+    const execution = taskExecutionEvidence(task, events);
+    const native = isPinnedSubstrateReview(task);
+    const route = savedRunnerRoute(task);
+    if (expectedBackend && (!execution.runId || execution.backend !== expectedBackend
+      || (native && expectedBackend !== "substrate") || (route && route !== expectedBackend))) {
+      return reply.code(409).send({ error: "Task execution could not be verified for the expected backend", taskId, expectedBackend, execution });
+    }
     // Check before reading files: if the upload finishes between these two reads,
     // another detail poll is harmless. The reverse order could miss the final video.
     const browserRecordingPending = task.status === "CANCELLED" && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION"
@@ -62,7 +77,6 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const subagentThreads = await readSubagentThreads(task, logs, (fields, message) => request.log.debug(fields, message));
     const storedSession = await store.getSession(taskId);
     const user = oauthUserFromRequest(request);
-    const native = isPinnedSubstrateReview(task);
     const docker = isDockerSessionSource(task);
     const ownedTerminal = native || docker && (user !== undefined || storedSession?.gitlabUserId !== undefined);
     const authorized = ownedTerminal && user && hasWriteScope(user) && await hasProjectAccess(request, task.project.id, DEVELOPER_ACCESS);
@@ -72,6 +86,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     return {
       task: {
         ...taskForOperatorApi(task, taskApiOptions()),
+        execution,
         ...(browserTaskDir && task.status !== "RUNNING" && task.status !== "PENDING" &&
           await hasBrowserVideo(browserTaskDir, browserArtifacts).catch(() => false) && { hasPlayableRecording: true }),
       },
@@ -92,7 +107,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       ...(browserRecordingPending && { browserRecordingPending: true }),
       browserPreviewUrl: preview,
       ...(preview ? { browserPreviewStatus: "ready" } : {}),
-      auditEvents: (await store.listAuditEvents({ taskId }))
+      auditEvents: events
         .filter(event => !ownedTerminal || !event.action.startsWith("session_") ||
           session && (!event.actor || event.actor.gitlabUserId === session.gitlabUserId))
         .map(event => auditForOperatorApi(ownedTerminal && event.action === "session_close" && event.result === "expired"

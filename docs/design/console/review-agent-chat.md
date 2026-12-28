@@ -44,3 +44,7 @@ Esc 先关闭引用预览，再收起私聊并归还入口焦点。Enter 发送�
 ### 输入框与引用
 
 桌面输入区采用 [shadcn Prompt Input](https://ui.shadcn.com/docs/ai-elements/radix/prompt-input) 的组合方式。代码片段、追问和图片使用 [Attachment](https://ui.shadcn.com/docs/components/radix/attachment) 展示，保留定位、预览与逐项移除。点原型的「图片」可添加一张合成示例图。产品里的同一入口打开本地图片选择器，图片与粘贴内容共用大小、格式和数量限制。
+
+控制台复用已有的 `InputGroupTextarea` 和 `InputGroupButton`。原生文本框保留中文输入法合成、换行和粘贴行为，独立按钮可以在等候停止回执时禁用。引用沿用 `Attachment` 的预览和删除控件。长对话沿用 `use-stick-to-bottom`，允许用户向上翻阅时暂停跟随。评审时在同一桌面浮窗依次添加和删除引用、用中文输入法确认候选词、按 Shift+Enter 换行、发送并点停止。
+
+未发送的文字、图片和代码只留在当前页面内存中。收起后重新打开要先确认本人仍有权限。账号、项目或提交变化后，从空草稿开始。原审查过期时，提示用户核对新提交并重新选行。访问被撤销时，清除草稿与引用并隐藏历史。

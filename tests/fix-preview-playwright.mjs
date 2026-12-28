@@ -10,6 +10,8 @@ import { previewServer } from "../scripts/fix-preview-playwright.mjs";
 const sha = "b".repeat(40);
 let served = "a".repeat(40), login = 0, outside = 0, redirect = "/site-9/";
 let child = sha, mounted = true;
+let assetStatus = 304;
+let overlap;
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
   "-keyout", "/tmp/key", "-out", "/tmp/cert"], { stdio: "ignore" });
 const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/tmp/cert") }, (req, res) => {
@@ -17,6 +19,9 @@ const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/
     return res.writeHead(200, { "content-type": "text/html" }).end(mounted
       ? '<script>window.mount = () => fetch("/ui/app-9/?live").then(r => r.text())</script>'
       : '<script>window.mount = () => "shell only"</script>');
+  }
+  if (req.url === "/ui/shared.js") {
+    return res.writeHead(assetStatus, assetStatus === 304 ? { etag: '"fixture"' } : { location: "/outside" }).end();
   }
   if (req.url === "/ui/app-9/" || req.url === "/ui/app-9/?live") {
     const version = req.headers.cookie === "temporary=fixture" ? child : served;
@@ -62,18 +67,32 @@ const verifier = previewServer({
     return 2;
   },
 }, 18: {
-  previewUrl: origin + "/shell-{iid}", revisionPath: "/ui/app-{iid}/", paths: ["/auth/"],
-  async login(page) { await page.goto(origin + "/auth/start"); },
-  async check(page) { await page.evaluate(() => window.mount()); },
+  previewUrl: origin + "/shell-{iid}", revisionPath: "/ui/app-{iid}/", paths: ["/auth/", "/ui/shared.js"],
+  async login(page) {
+    await page.goto(origin + "/auth/start");
+    return { page, responses: [] };
+  },
+  async check(page, state) {
+    assert.equal(page, state.page);
+    if (overlap) {
+      const { promise, resolve } = overlap;
+      if (overlap.waiting) resolve();
+      else overlap.waiting = true;
+      await promise;
+    }
+    await page.evaluate(() => fetch("/ui/shared.js", { headers: { "If-None-Match": '"fixture"' } }).catch(() => null));
+    state.responses.push(await page.evaluate(() => window.mount()));
+    assert.equal(state.responses.length, 1);
+  },
 } });
 const socketPath = "/tmp/fix-preview.sock";
 await once(verifier.listen(socketPath), "listening");
-function verify(projectId = 17) {
+function verify(projectId = 17, stage) {
   return new Promise((resolve, reject) => {
     const req = request({ socketPath, method: "POST", path: "/verify" }, async res => {
       let body = "";
       for await (const chunk of res) body += chunk;
-      resolve([res.statusCode, body]);
+      resolve([res.statusCode, body, ...(stage ? [res.headers["x-preview-stage"]] : [])]);
     });
     req.on("error", reject);
     req.end(JSON.stringify({ projectId, iid: 9, previewUrl: origin + (projectId === 17 ? "/site-9" : "/shell-9"), sha }));
@@ -87,10 +106,18 @@ try {
   assert.deepEqual(await verify(), [200, JSON.stringify({ sha, count: 2 })]);
   assert.equal(login, 1);
   redirect = "/site-90/another-project";
-  assert.deepEqual(await verify(), [422, ""]);
+  assert.deepEqual(await verify(17, true), [422, "", "login"]);
   assert.equal(login, 2);
   redirect = "/shell-9";
   assert.deepEqual(await verify(18), [200, JSON.stringify({ sha, count: 1 })]);
+  overlap = Promise.withResolvers();
+  setTimeout(overlap.reject, 15_000, new Error("Checks did not overlap")).unref();
+  const ok = [200, JSON.stringify({ sha, count: 1 })];
+  assert.deepEqual(await Promise.all([verify(18), verify(18)]), [ok, ok]);
+  overlap = undefined;
+  assetStatus = 302;
+  assert.deepEqual(await verify(18, true), [422, "", "revision"]);
+  assetStatus = 304;
   child = "a".repeat(40);
   assert.deepEqual(await verify(18), [422, ""]);
   mounted = false;

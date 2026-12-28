@@ -64,6 +64,14 @@ const reviewOptions = z.object({
 const sessionImages = z.object({ session: pinnedImage, checkout: pinnedImage }).strict()
   .refine(images => images.session.split("@")[1] !== images.checkout.split("@")[1]);
 
+const scopedMrImplementationSchema = reviewOptions.pick({ project: true }).extend({
+  mergeRequestIid: z.number().int().safe().positive(),
+  sourceBranch: z.string().min(1).max(255).regex(/^[^\s\x00-\x1f\x7f]+$/),
+  headSha: z.string().regex(/^[a-f0-9]{40}$/),
+  gitlabUserId: z.number().int().safe().positive(),
+}).strict();
+export type ScopedMrImplementation = z.infer<typeof scopedMrImplementationSchema>;
+
 // Only ordinary Codex MR reviews cross this boundary. No primary settings are inherited.
 const additionalReviewsSchema = z.array(reviewOptions.pick({
   project: true, reviewOrigin: true, workerSelector: true, resources: true, images: true, gitlabCredentialUri: true,
@@ -123,6 +131,7 @@ export type SubstrateReviewOptions = Omit<z.infer<typeof reviewOptions>, "gitlab
   gitlabCredentialUri?: string;
   checkoutSource?: "review-pack-v1";
   largeReviewScratch?: string;
+  scopedMrImplementation?: ScopedMrImplementation;
 };
 
 const dependencyScanOptions = reviewOptions.pick({ project: true, workerSelector: true, resources: true }).extend({
@@ -154,7 +163,7 @@ export type SubstrateViewHoverOptions = z.infer<typeof viewHoverOptions>;
 
 export function parseSubstrateDeploymentConfig(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
-  const { review, additionalReviews, session, dependencyScan, viewDiff, viewHover, ...cleanup } = value as Record<string, unknown>;
+  const { review, additionalReviews, scopedMrImplementation, session, dependencyScan, viewDiff, viewHover, ...cleanup } = value as Record<string, unknown>;
   const selectedReview = review === undefined ? undefined : reviewOptions.parse(review);
   if ((selectedReview?.approvedMrImplementation || selectedReview?.approvedIssueImplementation)
     && selectedReview.model.provider !== "codex-native-oauth") {
@@ -176,6 +185,16 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
     throw new Error("Private questions require the verified active Codex image in an OAuth review project");
   }
   const routes = additionalReviewsSchema.parse(additionalReviews === undefined ? [] : additionalReviews);
+  const scoped = scopedMrImplementation === undefined ? undefined : scopedMrImplementationSchema.parse(scopedMrImplementation);
+  if (scoped) {
+    const { id, pathWithNamespace } = scoped.project;
+    if (!selectedReview?.allowMrFixPlan || !selectedReview.approvedMrImplementation || !Number.isSafeInteger(id)
+      || pathWithNamespace.split("/").some(part => part === "." || part === "..")
+      || [selectedReview, ...routes].some(row => row.project.id === id ||
+        row.project.pathWithNamespace.toLowerCase() === pathWithNamespace.toLowerCase())) {
+      throw new Error("Scoped MR implementation requires a distinct project and enabled native MR plans and approvals");
+    }
+  }
   if (routes.length) {
     if (selectedReview?.model.provider !== "codex-native-oauth") throw new Error("Additional reviews require an OAuth deployment");
     const all = [selectedReview, ...routes];
@@ -211,6 +230,7 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   return {
     cleanup: parseSubstrateCleanupConfig(cleanup),
     ...(routes.length ? { additionalReviews: routes } : {}),
+    ...(scoped ? { scopedMrImplementation: scoped } : {}),
     ...(selectedReview ? { review: selectedReview } : {}),
     ...(selectedSession ? { session: selectedSession } : {}),
     ...(dependencyScan === undefined ? {} : { dependencyScan: dependencyScanOptions.parse(dependencyScan) }),

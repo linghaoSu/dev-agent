@@ -3,6 +3,7 @@
 // sessions). Moved out of createServerApp (app.ts) (consolidation-plan-2026-11 §5 1.1).
 import type { FastifyInstance } from "fastify";
 import type { ServerAppDependencies } from "../app.ts";
+import { addonCapabilities } from "../coding-agent-addons.ts";
 import { DEFAULT_DOCS_URL } from "../config.ts";
 import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { isUsernameInList } from "./credentials.ts";
@@ -12,10 +13,11 @@ export interface GitLabLoginRouteDeps {
   userAuth: Pick<GitLabUserAuth, "start" | "callback" | "logout">;
   sessions: NonNullable<ServerAppDependencies["sessions"]>;
   skillRegistry: ServerAppDependencies["skillRegistry"];
+  nativeReviewEnabled: boolean;
 }
 
 export function registerGitLabLoginRoutes(fastify: FastifyInstance, {
-  config, userAuth, sessions, skillRegistry,
+  config, userAuth, sessions, skillRegistry, nativeReviewEnabled,
 }: GitLabLoginRouteDeps): void {
   fastify.get("/api/auth/gitlab/start", async (request, reply) => userAuth.start(request, reply));
   fastify.get("/api/auth/gitlab/callback", async (request, reply) => userAuth.callback(request, reply));
@@ -25,7 +27,10 @@ export function registerGitLabLoginRoutes(fastify: FastifyInstance, {
     return {
       user: publicUser,
       ...(config.codingAgentAddons?.length ? {
-        codingAgentAddons: config.codingAgentAddons.map(({ id, displayName, login }) => ({ id, displayName, login })),
+        codingAgentAddons: config.codingAgentAddons.map(entry => ({
+          id: entry.id, displayName: entry.displayName, login: entry.login,
+          capabilities: addonCapabilities(entry, nativeReviewEnabled),
+        })),
       } : {}),
       docsUrl: config.docsUrl ?? DEFAULT_DOCS_URL,
       canWrite: hasWriteScope(user),

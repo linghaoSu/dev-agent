@@ -69,6 +69,8 @@ node scripts/fix-preview-playwright.mjs /run/ci-agent-fix-preview/check.sock /pr
 
 运维人员可参照以下合成示例编写检查模块。只开放必需的同源路径。可增加 `async login(page)`，在首次版本匹配后建立短期测试会话。输入凭据前核对准确的登录地址。限制复验机只访问受信域，关闭跟踪记录，不打印会话数据。
 
+并发复验共享同一检查模块。页面引用和接口响应应保存在单次复验内部。例如在 `login(page)` 内创建 `const state = { seen: 0 }`，用当前页面的响应监听器统计目标接口的请求次数，再返回该对象。即使主应用重新加载，也只有这一次的 `check(page, state)` 能收到它。原先只接收 `page` 的检查仍然可用。失败时任务只显示出错阶段，请在复验机上排查对应步骤，避免把浏览器数据写入任务。
+
 ```js
 import assert from "node:assert/strict"
 

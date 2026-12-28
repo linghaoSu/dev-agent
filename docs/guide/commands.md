@@ -11,7 +11,7 @@ Conventions:
 ::: tip A command got no reply at all?
 In these cases the bot **does not reply** and does nothing:
 
-- The command is malformed, for example `/review --integration --no-integration`, `/batch` without a list, `/ask` without a question, `/clear-context fix all`, or `--agent` on a command that does not accept it (such as `/plan`).
+- The command is malformed, for example `/review --integration --no-integration`, `/batch` without a list, `/ask` without a question, `/clear-context fix all`, or `/plan --agent codex approve`.
 - An MR-only command (`/review`, `/fix`, `/batch`, `/ci-rebase`, `/ci-commits`, `/session`, `/ask`, `/cancel`) is used on an Issue.
 - The command is unknown, including the removed `/status` and `/skill`.
 
@@ -23,6 +23,15 @@ When the MR was `/cancel`led, merged or closed, or the bot was removed, commands
 If your project uses intake-only checkout, assigned reviews and `/review` see the MR diff base and its changes through HEAD. If automatic update reviews are enabled in this mode, each push gets a full review of the current MR diff, including checks on existing discussions. Earlier history and direct GitLab access are unavailable in the task container. A fork, unrelated history or oversized source pack cannot be opened in this mode.
 
 For native Substrate tasks, the console and GitLab status note show the failed stage when reported by the manager. An exit code appears only when the task recorded one. Failure messages omit raw model responses and process output.
+
+## Trace a GitLab comment
+
+Open `/api/projects/123/gitlab-notes/741` on the Dev Agent console host while signed in. Replace `123` with the GitLab project ID and `741` with the number after `#note_` in the comment link. With GitLab sign-in enabled, this requires Reporter access to that project. A 404 can mean insufficient access or no retained trace. Deliveries rejected for an invalid webhook token are never traced.
+
+- `events` contains up to 60 recent entries. Check `createdAt` and `result` for `received`, a match such as `matched:plan_revise`, then `queued`. A parked delivery shows `accepted:deferred_transaction_conflict` and later `replayed`. Reasons such as `ignored:unknown_command` and `ignored:developer_access_required` explain why no task started.
+- Follow `taskId` to the corresponding `tasks[].id`. The task's `status` describes execution. `statusNoteId` and `statusNoteState` track the GitLab status comment. `reportStatus` and `reportAttempts` track result delivery. `RETRY_SCHEDULED` means a retry is pending, while `REPORTED` confirms delivery. Fields appear as work progresses. The trace omits comment text and credentials.
+
+For a plan command, `duplicate` means the original task already exists. Redelivering its comment cannot approve a later plan. After a failed implementation, resolve the error, check `/plan status` and review the current plan. To retry, post `/plan approve` in a **new comment**.
 
 ## Overview
 
@@ -65,7 +74,7 @@ Selects which agent to use for this task. Available on `/review`, `/fix`, `/batc
 - Must be written in the **options area**: after the command name and before the body, in any order relative to other `--` options; `/session` allows the action word (`open`) to come first.
 - An `--agent` appearing in the body is not recognized — for example `/fix fix the --agent claude example in the docs` treats the whole sentence as the request.
 - A bare `--` ends the options area.
-- `/plan approve` does not accept it; implementation always uses the agent that wrote the plan.
+- For Issue plans, use `/plan --agent codex revise <requirements>` to select Codex. A revision keeps the original plan's agent. `/plan approve` always uses that agent.
 - In an MR with an active session, `/ask` and legacy Docker `/session open` reuse its agent and reject a different explicit choice.
 - Ordinary new tasks and Docker sessions that need an agent selection use the configured preference in the order `project > group > system`.
 
@@ -182,7 +191,7 @@ If no task appears, check the GitLab comment webhook delivery, response and note
 
 When an agent declines to submit changes for an approved MR or Issue plan, a compatible Substrate deployment shows any reported reason category in the task log. For example, a required check may have failed or been unavailable. Older Managers may report only the failure stage.
 
-For the first manual plan on a new Issue, use `/plan revise --no-inherit-context <requirements>`. Native Substrate needs an existing plan to inherit context. Once you have a plan, use `/plan revise <feedback>` to revise it with that context.
+Use `/plan revise <requirements>` for the first plan on a new Issue. To select Codex, put `--agent codex` before `revise`. After `revise`, the same words become feedback. Later revisions use the saved plan or, when no plan exists, the context of a previous Issue task. Native Substrate verifies the source before using it as text. Use `/plan revise --no-inherit-context <requirements>` to start without that history.
 
 ```text
 /plan status

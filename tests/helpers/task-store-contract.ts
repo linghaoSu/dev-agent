@@ -897,6 +897,38 @@ export function defineTaskStoreContract({
       });
     });
 
+    it.each(["docker", "substrate"] as const)("reserves a comment once across concurrent deliveries and terminal states (%s)", async backend => {
+      await withStore(createStore, async store => {
+        const route = backend === "substrate" ? { runnerSubstrateReview: true } : { runnerRoute: "docker" };
+        const webhook = { object_kind: "note", object_attributes: { id: 753 } };
+        const revision = createIssueInput({ trigger: "ISSUE_PLAN_REVISED", rerunReason: "plan_revision",
+          command: { kind: "plan", action: "revise", feedback: "update" }, payload: { ...route, ...webhook } });
+        const results = await Promise.all([store.tryCreateTask(revision), store.tryCreateTask(revision)]);
+        expect(results.filter(row => row.created)).toHaveLength(1);
+        const [first] = results;
+        expect(results.find(row => !row.created)).toMatchObject({ noteReplay: true, task: { id: first.task.id } });
+        await store.updateTask(first.task.id, { status: "COMPLETED" });
+        expect(await store.tryCreateTask({ ...revision, agent: "claude" })).toMatchObject({ created: false, noteReplay: true });
+        const other = { id: 456, pathWithNamespace: "group/other" };
+        expect((await store.tryCreateTask({ ...revision, project: other })).created).toBe(true);
+        const approval = createReviewInput({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION",
+          rerunReason: "mr_plan_approved", command: { kind: "plan", action: "approve" }, payload: { ...route, webhook } });
+        const task = await store.createTask(approval);
+        await store.updateTask(task.id, { status: "FAILED" });
+        expect(await store.tryCreateTask({ ...approval, headSha: "another", generation: 2, rerunReason: "mr_plan_approved_retry",
+          payload: { ...route, webhook: { object_attributes: { note_id: "753" } } } }))
+          .toMatchObject({ created: false, noteReplay: true, task: { id: task.id } });
+        expect((await store.tryCreateTask({ ...approval, rerunReason: "manual_task_rerun" })).created).toBe(true);
+
+        const event = { projectId: 123, action: "gitlab_note" as const, source: "gitlab" as const, result: "queued", detail: "GitLab note #753" };
+        const recorded = await store.createAuditEvent({ ...event, taskId: first.task.id });
+        await store.createAuditEvent({ ...event, projectId: other.id });
+        await store.createAuditEvent({ ...event, detail: "GitLab note #7530" });
+        expect(await store.listAuditEvents({ projectId: 123, detail: event.detail, actions: ["gitlab_note"], limit: 1 }))
+          .toEqual([recorded]);
+      });
+    });
+
     it("finds only no-plan tasks for the current MR head and generation", async () => {
       await withStore(createStore, async (store) => {
         const ordinary = await store.createTask(createReviewInput({
@@ -1333,6 +1365,8 @@ export function defineTaskStoreContract({
           approvedByUsername: winningInput.approvedByUsername,
         });
         await expect(store.retryIssuePlanArtifactImplementation(losingInput)).resolves.toBeUndefined();
+        await expect(store.retryIssuePlanArtifactImplementation({ ...winningInput, requireTransition: true }))
+          .resolves.toBeUndefined();
         await expect(store.retryIssuePlanArtifactImplementation({
           ...winningInput,
           approvalNoteId: "must-not-overwrite",
@@ -1807,6 +1841,53 @@ export function defineTaskStoreContract({
         expect(await listed()).toBe(true);
         await store.upsertMergeRequestLifecycle({ ...lifecycle, generation: generation + 1 });
         expect(await listed()).toBe(false);
+      });
+    });
+
+    it.each(["docker", "substrate"] as const)("keeps superseded work out of the approval inbox after late events (%s)", async backend => {
+      await withStore(createStore, async store => {
+        const payload = backend === "substrate" ? { runnerSubstrateReview: true } : { runnerRoute: "docker" };
+        const source = (name: string) => ({
+          projectId: 123, planHash: name, sourcePath: `/tmp/${name}.md`, sourceTokenHash: `${name}-token`,
+          publicSourceUrl: `https://robot.example/${name}`, plannotatorUrl: `https://plannotator.example/${name}`,
+        });
+        const publish = async (headSha: string) => {
+          const task = await store.createTask(createReviewInput({ payload, trigger: "MR_FIX_PLAN", headSha, generation: 1 }));
+          await store.updateTask(task.id, { status: "COMPLETED" });
+          return store.createMergeRequestPlanArtifact({
+            ...source(headSha), taskId: task.id, mergeRequestIid: 45, generation: 1, headSha, sourceBranch: "feature", targetBranch: "main",
+          });
+        };
+        const pending = async () => (await store.listPendingPlanArtifacts()).map(item => item.artifact.id);
+        const old = await publish("first");
+        expect(await pending()).toEqual([old.id]);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        const newer = await publish("next");
+        expect(await pending()).toEqual([newer.id]);
+        await store.supersedeMergeRequestPlanArtifact(newer.id);
+        expect(await pending()).toEqual([]);
+        await store.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 45, headSha: old.headSha,
+          generation: 1, status: "OPEN", containerId: "", workspacePath: "" });
+        expect(await pending()).toEqual([]);
+        expect(await store.getMergeRequestPlanArtifact(old.id)).toBeDefined();
+
+        const plan = await store.createTask(createIssueInput({ payload }));
+        await store.updateTask(plan.id, { status: "COMPLETED" });
+        const issue = await store.createIssuePlanArtifact({ ...source("issue"), taskId: plan.id, issueIid: 7 });
+        await new Promise(resolve => setTimeout(resolve, 5));
+        const direct = createIssueInput({ trigger: "ISSUE_PLANNED_IMPLEMENTATION", payload });
+        await store.createTask({ ...direct, project: { id: 456, pathWithNamespace: "group/other" } });
+        expect(await pending()).toEqual([issue.id]);
+        const attempt = await store.createTask(direct);
+        expect(await pending()).toEqual([]);
+        await store.updateTask(attempt.id, { status: "FAILED" });
+        expect(await pending()).toEqual([issue.id]);
+        const applied = await store.createTask(direct);
+        await store.updateTask(applied.id, { status: "COMPLETED" });
+        const failed = await store.createTask(direct);
+        await store.updateTask(failed.id, { status: "FAILED" });
+        expect(await pending()).toEqual([]);
+        expect(await store.getIssuePlanArtifact(issue.id)).toBeDefined();
       });
     });
 
@@ -5146,11 +5227,17 @@ export function defineTaskStoreContract({
           await store.updateGroupSettings("org/sub", { promptLanguage: "none" });
           await store.updateProjectSettings(42, { promptLanguage: "zh-CN" });
           await store.updateProjectSettings(42, { projectPrompt: "Check changes" });
+          const overrides = await store.listPromptLanguageOverrides();
+          expect(overrides.projectIds).toContain(42);
+          expect(overrides.groupPaths).toEqual(expect.arrayContaining(["org", "org/sub"]));
           expect(await effective()).toEqual({ value: "zh-CN", source: { layer: "project" } });
           await store.updateProjectSettings(42, { promptLanguage: null });
           expect((await store.getProjectSettings(42)).projectPrompt).toBe("Check changes");
           expect(await effective()).toEqual({ value: "none", source: { layer: "group", groupPath: "org/sub" } });
           await store.updateGroupSettings("org/sub", { promptLanguage: null });
+          const cleared = await store.listPromptLanguageOverrides();
+          expect(cleared.projectIds).not.toContain(42);
+          expect(cleared.groupPaths).not.toContain("org/sub");
           expect(await effective()).toEqual({ value: "en", source: { layer: "group", groupPath: "org" } });
           await store.updateGroupSettings("org", { promptLanguage: null });
           expect(await effective()).toEqual({ value: "zh-CN", source: { layer: "system" } });

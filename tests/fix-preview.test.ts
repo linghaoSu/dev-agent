@@ -66,8 +66,10 @@ it("waits for the served revision, rejects stale or malformed proof and rechecks
   const client = fixture(), signal = client.controller.signal;
   const run = () => verifyFixPreview(client, { ...input, check: { ...preview, playwrightSocket } }, signal);
   let calls = 0, response: unknown = { sha, count: 2 };
+  let stage: string | undefined;
   const server = createServer((_request, reply) => {
     if (!calls++) return reply.writeHead(202).end();
+    if (stage) return reply.writeHead(422, { "x-preview-stage": stage }).end("sensitive-error");
     reply.end(JSON.stringify(response));
   });
   try {
@@ -85,6 +87,10 @@ it("waits for the served revision, rejects stale or malformed proof and rechecks
     await expect(run()).rejects.toThrow("复验失败");
     response = { sha, count: 1, token: "private" };
     await expect(run()).rejects.toThrow("Playwright 预览复验失败或页面版本与修复提交不一致。");
+    stage = "login";
+    await expect(run()).rejects.toThrow(/^Playwright 预览复验失败，未通过「登录」。$/);
+    stage = "sensitive-header";
+    await expect(run()).rejects.toThrow(/^Playwright 预览复验失败或页面版本与修复提交不一致。$/);
   } finally {
     server.close();
     await rm(directory, { recursive: true, force: true });

@@ -1,4 +1,4 @@
-import type { DiffSnapshot, ReviewViewCommit, ReviewViewDiffLineEntry, ReviewViewDiffLineMap, ReviewViewHoverSummary, ReviewViewViewerState } from "@ci-agent/shared";
+import { comparisonHoverSources, type DiffSnapshot, type ReviewViewCommit, type ReviewViewDiffLineEntry, type ReviewViewDiffLineMap, type ReviewViewHoverSummary, type ReviewViewViewerState } from "@ci-agent/shared";
 
 /**
  * docs/design/review-view-design.md §19.3 on the console side: the file
@@ -198,14 +198,13 @@ export function partlySeen(state: SeenState, changedLines: (fullHunkId: string) 
  */
 export function comparisonHoverSummary(summary: ReviewViewHoverSummary | undefined, comparison: DiffSnapshot, full: DiffSnapshot): ReviewViewHoverSummary | undefined {
   if (!summary) return undefined;
-  const fullIdOf = new Map(full.files.map((file) => [file.newPath ?? file.oldPath ?? "", file.fileId]));
-  const toComparison = new Map<string, string>();
-  for (const file of comparison.files) {
-    if (!file.newSameAsHead && !file.oldSameAsBase) continue;
-    const fullId = fullIdOf.get(file.newPath ?? file.oldPath ?? "");
-    if (fullId) toComparison.set(fullId, file.fileId);
-  }
-  const mapIds = (ids: readonly string[] | undefined) => (ids ?? []).flatMap((id) => (toComparison.has(id) ? [toComparison.get(id)!] : []));
+  const match = comparisonHoverSources(full);
+  const sources = comparison.files.map(file => ({ fileId: file.fileId, ...match(file) }));
+  const mapIds = (ids: readonly string[] | undefined) => {
+    const indexed = new Set(ids);
+    return sources.flatMap(({ fileId, newId, oldId }) =>
+      (newId && indexed.has(newId)) || (oldId && indexed.has(oldId)) ? [fileId] : []);
+  };
   return {
     ...summary,
     indexedFileIds: mapIds(summary.indexedFileIds),

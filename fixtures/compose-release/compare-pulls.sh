@@ -31,27 +31,31 @@ for round in {1..5}; do
     "http://$address/v2/fixture/manifests/$digest" | jq -er '.layers[0].digest')
   jq -Rn '[inputs|split(" ")|{key:.[0],value:.[1]}]|from_entries' "$work/images" > "$work/pins"
   jq '{images: del(.addon)}' "$work/pins" > "$work/manifest"
-  jq '{CODING_AGENT_ADDONS: ([{image:.addon}]|tojson)}' "$work/pins" > "$work/settings"
+  jq '{CODING_AGENT_ADDONS: ([{id:"addon-ink",image:.addon}]|tojson)}' "$work/pins" > "$work/settings"
   since=$(date -u +%FT%T.%NZ)
   start=$(date +%s%3N)
+  failed=false
   if [[ $mode == serial ]]; then
     while read -r component image; do
-      docker pull --quiet --platform linux/amd64 -- "$image" >/dev/null
-      [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image") == linux/amd64 ]]
+      if ! docker pull --quiet --platform linux/amd64 -- "$image" >/dev/null ||
+          [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image") != linux/amd64 ]]; then
+        failed=true
+        break
+      fi
     done < "$work/images"
   else
-    bash deploy/pull-release.sh "$work/manifest" "$work/settings"
+    bash deploy/pull-release.sh "$work/manifest" "$work/settings" || failed=true
   fi
   elapsed=$(( $(date +%s%3N) - start ))
   docker logs --since "$since" pull-registry > "$work/requests" 2>&1
-  jq -Rcen --arg mode "$mode" --arg layer "$layer" --argjson round "$round" --argjson elapsed "$elapsed" '
+  jq -Rcen --arg mode "$mode" --arg layer "$layer" --argjson round "$round" --argjson elapsed "$elapsed" --argjson failed "$failed" '
     [inputs | select(startswith("{")) | fromjson |
-      select(.["http.request.method"] == "GET" and .["http.response.status"] == 200)] as $gets |
-    [$gets[] | select(.["http.request.uri"] | endswith("/blobs/" + $layer)) |
+      select(.["http.request.method"] == "GET")] as $gets |
+    [$gets[] | select(.["http.response.status"] == 200 and (.["http.request.uri"] | endswith("/blobs/" + $layer))) |
       .["http.response.duration"]] as $durations |
-    {mode:$mode,round:$round,elapsedMs:$elapsed,bytes:($gets|map(.["http.response.written"])|add),
-     sharedLayer:$layer,sharedGets:$durations} |
-    if .bytes >= 8388608 and (.sharedGets | length) > 0 then . else error("Cold GET missing: \(.)") end
+    {mode:$mode,round:$round,elapsedMs:$elapsed,bytes:($gets|map(.["http.response.written"])|add // 0),
+     sharedLayer:$layer,sharedGets:$durations,failed:$failed} |
+    .cold = (.bytes >= 8388608 and (.sharedGets | length) > 0)
   ' "$work/requests" | tee -a "$RUNNER_TEMP/pulls.jsonl"
 done
-jq -es 'map(.sharedLayer) | unique | length == 5' "$RUNNER_TEMP/pulls.jsonl" >/dev/null
+jq -es '(map(.sharedLayer) | unique | length == 5) and all(.[]; .cold and (.failed | not))' "$RUNNER_TEMP/pulls.jsonl" >/dev/null

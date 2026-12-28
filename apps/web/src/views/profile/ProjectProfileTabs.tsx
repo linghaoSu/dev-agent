@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import type { ProjectProfileView } from "@ci-agent/shared";
-import { fetchAuthSources, type AuthSourcesOverview, fetchProjectConnectStatus, fetchTokenUsageDashboard, type ProjectConnectPreviewItem, type TokenUsageDashboard } from "../../api.ts";
+import { fetchAuthSources, type AuthSourcesOverview, fetchProjectConnectStatus, fetchTokenUsageDashboard, ProjectConnectApiError, type ProjectConnectPreviewItem, type TokenUsageDashboard } from "../../api.ts";
 import { PROJECT_CONNECT_MISSING_LABELS, ProjectConnectionBadge, ProjectConnectPicker } from "../../components/ProjectConnectSection.tsx";
 import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
 import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBindingSection.tsx";
@@ -101,20 +101,27 @@ export function ProjectUsageTab({ projectId }: { projectId: number }) {
   );
 }
 
-export function ProjectConnectionTab({ projectId, status, setStatus }: {
+export function ProjectConnectionTab({ projectId, status, setStatus, canConfigure }: {
   projectId: number;
+  canConfigure: boolean;
   status: ProjectConnectPreviewItem | null | undefined;
   setStatus: (status: ProjectConnectPreviewItem | null | undefined) => void;
 }) {
   const [revision, setRevision] = useState(0);
   const [fixOpen, setFixOpen] = useState(false);
+  const [failureCode, setFailureCode] = useState<string>();
   const recheck = () => { setStatus(undefined); setRevision((value) => value + 1); };
   useEffect(() => {
     let live = true;
     setStatus(undefined);
+    setFailureCode(undefined);
     fetchProjectConnectStatus([projectId]).then(
       ({ projects }) => { if (live) setStatus(projects.find(item => item.id === projectId) ?? null); },
-      () => { if (live) setStatus(null); },
+      (error) => {
+        if (!live) return;
+        setFailureCode(error instanceof ProjectConnectApiError ? error.code : undefined);
+        setStatus(null);
+      },
     );
     return () => { live = false; };
   }, [projectId, revision, setStatus]);
@@ -135,17 +142,18 @@ export function ProjectConnectionTab({ projectId, status, setStatus }: {
             </>
           )}
         <div className="pp-card-foot">
-          <button className="text-button" type="button" disabled={status === undefined}
+          <button className="text-button project-recheck" type="button" disabled={status === undefined}
             onClick={recheck}>重新检测</button>
           {status?.status === "unconfigured" || status?.status === "partial" ? (
-            <button className="text-button" type="button" onClick={() => setFixOpen(true)}>检查并修复接入</button>
+            <button className="text-button project-repair" type="button" onClick={() => setFixOpen(true)}>检查并修复接入</button>
           ) : null}
           <Link className="text-button" state={{ settingsReturn: { pathname: `/profile/${projectId}/connection` } }}
             to="/projects/manage#project-connection">管理接入</Link>
         </div>
         {fixOpen && <ProjectConnectPicker initialProjectId={projectId} onClose={() => { setFixOpen(false); recheck(); }} />}
       </section>
-      <ProjectReviewReadiness connection={status} key={revision} projectId={projectId} />
+      <ProjectReviewReadiness connection={status} code={failureCode} key={revision} projectId={projectId}
+        guideRecheck={canConfigure && !fixOpen ? recheck : undefined} />
     </>
   );
 }

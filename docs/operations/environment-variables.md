@@ -285,6 +285,28 @@ connects to the internal Substrate Actor router using mTLS.
 See [deploying with Compose](deploy.md) and the
 `deploy/.env.example`.
 
+### Approve a fix for one draft MR {#scoped-mr-implementation}
+
+The optional top-level `scopedMrImplementation` object in the private `SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` routes one draft MR to Substrate for a Codex fix plan, revisions and implementation after approval. Omit the object to keep this route disabled. Use a separate project whose ID and path differ from the primary project and every entry in `additionalReviews`. This synthetic example shows the fields to add alongside `review`.
+
+```json
+{
+  "scopedMrImplementation": {
+    "project": { "id": 18, "pathWithNamespace": "example/sandbox" },
+    "mergeRequestIid": 17,
+    "sourceBranch": "test/draft-fix",
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "gitlabUserId": 7
+  }
+}
+```
+
+Use an existing deployment with `review.model.provider` set to `codex-native-oauth`, `review.allowMrFixPlan` enabled and `review.approvedMrImplementation.images` pinned. Verify that the active checkout images support standard packs for both planning and implementation. `review.skillCheckoutImage` overrides both checkout pins when present. The server needs read access to the selected project. It serves [bounded Git packs](../development/substrate-review-containers.md#bounded-source-preparation-opt-in) through the authenticated intake. The Actor has no GitLab credential, remote or `glab` grant.
+
+Set `gitlabUserId` to the numeric ID of the user who requests or revises the plan and approves implementation. GitLab must confirm an open draft with both branches in the selected project. Match the source branch and its full 40-character lowercase SHA. A changed branch, revision, user or draft state stops the scoped operation. The Worker rechecks GitLab before pushing the verified candidate with the approver’s existing authorization. The grant excludes direct fixes, Issue tasks, rebases and commit reorganization. Other projects and MRs keep their existing routes.
+
+After confirming publication and Actor cleanup, remove only `scopedMrImplementation` and restart the Server. A later head requires a fresh opt-in. Remove the field before rolling back to an older Server.
+
 ### Substrate Go symbol scan trial
 
 The same private JSON file can include a `dependencyScan` object with an exact `project` (`id` and `pathWithNamespace`), `scanOrigin`, digest-pinned `image`, `workerSelector`, `resources` (`cpuMillicores` and `memoryBytes`) and `gitlabReadCredentialUri`. Supply a project-scoped GitLab `read_repository` credential and set `SUBSTRATE_ACTOR_JWT_ISSUER`. The scan has its own Actor JWT audience and ensures its pinned template via the same Control API identity. Removing `dependencyScan` stops new Go Actor admissions while the cleanup sweep remains available. See [Go dependency symbol scan](../development/substrate-dependency-scan) for the request and result contract.

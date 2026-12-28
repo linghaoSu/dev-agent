@@ -398,7 +398,8 @@ describe("POST /api/credentials", () => {
       payload: { agent, method: "oauth", label: "Ink", value: '{"ticket":"synthetic-opaque"}', ...body },
     });
     const me = await app.inject({ url: "/api/auth/gitlab/me", headers });
-    expect(me.json().codingAgentAddons).toEqual([{ id: agent, displayName: "Ink", login: ["json"] }]);
+    expect(me.json().codingAgentAddons).toEqual([{ id: agent, displayName: "Ink", login: ["json"],
+      capabilities: { docker: ["review", "implementation", "session"], substrate: [] } }]);
     expect((await create({ agent: "addon-unknown" })).json().code).toBe("invalid_agent");
     expect((await create({ value: '{"ticket":{}}' })).json().code).toBe("invalid_value");
     expect((await create({ method: "apikey" })).json().code).toBe("unsupported_method");
@@ -454,8 +455,11 @@ describe("POST /api/credentials", () => {
     config.agentAuthManagerUsers = ["other-manager"];
     expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: false, reason: "owner_not_manager" });
     config.agentAuthManagerUsers = [ALICE.username];
+    const previous = await authorize("synthetic-actor");
+    expect(await previous?.isActive()).toBe(true);
     for (const serviceId of [undefined, "ink-private"]) {
       install("b", serviceId);
+      expect(await previous?.isActive()).toBe(false);
       expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: false });
       expect(await docker()).toBeUndefined();
       expect(await authorize("synthetic-actor")).toBeUndefined();
@@ -509,6 +513,9 @@ describe("POST /api/credentials", () => {
     expect(await lease?.isActive()).toBe(false);
     expect(await authorize("synthetic-actor")).toBeUndefined();
     binding.agentAddon = agent;
+    config.codingAgentAddons[0]!.operations = ["session"];
+    expect(await lease?.isActive()).toBe(false);
+    expect(await authorize("synthetic-actor")).toBeUndefined();
     config.codingAgentAddons = [];
     expect(await authorize("synthetic-actor")).toBeUndefined();
   });

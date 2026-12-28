@@ -1,6 +1,7 @@
 import { shouldProcessSlashCommand, type GitLabMergeRequestDetails, type WebhookDecisionConfig } from "@ci-agent/gitlab";
 import type { AgentName, GitLabWebhookPayload } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
+import { addonOperationRefusal, type CodingAgentAddon } from "../coding-agent-addons.ts";
 import { isPinnedSubstrateReview } from "../runner-route.ts";
 import { SessionActionError } from "../store.ts";
 import { hasWriteScope, type GitLabUserAuth } from "./gitlab-user-auth.ts";
@@ -14,6 +15,7 @@ type SubstrateMrSessionInput = Parameters<typeof openOwnedTaskSession>[0] & {
   projectId: number;
   mergeRequestIid: number;
   requestedAgent?: AgentName;
+  codingAgentAddons?: CodingAgentAddon[];
   webhookAuthenticated: boolean;
   webhookDecisionConfig: WebhookDecisionConfig;
   store: Pick<ServerAppDependencies["store"], "findSubstrateMergeRequestSessionSource" | "listOpenMergeRequestSessions" | "consumeAxMrSessionNote">;
@@ -93,7 +95,7 @@ export async function commentMatchesCurrentDiff(
 
 export async function handleSubstrateMrSessionCommand({
   payload, action, publicBaseUrl, projectId, mergeRequestIid, requestedAgent, webhookAuthenticated, webhookDecisionConfig,
-  store, sessions, gitlabClient, gitlabUserClientFactory, userAuth,
+  store, sessions, gitlabClient, gitlabUserClientFactory, userAuth, codingAgentAddons,
 }: SubstrateMrSessionInput): Promise<Record<string, unknown>> {
   const post = async (body: string) => gitlabClient?.createMergeRequestNote?.({ projectId, mergeRequestIid, body });
   const failureStatus = action === "open" ? "session_open_failed" : "session_url_failed";
@@ -132,6 +134,9 @@ export async function handleSubstrateMrSessionCommand({
   if (!hasWriteScope(user) || !(await userAuth.hasProjectAccess(user, projectId, DEVELOPER_ACCESS))) {
     return refuse("insufficient_project_access", `操作Substrate 交互会话需要 GitLab 写入授权及该项目的 Developer 或更高权限。`);
   }
+
+  const refusal = addonOperationRefusal({ codingAgentAddons }, requestedAgent, "SESSION_OPEN", "substrate");
+  if (refusal) return refuse("agent_unsupported", refusal);
 
   if (action === "url") {
     const now = new Date().toISOString();

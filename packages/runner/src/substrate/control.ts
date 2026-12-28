@@ -179,6 +179,16 @@ export class SubstrateControlClient {
     this.client.close();
   }
 
+  async singleAtespace(): Promise<string | undefined> {
+    const page = await this.call<{ atespaces: { metadata?: SubstrateMetadata }[]; nextPageToken: string }>(
+      "ListAtespaces", { options: { pageSize: 2 } },
+    );
+    // Even a one-item page is ambiguous when more results are available.
+    if (page.nextPageToken || page.atespaces.length !== 1) return;
+    const space = page.atespaces[0]?.metadata;
+    if (space && !space.deleteTime && resourceName.test(space.name)) return space.name;
+  }
+
   createActorTemplate(template: SubstrateActorTemplateSpec, signal?: AbortSignal): Promise<SubstrateActorTemplate> {
     return this.call("CreateActorTemplate", { actorTemplate: { ...template, metadata: objectRef(template.metadata) } }, signal);
   }

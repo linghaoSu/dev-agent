@@ -2,6 +2,9 @@ import { Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Link } from "react-router-dom";
+import { GuideButton, useGuide } from "./onboarding/Guide.tsx";
+import { PickerGuide } from "./onboarding/ProjectGuide.tsx";
+import { projectReference } from "./onboarding/checks.ts";
 import {
   PROJECT_CONNECT_STATUS_BATCH,
   ProjectConnectApiError,
@@ -391,7 +394,8 @@ export function ProjectConnectSection({
   gitlabUserId?: number;
 }) {
   const [pattern, setPattern] = useState(initialProjectId?.toString() ?? "");
-  const [inputError, setInputError] = useState<string | null>(null);
+  const guide = useGuide();
+  const [inputError, setInputError] = useState<ProjectConnectApiError | null>(null);
   const [candidates, setCandidates] = useState<ProjectConnectCandidates | null>(null);
   const [page, setPage] = useState(0);
   /** Probe cache keyed by project id; a page is only requested while some of its ids are missing here. */
@@ -542,7 +546,7 @@ export function ProjectConnectSection({
         noteRetry(failure);
         // Input-shaped problems go under the field; everything else is a notice.
         if (failure instanceof ProjectConnectApiError && (failure.code === "invalid_pattern" || failure.status === 404 || failure.status === 403 || failure.code === "project_archived")) {
-          setInputError(failure.message);
+          setInputError(failure);
           inputRef.current?.focus({ preventScroll: true });
         } else {
           setError(failure);
@@ -922,6 +926,7 @@ export function ProjectConnectSection({
   if (oauthMissing) {
     return (
       <div className="notice repo-notice" role="note">
+        {guide && picker && <PickerGuide oauthMissing />}
         <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><circle cx="12" cy="12" r="10" /><path d="M12 16v-4M12 8h.01" /></svg>
         <span>仓库接入需要 GitLab OAuth 登录，以枚举你有权配置的项目并以你的身份校验权限。当前部署为全开放模式。</span>
       </div>
@@ -930,6 +935,13 @@ export function ProjectConnectSection({
 
   return (
     <>
+      {guide && picker && !busy && !overSelect && !(previewBusy && selectedItems.length) && <PickerGuide confirming={Boolean(confirm)}
+        requestProject={inputError?.code === "invalid_pattern" || inputError?.code === "project_archived"
+          ? undefined : projectReference(pattern, connectConfig?.gitlabUrl)}
+        selected={selectedItems.length} result={resultOverview.length > 0}
+        configured={connectedItems.length > 0 && connectedItems.length === pageCandidates.length}
+        denied={Boolean(inputError || (candidates && !counts.total && candidates.nextPage === undefined)
+          || probedItems.some(item => item.code === "insufficient_permission"))} />}
       <div aria-busy={loading || undefined} className="settings-card repo-card">
         <div className="repo-bar">
           <label className="sr-only" htmlFor="repo-pattern">
@@ -989,7 +1001,7 @@ export function ProjectConnectSection({
             : "只搜索你拥有 Maintainer 或 Owner 权限且未归档的项目，只检测当前页。接入时会添加机器人（Developer）并创建或修复 Webhook。通配符仅用于本次筛选。"}
         </p>
         {cooling && <p className="sc-hint repo-hint" role="status">GitLab 限流，等待结束后可以重试。</p>}
-        {inputError ? <p className="sc-err repo-err" id="repo-err" role="alert">{inputError}</p> : null}
+        {inputError ? <p className="sc-err repo-err" id="repo-err" role="alert">{inputError.message}</p> : null}
         {showSearchPrompt && (
           <div className="repo-search-prompt">
             <strong>搜索要接入的项目</strong>
@@ -1477,6 +1489,7 @@ function ProjectRow({
   onToggle: (id: number, on: boolean) => void;
 }) {
   const unknown = item.status === "unknown";
+  const guide = useGuide();
   const steps = result
     ? stepsFor(result, botUsername, hookUrl, eventLabels, sslLabel)
     : disconnectResult ? disconnectStepsFor(disconnectResult, botUsername) : [];
@@ -1528,6 +1541,7 @@ function ProjectRow({
           <ProjectConnectionBadge status={item.status} />
         )}
         {picker && unknown && <button className="btn repo-conn-retry" disabled={disabled} onClick={onRetry} type="button">重试</button>}
+        {picker && guide && connected && <Link className="repo-existing-project" to={`/profile/${item.id}/connection`}>检查首评审</Link>}
       </td>
       <td className="repo-missing">
         {item.missing.length === 0 ? (
@@ -1581,6 +1595,7 @@ export function ProjectConnectPicker({ onClose, onConnected, initialProjectId }:
     >
       <header className="skill-dialog-head">
         <h2 id="project-connect-picker-title">接入项目</h2>
+        <GuideButton resumeOnly />
         <button aria-label="关闭接入项目" className="skill-dialog-close" disabled={connecting} onClick={close} ref={cancelRef} type="button">×</button>
       </header>
       <div className="repo-picker-body">
@@ -1644,6 +1659,7 @@ function ConnectConfirmDialog({
           <p className="ac-help rc-note">仅处理上述项目 ID，不会重新展开通配符；重复接入是幂等的，已是目标配置的项目会被跳过。</p>
         </div>
         <footer className="skill-dialog-foot auth-confirm-foot">
+          <GuideButton resumeOnly />
           <button className="btn" onClick={onClose} ref={cancelRef} type="button">取消</button>
           <button
             className="btn btn-primary"

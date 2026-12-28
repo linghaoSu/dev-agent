@@ -22,7 +22,7 @@ import { hasSubstrateWorkerWaitMarker } from "../../runner-route.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
 import { PrismaActorRunStore, type ActorRun } from "./actor-run-store.ts";
 import { SubstrateActorService } from "./actor-service.ts";
-import { parseGlobalEgressAllowedRules, readSubstrateDeploymentConfig, reviewEgressSettings, type InFlightCodexApproval, type SubstrateDependencyScanOptions, type SubstrateReviewOptions, type SubstrateViewHoverOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
+import { parseGlobalEgressAllowedRules, readSubstrateDeploymentConfig, reviewEgressSettings, type InFlightCodexApproval, type ScopedMrImplementation, type SubstrateDependencyScanOptions, type SubstrateReviewOptions, type SubstrateViewHoverOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
 import { SubstrateDependencyScanDispatcher } from "./dependency-scan-dispatch.ts";
 import { SubstrateDependencyScanReceipts } from "./dependency-scan-receipt.ts";
 import { buildDependencyScanActorTemplate, buildReadOnlyActorTemplate } from "./dependency-scan-template.ts";
@@ -33,6 +33,7 @@ import { SubstrateViewDiffReceipts } from "./view-diff-receipt.ts";
 import { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import { SubstrateReviewIndexReceipts } from "./review-index-receipt.ts";
 import { isNativeDirectMr } from "./direct-implementation.ts";
+import { matchesScopedMr } from "./approved-implementation.ts";
 import { buildRebaseActorTemplate, buildReviewActorTemplate, ensureActorTemplate, matchesReviewActorTemplate, reviewActorTemplateVersion,
   type ActorTemplateControl as Control, type ReviewActorTemplateInput } from "./review-template.ts";
 import type { NativeHoverProtocol, NativeViewHoverPort } from "../../ports/review-view-hover.ts";
@@ -110,11 +111,20 @@ function viewHoverActorPlan(control: Control, atespace: string, options: Substra
 
 type ReviewRuntimeOptions = SubstrateReviewOptions & { codingAgentAddons?: CodingAgentAddon[] };
 
+// Share only the pinned roles and pool. The scoped Actor has no GitLab egress credential or glab grant.
+export function scopedMrPackOptions(review: SubstrateReviewOptions, scopedMrImplementation: ScopedMrImplementation): SubstrateReviewOptions {
+  const { reviewOrigin, resources, workerSelector, images, skillCheckoutImage, model, allowMrFixPlan, approvedMrImplementation } = review;
+  return { project: scopedMrImplementation.project, scopedMrImplementation, checkoutSource: "review-pack-v1",
+    reviewOrigin, resources, workerSelector, images, skillCheckoutImage, model, allowMrFixPlan, approvedMrImplementation };
+}
+
 export function packCheckoutProject(atespace: string, review: ReviewRuntimeOptions, control: Pick<Control, "getActorTemplate">) {
   if (review.checkoutSource !== "review-pack-v1") return;
   return {
     ...review.project, allowUpdatedReview: review.allowUpdatedReview, largeReviewScratch: review.largeReviewScratch,
+    scopedMrImplementation: review.scopedMrImplementation,
     async matchesTemplate(task: Task, version: string, signal: AbortSignal) {
+      if (review.scopedMrImplementation && !matchesScopedMr(review.scopedMrImplementation, task)) return false;
       const saved = providerResolvedFromTask(task);
       const addon = substrateAddonGateway(codingAgentAddon(review, task.agent));
       if (task.agent !== "codex" && !addon) return false;
@@ -122,9 +132,11 @@ export function packCheckoutProject(atespace: string, review: ReviewRuntimeOptio
       const playwright = (task.payload as Record<string, unknown>).substrateVisualVerification === "enabled"
         ? review.playwright : undefined;
       const resources = resolveSubstrateActorResources(review.resources);
+      const images = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ? review.approvedMrImplementation?.images : review.images;
+      if (!images) return false;
       const expected = buildReviewActorTemplate({ ...review, atespace, resources, playwright, skillStore: Boolean(review.skillCheckoutImage),
-        images: { ...review.images, codex: playwright?.codexImage ?? review.images.codex,
-          checkout: review.skillCheckoutImage ?? review.images.checkout },
+        images: { ...images, codex: playwright?.codexImage ?? images.codex,
+          checkout: review.skillCheckoutImage ?? images.checkout },
         modelGateway: { model: saved.model, effort: saved.modelEffort, claudeImage: addon?.image },
       });
       if (expected.templateVersion === version) return true;
@@ -198,6 +210,9 @@ export function reviewActorPlan(control: Control, atespace: string, review: Revi
     },
     plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim,
       progress?: (phase: string) => Promise<void>): Promise<ReviewLaunchPlan> => {
+      if (review.scopedMrImplementation && (!task || !matchesScopedMr(review.scopedMrImplementation, task))) {
+        throw new Error("Substrate task is outside the scoped MR grant");
+      }
       const addon = task && substrateAddonGateway(codingAgentAddon(review, task.agent));
       if (isCodingAgentAddon(task?.agent) && !addon) throw new Error("Substrate addon review is disabled");
       const claudeImage = task?.agent === "claude" ? review.claude?.image : addon?.image;
@@ -349,7 +364,8 @@ export async function loadSubstrateRuntime(input: {
   globalEgressAllowedHosts?: readonly string[];
   onCleanupError(runId: string): void;
 }) {
-  const { cleanup: { atespace, ...connection }, review, additionalReviews = [], session, dependencyScan, viewDiff, viewHover } = await readSubstrateDeploymentConfig(input.configFile);
+  const { cleanup: { atespace, ...connection }, review, additionalReviews = [], scopedMrImplementation,
+    session, dependencyScan, viewDiff, viewHover } = await readSubstrateDeploymentConfig(input.configFile);
   if (review?.allowUpdatedReview && review.model.provider !== "codex-native-oauth") {
     throw new Error("Native updated review requires native Codex OAuth");
   }
@@ -403,7 +419,8 @@ export async function loadSubstrateRuntime(input: {
       });
       return new SubstrateReviewDispatcher({
         projectEnvironmentRevision: input.projectEnvironmentRevision,
-        project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
+        project: review.project, scopedMrImplementation: review.scopedMrImplementation,
+        gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
         modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
         allowRebase: review.rebaseManagerImage !== undefined,
         allowApprovedMrImplementation: review.approvedMrImplementation !== undefined,
@@ -422,10 +439,12 @@ export async function loadSubstrateRuntime(input: {
           review === primary && review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
             ? { receipts: viewPrewarmReceipts, cache: cacheStore, retry: input.retryReviewStore,
               recipe: (task, origins, resources) => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, origins, resources) } : undefined,
-          readTestOrigins, input.globalEgressAllowedHosts, () => readSystemSubstrateCapacity(input.db)),
+          readTestOrigins, review.scopedMrImplementation ? undefined : input.globalEgressAllowedHosts, () => readSystemSubstrateCapacity(input.db)),
       }, additional);
     };
-    const dispatcher = review && makeDispatcher(review, additionalReviews.map(row => makeDispatcher(row)));
+    const routes: SubstrateReviewOptions[] = [...additionalReviews];
+    if (review && scopedMrImplementation) routes.push(scopedMrPackOptions(review, scopedMrImplementation));
+    const dispatcher = review && makeDispatcher(review, routes.map(row => makeDispatcher(row)));
     const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl, undefined, input.globalEgressAllowedHosts);
     const scanReceipts = scanPlan && new SubstrateDependencyScanReceipts(input.db, scanPlan.repositoryOrigin);
     const indexPlans = dependencyScan?.index && {
@@ -517,7 +536,8 @@ export async function loadSubstrateRuntime(input: {
       dispatcher, testEgressReservedHosts, testEgressCidrs: review?.testEgressCidrs,
       testEgressProject: review?.model.provider === "codex-native-oauth" && review.playwright?.previewOrigin === "http://127.0.0.1:4173"
         ? review.project : undefined,
-      checkoutProjects: additionalReviews.flatMap(row => packCheckoutProject(atespace, { ...row, codingAgentAddons }, control) ?? []),
+      scopedMrImplementation,
+      checkoutProjects: routes.flatMap(row => packCheckoutProject(atespace, { ...row, codingAgentAddons }, control) ?? []),
       previewReviews: [review, ...additionalReviews].flatMap(row =>
         row?.model.provider === "codex-native-oauth" && row.playwright &&
           new URL(row.playwright.previewOrigin).origin === "http://127.0.0.1:4173"

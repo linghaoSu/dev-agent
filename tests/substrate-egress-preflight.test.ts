@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { checkReviewEgress } from "../apps/server/src/runtime/substrate/check-egress.ts";
+import { checkAddonUpstreams } from "../apps/server/src/runtime/substrate/check-addon-upstreams.ts";
 import { parseGlobalEgressAllowedRules } from "../apps/server/src/runtime/substrate/review-config.ts";
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -21,8 +22,15 @@ async function fixture() {
       project: { id: 12, pathWithNamespace: "group/fixture" }, reviewOrigin: "https://callback.example.test:8443",
       workerSelector: { pool: "demo" }, resources: {}, model: { provider: "codex-native-oauth" },
       gitlabCredentialUri: "ate-secret://k8s.io/demo/gitlab/read",
+      playwright: { image: image("d"), codexImage: image("e"), previewOrigin: "https://preview.example.test:9443" },
       images: { codex: image("a"), manager: image("b"), checkout: image("c") },
     },
+    additionalReviews: [{
+      project: { id: 13, pathWithNamespace: "other/private" }, reviewOrigin: "https://callback.example.test:8443",
+      workerSelector: { pool: "demo" }, resources: {}, model: { provider: "codex-native-oauth" },
+      checkoutSource: "review-pack-v1", images: { codex: image("a"), manager: image("b"), checkout: image("c") },
+      playwright: { image: image("d"), codexImage: image("e"), previewOrigin: "http://127.0.0.1:4173" },
+    }],
   }));
   return {
     SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE: file, SUBSTRATE_ACTOR_JWT_ISSUER: "https://issuer.example.test",
@@ -31,9 +39,27 @@ async function fixture() {
   };
 }
 
-it("lists Control alone before enabling reviews and keeps the standalone issuer check strict", async () => {
+it("lists Docker browser policy origins separately from review rules without contacting either network", async () => {
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  const result = await checkReviewEgress({
+    GITLAB_URL: "https://git.example.test",
+    PLAYWRIGHT_BROWSER_POLICY: JSON.stringify({
+      proxyUrl: "http://relay.example.test:3000",
+      projectOrigins: { 123456: ["https://app.example.test"], 654321: ["https://app.example.test", "https://api.example.test"] },
+    }),
+  }, "targets");
+  expect(result).toContain("Server -> GitLab  https://git.example.test");
+  expect(result).toContain("Docker browser -> proxy  http://relay.example.test:3000");
+  expect(result.match(/app.example.test/g)).toHaveLength(1);
+  expect(result).toContain("Docker browser via proxy -> https://api.example.test");
+  expect(result).not.toMatch(/123456|654321|Review gateway/);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("lists Control before enabling reviews and keeps the standalone issuer check strict", async () => {
   const env = { SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE: "deploy/examples/substrate-external.json" };
-  await expect(checkReviewEgress(env, "targets")).resolves.toBe(
+  await expect(checkReviewEgress(env, "targets")).resolves.toContain(
     "Server -> Control  gateway.example.invalid:443 (TLS gRPC, SNI control.example.invalid)\nNo review routes configured.");
   await expect(checkReviewEgress(env, "issuer")).rejects.toThrow("review configuration");
 });
@@ -51,6 +77,9 @@ it("prints the effective review destinations offline without exposing credential
   expect(result).toContain("callback.example.test:8443 (HTTPS + Actor JWT)");
   expect(result.match(/callback.example.test/g)).toHaveLength(1);
   expect(result).toContain("git.example.test:443 (HTTPS + credential)");
+  expect(result).toContain("Browser via review gateway -> preview.example.test:9443 (TLS passthrough)");
+  expect(result).toContain("Browser -> http://127.0.0.1:4173 (Actor loopback)");
+  expect(result).toContain("Pending: check private DNS");
   expect(result).toContain("docs.example.test:8080 (HTTP)");
   expect(result).not.toMatch(/ate-secret|fixture-token|group\/fixture/);
   const bad = "https://user:secret@git.example.test";
@@ -58,6 +87,32 @@ it("prints the effective review destinations offline without exposing credential
   await expect(checkReviewEgress({ ...env, SUBSTRATE_EGRESS_ALLOWED_HOSTS: bad }, "targets")).rejects.toThrow(/SUBSTRATE_EGRESS_ALLOWED_HOSTS/);
   expect(request).not.toHaveBeenCalled();
 }, 20000);
+
+it("previews the exact callback diff offline, including stale generic allowances, without changing live routes", async () => {
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  const env = await fixture();
+  const before = await checkReviewEgress(env, "targets");
+  const preview = await checkReviewEgress(env, { reviewOrigin: "https://next.example.test" });
+  expect(preview.split("\n").filter(line => /^[+-]/.test(line))).toEqual([
+    "- Web ingress  https://callback.example.test:8443/internal/substrate/",
+    "+ Web ingress  https://next.example.test/internal/substrate/",
+    "- Review gateway -> callback.example.test:8443 (HTTPS + Actor JWT)",
+    "+ Review gateway -> next.example.test:443 (HTTPS + Actor JWT)",
+    "+ Review gateway -> callback.example.test:8443 (TLS passthrough)",
+  ]);
+  expect(preview).toContain("Affected review routes: 2");
+  expect(preview).toContain("BLOCKED: the old callback remains reachable");
+  expect(preview).not.toMatch(/ate-secret|fixture-token|group\/fixture|other\/private/);
+  const clean = { ...env, SUBSTRATE_EGRESS_ALLOWED_HOSTS: "" };
+  const change = await checkReviewEgress(clean, { reviewOrigin: "https://next.example.test" });
+  expect(change).not.toMatch(/BLOCKED|TLS passthrough/);
+  await expect(checkReviewEgress(clean, { reviewOrigin: "https://callback.example.test:8443" }))
+    .resolves.toBe("Review callback unchanged.");
+  await expect(checkReviewEgress(env, { reviewOrigin: env.GITLAB_URL })).rejects.toThrow(/review origins/);
+  await expect(checkReviewEgress(env, "targets")).resolves.toBe(before);
+  expect(request).not.toHaveBeenCalled();
+});
 
 it("checks the configured issuer only and reports the failed stage without echoing private values", async () => {
   const env = await fixture();
@@ -73,21 +128,55 @@ it("checks the configured issuer only and reports the failed stage without echoi
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+it("checks enabled addon gateways only, through the Server proxy without account headers, redirects or inference", async () => {
+  const image = "registry.example.test/addon@sha256:" + "b".repeat(64);
+  const agy = { id: "addon-agy", displayName: "AGY", login: ["apikey"], image, substrateGeminiImage: image };
+  const ink = { id: "addon-ink", displayName: "Ink", login: ["interactive"], image, substrateAnthropicImage: image };
+  const env = { ...await fixture(), GITLAB_FE_PR_TOKEN: "private-fixture",
+    CODING_AGENT_ADDONS: JSON.stringify([agy, { ...ink, operations: ["implementation"] }]) };
+  const request = vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 }));
+  vi.stubGlobal("fetch", request);
+  const result = await checkAddonUpstreams(env);
+  expect(result).toContain("configured proxy");
+  expect(result).toContain("HTTPS reached (HTTP 404)");
+  expect(result).not.toMatch(/private-fixture|relay\.example|anthropic/);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledWith("https://generativelanguage.googleapis.com/", {
+    method: "HEAD", credentials: "omit", redirect: "manual", signal: expect.any(AbortSignal), dispatcher: expect.anything(),
+  });
+  request.mockClear();
+  await expect(checkAddonUpstreams({ ...env, CODING_AGENT_ADDONS: JSON.stringify([{ ...ink, operations: ["session"] }]) }))
+    .resolves.toContain("No requests made");
+  await expect(checkAddonUpstreams({ ...env, SUBSTRATE_EGRESS_ALLOWED_HOSTS: "generativelanguage.googleapis.com:443" }))
+    .rejects.toThrow("direct Actor access");
+  await expect(checkAddonUpstreams({ ...env, SERVER_EGRESS_PROXY_AUTH_FILE: "/missing/private-fixture" }))
+    .rejects.toThrow("model proxy settings");
+  await expect(checkAddonUpstreams({ ...env, NODE_TLS_REJECT_UNAUTHORIZED: "0" })).rejects.toThrow("certificate verification");
+  expect(request).not.toHaveBeenCalled();
+
+  request.mockRejectedValueOnce(new TypeError("private-fixture", { cause: { code: "ERR_TLS_CERT_ALTNAME_INVALID" } }))
+    .mockResolvedValueOnce(Response.redirect("https://private-fixture.example.test"));
+  const both = { ...env, CODING_AGENT_ADDONS: JSON.stringify([agy, ink, { ...ink, id: "addon-pen" }]) };
+  await expect(checkAddonUpstreams(both)).rejects.toThrow(/TLS certificate[\s\S]+api\.anthropic\.com[\s\S]+HTTP 302/);
+  expect(request.mock.calls.map(([url]) => url)).toEqual(["https://generativelanguage.googleapis.com/", "https://api.anthropic.com/"]);
+});
+
 it("probes only the approved callback route anonymously and separates DNS, routing and authorization failures", async () => {
   const env = await fixture();
   const request = vi.fn()
     .mockResolvedValueOnce(new Response(null, { status: 401 }))
     .mockRejectedValueOnce(new TypeError("private address", { cause: { code: "ENOTFOUND" } }))
+    .mockRejectedValueOnce(new TypeError("private name", { cause: { code: "ERR_TLS_CERT_ALTNAME_INVALID" } }))
     .mockResolvedValueOnce(new Response("private gateway response", { status: 404 }))
     .mockResolvedValueOnce(new Response(null, { status: 403 }))
     .mockResolvedValueOnce(Response.redirect("https://login.example.test/private"))
     .mockResolvedValueOnce(new Response("login", { status: 401, headers: { "content-type": "text/html" } }));
   vi.stubGlobal("fetch", request);
   await expect(checkReviewEgress(env, "callback")).resolves.toContain("Anonymous callback rejected (HTTP 401)");
-  for (const hint of ["DNS resolution", "/internal/substrate/ route", "ingress permissions", "login redirects", "login redirects"]) {
+  for (const hint of ["DNS resolution", "certificate name", "/internal/substrate/ route", "ingress permissions", "login redirects", "login redirects"]) {
     await expect(checkReviewEgress(env, "callback")).rejects.toThrow(hint);
   }
-  expect(request).toHaveBeenCalledTimes(6);
+  expect(request).toHaveBeenCalledTimes(7);
   for (const [url, options] of request.mock.calls) {
     expect(String(url)).toBe("https://callback.example.test:8443/internal/substrate/run/input");
     expect(options).toEqual({ credentials: "omit", redirect: "manual", signal: expect.any(AbortSignal) });

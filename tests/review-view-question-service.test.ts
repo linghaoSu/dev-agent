@@ -121,6 +121,31 @@ it("refuses a live base/start change or a replacement during authorization befor
   }
 });
 
+it("persists only resolved file references, scopes retries and hides prior answers when access is withdrawn", async () => {
+  const test = await fixture();
+  try {
+    const owner = { viewId: test.view.id, projectId: test.view.projectId, gitlabUserId: 21 };
+    const input = { ...test.input, fileIds: ["file"] };
+    const first = (await test.use(21, input)).json();
+    expect(first.ok).toBe(true);
+    expect((await test.use(21, input)).json()).toEqual(first);
+    expect((await test.use(21, test.input)).json()).toMatchObject({ error: "review_view_question_changed" });
+    expect(await test.questions.claim(owner, first.id, "worker", new Date(Date.now() + 60_000))).toMatchObject({
+      selection: { fileReferences: [{ fileId: "file", oldPath: "a.ts", newPath: "a.ts" }] },
+    });
+    expect(await test.questions.settle(owner, first.id, "worker", { answer: "Only the owner can see this." })).toBe(true);
+    const list = (await test.use(21)).json().questions;
+    expect(list[0]).toMatchObject({ fileIds: ["file"], fileId: "file", answer: "Only the owner can see this." });
+    expect(list[0]).not.toHaveProperty("fileReferences");
+    test.getProjectAccessLevel.mockResolvedValue(10);
+    for (const payload of [undefined, { ...input, requestId: randomUUID() }]) {
+      expect((await test.use(21, payload)).json()).toEqual({ ok: false, error: "review_view_not_found" });
+    }
+  } finally {
+    await test.app.close();
+  }
+});
+
 it("resolves retained-view fork routing only with the authorized requester's GitLab client", async () => {
   const routes: unknown[] = [];
   const test = await fixture(async (_scope, requestId, _selection, _question, _expiresAt, readRoute) => {
@@ -170,7 +195,7 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
         ...(mode === "mixed" || mode === "docker" ? { runnerRoute: "docker" } : {}),
       },
     }));
-    const test = await fixture(undefined, { tasks: { enqueue }, docker: admission, native: {
+    const test = await fixture(undefined, { tasks: { enqueue }, docker: { ...admission, cancel }, native: {
       readProducer, deployment: mode === "unsupported" ? undefined : {
         project: mode === "moved" ? { ...project, pathWithNamespace: "other/review" } : project,
         admission: { ...admission, create: native }, cancel, direct,
@@ -183,7 +208,7 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
       const view = await test.app.inject({ method: "GET", url, headers });
       expect(view.json().capabilities.privateQuestions).toBe(accepted ? true : undefined);
       const response = await test.app.inject({ method: "POST", url: url + "/questions", headers,
-        payload: { ...test.input, startSha: test.view.startSha, viewTaskId: "producer" } });
+        payload: { ...test.input, fileIds: ["file"], startSha: test.view.startSha, viewTaskId: "producer" } });
       expect(response.statusCode).toBe(accepted ? 202 : 422);
       expect(readProducer.mock.calls).toEqual([["producer"], ["producer"]]);
       expect(docker).toHaveBeenCalledTimes(mode === "docker" ? 1 : 0);
@@ -215,6 +240,14 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
           overview.question, expect.anything(), expect.anything(), expect.anything(), [image],
         ]);
         expect(docker).toHaveBeenCalledTimes(mode === "docker" ? 3 : 0);
+        const fileOnly = { ...overview, requestId: randomUUID(), fileIds: ["file"] };
+        expect((await send({ ...fileOnly, fileIds: ["other-project-file"] })).statusCode).toBe(400);
+        expect((await send({ ...fileOnly, fileIds: ["file", "file"] })).statusCode).toBe(400);
+        expect((await send({ ...fileOnly, startSha: "e".repeat(40) })).statusCode).toBe(409);
+        expect((await send(fileOnly)).statusCode).toBe(202);
+        expect((mode === "native" ? native : docker).mock.calls.at(-1)).toContainEqual(expect.objectContaining({
+          scope: "review", fileReferences: [{ fileId: "file", oldPath: "a.ts", newPath: "a.ts" }],
+        }));
       }
       const id = randomUUID();
       const steer = (user = 21, patch = {}, origin = headers.origin) => test.app.inject({
@@ -238,6 +271,8 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
           credentialId: "mine" }, { method: "oauth", model: expect.any(String) }, test.input.requestId, "Focus on concurrency");
         direct.mockResolvedValueOnce(false);
         expect((await steer()).statusCode).toBe(409);
+      }
+      if (accepted) {
         const stop = (user: number, origin = headers.origin) => test.app.inject({
           method: "POST", url: url + "/questions/" + id + "/cancel",
           headers: { origin, "test-user": String(user) }, payload: {},
@@ -252,12 +287,18 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
           startSha: test.view.startSha, viewTaskId: "producer", replyToQuestionId: id,
         } });
         expect((await reply()).statusCode).toBe(422);
-        const selection = (native.mock.calls[0] as unknown as [unknown, unknown, Parameters<typeof test.questions.create>[2]])[2];
-        vi.spyOn(test.questions, "listForOwner").mockResolvedValueOnce([{
-          id, selection, question: "Earlier", answer: null, createdAt: new Date(), status: "CANCELLED", canFollowUp: true,
-        }]);
+        const admitted = mode === "native" ? native : docker;
+        const selection = (admitted.mock.calls[0] as unknown as [unknown, unknown, Parameters<typeof test.questions.create>[2]])[2];
+        expect(selection).toMatchObject({ fileId: "file", anchor: test.input.anchor, fileReferences: [{ fileId: "file" }] });
+        const earlier = { id, selection, question: "Earlier", answer: null, createdAt: new Date(), status: "CANCELLED" as const, canFollowUp: true };
+        const history = vi.spyOn(test.questions, "listForOwner");
+        for (const change of [{ projectId: 99 }, { iid: 99 }, { viewTaskId: "previous" }]) {
+          history.mockResolvedValueOnce([{ ...earlier, selection: { ...selection, ...change } }]);
+          expect((await reply()).statusCode).toBe(409);
+        }
+        history.mockResolvedValueOnce([earlier]);
         expect((await reply()).statusCode).toBe(202);
-        expect(native.mock.calls.at(-1)).toMatchObject([
+        expect(admitted.mock.calls.at(-1)).toMatchObject([
           expect.anything(), expect.anything(), { ...selection, replyToQuestionId: id }, "Narrow this down",
           expect.anything(), expect.anything(), expect.anything(),
         ]);

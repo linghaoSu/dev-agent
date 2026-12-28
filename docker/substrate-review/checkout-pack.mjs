@@ -66,7 +66,9 @@ export async function importLargeReviewPack(input, cwd, signal) {
 
 async function receive(input, cwd, signal, budget) {
   const { baseSha, targetSha, runId } = input;
-  if (input.outputKind || input.workspaceKind || (input.reviewMode !== undefined && input.reviewMode !== "updated")
+  const scopedMr = budget === standard && process.env.CI_AGENT_SESSION_ORIGIN === undefined && input.reviewMode === undefined
+    && (input.outputKind === "mr-fix-plan" || (input.outputKind === "approved-mr-implementation" && baseSha === targetSha));
+  if ((input.outputKind && !scopedMr) || input.workspaceKind || (input.reviewMode !== undefined && input.reviewMode !== "updated")
     || !/^[a-f0-9]{40}$/.test(baseSha)
     || !/^[a-f0-9]{40}$/.test(targetSha) || !/^[a-zA-Z0-9_-]{1,128}$/.test(runId)) {
     throw new Error("Invalid checkout binding");

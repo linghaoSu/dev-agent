@@ -109,18 +109,28 @@ assertIssuePolicyWorkspaceProvider(new WorkspaceProvider({
 
 describe("worker-owned task preparation", () => {
   it.each([
-    ["docker", "en"], ["substrate", "en"], ["docker", "none"], ["substrate", "none"],
-  ] as const)("keeps the first %s review language (%s) while the MR workspace is busy", async (backend, language) => {
+    ["docker", "system", "zh-CN"], ["substrate", "system", "zh-CN"],
+    ["docker", "group", "en"], ["substrate", "group", "en"],
+    ["docker", "group", "none"], ["substrate", "group", "none"],
+    ["docker", "project", "zh-CN"], ["substrate", "project", "zh-CN"],
+    ["docker", "project", "none"], ["substrate", "project", "none"],
+  ] as const)("keeps the first %s review language from %s (%s) while the MR workspace is busy", async (backend, layer, language) => {
     const store = new InMemoryStore();
     await store.updateSystemSettings({ promptLanguage: "zh-CN" });
-    await store.updateGroupSettings("group", { promptLanguage: language });
+    if (layer !== "system") await store.updateGroupSettings("group", { promptLanguage: layer === "group" ? language : "en" });
+    if (layer === "project") await store.updateProjectSettings(123, { promptLanguage: language });
     const headSha = "a".repeat(40);
     const task = await store.createTask(createReviewInput({ trigger: "SLASH_REVIEW", headSha, generation: 1,
       command: { kind: "review", scope: "diff" } }));
     const prompts: string[] = [];
     const runner = {
       ensurePersistentContainer: async () => task.containerId,
-      executePromptInContainer: async (options: ExecutePromptOptions) => { prompts.push(options.prompt); return 0; },
+      executePromptInContainer: async (options: ExecutePromptOptions) => {
+        expect(options.playwrightBrowser).toBeUndefined();
+        expect(Object.keys(options.env ?? {}).some(key => /^(SELENIUM_|BROWSER_)/.test(key))).toBe(false);
+        prompts.push(options.prompt);
+        return 0;
+      },
     } as unknown as DockerAgentRunner;
     const native = backend === "substrate";
     const worker = await createEnforceWorker(store, native ? ownCredentialSetup(createConfig()) : createConfig(), runner, undefined, {
@@ -139,7 +149,7 @@ describe("worker-owned task preparation", () => {
       await worker.processTask(task.id);
       expect((await store.getTask(task.id))?.status).toBe("PENDING");
       expect(prompts).toHaveLength(0);
-      await store.updateProjectSettings(task.project.id, { promptLanguage: "zh-CN" });
+      await store.updateProjectSettings(task.project.id, { promptLanguage: language === "zh-CN" ? "en" : "zh-CN" });
     } finally { release(); }
     await worker.processTask(task.id);
     const saved = (await store.getTask(task.id))!;
@@ -147,9 +157,11 @@ describe("worker-owned task preparation", () => {
     expect(saved.headSha).toBe(headSha);
     expect(isPinnedSubstrateReview(saved)).toBe(native);
     expect(prompts).toHaveLength(1);
-    expect(prompts[0]).not.toMatch(/使用简体中文|browser|visualVerification/i);
-    expect(prompts[0]!.match(/Final output language contract:/g) ?? []).toHaveLength(language === "en" ? 1 : 0);
-    if (language === "en") expect(prompts[0]).toContain("human-facing JSON text in English");
+    expect(prompts[0]).not.toMatch(/browser|visualVerification|playwright|selenium/i);
+    expect(prompts[0]!.match(/Final output language contract:/g) ?? []).toHaveLength(language === "none" ? 0 : 1);
+    expect(prompts[0]!.includes("human-facing JSON text in English")).toBe(language === "en");
+    expect(prompts[0]!.includes("使用简体中文")).toBe(language === "zh-CN");
+    expect(JSON.stringify(await store.getLogs(task.id))).not.toMatch(/Final output language contract|human-facing JSON text|使用简体中文/);
   });
 
   it.each([

@@ -106,6 +106,35 @@ if (location.pathname === "/reviews/signed-out") {
   document.querySelector(".rv-code-fold-pill").click();
   await wait(() => document.querySelector("[data-draft=old]") && document.querySelector(".rv-i18n-pill"), "missing draft or translation after unfolding");
   mode("堆叠").click();
+  await render("jump-navigation", 17);
+  const startToken = () => document.querySelector('[data-tok="origin#0"]');
+  const thread = () => document.querySelector('[data-discussion="origin-note"]');
+  const scroller = () => document.querySelector("#rv-main");
+  const backBar = () => document.querySelector(".rv-jump-back-button");
+  const pressKey = (target, key, modifiers) => target.dispatchEvent(new KeyboardEvent("keydown",
+    { key, bubbles: true, cancelable: true, ...modifiers }));
+  await wait(() => startToken() && thread(), "missing jump origin");
+  startToken().focus();
+  const beforeJump = startToken().getBoundingClientRect().top;
+  pressKey(startToken(), "Enter", { ctrlKey: true });
+  await wait(() => backBar()?.textContent.includes("a.ts:1") && scroller().scrollTop > 500,
+    "keyboard jump did not reach a distant definition");
+  pressKey(window, "ArrowLeft", { altKey: true });
+  await wait(() => !backBar() && document.activeElement === startToken() &&
+    Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2, "type jump did not restore its token");
+  if (JSON.stringify(history.state).includes("target();")) throw new Error("source persisted in history");
+  pressKey(startToken(), "ArrowRight", { altKey: true });
+  await wait(() => backBar() && scroller().scrollTop > 500, "Alt+Right was treated as a token arrow");
+  backBar().click();
+  await wait(() => !backBar() && document.activeElement === startToken(), "back bar did not restore keyboard focus");
+  const beforeThread = thread().getBoundingClientRect().top;
+  const fileLink = document.querySelector('.rv-file-nav-item[href*="file=destination"]');
+  if (!fileLink) throw new Error("file navigation missing");
+  fileLink.click();
+  await wait(() => location.search.includes("file=destination") && scroller().scrollTop > 50, "file link did not navigate");
+  history.back();
+  await wait(() => history.state?.usr?.rvReturn?.anchor?.id === "origin-note" &&
+    Math.abs(thread().getBoundingClientRect().top - beforeThread) <= 2, "discussion was not restored on return");
   await render("private-selection", 14);
   const questionDialog = 'dialog[aria-label="私有提问"][open]';
   const openQuestions = () => [...document.querySelectorAll(".rv-main-inner .rv-chat-launcher")]
@@ -163,7 +192,7 @@ if (location.pathname === "/reviews/signed-out") {
   };
   draft("Why did these two lines change?");
   await wait(() => !submit.disabled, "private question composer did not enable");
-  for (const modifier of [{ isComposing: true }, { shiftKey: true }]) {
+  for (const modifier of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }]) {
     const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...modifier });
     if (!editor.dispatchEvent(enter) || editor.readOnly) throw new Error("Composer intercepted IME confirmation or newline");
   }
@@ -207,6 +236,10 @@ if (location.pathname === "/reviews/signed-out") {
   const editFollowUp = editFailed("模型服务返回错误");
   if (!editFirst?.disabled || !editFollowUp?.disabled || editFirst.textContent !== "重新编辑")
     throw new Error("retry must preserve unsent code references");
+  const stoppedTurn = dialog.querySelector('[data-status="CANCELLED"]').closest(".rv-discussion");
+  const editStopped = [...stoppedTurn.querySelectorAll("button")].find(button => button.textContent === "重新编辑");
+  if (!editStopped?.disabled || !stoppedTurn.querySelector('[title="定位文件"]')?.textContent.includes("src/review-after.ts"))
+    throw new Error("an interrupted file question must retain its file and protect pending edits");
   const orphan = failedTurns.find(turn => turn.textContent.includes("原回答暂时无法追问"));
   if (!orphan?.textContent.includes("提问失败，请稍后重试") || orphan.querySelector(".rv-btn"))
     throw new Error("an unavailable parent must not turn a follow-up into a new question");
@@ -270,6 +303,19 @@ if (location.pathname === "/reviews/signed-out") {
       references.querySelector('[aria-label="取消追问"]') || editor.readOnly) throw new Error("first retry lost its original context");
   draft("");
   await clearReferences();
+  await wait(() => !editStopped.disabled, "cancelled question retry unavailable");
+  editStopped.click();
+  await wait(() => editor.value === "Explain the rename" && references.querySelectorAll("details").length === 1,
+    "retrying an interrupted question lost file context");
+  const addFile = () => document.querySelector('button[aria-label="将文件 src/review-after.ts 添加到对话"]');
+  addFile().click();
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  if (references.querySelectorAll("details").length !== 1 ||
+      !references.querySelector("pre").textContent.includes("src/review-before.ts → src/review-after.ts"))
+    throw new Error("file attachment lost the rename or was added twice");
+  references.querySelector('[aria-label="移除 src/review-after.ts"]').click();
+  await wait(() => !references.querySelector("details") && editor.value === "Explain the rename", "removing file lost text");
+  draft("");
   await wait(() => !editFollowUp.disabled, "follow-up retry unavailable");
   editFollowUp.click();
   await wait(() => editor.value === "What about the new line?" && references.textContent.includes("追问 · Why did these two lines change?") &&
@@ -277,10 +323,13 @@ if (location.pathname === "/reviews/signed-out") {
   draft("Keep this draft");
   dialog.querySelector(".rv-chat-ref details + .rv-icon-btn").click();
   await wait(() => dialog.querySelectorAll(".rv-chat-ref details").length === 1 && editor.value === "Keep this draft", "removing a reference lost draft");
+  addFile().click();
+  await wait(() => references.querySelectorAll("details").length === 2 && references.querySelector('[aria-label="取消追问"]'),
+    "mixed file, code and answer references lost");
   submit.click();
   await wait(() => dialog.textContent.includes("此审查版本已不可提问"), "stale notice not displayed");
-  const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled &&
-    dialog.querySelectorAll(".rv-chat-ref details").length === 1;
+  const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled && dialog.textContent.includes("重新选择代码行") &&
+    dialog.querySelectorAll(".rv-chat-ref details").length === 2;
 
   card.querySelectorAll(".rv-chat-target")[1].click();
   await wait(() => CSS.highlights?.has("rv-chat-reference"), "missing jump highlight");
@@ -297,6 +346,7 @@ if (location.pathname === "/reviews/signed-out") {
   openQuestions().click();
   const nativeInput = () => document.querySelector(questionDialog + " textarea");
   await wait(nativeInput, "native whole-review composer missing");
+  if (nativeInput().value || document.querySelector(".rv-chat-ref")) throw new Error("Previous review draft migrated");
   const suggestion = document.querySelector(questionDialog + " .rv-chat-suggestion");
   if (!suggestion) throw new Error("missing review starter");
   suggestion.click();
@@ -340,6 +390,17 @@ if (location.pathname === "/reviews/signed-out") {
   await askNative("Check this review");
   await wait(() => nativeInput().form.textContent.includes("引导会先停止"), "steer was not offered");
   if (document.querySelector(".rv-private-images")) throw new Error("private image reused");
+  const listPath = "/api/review-views/regenerate-source/questions";
+  let settleStop;
+  window.fetch = (url, options) => url === listPath + "/initial/cancel"
+    ? new Promise(resolve => { settleStop = resolve; }) : sendFetch(url, options);
+  const stop = [...nativeInput().form.querySelectorAll("button")].find(button => button.textContent === "停止");
+  stop.click();
+  await wait(() => settleStop && stop.disabled, "explicit stop did not await confirmation");
+  if (document.querySelector(questionDialog).textContent.includes("已取消")) throw new Error("unconfirmed cancellation displayed");
+  settleStop(new Response("{}", { status: 409 }));
+  await wait(() => !stop.disabled && nativeInput().form.textContent.includes("回答状态已变化"), "failed cancellation was hidden");
+  window.fetch = sendFetch;
   await askNative("Focus on the condition");
   await wait(() => nativeInput().form.textContent.includes("提交失败") && nativeInput().value === "Focus on the condition", "draft lost after interruption");
   nativeInput().form.querySelector('button[type="submit"]').click();
@@ -353,8 +414,13 @@ if (location.pathname === "/reviews/signed-out") {
   if (!nativeInput().form.textContent.includes("继续对话")) throw new Error("did not keep the same reply target");
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(nativeInput(), "Private draft");
   nativeInput().dispatchEvent(new Event("input", { bubbles: true }));
+  document.querySelector('button[aria-label^="选择旧代码第 12 行"]').click();
+  await wait(ask, "no code attachment after regeneration");
+  ask().click();
+  nativeInput().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData }));
+  await wait(() => document.querySelector(".rv-chat-ref details") && document.querySelector(".rv-private-images img"),
+    "draft references missing before account change");
   const pendingReads = [];
-  const listPath = "/api/review-views/regenerate-source/questions";
   window.fetch = (url, options) => {
     if (url !== listPath || options?.method === "POST") return sendFetch(url, options);
     // Deliberately ignore AbortSignal so a stale success can arrive after a denial.
@@ -362,7 +428,8 @@ if (location.pathname === "/reviews/signed-out") {
   };
   const expectHidden = () => {
     const contents = document.querySelector(questionDialog).textContent;
-    if (nativeInput() || contents.includes("Guided answer") || contents.includes("Focus on the condition"))
+    if (nativeInput() || document.querySelector(".rv-chat-ref, .rv-private-images") ||
+        contents.includes("Guided answer") || contents.includes("Focus on the condition"))
       throw new Error("history or composer restored without fresh access");
   };
   const reopen = async count => {
@@ -378,6 +445,7 @@ if (location.pathname === "/reviews/signed-out") {
   const restored = await sendFetch(listPath);
   pendingReads[1].resolve(restored.clone());
   await wait(() => nativeInput()?.value === "Private draft" &&
+    document.querySelector(".rv-chat-ref details") && document.querySelector(".rv-private-images img") &&
     document.querySelector(questionDialog).textContent.includes("Guided answer"), "authorized reopen lost draft or history");
   await reopen(3);
   pendingReads[2].resolve(new Response("{}", { status: 403 }));
@@ -391,6 +459,34 @@ if (location.pathname === "/reviews/signed-out") {
   } });
   await wait(() => staleRead, "stale response was never delivered");
   await new Promise(resolve => requestAnimationFrame(resolve));
+  expectHidden();
+  const reopenAfterDenial = async () => {
+    window.fetch = sendFetch;
+    document.querySelector('[aria-label="关闭私有提问"]').click();
+    await wait(openQuestions, "denied chat did not collapse");
+    if (openQuestions().querySelector("span")) throw new Error("revoked attachment count retained");
+    openQuestions().click();
+    await wait(nativeInput, "chat did not verify access again");
+    if (nativeInput().value || document.querySelector(".rv-chat-ref, .rv-private-images"))
+      throw new Error("revoked text, reply, image or code restored after authorization");
+  };
+  await reopenAfterDenial();
+  window.fetch = (url, options) => url === listPath && options?.method === "POST"
+    ? Promise.resolve(Response.json({ error: "review_view_not_found" }, { status: 404 })) : sendFetch(url, options);
+  await askNative("Question after losing project access");
+  await wait(() => document.querySelector(questionDialog)?.textContent.includes("草稿已清除"), "POST denial ignored");
+  expectHidden();
+  await reopenAfterDenial();
+  // A completed conversation is no longer polling. Switching accounts in a
+  // different tab must still invalidate the old history when this tab returns.
+  Object.defineProperty(document, "hidden", { configurable: true, value: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await wait(() => !nativeInput(), "background conversation retained access");
+  window.fetch = (url, options) => url === listPath
+    ? Promise.resolve(new Response("{}", { status: 401 })) : sendFetch(url, options);
+  delete document.hidden;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await wait(() => document.querySelector(questionDialog)?.textContent.includes("草稿已清除"), "account change was not checked");
   expectHidden();
   window.fetch = sendFetch;
 
@@ -448,6 +544,19 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     capabilities: { ...base.capabilities, comment: false, privateQuestions: true },
     diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: [renamed] },
   };
+  const position = { headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha };
+  const navFiles = ["origin", "destination"].map((fileId, i): DiffFile => {
+    const count = i ? 96 : 1;
+    return { ...renamed, fileId, change: "added", oldPath: null, newPath: i ? "b.ts" : "a.ts",
+      additions: count, deletions: 0, oldLineCount: 0, newLineCount: count, hunks: [{
+        hunkId: fileId + "-hunk", oldStart: 0, oldLines: 0, newStart: 1, newLines: count, header: "",
+        lines: Array.from({ length: count }, (_, row) => ({ kind: "add" as const, newLine: row + 1,
+          text: !i ? "target();" : row === count - 1 ? "function target() {}" : "const item" + row + " = " + row + ";" })),
+      }] };
+  });
+  const navigationView = { ...withoutIndex, view: { ...base.view, id: "jump-navigation", mergeRequestIid: 17, status: "READY" },
+    diff: { ...withoutIndex.diff!, files: navFiles }, hover: { ...hover!, status: "ready", headSha: base.view.headSha,
+      source: { ts: { tool: "TypeScript", version: "5.9" } }, indexedFileIds: ["origin"], unindexedFiles: [] } };
   const fileId = "fold-file";
   const gap = { fileId, side: "new", line: 2, endLine: 3 };
   const foldView = { ...withoutIndex, view: { ...base.view, id: "fold-comments", mergeRequestIid: 16, status: "READY" },
@@ -489,6 +598,20 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
   let retried: unknown;
   let regenerations = 0;
   const server = createServer((req, res) => {
+    if (req.url?.startsWith("/api/review-views/jump-navigation")) {
+      const url = new URL(req.url, "http://localhost");
+      const send = (data: unknown) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+      if (url.pathname.endsWith("/jump-navigation")) return send(navigationView);
+      if (url.pathname.endsWith("/files/origin")) return send({ hunks: navFiles[0]!.hunks,
+        hover: { diagnostics: [], tokens: [{ line: 1, col: 1, len: 6, hover: "function target(): void",
+          def: { fileId: "destination", path: "b.ts", line: 96 } }] } });
+      if (url.pathname.endsWith("/discussions")) return send({ currentUser: base.currentUser, discussions: [{
+        discussionId: "origin-note", anchor: { hunkId: "origin-hunk", side: "new", line: 1 },
+        resolvable: true, resolved: false, outdated: false, notes: [{ noteId: "origin-note", author: base.currentUser,
+          body: "Origin", bodyHtml: "<p>Origin</p>", createdAt: base.view.createdAt, awards: [] }],
+      }] });
+      if (url.pathname.endsWith("/drafts")) return send([]);
+    }
     if (req.url?.startsWith("/api/review-views/fold-comments")) {
       const url = new URL(req.url, "http://localhost");
       const send = (data: unknown) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(data));
@@ -559,7 +682,8 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       }
       const answered = directions.length === 3;
       const questions = turns.map((turn, i) => ({ id: i ? "guided" : "initial", question: turn.question,
-        scope: "review", canFollowUp: true, replyToQuestionId: turn.replyToQuestionId,
+        scope: "review", position, canFollowUp: true, replyToQuestionId: turn.replyToQuestionId,
+        ...(Array.isArray(turn.images) && { attachmentCount: turn.images.length }),
         ...(i && !answered ? { canSteer: true } : {}),
         status: i ? (answered ? "COMPLETED" : "RUNNING") : stops ? "CANCELLED" : "RUNNING", answer: i && answered ? "Guided answer" : null }));
       res.writeHead(200).end(JSON.stringify({ canAskReview: true, questions }));
@@ -603,9 +727,12 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         { ...first, id: "model-error", status: "FAILED", failureReason: "model_http", replyToQuestionId: "private-answer", question: "What about the new line?", answer: null },
         { id: "missing-parent", scope: "review", status: "FAILED", replyToQuestionId: "private-failure", question: "Follow up", answer: null },
         { id: "missing-code", status: "FAILED", fileId: "question-file", anchor: { hunkId: "missing", side: "new", line: 1 }, question: "Missing hunk", answer: null },
+        { id: "stopped-file", scope: "review", status: "CANCELLED", canFollowUp: true, fileIds: ["question-file"], question: "Explain the rename", answer: null },
         { ...first, id: "long-question", status: "COMPLETED", question: "long-path".repeat(80), answer: "identifier".repeat(400) },
       ] : [];
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ questions, canAskReview: Boolean(first) }));
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+        questions: questions.map(question => ({ ...question, position })), canAskReview: Boolean(first),
+      }));
       return;
     }
     const id = /^\/api\/review-views\/([^/?]+)$/.exec(req.url ?? "")?.[1];
@@ -667,7 +794,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     expect(turns[1]).not.toHaveProperty("images");
     expect(turns[1]).not.toHaveProperty("scope");
     expect(submitted).toHaveLength(2);
-    expect(submitted[1]).toMatchObject({ question: "Keep this draft", replyToQuestionId: "private-answer", selections: [
+    expect(submitted[1]).toMatchObject({ question: "Keep this draft", replyToQuestionId: "private-answer", fileIds: ["question-file"], selections: [
       { fileId: "question-file", anchor: { hunkId: "question-hunk", side: "new", line: 12 }, startColumn: 2, endColumn: 8 },
     ] });
     expect(submitted[0]).toEqual({

@@ -125,7 +125,7 @@ import {
   preemptsAutomaticReviewOnHeadChange,
   isAxPublicMrQuestionNoteInput,
   isExclusiveMergeRequestWriteInput,
-  isEffectiveNoPlanTask,
+  EFFECTIVE_DIRECT_IMPLEMENTATION_STATUSES,
   isNoPlanTask,
   isNoPlanTaskInput,
   makeMergeRequestLifecycleKey,
@@ -134,6 +134,7 @@ import {
   gitLabJoinedReviewNoteMessage,
   gitLabReviewNoteSource,
   verifiedGitLabReviewNoteId,
+  gitLabCommandNote,
   MERGE_REQUEST_SESSION_SOURCE_TRIGGERS,
   isSubstrateSessionSource,
   newProfileBackfill,
@@ -704,6 +705,7 @@ interface PrismaRunPreferenceDelegate {
 }
 
 interface PrismaProjectSettingDelegate {
+  findMany(args: Prisma.ProjectSettingFindManyArgs): Promise<Pick<PrismaProjectSettingRow, "projectId">[]>;
   findUnique(args: Prisma.ProjectSettingFindUniqueArgs): Promise<PrismaProjectSettingRow | null>;
   upsert(args: Prisma.ProjectSettingUpsertArgs): Promise<PrismaProjectSettingRow>;
 }
@@ -1027,6 +1029,7 @@ export class PrismaTaskStore implements TaskStore {
     const rows = await this.prisma.auditEvent.findMany({
       where: {
         taskId: filter.taskId,
+        detail: filter.detail,
         projectId: filter.projectId,
         credentialId: filter.credentialId,
         // An empty `actions` means "no action filter"; `{ in: [] }` would mean
@@ -2885,6 +2888,15 @@ export class PrismaTaskStore implements TaskStore {
     return count > 0;
   }
 
+  async listPromptLanguageOverrides() {
+    const where = { promptLanguage: { in: [...PROMPT_LANGUAGES] } };
+    const [projects, groups] = await Promise.all([
+      this.prisma.projectSetting.findMany({ where, select: { projectId: true } }),
+      this.prisma.groupSetting.findMany({ where, select: { groupPath: true } }),
+    ]);
+    return { projectIds: projects.map(row => row.projectId), groupPaths: groups.map(row => row.groupPath) };
+  }
+
   async getProjectSettings(projectId: number): Promise<ProjectSettingsRecord> {
     const row = await this.prisma.projectSetting.findUnique({ where: { projectId } });
     return row ? projectSettingsFromRow(row) : defaultProjectSettings(projectId);
@@ -4263,41 +4275,43 @@ export class PrismaTaskStore implements TaskStore {
   }
 
   async listPendingPlanArtifacts(): Promise<PendingPlanArtifact[]> {
+    const effective = Prisma.join(EFFECTIVE_DIRECT_IMPLEMENTATION_STATUSES.map((status) => Prisma.sql`${status}::"TaskStatus"`));
     const [issueRows, mergeRequestRows] = await Promise.all([
-      this.prisma.issuePlanArtifact.findMany({
-        where: { approvalStatus: "PENDING" },
-        orderBy: { createdAt: "desc" },
-      }),
-      // A plan on an old head stays in the archive. Match the current head before loading task payloads.
-      this.prisma.$queryRaw<Array<PrismaMergeRequestPlanArtifactRow & {
-        newerCommands: Pick<Task, "trigger" | "command" | "status">[];
-      }>>(Prisma.sql`
-        SELECT p.*, to_jsonb(ARRAY(
-          SELECT jsonb_build_object('trigger', t.trigger, 'command', t."commandJson", 'status', t.status)
-          FROM "Task" t
-          WHERE t."projectId" = p."projectId" AND t."mergeRequestIid" = p."mergeRequestIid"
-            AND t."headSha" = p."headSha" AND COALESCE(t.generation, 1) = p.generation
-            AND t.trigger IN ('SLASH_FIX', 'SLASH_BATCH') AND t."createdAt" > p."createdAt"
-          ORDER BY t."createdAt" DESC LIMIT ${NO_PLAN_COMMAND_LIMIT}
-        )) AS "newerCommands"
+      this.prisma.$queryRaw<PrismaIssuePlanArtifactRow[]>(Prisma.sql`
+        SELECT p.* FROM "IssuePlanArtifact" p
+        WHERE p."approvalStatus" = 'PENDING' AND NOT EXISTS (
+          SELECT 1 FROM "Task" t
+          WHERE t."projectId" = p."projectId" AND t."issueIid" = p."issueIid"
+            AND t.trigger = 'ISSUE_PLANNED_IMPLEMENTATION' AND t.status IN (${effective})
+            AND t."createdAt" > p."createdAt"
+        )
+      `),
+      // Rank before filtering by approval status. An archived newer head must not
+      // expose its predecessor when lifecycle data is missing or arrives late.
+      this.prisma.$queryRaw<PrismaMergeRequestPlanArtifactRow[]>(Prisma.sql`
+        SELECT p.*
         FROM "MergeRequestPlanArtifact" p
         LEFT JOIN "MergeRequestLifecycle" l USING ("projectId", "mergeRequestIid")
         WHERE p."approvalStatus" = 'PENDING'
           AND (l.key IS NULL OR (l.status = 'OPEN' AND l.generation = p.generation))
-          AND CASE WHEN NULLIF(l."headSha", '') IS NOT NULL THEN l."headSha" = p."headSha"
-            ELSE p.id = (
-              SELECT a.id FROM "MergeRequestPlanArtifact" a
-              WHERE a."projectId" = p."projectId" AND a."mergeRequestIid" = p."mergeRequestIid"
-                AND a."approvalStatus" <> 'SUPERSEDED'
-              ORDER BY a."createdAt" DESC LIMIT 1
-            ) END
+          AND (NULLIF(l."headSha", '') IS NULL OR l."headSha" = p."headSha")
+          AND p.id = (
+            SELECT a.id FROM "MergeRequestPlanArtifact" a
+            WHERE a."projectId" = p."projectId" AND a."mergeRequestIid" = p."mergeRequestIid"
+            ORDER BY a.generation DESC, a."createdAt" DESC, (a."approvalStatus" = 'SUPERSEDED'), a.id DESC LIMIT 1
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "Task" t
+            WHERE t."projectId" = p."projectId" AND t."mergeRequestIid" = p."mergeRequestIid"
+              AND t."headSha" = p."headSha" AND COALESCE(t.generation, 1) = p.generation
+              AND t.trigger IN ('SLASH_FIX', 'SLASH_BATCH') AND t.status IN (${effective})
+              AND t."commandJson"->>'kind' IN ('fix', 'batch') AND t."commandJson" @> '{"noPlan":true}'::jsonb
+              AND t."createdAt" > p."createdAt"
+          )
       `),
     ]);
     const issueArtifacts = issueRows.map(issuePlanArtifactFromRow);
-    const mergeRequestArtifacts = mergeRequestRows.filter(({ newerCommands }) => {
-      const direct = newerCommands.find(isNoPlanTask);
-      return !direct || !isEffectiveNoPlanTask(direct);
-    }).map(mergeRequestPlanArtifactFromRow);
+    const mergeRequestArtifacts = mergeRequestRows.map(mergeRequestPlanArtifactFromRow);
     const taskIds = [...new Set([...issueArtifacts, ...mergeRequestArtifacts].map((artifact) => artifact.taskId))];
     const taskRows = taskIds.length > 0
       ? await this.prisma.task.findMany({ where: { id: { in: taskIds } } })
@@ -4411,7 +4425,9 @@ export class PrismaTaskStore implements TaskStore {
         ) {
           return undefined;
         }
-        if (current.implementationTaskId === input.implementationTaskId) return issuePlanArtifactFromRow(current);
+        if (current.implementationTaskId === input.implementationTaskId) {
+          return input.requireTransition ? undefined : issuePlanArtifactFromRow(current);
+        }
         if (current.draftMergeRequestIid || current.implementationTaskId !== input.expectedPreviousImplementationTaskId) {
           return undefined;
         }
@@ -4452,9 +4468,9 @@ export class PrismaTaskStore implements TaskStore {
     return issuePlanActionFromRow(row);
   }
 
-  async listIssuePlanActions(projectId: number, issueIid: number): Promise<IssuePlanAction[]> {
+  async listIssuePlanActions(projectId: number, issueIid: number, gitlabNoteId?: string): Promise<IssuePlanAction[]> {
     const rows = await this.prisma.issuePlanAction.findMany({
-      where: { projectId, issueIid },
+      where: { projectId, issueIid, gitlabNoteId },
       orderBy: { createdAt: "asc" },
     });
     return rows.map(issuePlanActionFromRow);
@@ -4658,9 +4674,9 @@ export class PrismaTaskStore implements TaskStore {
     return mergeRequestPlanActionFromRow(row);
   }
 
-  async listMergeRequestPlanActions(projectId: number, mergeRequestIid: number): Promise<MergeRequestPlanAction[]> {
+  async listMergeRequestPlanActions(projectId: number, mergeRequestIid: number, gitlabNoteId?: string): Promise<MergeRequestPlanAction[]> {
     const rows = await this.prisma.mergeRequestPlanAction.findMany({
-      where: { projectId, mergeRequestIid },
+      where: { projectId, mergeRequestIid, gitlabNoteId },
       orderBy: { createdAt: "asc" },
     });
     return rows.map(mergeRequestPlanActionFromRow);
@@ -5881,6 +5897,22 @@ export class PrismaTaskStore implements TaskStore {
     if (reviewNoteId !== undefined) {
       const replay = await this.lookupGitLabReviewNote(tx, input, reviewNoteId);
       if (replay) return { task: replay, created: false };
+    }
+    const note = gitLabCommandNote(input);
+    if (note) {
+      // This check and the insert share the serializable transaction. The
+      // delivery identity survives changes to the agent, MR head or plan.
+      const replay = await tx.task.findFirst({
+        where: {
+          projectId: input.project.id, trigger: input.trigger, issueIid: input.issue?.iid ?? null,
+          mergeRequestIid: input.mergeRequest?.iid ?? null, rerunReason: { in: note.reasons },
+          OR: ["id", "note_id"].flatMap(field => [note.id, String(note.id)].map(value => ({
+            payloadJson: { path: [...note.path, field], equals: value },
+          }))),
+        },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      });
+      if (replay) return { task: taskFromRow(replay), created: false, noteReplay: true };
     }
     const replayFirst = input.dedupeAcrossStatuses || isAxPublicMrQuestionNoteInput(input);
     if (replayFirst || (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {

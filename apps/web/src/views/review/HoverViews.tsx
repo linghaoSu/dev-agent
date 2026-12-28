@@ -14,11 +14,12 @@
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { DiffFile, NormalizedUnit, ReviewViewComponentDoc, ReviewViewLookupAnchor, ReviewViewDefinitionSource, ReviewViewHoverDef, ReviewViewHoverDiagnostic, ReviewViewHoverRef, ReviewViewHoverSummary, ReviewViewHoverSymbol, ReviewViewHoverToken, ReviewViewReferencePlace, ReviewViewReferences } from "@ci-agent/shared";
 
 import type { ReviewViewDefinitionRequest } from "../../api.ts";
-import { requestReveal } from "./ContextGap.tsx";
+import { requestReveal, type RevealRequest } from "./ContextGap.tsx";
+import { backOf, rememberReviewAnchor, returnOf } from "./jump-back.ts";
 import { cardOf, componentLevel, docEmptyReason, docKeyAt, docRefOf, docTitle, memberFacts, type CardTab } from "./component-docs.ts";
 import { CardTabs, ComponentDocEmpty, ComponentDocPane, DocText, MemberFactsView } from "./ComponentDocViews.tsx";
 import { DefinitionPeek } from "./DefinitionPeek.tsx";
@@ -490,8 +491,8 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
       close();
       const previous = peekStateRef.current;
       if (previous && previous.anchor !== anchor) previous.anchor.removeAttribute("aria-describedby");
-      // §18.8.18 a deleted line's token has no references: its peek is the definition only.
-      setPeek({ anchor, rowId, fileId: address.fileId, side: address.side, index: address.index, trail, tab: address.side === "old" ? "definition" : tab });
+      // Deleted tokens use their own commit's index. Component docs are still head-only.
+      setPeek({ anchor, rowId, fileId: address.fileId, side: address.side, index: address.index, trail, tab: address.side === "old" && tab === "docs" ? "definition" : tab });
     },
     [close],
   );
@@ -579,7 +580,7 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
           return;
         }
         if (!target.matches(".rv-tok")) return;
-        if (["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(event.key)) {
+        if (!event.altKey && ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(event.key)) {
           event.preventDefault();
           const step = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
           tokens[(tokens.indexOf(target) + step + tokens.length) % tokens.length]!.focus();
@@ -770,6 +771,7 @@ function CodeText({
 export interface HoverCardContext {
   /** §18.8.14 the view, keying the peek's cache. */
   viewId: string;
+  positionScope: string;
   /** §18.8.21 a component's documentation page, for the peek's「文档」tab; absent: no such tab. */
   componentDoc?: (key: string) => Promise<ReviewViewComponentDoc>;
   /** §18.8.14 the definition route (or the dev sample's). */
@@ -821,20 +823,23 @@ function diffHref(target: Extract<DefinitionTarget, { kind: "diff" }>, context: 
  * (and 5 lines around) and scrolls there. A page not showing that gap (the
  * unit page, without the file's other hunks) opens the file in the files view first.
  */
-function revealDefinition(target: Extract<DefinitionTarget, { kind: "gap" }>, def: ReviewViewHoverDef | undefined, navigate: (to: string) => void): void {
+function revealDefinition(target: Extract<DefinitionTarget, { kind: "gap" }>, def: ReviewViewHoverDef | undefined, current: URLSearchParams, navigate: (to: string, reveal: RevealRequest) => void): void {
   const { first, last } = revealLines({ line: target.line, ...(def?.startLine !== undefined ? { startLine: def.startLine } : {}), ...(def?.endLine !== undefined ? { endLine: def.endLine } : {}) });
   const shown = [...document.querySelectorAll<HTMLElement>("[data-gap]")].some((bar) => {
     const [fileId, start] = (bar.dataset.gap ?? "").split(":");
     const end = bar.dataset.gapEnd ? Number(bar.dataset.gapEnd) : Number.POSITIVE_INFINITY;
     return fileId === target.fileId && Number(start) <= target.line && target.line <= end;
   });
-  requestReveal({ fileId: target.fileId, first, last, line: target.line });
-  if (!shown) navigate(filesSearch(target.fileId));
+  const next = new URLSearchParams(shown ? current : filesSearch(target.fileId));
+  for (const key of ["from", "to", "commit"]) {
+    const value = current.get(key);
+    if (value) next.set(key, value);
+  }
+  navigate(`?${next.toString()}`, { fileId: target.fileId, first, last, line: target.line });
 }
 
-function Definition({ target, context, def, onNavigate }: { target: DefinitionTarget | null; context: HoverCardContext; def?: ReviewViewHoverDef | undefined; onNavigate: () => void }) {
+function Definition({ target, context, onNavigate }: { target: DefinitionTarget | null; context: HoverCardContext; onNavigate: (target: Extract<DefinitionTarget, { kind: "diff" | "gap" }>) => void }) {
   const [searchParams] = useSearchParams();
-  const navigate = useNavigate();
   if (!target) return null;
   switch (target.kind) {
     case "here":
@@ -851,10 +856,7 @@ function Definition({ target, context, def, onNavigate }: { target: DefinitionTa
       return (
         <button
           className="rv-definition-link"
-          onClick={() => {
-            onNavigate();
-            revealDefinition(target, def, navigate);
-          }}
+          onClick={() => onNavigate(target)}
           title={`${target.path}:${target.line}（未改动的部分）`}
           type="button"
         >
@@ -866,7 +868,11 @@ function Definition({ target, context, def, onNavigate }: { target: DefinitionTa
       const label = unit ? `${circledNumber(context.numbers.get(unit.unitId) ?? 0)} ${unit.title}` : `${basename(target.path)}:${target.line}`;
       const to = diffHref(target, context, searchParams);
       return (
-        <Link onClick={onNavigate} title={`${target.path}:${target.line}`} to={to}>
+        <Link onClick={event => {
+          if (event.button || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+          event.preventDefault();
+          onNavigate(target);
+        }} title={`${target.path}:${target.line}`} to={to}>
           跳到定义 → {label}
         </Link>
       );
@@ -1041,6 +1047,13 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
   const { active, cardRef, close, moveTo, pin, escapeRef, peek: defPeek, openPeek, setPeekTab, pushChain, popChain, closePeek, jumpRef } = controller;
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
+  // A gap has no hunk URL. Replay its line range on Forward, and discard
+  // an unclaimed request on navigation before another commit can mount it.
+  useEffect(() => {
+    const reveal = backOf(location.state, context.positionScope)?.reveal;
+    if (reveal && !returnOf(location.state, context.positionScope)) return requestReveal(reveal);
+  }, [location.key, location.state, context.positionScope]);
   const slice = active ? hover.slices[active.fileId] : undefined;
   const token: ReviewViewHoverToken | undefined = active ? (active.side === "old" ? slice?.oldTokens : slice?.tokens)?.[active.index] : undefined;
   const symbols: Readonly<Record<string, ReviewViewHoverSymbol>> = (active ? hover.slices[active.fileId]?.symbols : undefined) ?? EMPTY_SYMBOLS;
@@ -1283,14 +1296,29 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
     },
     [defPeek, referenceSource, referenceSourceCache, context.viewId],
   );
+  // All three entrances (token, type card and inline preview) share the same
+  // history entry and return to the exact side and token after lazy loading.
+  const jumpToDefinition = useCallback((anchor: HTMLElement, target: Extract<DefinitionTarget, { kind: "diff" | "gap" }>,
+    def: ReviewViewHoverDef | undefined) => {
+    const address = parseAddress(anchor.dataset.tok);
+    const file = address && context.files.find(candidate => candidate.fileId === address.fileId);
+    const path = address?.side === "old" ? file?.oldPath : file?.newPath;
+    const line = anchor.closest("code[data-number]")?.getAttribute("data-number");
+    const label = basename(path ?? "") + (line ? ":" + line : "");
+    if (scrollRoot.current) rememberReviewAnchor(scrollRoot.current, anchor, context.positionScope);
+    const go = (to: string, reveal?: RevealRequest) => navigate(to, { state: { rvBack: {
+      label: label || "原位置", scope: context.positionScope, ...(reveal && { reveal }),
+    } } });
+    if (target.kind === "diff") go(diffHref(target, context, searchParams));
+    else revealDefinition(target, def, searchParams, go);
+  }, [context, navigate, scrollRoot, searchParams]);
   const peekAction = useCallback(
     (action: PeekAction, def: ReviewViewHoverDef | undefined) => {
-      if (action.kind === "gitlab") return;
+      if (action.kind === "gitlab" || !defPeek) return;
+      jumpToDefinition(defPeek.anchor, action.target, def);
       closePeek();
-      if (action.kind === "open-diff") navigate(diffHref(action.target, context, searchParams));
-      else revealDefinition(action.target, def, navigate);
     },
-    [closePeek, context, navigate, searchParams],
+    [closePeek, defPeek, jumpToDefinition],
   );
   // Ctrl / ⌘ + click (or Enter) on a token: straight to its definition; a dependency's (nowhere to go) peeks instead.
   useEffect(() => {
@@ -1301,15 +1329,14 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
       if (!address || !jumped) return;
       const target = definitionTarget(jumped.def, definitionContext(address.fileId, jumped.line, anchor, address.side));
       close();
-      if (target?.kind === "diff") navigate(diffHref(target, context, searchParams));
-      else if (target?.kind === "gap") revealDefinition(target, jumped.def, navigate);
+      if (target?.kind === "diff" || target?.kind === "gap") jumpToDefinition(anchor, target, jumped.def);
       else if (target?.kind === "gitlab") window.open(target.url, "_blank", "noopener,noreferrer");
       else openPeek(anchor);
     };
     return () => {
       jumpRef.current = null;
     };
-  }, [jumpRef, hover.slices, definitionContext, close, navigate, context, searchParams, openPeek]);
+  }, [jumpRef, hover.slices, definitionContext, close, jumpToDefinition, openPeek]);
 
   // §18.8.4 a loading card follows its word: once the slice is here it moves (in place, same pin) to the
   // real token covering the word, or closes when the word has none; nothing coming (unavailable) closes it.
@@ -1483,20 +1510,23 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
     };
     const miniSymbol = peek && peek.anchor.closest(".rv-def-peek") ? peekSymbols[peek.id] : undefined;
     const levelRequest = peekRequest(defPeek);
-    const referenceProps = references && referenceSource && defPeek.side === "new"
+    const referenceProps = references && referenceSource && (defPeek.side === "new" || level.def?.side === "base")
       ? {
           load: loadReferences,
           loadSource: loadReferenceSource,
           here: { path: peekPath, line: peekToken.line },
           placeTarget: (path: string, place: ReviewViewReferencePlace) => {
-            const fileId = fileIdOfPath(context.files, path);
+            const fileId = defPeek.side === "old"
+              ? context.files.find(file => file.change !== "added" && file.oldPath === path)?.fileId
+              : fileIdOfPath(context.files, path);
             // Line -1: a place is never「here」, not even the reader's own line.
-            return definitionTarget({ path, line: place.line, ...(fileId ? { fileId } : {}) }, definitionContext(defPeek.fileId, -1, defPeek.anchor, "new"));
+            return definitionTarget({ path, line: place.line, ...(fileId ? { fileId } : {}),
+              ...(defPeek.side === "old" && { side: "base" as const }) }, definitionContext(defPeek.fileId, -1, defPeek.anchor, defPeek.side));
           },
           onAction: (action: PeekAction, path: string, place: ReviewViewReferencePlace) => peekAction(action, { path, line: place.line }),
           ...(level.def?.external ? { external: level.def.external } : {}),
           // §18.8.19 the preview's words hover (and drill) like the definition tab's, in the place's own file.
-          ...(lookupCall ? { lookup: { viewId: context.viewId, call: lookupCall, anchorOf: (path: string) => ondemandFiles.current[path], onOpen: pushChain, docSummary: hover.summary, components: { CardCode, DrillHeader } } } : {}),
+          ...(lookupCall && defPeek.side === "new" ? { lookup: { viewId: context.viewId, call: lookupCall, anchorOf: (path: string) => ondemandFiles.current[path], onOpen: pushChain, docSummary: hover.summary, components: { CardCode, DrillHeader } } } : {}),
         }
       : undefined;
     // §18.8.19 references: precise and code index first; without a precise list, the lookup session's.
@@ -1716,8 +1746,8 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
           goTo(trail.length - 1);
           return;
         }
-        // §18.8.18 Shift + Alt + Enter lists the level's references (new side only).
-        if (shown.def && active.side === "new" && context.references && ((event.shiftKey && event.altKey && event.key === "Enter") || (event.shiftKey && !event.altKey && event.key === "F12"))) {
+        // §18.8.18 Shift + Alt + Enter lists this level's references on its own commit.
+        if (shown.def && (active.side === "new" || shown.def.side === "base") && context.references && ((event.shiftKey && event.altKey && event.key === "Enter") || (event.shiftKey && !event.altKey && event.key === "F12"))) {
           event.preventDefault();
           openPeek(active.anchor, trail, "references");
           return;
@@ -1787,12 +1817,15 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
                 查看定义 <kbd>⌥↵</kbd>
               </button>
             ) : null}
-            {shown.def && active.side === "new" && context.references ? (
+            {shown.def && (active.side === "new" || shown.def.side === "base") && context.references ? (
               <button className="rv-peek-open rv-refs-open" onClick={() => openPeek(active.anchor, trail, "references")} title="查看引用（⇧⌥↵ / Shift+Alt+点击）" type="button">
                 查看引用 <kbd>⇧⌥↵</kbd>
               </button>
             ) : null}
-            <Definition context={context} def={shown.def} onNavigate={() => close()} target={target} />
+            <Definition context={context} onNavigate={destination => {
+              jumpToDefinition(active.anchor, destination, shown.def);
+              close();
+            }} target={target} />
             <ChangeBadge change={change} />
           </div>
           {source ? (
@@ -1847,7 +1880,7 @@ export async function lookupSource(call: LookupCaller, at: string, line: number,
 
 /** §18.8.18 the diff file at `path` (its new path). */
 function fileIdOfPath(files: readonly DiffFile[], path: string): string | undefined {
-  return files.find((file) => file.newPath === path)?.fileId;
+  return files.find((file) => file.change !== "deleted" && file.newPath === path)?.fileId;
 }
 
 function PinnedHeader({ onClose }: { onClose: () => void }) {

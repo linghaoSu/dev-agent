@@ -1,0 +1,52 @@
+.driver-popover.console-guide {
+  --driver-popover-font-family: var(--body-font);
+  width: 358px;
+  max-width: min(358px, calc(100vw - 24px));
+  min-width: 0;
+  padding: 20px 22px 18px;
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--t1);
+  overflow-wrap: anywhere;
+  box-shadow: 0 10px 44px rgb(16 20 42 / 15%), 0 2px 8px rgb(16 20 42 / 10%);
+}
+.console-guide .guide-kicker {
+  color: var(--ac-strong);
+  font: 600 12px/20px var(--body-font);
+  margin: 0 20px 9px 0;
+}
+.console-guide .driver-popover-title { color: var(--t1); font: 600 18px/1.5 var(--body-font); }
+.console-guide .driver-popover-description { color: var(--t2); font: 400 14px/1.77 var(--body-font); margin-top: 7px; }
+.console-guide .driver-popover-close-btn { color: var(--t3); top: 12px; right: 12px; font: 400 22px/1 var(--body-font); }
+.console-guide .driver-popover-footer { margin-top: 17px; align-items: center; }
+.console-guide .driver-popover-progress-text { color: var(--t3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.console-guide .driver-popover-footer-btn {
+  padding: 7px 12px;
+  font: 550 13px/19px var(--body-font);
+  border-radius: 7px;
+  background: var(--ac-strong);
+  border-color: var(--ac-strong);
+  color: var(--panel);
+  text-shadow: none;
+}
+.console-guide .driver-popover-footer-btn:hover { filter: brightness(.94); }
+.console-guide .guide-links { display: flex; flex-wrap: wrap; gap: 6px 13px; margin-top: 9px; }
+.console-guide .guide-links :is(a, button) {
+  color: var(--ac-strong);
+  font: 500 13px/21px var(--body-font);
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 1px 0;
+}
+.console-guide .guide-links :is(a, button):hover { text-decoration: underline; }
+.console-guide :is(a, button):focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
+.console-guide .driver-popover-arrow-side-left { border-left-color: var(--panel); }
+.console-guide .driver-popover-arrow-side-right { border-right-color: var(--panel); }
+.console-guide .driver-popover-arrow-side-top { border-top-color: var(--panel); }
+.console-guide .driver-popover-arrow-side-bottom { border-bottom-color: var(--panel); }
+.repo-picker .repo-existing-project { display: block; font-size: 12px; margin-top: 4px; }
+.project-connection-checks { margin-top: 12px; }
+.project-connection-checks summary, .oauth-login details summary { cursor: pointer; color: var(--ac-strong); }
+.project-connection-checks code { display: block; overflow-wrap: anywhere; }
+.project-connection-checks .project-readiness-items > div { padding-left: 0; }

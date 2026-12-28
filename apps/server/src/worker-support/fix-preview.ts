@@ -66,17 +66,26 @@ export async function readFixPreviewMr(client: Pick<FixPreviewClient, "getMergeR
   return mr;
 }
 
+const previewStages = new Map([
+  ["binding", "项目与预览地址匹配"], ["browser", "浏览器启动"], ["navigation", "页面加载"],
+  ["login", "登录"], ["check", "页面检查"], ["revision", "页面版本核对"],
+]);
+
 // No branch-supplied URLs, browser credentials, page content or error details cross the socket.
 async function runBrowser(input: PreviewInput, check: z.infer<typeof browser>, signal: AbortSignal) {
   const { projectId, iid, sourceBranch, taskId, sha } = input;
   const client = new Client("http://localhost", { socketPath: check.playwrightSocket, maxResponseSize: 512 });
+  let stage: string | undefined;
   try {
-    const { statusCode, body } = await client.request({
+    const { statusCode, headers, body } = await client.request({
       method: "POST", path: "/verify", signal, headers: { "content-type": "application/json" },
       body: JSON.stringify({ projectId, iid, sourceBranch, taskId, sha, previewUrl: check.previewUrl.replace("{iid}", String(iid)) }),
     });
     const text = await body.text();
     if (statusCode === 202) return;
+    if (statusCode === 422 && typeof headers["x-preview-stage"] === "string") {
+      stage = previewStages.get(headers["x-preview-stage"]);
+    }
     if (statusCode === 200) {
       const result = evidence.strict().parse(JSON.parse(text));
       if (result.sha === sha) return { ...result, taskId, source: "playwright" as const };
@@ -86,6 +95,7 @@ async function runBrowser(input: PreviewInput, check: z.infer<typeof browser>, s
   } finally {
     await client.destroy();
   }
+  if (stage) throw new Error(`Playwright 预览复验失败，未通过「${stage}」。`);
   throw new Error("Playwright 预览复验失败或页面版本与修复提交不一致。");
 }
 

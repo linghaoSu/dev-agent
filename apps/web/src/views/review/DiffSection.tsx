@@ -175,7 +175,7 @@ export interface DiffEnv {
   composer: ComposerState | null;
   gapComposer?: GapComposerState | null;
   composerTarget: ComposerTarget | null;
-  askQuestion?: { target: ComposerTarget | null; open: (target: ComposerTarget) => void };
+  askQuestion?: { target: ComposerTarget | null; open: (target: ComposerTarget) => void; addFile: (file: DiffFile) => void };
   closeComposer: () => void;
   suggestion: () => Promise<string | null>;
   onOpenEvidence: (id: string) => void;
@@ -1730,6 +1730,12 @@ function FileDiff({ file, unitHunks }: { file: DiffFile; unitHunks: DiffHunk[] |
           </code>
         </a>
         <CopyPathButton text={path} />
+        {env.askQuestion && !file.binary && (
+          <button className="rv-icon-btn" type="button" aria-label={"将文件 " + path + " 添加到对话"}
+            {...tip("将此文件的变更添加到对话")} onClick={() => env.askQuestion?.addFile(file)}>
+            <Icon name="finding" />
+          </button>
+        )}
         <span className="rv-file-stats">
           <span className="rv-ok">+{file.additions}</span>
           <span className="rv-danger">−{file.deletions}</span>

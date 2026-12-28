@@ -15,6 +15,8 @@ export interface ReviewViewFragment {
 export type ReviewViewAskSelection = {
   replyToQuestionId?: string;
   imageHashes?: string[];
+  /** Resolved in the authorized snapshot. No file contents are stored with the question. */
+  fileReferences?: Array<{ fileId: string; oldPath: string; newPath: string }>;
   viewId: string;
   viewTaskId: string;
   projectId: number;
