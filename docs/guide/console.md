@@ -146,7 +146,9 @@ Each question uses the current PR title, description, commits, public discussion
 
 Hover over a citation or focus it with the keyboard. The preview and matching lines already visible in the diff are highlighted. Click the link, the preview or **查看完整上下文** to read the surrounding code. Use ← and → to switch between citations in the answer. Esc returns to the answer. After opening a cited change in the diff, use **返回 回答** or browser Back. Source reads use the current viewer’s access to the pinned revision.
 
-On Docker and Substrate, the owner can stop pending or running work and follow up on a completed or stopped question. Follow-ups retain conversation history. Code selections, hunks, files and images apply to one turn only. Choose **新对话** to start a separate conversation.
+On Docker and Substrate, type and send to continue the current conversation with its history and visibility. When you reopen a review, the panel resumes your latest conversation on that revision. Code selections, hunks, files and images apply to one turn only.
+
+Choose **新对话** (New chat) in the upper right to start a separate, private conversation. The composer keeps your unsent draft and attachments.
 
 When a failure is confirmed, the panel can identify a launch failure, an answer timeout or a model service error. Choose **重新编辑** (Edit again) to restore the question, available code excerpts and original parent in an empty composer. Check the draft before sending. Existing drafts stay intact. Images are available only for the original turn. If the original answer, excerpts or images are unavailable, choose **复制问题** (Copy question) and follow the prompts to select the context again.
 
@@ -160,7 +162,7 @@ When the composer says **引导当前回答，不中断**, send a text instructi
 
 When the composer says **引导会先停止当前回答**, sending stops the question and starts a new follow-up task. Docker uses this mode. Substrate uses it when live steering is unavailable or you add code or images.
 
-Click **追问** to follow up on a previous answer or × to detach. Click **停止** to interrupt an answer. Type new instructions and click the arrow or press Enter to redirect. If the answer has already finished, check it before retrying.
+To resume an earlier turn, choose **从这里继续** (Continue from here) beside its answer heading. Click **停止** to interrupt an answer. Type new instructions and click the arrow or press Enter to redirect. If the answer has already finished, check it before retrying.
 
 Where supported, paste PNG, JPEG or WebP images into the composer. Click a thumbnail to preview, press Esc to dismiss the preview or click × to remove it. The launcher count includes images. Include up to four images, each up to 1 MiB and 2 MiB total. History shows the image count only. Paste the images again to include them in a follow-up.
 

@@ -2,7 +2,7 @@ import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
 import { questionCitationTarget, questionCitations, type DiffFile } from "@ci-agent/shared";
 import { EvidenceCodeDialog, EvidenceHoverLayer, type EvidenceSourceBackend } from "./EvidenceCode.tsx";
 import { StickToBottom as Conversation, type StickToBottomContext } from "use-stick-to-bottom";
-import { MessagesSquare, PanelLeft, PanelRight, Paperclip, Sparkles, X } from "lucide-react";
+import { MessagesSquare, PanelLeft, PanelRight, Paperclip, Reply, Sparkles, SquarePen, X } from "lucide-react";
 import { Attachment, AttachmentAction, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "../../components/ui/attachment.tsx";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "../../components/ui/input-group.tsx";
 import { Markdown } from "../../components/ai-elements/markdown.tsx";
@@ -26,6 +26,10 @@ const latest: HistoryPosition = { query: "", offset: 0 };
 
 const suggestions = ["概括这次修改和影响范围", "哪些改动最容易引入回归？", "有哪些值得补充的测试？"];
 const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败，请稍后重试", CANCELLED: "已取消" };
+
+function canContinue(row: ReviewQuestion) {
+  return !row.readOnly && row.canFollowUp === true && row.status !== "FAILED";
+}
 
 function questionStatus({ status, admissionFailed, failureReason }: PrivateRow, archived: boolean) {
   if (archived && (status === "RUNNING" || status === "PENDING")) return "旧版未完成";
@@ -87,7 +91,8 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
   const busy = posting || reading;
   const [submitted, setSubmitted] = useState<string | null>(null);
   const attempt = useRef<QuestionAttempt | null>(null);
-  const [replyId, setReplyId] = useState<string | null>(null);
+  // Only the first authorized read chooses a conversation. null keeps a new draft independent across polls.
+  const [replyId, setReplyId] = useState<string | null>();
   const [quoted, setQuoted] = useState(false);
   const [queuedFor, setQueuedFor] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
@@ -137,11 +142,11 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
     if (!verified || !source) setSourceId("");
   }, [verified, source]);
   const seeking = hasMore && (matches.length <= offset + pageSize || missingAnchor);
-  const requested = useRef({ query: "", minimum: pageSize + 1, through: [] as string[] });
+  const requested = useRef({ query: "", minimum: pageSize + 1, through: [] as string[], resumeOwn: false });
   useLayoutEffect(() => {
-    requested.current = { query: history.query, minimum: offset + pageSize + 1,
+    requested.current = { query: history.query, minimum: offset + pageSize + 1, resumeOwn: replyId === undefined && !archived && !readOnly,
       through: [history.anchor, replyId, submitted].filter((id): id is string => Boolean(id)) };
-  }, [history, offset, replyId, submitted]);
+  }, [history, offset, replyId, submitted, archived, readOnly]);
   useEffect(() => {
     if (!verified || !seeking || loadError) return;
     const timer = window.setTimeout(() => setRefresh(value => value + 1), history.query ? 300 : 0);
@@ -157,7 +162,7 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const reply = questions.find(row => !row.readOnly && row.id === replyId && row.canFollowUp === true && row.status !== "FAILED");
+  const reply = questions.find(row => row.id === replyId && canContinue(row));
   const active = reply?.status === "PENDING" || reply?.status === "RUNNING";
   const steer = reply?.status === "RUNNING" && reply.canSteer === true && !items.length && !images.length;
   // Once a running turn offered live steering, a transient capability loss
@@ -242,7 +247,13 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
             ...(stopped.current.has(row.id) && { status: "CANCELLED" as const, answer: null, canSteer: false }),
           }));
         });
-        setReplyId(id => rows.some(row => row.id === id && row.status === "FAILED") ? null : id);
+        setReplyId(id => {
+          if (id === null || archived || readOnly) return null;
+          const target = id === undefined ? rows.find(row => !row.readOnly) : rows.find(row => row.id === id);
+          if (!target) return id ?? null;
+          if (target.status === "FAILED") return target.replyToQuestionId ?? null;
+          return canContinue(target) ? target.id : null;
+        });
         setLoadError(null);
         retryDelay = 4000;
         if (inProgress.length ||
@@ -298,8 +309,8 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
     </select>
   );
 
-  const focusReply = (id: string | null) => {
-    if (id) setDraftVisibility("private");
+  const focusReply = (id: string | null, visibility: QuestionVisibility = "private") => {
+    setDraftVisibility(visibility);
     setQuoted(Boolean(id));
     setReplyId(id);
     requestAnimationFrame(() => panel.current?.querySelector("textarea")?.focus());
@@ -329,28 +340,27 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
     (!sameQuestionRevision(selection, revision) || sameQuestionRevision(selection, staleRevision));
   const renderRecovery = (row: PrivateRow) => {
     const parentId = row.replyToQuestionId ?? null;
-    const parent = parentId && questions.find(prior => prior.id === parentId && prior.canFollowUp &&
+    const parent = parentId && questions.find(prior => prior.id === parentId && canContinue(prior) &&
       (prior.status === "COMPLETED" || prior.status === "CANCELLED"));
     const restored = revision && recoverQuestionSelections(row, revision, files);
     const canRestore = row.fileIds?.length || row.hunks?.length || row.scope !== "review" || parent || canAskReview;
     if (!restored || row.attachmentCount || (parentId && !parent) || !canRestore) {
       return <div className="rv-discussion-body rv-muted"><small>
         请复制问题后重试。
-        {parentId && (parent ? "请在原回答下选择「追问」。" : "原回答暂时无法追问。")}
+        {parentId && (parent ? "请在原回答标题栏选择「从这里继续」。" : "原回答暂时无法追问。")}
         {Boolean(row.fileIds?.length || row.hunks?.length) && "请重新添加对应文件或变更块。"}
         {row.scope !== "review" && "请定位代码，重新选择并添加到对话。"}
         {Boolean(row.attachmentCount) && "原图片未保存，请重新添加。"}
       </small></div>;
     }
-    const occupied = Boolean(text || items.length || images.length || (replyId && replyId !== parentId && replyId !== row.id));
+    const occupied = Boolean(text || items.length || images.length || (explicitReply && replyId !== parentId && replyId !== row.id));
     return <>
       <button type="button" className="rv-btn" disabled={busy || unavailable || occupied} onClick={() => {
         attempt.current = null;
         setError("");
         if (restored.length) onRestore(restored);
         setText(row.question);
-        if (!parentId) setDraftVisibility(row.visibility ?? "private");
-        focusReply(parentId);
+        focusReply(parentId, parentId ? "private" : row.visibility);
       }}>重新编辑</button>
       {occupied && <small className="rv-muted"> 请先处理当前草稿或引用。</small>}
     </>;
@@ -427,7 +437,7 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
         setImages([]);
         setDraftVisibility("private");
         setQuoted(false);
-        setReplyId(canAskReview || reply ? next : null);
+        setReplyId(next);
       }
     } catch (failure) {
       if (!mounted.current) return;
@@ -498,6 +508,10 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
             <MessagesSquare size={19} aria-hidden="true" />
             <div><h2>智能问答</h2><small>{archived ? "旧版本 · 只读" : "当前 PR · " + (readOnly ? "只读" : verified && active ? "正在回答" : "全部变更")}</small></div>
           </div>
+          {verified && !archived && !readOnly && <button className="rv-btn" type="button" disabled={busy || unavailable || !replyId}
+            onClick={() => { focusReply(null); browse(latest); }}>
+            <SquarePen size={14} aria-hidden="true" />新对话
+          </button>}
           <button className="rv-icon-btn" onClick={() => setLeft(!left)} type="button"
             title={left ? "移至右侧" : "移至左侧"} aria-label={left ? "移至右侧" : "移至左侧"}>
             {left ? <PanelRight size={16} /> : <PanelLeft size={16} />}
@@ -596,6 +610,9 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
                     <span className="rv-question-status" data-status={question.status}>
                       {questionStatus(question, archived)}
                     </span>
+                    {!archived && !readOnly && canContinue(question) && question.id !== replyId &&
+                      <button type="button" className="rv-icon-btn" disabled={busy} onClick={() => focusReply(question.id)}
+                        title="从这里继续" aria-label="从这里继续"><Reply size={15} aria-hidden="true" /></button>}
                     {question.answer && <CopyPathButton text={question.answer} label="复制回答" ariaLabel="复制回答" />}
                     {(question.status === "FAILED" || question.status === "CANCELLED") && <CopyPathButton text={question.question} label="复制问题" ariaLabel="复制问题" />}
                   </div>
@@ -608,10 +625,6 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
                     }}>{question.answer}</Markdown>
                   </div>}
                   {!archived && !readOnly && !question.readOnly && (question.status === "FAILED" || question.status === "CANCELLED") && renderRecovery(question)}
-                  {!archived && !readOnly && !question.readOnly && question.canFollowUp === true && question.status !== "FAILED" && question.id !== replyId && <button type="button" disabled={busy}
-                    className="rv-btn" onClick={() => focusReply(question.id)}>
-                    {question.status === "PENDING" || question.status === "RUNNING" ? "引导或停止" : "追问"}
-                  </button>}
                 </section>
               ))}
               {verified && submitted && !questions.some(({ id }) => id === submitted) && <p role="status">等待处理</p>}
@@ -636,8 +649,7 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
               <InputGroupAddon align="block-start" className="rv-composer-anchor">
                 {(explicitReply || items.length > 0) && <AttachmentGroup aria-label="对话引用" className="rv-chat-context">
                   {explicitReply && <Attachment size="xs" className="rv-chat-ref">
-                    <AttachmentTitle>{reply ? (active ? "引导 · " : "追问 · ") + reply.question.slice(0, 70) : questions.some(row => row.id === replyId) ? "本轮不可追问，请取消关联。" : "正在确认本轮状态…"}</AttachmentTitle>
-                    <AttachmentAction type="button" className="rv-icon-btn" disabled={busy} onClick={() => focusReply(null)} aria-label="取消追问"><X size={14} /></AttachmentAction>
+                    <AttachmentTitle>{reply ? (active ? "引导 · " : "追问 · ") + reply.question.slice(0, 70) : questions.some(row => row.id === replyId) ? "本轮不可追问，请选择新对话。" : "正在确认本轮状态…"}</AttachmentTitle>
                   </Attachment>}
                   {items.map((item, i) => <Attachment size="xs" className="rv-chat-ref" key={JSON.stringify(item)}>
                     <details><summary><AttachmentTitle>{item.label} · {"anchor" in item
@@ -652,8 +664,6 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
                   </Attachment>)}
                 </AttachmentGroup>}
                 {!items.length && !replyId && <span>当前 PR</span>}
-                {replyId && !explicitReply && <button type="button" className="rv-btn" disabled={busy}
-                  aria-label="取消追问" onClick={() => focusReply(null)}>新对话</button>}
                 {images.length > 0 && <AttachmentGroup className="rv-private-images">{images.map((image, index) =>
                   <Attachment size="xs" key={index} className="rv-chat-ref">
                     <AttachmentMedia variant="image">
