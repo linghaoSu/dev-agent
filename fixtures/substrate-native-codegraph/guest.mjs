@@ -374,7 +374,8 @@ if (process.argv[2] === "--docker") {
       void (async () => {
         if (mode === "mr-recovery") {
           const name = "TestImplementationCandidateExportsChangesWithoutMovingHead";
-          const { stdout } = await exec("/fixture/mr-recovery.test", ["-test.v", "-test.run=^" + name + "$", "-test.timeout=60s"]);
+          const { stdout } = await exec("/fixture/mr-recovery.test", ["-test.v", "-test.run=^" + name + "$", "-test.timeout=60s"])
+            .catch(error => { throw new Error((error.stdout || error.message).slice(0, 3000)); });
           assert.ok(stdout.includes("--- PASS: " + name), "The isolated Runner recovery test must run to completion");
           return [{ mode, preserved: true }];
         }

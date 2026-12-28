@@ -35,15 +35,25 @@ export function createDockerMrWorkspaceFence(db: PrismaClient) {
     const marker = await db.$transaction(async tx => {
       await lockDockerMrWorkspace(tx, projectId, iid);
       if (await hasDockerMrWorkspaceWriter(tx, projectId, iid, "session")) return;
-      if (stopped && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
+      if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
+        // A replacement claim fences the old owner's dispatch. After dispatch only
+        // a confirmed stop can release that attempt, even if its claim expired.
         await tx.$executeRaw`DELETE FROM "AxCredentialReservation" r USING "Task" original, "Task" current_task
-          WHERE r.key = ${"docker-mr-worker:" + stopped.runOwner} AND r.backend = 'docker'
-            AND r."attemptId" = ${stopped.runOwner} AND r."taskId" = ${stopped.taskId}
+          WHERE r.key = ('docker-mr-worker:' || r."attemptId") AND r.backend = 'docker'
             AND r."dockerWorkspaceProjectId" = ${projectId} AND r."dockerWorkspaceMergeRequestIid" = ${iid}
             AND r."executionJson" = '{"workspaceWriter":"worker"}'::jsonb
-            AND original.id = r."taskId" AND original."payloadJson"#>>'{mrImplementation,runOwner}' = r."attemptId"
+            AND original.id = r."taskId" AND original.trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION'
             AND current_task.id = ${task.id} AND current_task.status = 'RUNNING' AND current_task."runOwner" = ${runOwner}
-            AND current_task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')`;
+            AND current_task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+            AND ((r."taskId" = ${stopped?.taskId ?? null} AND r."attemptId" = ${stopped?.runOwner ?? null}
+                AND original."payloadJson"#>>'{mrImplementation,runOwner}' = r."attemptId")
+              OR (r."attemptId" <> current_task."runOwner"
+                AND (original.id = current_task.id OR (original.status IN ('FAILED', 'CANCELLED')
+                  AND original.id = current_task."payloadJson"#>>'{approvedPlan,retryOfTaskId}'))
+                AND (original."workerPhase" = 'PREPARING' OR (original."workerPhase" IS NULL
+                  AND original."workspacePath" IS NULL AND original."containerId" IS NULL))
+                AND original."runnerExecutionJson" IS NULL AND original."dockerRetainedExecutionJson" IS NULL
+                AND original."payloadJson"#>>'{mrImplementation,runOwner}' IS DISTINCT FROM r."attemptId"))`;
       }
       const [busy] = await tx.$queryRaw<Array<{ busy: boolean }>>`SELECT EXISTS (
         SELECT 1 FROM "AxCredentialReservation" r JOIN "Task" t ON t.id = r."taskId"

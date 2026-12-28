@@ -34,7 +34,7 @@ import type { ActorIdentity, AgentName, ReviewScope, SlashCommand, Task, Trigger
 import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-plan.ts";
 
 import { isPinnedSubstrateReview, payloadWithRunnerRoute, payloadWithSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
-import { readDockerMrPublication } from "../runtime/docker/approved-mr.ts";
+import { beforeDockerMrDispatch, implementationAttempt, readDockerMrPublication } from "../runtime/docker/approved-mr.ts";
 import { readPublishedSubstrateApprovedMr } from "../runtime/substrate/approved-mr-publication.ts";
 import { readPlanArchive } from "../runtime/substrate/approved-implementation.ts";
 import { canReadFixPreview, fixPreviewCheck, previewFailureMessage, previewSummary, verifyFixPreview, type FixPreviewAttempt } from "../worker-support/fix-preview.ts";
@@ -566,9 +566,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     }
   }
   if (mrPlan.approved) {
-    if (!isPinnedSubstrateReview(sourceTask) && isRecord(sourceTask.payload) && !sourceTask.payload.mrImplementation &&
-        (sourceTask.workerPhase === "EXECUTING" || sourceTask.runnerExecution || sourceTask.payload.taskBranchReadback ||
-          (sourceTask.startedAt && sourceTask.workspacePath && sourceTask.workerPhase !== "PREPARING"))) {
+    if (!isPinnedSubstrateReview(sourceTask) && !implementationAttempt(sourceTask) && !beforeDockerMrDispatch(sourceTask)) {
       return { statusCode: 409, body: { error: "原 Docker 任务缺少停写或推送凭证，已保留原工作区，请先核对远端。" } };
     }
     const plan = mrPlan.approved;

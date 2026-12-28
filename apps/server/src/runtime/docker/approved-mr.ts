@@ -28,6 +28,12 @@ export function implementationAttempt(task: Task): Execution | undefined {
   return (task.payload as { mrImplementation?: Execution } | undefined)?.mrImplementation;
 }
 
+export function beforeDockerMrDispatch(task: Task): boolean {
+  return !implementationAttempt(task) && !task.runnerExecution && task.workerPhase !== "EXECUTING"
+    && !(task.payload as { taskBranchReadback?: unknown } | undefined)?.taskBranchReadback
+    && (!task.startedAt || task.workerPhase === "PREPARING" || (!task.workspacePath && !task.containerId));
+}
+
 export function verifyMrAttempt(source: Task, current: Task, root: string) {
   const attempt = implementationAttempt(source);
   const mr = source.mergeRequest;

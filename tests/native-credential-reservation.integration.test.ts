@@ -114,6 +114,29 @@ integration("Native credential ownership in PostgreSQL", () => {
     await sweep(false);
   });
 
+  it("releases an abandoned preparing writer only for its approved manual retry", async () => {
+    const store = new PrismaTaskStore(first);
+    const fence = createDockerMrWorkspaceFence(second);
+    const claim = async (retryOfTaskId?: string) => {
+      const runOwner = randomUUID();
+      const task = await store.createTask({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", agent: "codex",
+        project: { id: 1, pathWithNamespace: "test/docker" }, dedupeSuffix: runOwner,
+        mergeRequest: { iid: 22, sourceBranch: "feature", targetBranch: "main" },
+        payload: { approvedPlan: retryOfTaskId ? { retryOfTaskId } : {} } });
+      await store.claimProcessTask({ taskId: task.id, runOwner, now: new Date().toISOString(),
+        claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "PREPARING" });
+      return { task, release: await fence(task, runOwner) };
+    };
+    const previous = await claim();
+    expect(previous.release).toBeDefined();
+    await store.updateTask(previous.task.id, { status: "FAILED" });
+    expect((await claim(randomUUID())).release).toBeUndefined();
+    const retry = await claim(previous.task.id);
+    expect(retry.release).toBeDefined();
+    await retry.release!();
+    expect(await first.axCredentialReservation.count()).toBe(0);
+  });
+
   it("hands off a confirmed stopped MR writer once and retires it after a recovered publication", async () => {
     const store = new PrismaTaskStore(first);
     const project = { id: 1, pathWithNamespace: "test/docker" };
@@ -124,14 +147,23 @@ integration("Native credential ownership in PostgreSQL", () => {
       trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: { gitlabUserId: 7, username: "alice" },
       containerId: "fixture", workspacePath: root, payload: { approvedPlan } });
     const claim = async (runOwner: string) => store.claimProcessTask({ taskId: task.id, runOwner,
-      now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "EXECUTING" });
-    const original = randomUUID(), replacement = randomUUID();
+      now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(),
+      workerPhase: "PREPARING", preserveDockerRetainedPhase: true });
+    const preparing = randomUUID(), original = randomUUID(), replacement = randomUUID();
     const intent = { taskId: task.id, runOwner: original, containerName: "fixture", workspacePath: root, headSha,
       serverPublishedMr: true as const, containerId: "d".repeat(64), imageId: "sha256:" + "e".repeat(64),
       execId: "3".repeat(64), commandHash: "4".repeat(64), engineId: "fixture" };
     const fence = createDockerMrWorkspaceFence(second);
-    await claim(original);
+    await claim(preparing);
+    const abandoned = await fence(task, preparing);
+    expect(abandoned).toBeDefined();
+    await store.updateTask(task.id, { runClaimUntil: new Date(0).toISOString() });
+    expect(await fence(task, original)).toBeUndefined(); // Expiry alone cannot transfer the writer.
+    expect((await claim(original))?.workerPhase).toBe("PREPARING");
     expect(await fence(task, original)).toBeDefined();
+    await abandoned!();
+    await store.updateTask(task.id, { workerPhase: "EXECUTING" });
+    expect(await store.recordDockerRetainedExecution({ ...intent, runOwner: preparing })).toBe(false);
     expect(await store.recordDockerRetainedExecution(intent)).toBe(true);
     await store.updateTask(task.id, { runClaimUntil: new Date(0).toISOString() });
     await claim(replacement);

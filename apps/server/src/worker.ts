@@ -141,7 +141,7 @@ import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget }
 import { publishSubstrateApprovedIssueDraft } from "./runtime/substrate/approved-issue-publication.ts";
 import { directWriteBinding, isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
 import { recordTaskBranch } from "./worker-support/branch-readback.ts";
-import { dockerApprovedMr, hasDockerMrPublication, implementationAttempt, publishDockerMr, readDockerMrPublication, recoveryFor, verifyMrAttempt, type MrRecovery } from "./runtime/docker/approved-mr.ts";
+import { beforeDockerMrDispatch, dockerApprovedMr, hasDockerMrPublication, implementationAttempt, publishDockerMr, readDockerMrPublication, recoveryFor, verifyMrAttempt, type MrRecovery } from "./runtime/docker/approved-mr.ts";
 import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr, type MrCandidate } from "./runtime/substrate/approved-mr-publication.ts";
 import { SubstratePublicationPending } from "./runtime/substrate/publication-pending.ts";
 import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
@@ -3444,7 +3444,7 @@ export class Worker {
     if (!source || (!automatic && source.status !== "FAILED" && source.status !== "CANCELLED")) {
       throw new Error("无法确认原实施任务已停止。");
     }
-    if (!automatic && !implementationAttempt(source) && !source.startedAt && !source.runnerExecution) {
+    if (!automatic && beforeDockerMrDispatch(source)) {
       admitted.mrHandoff = { mode: "fresh", missing: payload.mrWorkspaceMode !== "fresh", automatic };
       return true;
     }

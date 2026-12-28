@@ -378,7 +378,7 @@ describe("task execution evidence", () => {
 describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
   it.each([
     "review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker", "restart",
-    "manual", "manual_fresh", ...(backend === "docker" ? ["restart_again", "restart_missing"] : []),
+    "manual", "manual_fresh", ...(backend === "docker" ? ["restart_again", "restart_missing", "manual_preparing"] : []),
     "agy_proposal", "retry_preview", "concurrent_push_retry_preview", "retry_git_readback", "agy_retry_preview", "agy_retry_git_readback",
   ])("binds the first %s to a plan, then publishes only after approval", async scenario => {
     const agy = scenario.startsWith("agy_");
@@ -695,7 +695,14 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       const approved = await post(approval);
       expect(approved.status).toBe("queued");
       expect(await effect(approved.taskId)).toBeUndefined();
-      if (restart && !native) {
+      if (scenario === "manual_preparing") {
+        await store.updateTask(approved.taskId, { startedAt: new Date().toISOString(), workerPhase: "PREPARING" });
+        duringRepair = async () => {
+          expect((await store.getTask(approved.taskId))?.payload).toMatchObject({
+            mrRecovery: { automatic: false, missing: true, mode: "fresh" },
+          });
+        };
+      } else if (restart && !native) {
         const taskId = approved.taskId, runOwner = "interrupted-worker";
         const workspacePath = approvedMrWorkspacePath(config.workspaceRoot, 123, 45, 1, { taskId, runOwner });
         const original = { taskId, runOwner, workspacePath, containerName: "original", headSha: base, serverPublishedMr: true as const,
@@ -6280,7 +6287,7 @@ describe("webhook async preparation", () => {
       publicSourceUrl: "https://example.test/plan.md", plannotatorUrl: "https://example.test/plan" });
     const grant = { project: plan.project, mergeRequestIid: 45, headSha, sourceBranch: "feature", gitlabUserId: 7 };
     const options = { project: plan.project, scopedMrImplementation: grant, modelProvider: "codex-native-oauth",
-      allowApprovedMrImplementation: true } as unknown as ConstructorParameters<typeof SubstrateReviewDispatcher>[0];
+      receipts: { gitCandidate: async () => undefined }, allowApprovedMrImplementation: true } as unknown as ConstructorParameters<typeof SubstrateReviewDispatcher>[0];
     const dispatcher = new SubstrateReviewDispatcher({ ...options, scopedMrImplementation: undefined,
       project: { id: 5, pathWithNamespace: "group/primary" } }, scoped ? [new SubstrateReviewDispatcher(options)] : []);
     const live = { project_id: 123, iid: 45, source_project_id: 123, target_project_id: 123, source_branch: "feature",
@@ -6289,6 +6296,7 @@ describe("webhook async preparation", () => {
     const { gitlab, cache } = enforceGateDeps(store, config);
     const app = await createServerApp({ config, store, queue, runner: {} as DockerAgentRunner,
       gitlabClient: { getMergeRequest, createMergeRequestNote: async () => ({ id: 901 }) },
+      nativeReviewScope: task => dispatcher.forTask(task).supportsScope(task),
       launchGate: createTaskLaunchGate({ gitlab, cache, config, store,
         runnerSupport: createAddonRunnerSupport(config, dispatcher) }) });
     let note = 500;
