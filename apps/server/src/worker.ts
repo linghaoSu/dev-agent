@@ -1550,6 +1550,20 @@ export class Worker {
     }, async phase => {
       const current = await this.ensureTaskRunnableForRunner(task, runOwner);
       if (needsCredential) await this.assertCredentialResolutionStillUsable(task, selected);
+      const restart = (current.payload as { mrRestartRequest?: string })?.mrRestartRequest;
+      if (current.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && restart && !recoveryFor(current)?.automatic) {
+        await loadSubstrateApprovedImplementation(this.store, current.id, runOwner);
+        const auth = await this.resolveFinalActorWriteAuthForTask(current);
+        if (!auth.ok || await this.readAuthorizedDirectMrSource(current, auth.token, signal) !== current.headSha) {
+          throw new Error("批准人或原 MR 源分支已变化，不能自动恢复。");
+        }
+        await substrateReview?.verifyScopedMrPublication(current, signal);
+        if (!await this.store.setTaskPayloadKeyIfStatus({ id: current.id, status: "RUNNING", liveRunOwner: runOwner,
+          key: "mrRecovery", value: { automatic: true, mode: "inherit", missing: false, actorUid: restart } })) {
+          throw new Error("原生实施任务的执行权已变化。");
+        }
+        await this.store.addLog(current.id, "system", "自动重跑 1/1，原生 Runner 从已验证的工作区继续。");
+      }
       if (phase === "review-browser-start") {
         await assertReviewBrowserAllowed(current, this.store, this.preparation.gitlabClient,
           probe => Boolean(substrateReview?.usesPlaywright?.(probe)), signal);

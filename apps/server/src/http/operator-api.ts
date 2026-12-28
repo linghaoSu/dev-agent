@@ -52,6 +52,7 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
         delete visible.mrPublication;
         delete visible.mrImplementation;
         delete visible.mrRecovery;
+        delete visible.mrRestartRequest;
         delete visible.mrStopped;
         const reuse = visible.runnerContextReuse;
         if (reuse && typeof reuse === "object" && "previous" in reuse && reuse.previous && typeof reuse.previous === "object") {

@@ -74,6 +74,10 @@ function claimCleanup(db: ReaperDb, candidate: CleanupCandidate): Promise<string
         revision = revision + 1, "updatedAt" = CURRENT_TIMESTAMP, "browserSealUntil" = NULL, "browserSeal" = NULL
       WHERE "runId" = ${runId} AND revision = ${revision} AND state <> 'released'
         AND NOT (${activePlanEditor})
+        AND NOT EXISTS (SELECT 1 FROM "Task" t JOIN "SubstrateReviewReceipt" receipt ON receipt."taskId" = t.id
+          WHERE t.id = ${taskId} AND receipt."runId" = ${runId} AND t.trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION'
+            AND t.status = 'CANCELLED' AND receipt."managerKey" IS NOT NULL AND receipt."mrWorkspace" IS NULL
+            AND t."completedAt" > (clock_timestamp() AT TIME ZONE 'UTC') - interval '60 seconds')
         AND ("browserSealUntil" IS NULL OR "browserSealUntil" <= (clock_timestamp() AT TIME ZONE 'UTC'))
         AND "sessionId" IS NOT DISTINCT FROM ${sessionId}::text
         AND ("sessionTeardownUntil" IS NULL OR "sessionTeardownUntil" <= (clock_timestamp() AT TIME ZONE 'UTC'))

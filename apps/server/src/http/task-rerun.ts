@@ -578,7 +578,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     const prior = isRecord(createInput.payload) ? createInput.payload : {};
     const payload = { ...prior, approvedPlan: pin, runnerContextReuse: runnerContextReuseDisabled("mr_fix_plan"),
       mrWorkspaceMode: input.options?.workspaceMode ?? "inherit" };
-    for (const key of ["taskBranchReadback", "mrImplementation", "mrRecovery", "mrStopped", "mrPublication", "nativeResume", "substratePublicationReconciliationAttempts"]) {
+    for (const key of ["taskBranchReadback", "mrImplementation", "mrRecovery", "mrRestartRequest", "mrStopped", "mrPublication", "nativeResume", "substratePublicationReconciliationAttempts"]) {
       delete (payload as Record<string, unknown>)[key];
     }
     createInput.payload = payload;

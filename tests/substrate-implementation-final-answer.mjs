@@ -59,7 +59,7 @@ const runId = randomUUID(), actorUid = randomUUID();
 const input = {
   runId, actorUid, targetSha, baseSha: targetSha, targetBranch: "main", prompt: "Synthetic implementation",
   repositoryUrl: "https://git.example.test/team/repo.git",
-  ...(mode === "declined-mr" ? { outputKind: "approved-mr-implementation", sourceBranch: "topic" }
+  ...(mode === "declined-mr" ? { outputKind: "approved-mr-implementation", sourceBranch: "topic", supportsMrRecovery: true }
     : { outputKind: "approved-issue-implementation", issueIid: 42 }),
   approvedPlan: { artifactId: randomUUID(), planHash: "a".repeat(64) },
   supportsFailureStage: true, ...(mode !== "legacy" && { supportsFinalAnswerFailure: true }),
@@ -91,13 +91,27 @@ writeFileSync("/run/ci-agent-checkout/checkout.json", JSON.stringify({ ...input,
 
 const network = globalThis.fetch;
 const runPath = `${origin}/internal/substrate/runs/${runId}`;
-let key, callback;
+let key, callback, savedWorkspace;
 globalThis.fetch = async (url, init) => {
   if (url.startsWith("http://127.0.0.1:8091/")) return network(url, init);
   if (url === origin + "/internal/substrate/run/input") return Response.json(input);
   if (url === runPath + "/manager-key") {
     key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: JSON.parse(init.body).publicKey }, format: "jwk" });
     return new Response(null, { status: 204 });
+  }
+  if (url === runPath + "/mr-workspace") {
+    const proof = Buffer.from(`ci-agent.substrate.review.mr-workspace.v1\n${runId}\n${actorUid}\n`);
+    assert(verify(null, Buffer.concat([proof, createHash("sha256").update(init.body).digest()]), key,
+      Buffer.from(init.headers["x-dev-agent-manager-signature"], "base64url")));
+    const body = JSON.parse(init.body);
+    assert.equal(body.targetSha, targetSha);
+    if (body.op === "save") {
+      assert.equal(createHash("sha256").update(body.changes).digest("hex"), body.digest);
+      savedWorkspace = JSON.parse(body.changes);
+      return Response.json({ saved: true });
+    }
+    assert(["status", "open"].includes(body.op));
+    return Response.json({ cancelled: false });
   }
   assert.equal(callback, undefined);
   assert(url === runPath + "/result" || url === runPath + "/git-candidate");
@@ -118,6 +132,7 @@ try {
   assert.equal(process.exitCode ?? 0, 0);
   const runnerResult = JSON.parse(readFileSync("/run/ci-agent-output/result.json", "utf8"));
   assert.equal(runnerResult.exitCode, fixture.stage ? 1 : 0);
+  if (input.supportsMrRecovery) assert.equal(savedWorkspace.baseSha, targetSha);
   if (fixture.stage) {
     assert.deepEqual(callback, { kind: "result", body: { targetSha, status: "failed", stage: fixture.stage, exitCode: 1 } });
   } else if (mode === "accepted") {

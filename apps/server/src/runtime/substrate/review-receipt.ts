@@ -364,7 +364,7 @@ function scopedMrReceipt(scope: ScopedMrImplementation) {
         AND task."approvalActorJson"->'gitlabUserId' = to_jsonb(${scope.gitlabUserId}::bigint))))`;
 }
 
-function matchingReceipt(actor: SubstrateActorIdentity, runId?: string, media = false) {
+function matchingReceipt(actor: SubstrateActorIdentity, runId?: string, media = false, mrHandoff = false) {
   return Prisma.sql`FROM "SubstrateReviewReceipt" AS receipt
     JOIN "Task" AS task ON task.id = receipt."taskId" AND ${receiptRunScope}
     JOIN "SubstrateActorRun" AS run ON run."runId" = receipt."runId"
@@ -372,7 +372,10 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string, media = 
     WHERE run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
       AND run."actorUid" = ${actor.uid} AND run.state IN ('starting', 'running')
       AND ${actor.epoch === undefined ? Prisma.sql`run."reviewScope" IS NULL` : Prisma.sql`run."runId" = ${actor.epoch}`}
-      AND (task.status = 'RUNNING' ${media ? Prisma.sql`OR (${cancelledUpload})` : Prisma.empty}) AND task."headSha" = receipt."targetSha"
+      AND (task.status = 'RUNNING' ${media ? Prisma.sql`OR (${cancelledUpload})` : Prisma.empty}
+        ${mrHandoff ? Prisma.sql`OR (task.status = 'CANCELLED' AND task.trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION'
+          AND task."completedAt" > (clock_timestamp() AT TIME ZONE 'UTC') - interval '60 seconds')` : Prisma.empty})
+      AND task."headSha" = receipt."targetSha"
       AND (task.trigger = 'SESSION_ASK') = COALESCE(receipt.input->>'outputKind' = 'public-answer', FALSE)
       AND (task.trigger = 'MR_UPDATED_REVIEW') = COALESCE(receipt.input->>'reviewMode' = 'updated', FALSE)
       AND (task.trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED')) = COALESCE(receipt.input->>'outputKind' = 'mr-fix-plan', FALSE)
@@ -634,6 +637,67 @@ export class SubstrateReviewReceipts {
     return { ...input, runId: row.runId, actorUid: actor.uid,
       ...(row.activity ? { supportsReviewActivity: true as const, supportsLiveReviewActivity: true as const } : {}),
       ...(approvedPlan ? { approvedPlan: { artifactId: approvedPlan.artifactId, planHash: approvedPlan.planHash } } : {}) };
+  }
+
+  async mrWorkspace(runId: string, actor: SubstrateActorIdentity, proof: ManagerProof, live: () => Promise<boolean>) {
+    const input = z.discriminatedUnion("op", [
+      z.object({ op: z.enum(["open", "status", "restart"]), targetSha: sha }).strict(),
+      z.object({ op: z.literal("save"), targetSha: sha, digest: z.string().regex(/^[a-f0-9]{64}$/),
+        changes: z.string().max(12 * 1024 * 1024) }).strict(),
+    ]);
+    let body: z.infer<typeof input>;
+    try { body = input.parse(JSON.parse(proof.rawBody.toString("utf8"))); } catch { return; }
+    return this.db.$transaction(async tx => {
+      const [row] = await tx.$queryRaw<Array<{ id: string; managerKey: string; status: string; mode: string | null;
+        previous: string | null; recovery: { automatic?: boolean; actorUid?: string } | null; saved: string | null }>>(Prisma.sql`
+        SELECT task.id, receipt."managerKey", task.status, task."payloadJson"->>'mrWorkspaceMode' AS mode,
+          task."payloadJson"#>>'{approvedPlan,retryOfTaskId}' AS previous,
+          task."payloadJson"->'mrRecovery' AS recovery, receipt."mrWorkspace"->>'digest' AS saved
+        ${matchingReceipt(actor, runId, false, true)}
+          AND ${approvedMrReceipt} AND receipt."targetSha" = ${body.targetSha}
+          AND task.agent = 'codex' AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+          AND receipt."managerKey" IS NOT NULL AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
+          AND NOT (task."payloadJson" ? 'substrateApprovedMrPublication')
+          AND (task.status = 'CANCELLED' OR ${activityScope}) FOR UPDATE OF task, run, receipt`);
+      if (!row || !verifyManagerProof(row.managerKey, runId, actor.uid, proof, "mr-workspace") || !await live()) return;
+      if (body.op === "save") {
+        if (createHash("sha256").update(body.changes).digest("hex") !== body.digest || (row.saved && row.saved !== body.digest)) return;
+        if (!row.saved) await tx.substrateReviewReceipt.update({ where: { runId }, data: { mrWorkspace: body } });
+        return { saved: true };
+      }
+      if (row.status === "CANCELLED" || body.op === "status") return { cancelled: row.status === "CANCELLED" };
+      if (body.op === "restart") {
+        if (row.recovery?.automatic) return row.recovery.actorUid === actor.uid ? { recover: true } : undefined;
+        // The live Worker checks the approver's current grant and the source ref before authorizing the retry.
+        await tx.$executeRaw`UPDATE "Task" SET "payloadJson" = jsonb_set("payloadJson", '{mrRestartRequest}', to_jsonb(${actor.uid}::text))
+          WHERE id = ${row.id} AND NOT ("payloadJson" ? 'mrRestartRequest')`;
+        return { waiting: true };
+      }
+      if (!row.mode || !row.previous) return {};
+      const [source] = await tx.$queryRaw<Array<{ workspace: { digest: string; changes: string } | null; released: boolean }>>`
+        SELECT prior."mrWorkspace" AS workspace, (actor."runId" IS NULL OR actor.state = 'released') AS released
+        FROM "Task" previous JOIN "Task" current_task ON current_task.id = ${row.id}
+        LEFT JOIN "SubstrateReviewReceipt" prior ON prior."runId" = previous."substrateReviewRunId" AND prior."taskId" = previous.id
+        LEFT JOIN "SubstrateActorRun" actor ON actor."taskId" = previous.id AND actor."runId" = prior."runId"
+        WHERE previous.id = ${row.previous} AND previous.status IN ('FAILED', 'CANCELLED')
+          AND previous.trigger = current_task.trigger AND previous."projectId" = current_task."projectId"
+          AND previous."mergeRequestIid" = current_task."mergeRequestIid" AND previous.generation = current_task.generation
+          AND previous."headSha" = current_task."headSha" AND prior."gitCandidate" IS NULL
+          AND previous."payloadJson"#>>'{approvedPlan,artifactId}' = current_task."payloadJson"#>>'{approvedPlan,artifactId}'
+          AND previous."payloadJson"#>>'{approvedPlan,planHash}' = current_task."payloadJson"#>>'{approvedPlan,planHash}'
+          AND previous."payloadJson"#>>'{approvedPlan,approvalNoteId}' = current_task."payloadJson"#>>'{approvedPlan,approvalNoteId}'
+          AND previous."approvalActorJson"->'gitlabUserId' = current_task."approvalActorJson"->'gitlabUserId'
+          AND NOT (previous."payloadJson" ? 'substrateApprovedMrPublication')`;
+      if (!source || (!source.workspace && !source.released)) return;
+      const inherited = row.mode === "inherit" ? source.workspace : null;
+      if (inherited && createHash("sha256").update(inherited.changes).digest("hex") !== inherited.digest) return;
+      if (!row.recovery) {
+        const mode = { mode: inherited ? "inherit" : "fresh", automatic: false, missing: !inherited && row.mode === "inherit" };
+        await tx.$executeRaw`UPDATE "Task" SET "payloadJson" = jsonb_set("payloadJson", '{mrRecovery}', ${JSON.stringify(mode)}::jsonb)
+          WHERE id = ${row.id}`;
+      }
+      return { workspace: inherited };
+    });
   }
 
   /** Read the project from the live claim, never from the caller. Only an opaque

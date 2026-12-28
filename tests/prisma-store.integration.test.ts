@@ -2114,7 +2114,7 @@ describePrisma("Substrate approved MR implementation stage", () => {
       plannotatorUrl: "https://example.test/annotation" });
     const approvedPlan = { artifactId: plan.id, planHash, approvalNoteId: "42" };
     const task = await tasks.createTask({ project, mergeRequest, headSha, generation, approvalActor,
-      trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", agent: "codex", payload: { approvedPlan } });
+      trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", agent: "codex", payload: { approvedPlan, runnerSubstrateReview: true } });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
     const input = { targetSha: headSha, baseSha: headSha, targetBranch: "main", sourceBranch: "topic",
       repositoryUrl: "https://git.example.test/sample/project.git", prompt: "Apply the approved plan",
@@ -2142,6 +2142,28 @@ describePrisma("Substrate approved MR implementation stage", () => {
       expect((await app.inject({ method: "PUT", url: `${route}/manager-key`, headers, payload: {
         publicKey: manager.publicKey.export({ format: "jwk" }).x!,
       } })).statusCode).toBe(204);
+      const handoff = async (op: string, extra = {}) => {
+        const payload = Buffer.from(JSON.stringify({ op, targetSha: headSha, ...extra }));
+        const context = Buffer.from(`ci-agent.substrate.review.mr-workspace.v1\n${task.id}\n${actor.uid}\n`);
+        const proof = sign(null, Buffer.concat([context, createHash("sha256").update(payload).digest()]),
+          manager.privateKey).toString("base64url");
+        return app.inject({ method: "POST", url: route + "/mr-workspace",
+          headers: { ...headers, "x-dev-agent-manager-signature": proof }, payload });
+      };
+      if (mode === "declined") {
+        const changes = JSON.stringify({ baseSha: headSha, work: null, staged: null });
+        const digest = createHash("sha256").update(changes).digest("hex");
+        expect((await handoff("save", { changes, digest: "0".repeat(64) })).statusCode).toBe(404);
+        expect((await handoff("save", { changes, digest })).json()).toEqual({ saved: true });
+        expect((await handoff("save", { changes, digest })).json()).toEqual({ saved: true });
+      }
+      if (mode === "candidate") {
+        expect((await handoff("restart")).json()).toEqual({ waiting: true });
+        expect((await tasks.getTask(task.id))?.payload).toMatchObject({ mrRestartRequest: actor.uid });
+        await tasks.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: "owner", key: "mrRecovery",
+          value: { automatic: true, mode: "inherit", actorUid: actor.uid } });
+        expect((await handoff("restart")).json()).toEqual({ recover: true });
+      }
       if (mode !== "candidate") {
         const failure = { targetSha: headSha, status: "failed", stage: "final-answer",
           ...(mode === "declined" && { finalAnswerFailure: "declined" }) };
@@ -2171,6 +2193,7 @@ describePrisma("Substrate approved MR implementation stage", () => {
       expect((await app.inject({ ...signed, payload: Buffer.from(JSON.stringify(candidate)) })).statusCode).toBe(403);
       expect((await app.inject(signed)).statusCode).toBe(204);
       expect((await app.inject(signed)).statusCode).toBe(204);
+      expect((await handoff("restart")).statusCode).toBe(404);
       const stored = await receipts.gitCandidate(task.id, "owner", task.id);
       expect(stored).toMatchObject({ candidateSha: candidate.candidateSha, bundleSha256: candidate.bundleSha256 });
       expect(Buffer.from(stored?.bytes ?? [])).toEqual(bytes);

@@ -108,7 +108,7 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
 }
 
 export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
-  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording" | "browserSeal" | "taskEnvironment" | "recordActivity">>,
+  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording" | "browserSeal" | "taskEnvironment" | "mrWorkspace" | "recordActivity">>,
   verify: ReturnType<typeof substrateActorVerifier>, browserPreview?: NativePlaywrightPreview,
   readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = [],
   glabConfigForRun?: (runId: string, actor: SubstrateActorIdentity) => Promise<GlabClientConfig | undefined>): void {
@@ -144,6 +144,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       const glab = glabConfigForRun ? await glabConfigForRun(input.runId, identity.actor).catch(() => undefined) : undefined;
       return reply.header("cache-control", "no-store").send({ ...input, ...(glab ? { glab } : {}), supportsFailureStage: true,
         ...((input.outputKind === "view-round" || input.outputKind === "view-explanation") && { supportsReviewModelFailure: true }),
+        ...(input.outputKind === "approved-mr-implementation" && receipts.mrWorkspace && { supportsMrRecovery: true }),
         ...(isImplementationOutputKind(input.outputKind) && { supportsFinalAnswerFailure: true, finalAnswerDeclineReasonVersion: 1 }),
         ...(authorizeRecording && input.browserArtifactsVersion === 1 && {
           ...(receipts.recordActivity && input.supportsLiveReviewActivity && input.outputKind === undefined && input.workspaceKind === undefined && { supportsReviewPreparation: true }),
@@ -177,6 +178,18 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       const { actor } = identity;
       return current?.uid === actor.uid && current.name === actor.name && current.atespace === actor.atespace && current.epoch === actor.epoch;
     };
+    const mrWorkspace = receipts.mrWorkspace?.bind(receipts);
+    if (mrWorkspace) route.post<{ Params: { runId: string } }>(ROUTE + "/mr-workspace",
+      { bodyLimit: 13 * 1024 * 1024, logLevel: "silent" }, async (request, reply) => {
+        const identity = await authenticate(request.headers.authorization, reply);
+        if (!identity) return reply.code(401).send();
+        const id = substrateRunId.safeParse(request.params.runId);
+        const signature = request.headers["x-dev-agent-manager-signature"];
+        if (!id.success || typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
+        const result = await mrWorkspace(id.data, identity.actor, { rawBody: request.body, signature }, stillAuthenticated(identity, reply));
+        if (!result || reply.raw.destroyed) return reply.code(404).send();
+        return reply.header("cache-control", "no-store").send(result);
+      });
     const taskEnvironment = receipts.taskEnvironment?.bind(receipts);
     if (readEnvironment && taskEnvironment) route.post<{ Params: { runId: string } }>(ROUTE + "/task-env",
       { bodyLimit: 512, logLevel: "silent" }, async (request, reply) => {
