@@ -580,6 +580,14 @@ async function scenario(
       await observe("approved implementation recovery", async () => replacement.child.exitCode ?? undefined);
       assert.deepEqual(await replacement.exit, [0, null]);
       const completed = (await store.getTask(task.id))!;
+      if (completed.status !== "COMPLETED") {
+        const logs = await store.getLogs(task.id);
+        console.log("Approved MR recovery", JSON.stringify({
+          status: completed.status, pushes: git.authorizedPushes,
+          diagnostics: logs.filter(log => log.stream === "system" || log.stream === "stderr").slice(-8)
+            .map(log => log.message.replaceAll("synthetic-oauth", "[fixture]").replaceAll("synthetic-retained-token", "[fixture]").slice(0, 180)),
+        }));
+      }
       assert.equal(completed.status, "COMPLETED", completed.errorMessage);
       assert.notEqual(completed.workspacePath, original.workspace);
       assert.equal((completed.payload as { mrRecovery: { automatic: boolean } }).mrRecovery.automatic, true);
@@ -699,6 +707,8 @@ async function scenario(
     }));
     for (const id of docker("ps", "-aq", "--filter", `ancestor=${image}`).split("\n").filter(Boolean)) docker("rm", "-f", id);
     await git.close();
+    // Git object directories were created by the disposable Runner UID.
+    if (approved) execFileSync("sudo", ["chown", "--no-dereference", "-R", String(process.getuid!()), root]);
     await rm(root, { recursive: true, force: true });
   }
 }

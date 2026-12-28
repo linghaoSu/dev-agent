@@ -5608,15 +5608,19 @@ export class Worker {
       "Task cancelled before merge request preparation started",
       runOwner,
     );
+    let identity = resolveTaskGitIdentity(task, { name: this.config.agentGitUserName, email: this.config.agentGitUserEmail });
     if (isApprovedMergeRequestPlanImplementationTask(task)) {
       await this.ensureApprovedMergeRequestPlanFresh(task, runOwner);
       await loadSubstrateApprovedImplementation(this.store, task.id, runOwner);
+      // The webhook may omit the email. Git hooks and the local commit must see the same approved identity.
+      const auth = await this.resolveFinalActorWriteAuthForTask(task);
+      if (!auth.ok) throw new Error("无法确认原批准人的 GitLab 授权。");
+      identity = { name: auth.name, email: auth.email, actor: auth.actor, source: "approval" };
     }
     await this.store.addLog(task.id, "system", "Preparing merge request workspace");
     if (!task.mergeRequest) throw new Error("WorkspaceProvider is required to prepare merge request tasks");
     const preparedWorkspace = await this.dockerTaskRuntime.prepareMergeRequestWorkspace({
-      task: { ...task, mergeRequest: task.mergeRequest }, runOwner,
-      identity: resolveTaskGitIdentity(task, { name: this.config.agentGitUserName, email: this.config.agentGitUserEmail }),
+      task: { ...task, mergeRequest: task.mergeRequest }, runOwner, identity,
     }).catch(error => { throw new ExecutionPreparationError("checkout", error); });
     if (task.trigger === "CI_COMMITS" && (!frozenRebaseRefs(task) || task.headSha !== preparedWorkspace.headSha)) {
       throw new Error("无法确认提交整理任务的原始分支版本，请在当前 MR 重新发送 /ci-commits。");
