@@ -71,6 +71,7 @@ import {
 } from "./readability.ts";
 import {
   REVIEW_VIEW_LIMITS,
+  fitChars,
   generatedOnlyReviewView,
   hasOnlyGeneratedHunks,
   normalizeReviewView,
@@ -1191,7 +1192,7 @@ export async function runBatchedReviewView(input: RunBatchedReviewViewInput): Pr
           (entry.carry!.rerunHunkIds.length === 0 ? " carried whole" : ` reruns ${entry.carry!.rerunHunkIds.length} hunks`)).join(", ") +
         (incremental.unassignedHunkIds.length > 0 ? `; ${incremental.unassignedHunkIds.length} new hunks to plan` : ""),
     );
-    plan = { batch: incremental.batch, groups: [], repairs: [], warnings: [] };
+    plan = { groups: [], repairs: [], warnings: [] };
     if (incremental.unassignedHunkIds.length > 0) {
       // The small planning round: only the hunks no baseline group could take.
       const newDiff = groupDiffOf(diff, incremental.unassignedHunkIds);
@@ -1238,6 +1239,9 @@ export async function runBatchedReviewView(input: RunBatchedReviewViewInput): Pr
   const total = entries.length;
   const parallel = (input.concurrency ?? 1) > 1 && total > 1;
   const batch = plan.batch ?? fallbackBatch(context.mergeRequest.title, plan.groups);
+  // The previous overview can describe fixed findings even when most hunks are unchanged.
+  const currentSummary = context.review?.changeSummary?.trim();
+  if (incremental && currentSummary) batch.summary = fitChars(currentSummary, REVIEW_VIEW_LIMITS.batchSummary);
   const planSummary: NonNullable<ReviewViewAgentContext["plan"]> = {
     batch,
     groups: entries.map((entry, position) => ({
@@ -1502,7 +1506,6 @@ function withIncrementalSummary(
     content: { ...result.content, incremental: summary },
     validation: {
       ...result.validation,
-      repairs: [...result.validation.repairs, ...plan.repairs],
       warnings: [
         ...result.validation.warnings,
         {
