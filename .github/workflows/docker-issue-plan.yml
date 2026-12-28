@@ -107,4 +107,4 @@ jobs:
       - name: Verify Substrate commit correction under the supervisor's isolated user
         run: |
           docker run --rm --network none --mount "type=bind,src=$PWD/docker/substrate-codex-runner,dst=/src,readonly" \
-            -w /src -e GOTOOLCHAIN=local golang:1.27-bookworm go test -v -run '^TestCommits' -timeout 60s ./supervisor
+            -w /src -e GOTOOLCHAIN=local golang:1.27-bookworm go test -v -run '^Test(Commits|Implementation|Restart|RunnerRequest|ApprovedMR)' -timeout 120s ./supervisor

@@ -31,6 +31,9 @@ const (
 )
 
 type StartRequest struct {
+	MRScope         string           `json:"mrScope,omitempty"`
+	RetryMR         bool             `json:"retryMr,omitempty"`
+	Workspace       *MRWorkspace     `json:"mrWorkspace,omitempty"`
 	TaskEnvironment *TaskEnvironment `json:"taskEnvironment,omitempty"`
 	Glab            *GlabConfig      `json:"glab,omitempty"`
 	Prompt          string           `json:"prompt"`
@@ -43,6 +46,10 @@ type StartRequest struct {
 }
 
 type Receipt struct {
+	MRScope                    string        `json:"mrScope,omitempty"`
+	ProcessGroup               int           `json:"processGroup,omitempty"`
+	Interrupted                *Receipt      `json:"interrupted,omitempty"`
+	WorkspaceDigest            string        `json:"workspaceDigest,omitempty"`
 	ProjectEnvironmentRevision string        `json:"projectEnvironmentRevision,omitempty"`
 	RunID                      string        `json:"runId"`
 	TargetSHA                  string        `json:"targetSha"`
@@ -187,10 +194,32 @@ func (r *Runner) agentCommand() *exec.Cmd {
 
 func (r *Runner) start(id string, input StartRequest) StartStatus {
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(input.Prompt)))
+	if input.MRScope != "" && (!input.Implementation || input.Commits || len(input.MRScope) != 64) {
+		return Conflict
+	}
+	if input.MRScope == "" && (input.RetryMR || input.Workspace != nil) {
+		return Conflict
+	}
+	var interrupted *Receipt
 	if r.current != nil {
-		if r.current.ProjectEnvironmentRevision == input.TaskEnvironment.revision() && r.current.RunID == id && r.current.TargetSHA == input.TargetSHA && r.current.PromptDigest == hash && r.current.Implementation == input.Implementation && r.current.Commits == input.Commits && r.current.BaseSHA == input.BaseSHA && r.current.CommitsRebase == input.CommitsRebase {
-			return AlreadyStarted
+		if r.current.MRScope == input.MRScope && r.current.ProjectEnvironmentRevision == input.TaskEnvironment.revision() && r.current.RunID == id && r.current.TargetSHA == input.TargetSHA && r.current.PromptDigest == hash && r.current.Implementation == input.Implementation && r.current.Commits == input.Commits && r.current.BaseSHA == input.BaseSHA && r.current.CommitsRebase == input.CommitsRebase {
+			if !input.RetryMR || r.current.Interrupted != nil {
+				return AlreadyStarted
+			}
+			// The original process group must be absent even if only the supervisor was restarted.
+			old := r.current
+			if old.State != "failed" || old.Error != "runner_restarted" || old.Candidate != nil || r.stopping ||
+				old.ProcessGroup <= 0 || r.process != nil || syscall.Kill(-old.ProcessGroup, 0) != syscall.ESRCH {
+				return Conflict
+			}
+			if _, err := os.Lstat(filepath.Join(r.output, "git-candidate.bundle")); !os.IsNotExist(err) {
+				return Conflict
+			}
+			interrupted = old
+		} else {
+			return Conflict
 		}
+	} else if input.RetryMR {
 		return Conflict
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -243,6 +272,13 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 	if r.browserEnabled && !browserReady() {
 		return BrowserPending
 	}
+	if interrupted != nil {
+		if err := os.Remove(filepath.Join(r.output, "answer", "final.txt")); err != nil && !os.IsNotExist(err) {
+			return StartFailed
+		}
+	} else if input.Workspace != nil && !r.importMRWorkspace(input.TargetSHA, input.Workspace) {
+		return InvalidHead
+	}
 	stdout, err := os.OpenFile(filepath.Join(r.output, "stdout.jsonl"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0640)
 	if err != nil {
 		return StartFailed
@@ -252,7 +288,7 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		stdout.Close()
 		return StartFailed
 	}
-	r.current = &Receipt{ProjectEnvironmentRevision: input.TaskEnvironment.revision(), RunID: id, TargetSHA: input.TargetSHA, PromptDigest: hash, State: "running", Implementation: input.Implementation, Commits: input.Commits, BaseSHA: input.BaseSHA, CommitsRebase: input.CommitsRebase}
+	r.current = &Receipt{MRScope: input.MRScope, Interrupted: interrupted, ProjectEnvironmentRevision: input.TaskEnvironment.revision(), RunID: id, TargetSHA: input.TargetSHA, PromptDigest: hash, State: "running", Implementation: input.Implementation, Commits: input.Commits, BaseSHA: input.BaseSHA, CommitsRebase: input.CommitsRebase}
 	if err := r.persist(); err != nil {
 		stdout.Close()
 		stderr.Close()
@@ -296,6 +332,12 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		return StartFailed
 	}
 	r.process, r.done = cmd.Process, make(chan struct{})
+	if input.MRScope != "" {
+		r.current.ProcessGroup = cmd.Process.Pid
+		if err := r.persist(); err != nil {
+			r.stop()
+		}
+	}
 	go r.wait(cmd, stdout, stderr, input.GitIdentity, input.Prompt)
 	return Started
 }
@@ -348,6 +390,9 @@ func (r *Runner) wait(cmd *exec.Cmd, stdout, stderr *os.File, gitIdentity *GitId
 			r.current.State, r.current.Error = nextState, nextErr
 			if err := errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close()); err != nil {
 				r.current.State, r.current.Error = "failed", "output_unavailable"
+			}
+			if r.current.MRScope != "" {
+				r.current.WorkspaceDigest = r.saveMRWorkspace(r.current.TargetSHA)
 			}
 			if r.current.Implementation && r.current.State == "exited" && r.current.ExitCode != nil && *r.current.ExitCode == 0 {
 				candidate, err := r.exportImplementationCandidate(r.current.TargetSHA)

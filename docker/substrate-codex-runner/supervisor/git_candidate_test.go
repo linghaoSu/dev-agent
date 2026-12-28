@@ -77,6 +77,14 @@ func TestImplementationCandidateExportsChangesWithoutMovingHead(t *testing.T) {
 	if _, err := runner.exportImplementationCandidate(strings.Repeat("a", 40)); err == nil {
 		t.Fatal("implementation cannot export a different base")
 	}
+	checkpoint, err := runner.mrWorkspace(base)
+	if err != nil || len(checkpoint.Work) == 0 || len(checkpoint.Staged) > 0 {
+		t.Fatalf("expected an unstaged checkpoint: %v", err)
+	}
+	git("clean", "-fd")
+	if !runner.importMRWorkspace(base, checkpoint) || runner.importMRWorkspace(strings.Repeat("b", 40), checkpoint) {
+		t.Fatal("MR workspace was not bound to the original base")
+	}
 	applied, err := runner.exportImplementationCandidate(base)
 	if err != nil {
 		t.Fatal(err)

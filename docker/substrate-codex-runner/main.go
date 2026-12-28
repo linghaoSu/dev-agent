@@ -70,7 +70,7 @@ func handler(r *supervisor.Runner) http.HandlerFunc {
 		switch req.Method {
 		case http.MethodPut:
 			var input supervisor.StartRequest
-			decoder := json.NewDecoder(http.MaxBytesReader(w, req.Body, 1<<20))
+			decoder := json.NewDecoder(http.MaxBytesReader(w, req.Body, 13<<20))
 			decoder.DisallowUnknownFields()
 			if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || input.Prompt == "" || !shaPattern.MatchString(input.TargetSHA) {
 				http.Error(w, "Invalid run input", http.StatusBadRequest)

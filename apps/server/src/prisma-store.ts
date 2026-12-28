@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { exhausted } from "./credential-quota.ts";
 import { projectCapacityDelay, runningProjectTasks } from "./project-capacity.ts";
@@ -1719,12 +1720,12 @@ export class PrismaTaskStore implements TaskStore {
         if (input.retireApprovedExecution) {
           const intent = input.retireApprovedExecution;
           if (!input.liveRunOwner || row.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || !intent.serverPublishedMr
-            || payload.mrPublication || await tx.$executeRaw`UPDATE "Task" SET "dockerRetainedExecutionJson" = NULL,
-                "workerPhase" = 'PREPARING' WHERE id = ${input.id} AND "dockerRetainedExecutionJson" = ${JSON.stringify(intent)}::jsonb` !== 1) return;
+            || payload.mrPublication || !isDeepStrictEqual(row.dockerRetainedExecutionJson, intent)) return;
         }
         const updated = await tx.task.update({
           where: { id: input.id },
-          data: taskPatchData({ payload: { ...payload, [input.key]: input.value } }),
+          data: { ...taskPatchData({ payload: { ...payload, [input.key]: input.value } }),
+            ...(input.retireApprovedExecution && { dockerRetainedExecutionJson: Prisma.DbNull, workerPhase: "PREPARING" as const }) },
         });
         return taskFromRow(updated);
       }, { isolationLevel: "Serializable" }),

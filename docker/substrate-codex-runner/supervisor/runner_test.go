@@ -115,3 +115,24 @@ func TestProjectReferenceHasItsOwnRootOwnedReadOnlyHead(t *testing.T) {
 		t.Fatal("accepted a symlink in place of the reference directory")
 	}
 }
+
+func TestApprovedMRRecoveryCannotReplayOrChangeScope(t *testing.T) {
+	input := StartRequest{MRScope: strings.Repeat("a", 64), Prompt: "pinned", Implementation: true, RetryMR: true}
+	r := New("", "", "never")
+	if r.start("run", input) != Conflict {
+		t.Fatal("missing original receipt")
+	}
+	r.current = &Receipt{RunID: "run", MRScope: input.MRScope, Implementation: true, State: "failed", Error: "runner_restarted",
+		PromptDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(input.Prompt)))}
+	if r.start("run", input) != Conflict {
+		t.Fatal("missing stopped execution proof")
+	}
+	r.current.Interrupted = &Receipt{State: "failed"}
+	if r.start("run", input) != AlreadyStarted {
+		t.Fatal("second recovery must return the saved result")
+	}
+	input.MRScope = strings.Repeat("b", 64)
+	if r.start("run", input) != Conflict {
+		t.Fatal("wrong actor or plan")
+	}
+}
