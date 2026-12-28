@@ -46,22 +46,31 @@ export function reviewViewAskSelection(view: ReviewViewRecord, input: SelectionR
 export type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 
 /** Clients identify changed files, never arbitrary paths or repository contents. */
-export function reviewViewAskFiles(view: ReviewViewRecord, fileIds: string[], selection: ReviewViewAskSelection) {
+export function reviewViewAskFiles(view: ReviewViewRecord, fileIds: string[], selection: ReviewViewAskSelection,
+  hunks: Array<{ fileId: string; hunkId: string }> = []) {
   const { diff } = view;
   if (!diff || diff.headSha !== view.headSha || diff.baseSha !== view.baseSha || diff.startSha !== view.startSha) {
     return { ok: false, error: "review_view_stale" } as const;
   }
   const invalid = { ok: false, error: "review_view_invalid_selection" } as const;
   const fragments = selection.scope === "review" ? 0 : selection.selections?.length ?? 1;
-  if (fileIds.length + fragments > maxFragments) return invalid;
+  if (fileIds.length + hunks.length + fragments > maxFragments) return invalid;
   const fileReferences: NonNullable<ReviewViewAskSelection["fileReferences"]> = [];
-  for (const fileId of fileIds) {
+  const targets = [...fileIds.map(fileId => ({ fileId, hunkId: undefined })), ...hunks];
+  for (const { fileId, hunkId } of targets) {
     const file = diff.files.find(candidate => candidate.fileId === fileId);
     if (!file || file.binary) return invalid;
     const oldPath = file.oldPath ?? file.newPath;
     const newPath = file.newPath ?? file.oldPath;
     if (!oldPath || !newPath) return invalid;
-    fileReferences.push({ fileId, oldPath, newPath });
+    if (hunkId === undefined) {
+      fileReferences.push({ fileId, oldPath, newPath });
+      continue;
+    }
+    const hunk = file.hunks.find(item => item.hunkId === hunkId);
+    if (!hunk) return invalid;
+    const { oldStart, oldLines, newStart, newLines } = hunk;
+    fileReferences.push({ fileId, oldPath, newPath, hunk: { hunkId, oldStart, oldLines, newStart, newLines } });
   }
   return { ok: true, fileReferences } as const;
 }

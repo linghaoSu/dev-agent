@@ -266,7 +266,26 @@ if (location.pathname === "/reviews/signed-out") {
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   citation().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
   await wait(() => document.querySelector(".rv-ev-preview")?.textContent.includes("new line"), "citation hover preview missing");
+  const preview = () => document.querySelector(".rv-ev-preview[data-question]");
+  if (!code.hasAttribute("data-cited") || !preview().querySelector(".rv-ev-cited") ||
+      preview().querySelector(".rv-ev-del") || preview().textContent.includes("已核实行号"))
+    throw new Error("wrong side or highlight in chat citation");
+  const popover = preview().getBoundingClientRect(), chatRect = chat().getBoundingClientRect();
+  if (popover.left < chatRect.right && popover.right > chatRect.left) throw new Error("preview covers chat");
+  citation().dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
+  await wait(() => !preview() && !code.hasAttribute("data-cited"), "hover left stale code marks");
+  citation().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+  await wait(() => preview()?.textContent.includes("new line"), "cached hover failed");
   await captureChat("preview");
+  if (!${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) {
+    const foot = preview().querySelector(".rv-ev-preview-foot");
+    foot.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+    if (!foot.isConnected) throw new Error("pointerdown dismissed the card");
+    foot.click();
+  }
+  await wait(() => detail()?.textContent.includes("new line"), "preview card did not open");
+  detail().querySelector('[aria-label="关闭证据详情"]').click();
+  await wait(() => !detail() && document.activeElement === citation(), "card did not return to the citation");
   citation().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
   citation().focus();
   citation().click();
@@ -389,10 +408,20 @@ if (location.pathname === "/reviews/signed-out") {
   addFile().click();
   await wait(() => references.querySelectorAll("details").length === 2 && references.querySelector('[aria-label="取消追问"]'),
     "mixed file, code and answer references lost");
+  const addBlock = document.querySelector(".rv-hunk-heading .rv-question-add");
+  if (!addBlock || !addFile().previousElementSibling.matches(".rv-file-stats") ||
+      addBlock.dataset.tip !== "添加此变更块到智能问答" || addFile().dataset.tip !== "添加此文件到智能问答")
+    throw new Error("context actions missing at end of header information");
+  addBlock.click();
+  await wait(() => references.querySelectorAll("details").length === 3, "hunk was not added");
+  addBlock.click();
+  if (!addBlock.isConnected || document.querySelector(".rv-hunk-seen input").checked ||
+      !addBlock.previousElementSibling.matches(".rv-mono") || references.querySelectorAll("details").length !== 3)
+    throw new Error("adding a hunk toggled viewed/fold or duplicated it");
   submit.click();
   await wait(() => dialog.textContent.includes("此审查版本已不可提问"), "stale notice not displayed");
   const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled && dialog.textContent.includes("重新选择代码行") &&
-    dialog.querySelectorAll(".rv-chat-ref details").length === 2;
+    dialog.querySelectorAll(".rv-chat-ref details").length === 3;
 
   card.querySelectorAll(".rv-chat-target")[1].click();
   await wait(() => CSS.highlights?.has("rv-chat-reference"), "missing jump highlight");
@@ -765,6 +794,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
   const submitted: Array<Record<string, unknown>> = [];
   const turns: Array<Record<string, unknown>> = [];
   const directions: Array<Record<string, unknown>> = [];
+  let changedSourceReads = 0;
   let chatVisibility = "review";
   let stops = 0;
   let retried: unknown;
@@ -817,7 +847,9 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     if (theme && process.env.CONSOLE_VISUAL_ARTIFACTS) {
       const origin = "http://127.0.0.1:" + req.socket.localPort;
       void captureConsoleVisual(profile, origin, "review", `private-question-desktop-${theme}.png`, undefined,
-        { width: 1440, height: 900 }).then(() => res.writeHead(204).end(), error => {
+        { width: 1440, height: 900, ...(theme === "preview" && {
+          hover: ".rv-ev-preview[data-question] .rv-ev-preview-foot", clickAfterCapture: true,
+        }) }).then(() => res.writeHead(204).end(), error => {
           console.error(error);
           res.writeHead(500).end();
         });
@@ -926,6 +958,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     if (req.url?.startsWith("/api/review-views/private-selection/questions/private-answer/source?")) {
       const params = new URL(req.url, "http://localhost").searchParams;
       const changed = params.get("index") === "0";
+      if (changed) changedSourceReads++;
       const line = changed ? 12 : 2;
       const start = changed ? line : Number(params.get("start") ?? 1);
       const lines = changed ? ["new line"] : ["export function formatLabel(text: string) {", "  // unchanged caller",
@@ -1024,7 +1057,8 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     expect(turns[1]).not.toHaveProperty("images");
     expect(turns[1]).not.toHaveProperty("scope");
     expect(submitted).toHaveLength(2);
-    expect(submitted[1]).toMatchObject({ question: "Keep this draft", replyToQuestionId: "private-answer", fileIds: ["question-file"], selections: [
+    expect(changedSourceReads).toBe(1);
+    expect(submitted[1]).toMatchObject({ question: "Keep this draft", replyToQuestionId: "private-answer", fileIds: ["question-file"], hunks: [{ fileId: "question-file", hunkId: "question-hunk" }], selections: [
       { fileId: "question-file", anchor: { hunkId: "question-hunk", side: "new", line: 12 }, startColumn: 2, endColumn: 8 },
     ] });
     expect(submitted[0]).toEqual({

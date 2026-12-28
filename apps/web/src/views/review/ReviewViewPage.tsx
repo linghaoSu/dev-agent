@@ -1078,10 +1078,10 @@ function ReviewWorkspace({
     composer,
     gapComposer,
     composerTarget: anchors && composerTarget ? { ...composerTarget, publishAnchor: anchors.toFull(composerTarget.anchor) } : composerTarget,
-    archivedQuestions: archivedQuestions && !denied,
+    archivedQuestions: (archivedQuestions || readOnlyQuestions) && !denied,
     ...(questionVersion && !denied ? { askQuestion: {
       target: lines.questionTarget,
-      addFile: file => addQuestions([questionFileReference(file, questionVersion)]),
+      addFile: (file, hunk) => addQuestions([questionFileReference(file, questionVersion, hunk)]),
       open: ({ fileId, anchor }) => {
         if (!anchor.hunkId) return;
         const hunk = lines.linedHunk(anchor.hunkId);
@@ -1446,8 +1446,9 @@ function ReviewWorkspace({
                 backend={backend} projectUrl={projectUrl}
                 viewer={data.currentUser?.username} onJump={revealReference} viewId={view.id} revision={questionSource}
                 archived={archivedQuestions} readOnly={readOnlyQuestions} onReload={onReload} open={privateDialog?.open ?? false}
-                onJumpFile={fileId => {
-                  openAndScroll([fileFoldKey(fileId)], "rv-file-" + fileId);
+                onJumpFile={(fileId, hunkId) => {
+                  if (hunkId) openAndScroll([fileFoldKey(fileId), hunkId], "rv-hunk-" + hunkId);
+                  else openAndScroll([fileFoldKey(fileId)], "rv-file-" + fileId);
                   setSearchParams(filesSearch(fileId));
                 }}
                 items={privateDialog?.items ?? []} onRemove={index => setQuestions((privateDialog?.items ?? []).filter((_, i) => i !== index))}

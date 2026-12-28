@@ -83,6 +83,11 @@ const requestSchema = {
     question: { type: "string", minLength: 1, maxLength: 4000 },
     fileId: fileSchema,
     fileIds: { type: "array", minItems: 1, maxItems: maxFragments, uniqueItems: true, items: fileSchema },
+    hunks: {
+      type: "array", minItems: 1, maxItems: maxFragments, uniqueItems: true,
+      items: { type: "object", additionalProperties: false, required: ["fileId", "hunkId"],
+        properties: { fileId: fileSchema, hunkId: fileSchema } },
+    },
     baseSha: { type: "string", pattern: "^[0-9a-f]{40}$" },
     headSha: { type: "string", pattern: "^[0-9a-f]{40}$" },
     startSha: { type: "string", pattern: "^[0-9a-f]{40}$" },

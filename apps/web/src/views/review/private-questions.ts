@@ -1,6 +1,7 @@
-import { hunkLines, type QuestionCitation, type ReviewViewDefinitionSource, type DiffFile, type ReviewViewCommentAnchor, type ReviewViewResponse } from "@ci-agent/shared";
+import { hunkLines, type QuestionCitation, type ReviewViewDefinitionSource, type DiffFile, type DiffHunk, type ReviewViewCommentAnchor, type ReviewViewResponse } from "@ci-agent/shared";
 import { ApiError } from "../../api.ts";
 import { anchorLabel, anchorRows } from "./comments.ts";
+import { hunkRange } from "./fold.ts";
 import { filePath } from "./model.ts";
 
 export interface QuestionRevision {
@@ -19,14 +20,16 @@ export interface QuestionSelection extends QuestionRevision {
   end?: number;
 }
 
-export type QuestionReference = QuestionSelection | (QuestionRevision & { fileId: string; label: string });
+export type QuestionReference = QuestionSelection | (QuestionRevision & { fileId: string; label: string; hunkId?: string });
 
 export function questionReferenceKey(item: QuestionReference) {
-  return JSON.stringify("anchor" in item ? [item.fileId, item.anchor, item.start, item.end] : [item.fileId]);
+  return JSON.stringify("anchor" in item ? [item.fileId, item.anchor, item.start, item.end] : [item.fileId, item.hunkId]);
 }
 
-export function questionFileReference(file: DiffFile, revision: QuestionRevision) {
-  return { ...revision, fileId: file.fileId, label: filePath(file) };
+export function questionFileReference(file: DiffFile, revision: QuestionRevision, hunk?: DiffHunk) {
+  const label = filePath(file);
+  return { ...revision, fileId: file.fileId, label,
+    ...(hunk && { hunkId: hunk.hunkId, label: label + " " + hunkRange(hunk).trim() }) };
 }
 
 export interface QuestionAttempt {
@@ -61,6 +64,7 @@ export type ReviewQuestion = {
   canFollowUp?: boolean;
   canSteer?: boolean;
   fileIds?: string[];
+  hunks?: Array<{ fileId: string; hunkId: string }>;
   attachmentCount?: number;
   answer: string | null;
   status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
@@ -90,6 +94,12 @@ export function recoverQuestionSelections(row: ReviewQuestion, revision: Questio
     const file = files.get(fileId);
     if (!file || file.binary) return;
     items.push(questionFileReference(file, revision));
+  }
+  for (const { fileId, hunkId } of row.hunks ?? []) {
+    const file = files.get(fileId);
+    const hunk = file?.hunks.find(item => item.hunkId === hunkId);
+    if (!file || file.binary || !hunk) return;
+    items.push(questionFileReference(file, revision, hunk));
   }
   if (row.scope === "review") return items;
   const references: NonNullable<ReviewQuestion["selections"]> = row.selections ?? [row];
@@ -267,12 +277,14 @@ export async function postPrivateQuestion(viewId: string, input: QuestionReferen
   requestId: string, context?: { viewer?: string; visibility?: QuestionVisibility; replyToQuestionId?: string; revision: QuestionRevision; images?: PrivateImage[] }): Promise<string> {
   const items = Array.isArray(input) ? input : [input];
   const lines = items.filter((item): item is QuestionSelection => "anchor" in item);
-  const fileIds = items.filter(item => !("anchor" in item)).map(item => item.fileId);
+  const files = items.filter(item => !("anchor" in item));
+  const fileIds = files.filter(item => !item.hunkId).map(item => item.fileId);
+  const hunks = files.flatMap(({ fileId, hunkId }) => hunkId ? [{ fileId, hunkId }] : []);
   const selection = lines[0];
   const version = context?.revision ?? items[0];
   if (!version || items.some(item => !sameQuestionRevision(item, version))) throw new Error("所选代码不在同一审查版本");
   const { headSha, baseSha, startSha, viewTaskId } = version;
-  const target = !selection ? (context?.replyToQuestionId && !fileIds.length ? {} : { scope: "review" }) : lines.length === 1 && selection.start === undefined
+  const target = !selection ? (context?.replyToQuestionId && !files.length ? {} : { scope: "review" }) : lines.length === 1 && selection.start === undefined
     ? { fileId: selection.fileId, anchor: selection.anchor } : {
       selections: lines.map(({ fileId, anchor, start, end }) => ({ fileId, anchor, startColumn: start, endColumn: end })),
     };
@@ -280,7 +292,7 @@ export async function postPrivateQuestion(viewId: string, input: QuestionReferen
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json", ...viewerHeaders(context?.viewer) },
-    body: JSON.stringify({ ...target, fileIds: fileIds.length ? fileIds : undefined, headSha, baseSha, startSha, viewTaskId, question, requestId,
+    body: JSON.stringify({ ...target, fileIds: fileIds.length ? fileIds : undefined, hunks: hunks.length ? hunks : undefined, headSha, baseSha, startSha, viewTaskId, question, requestId,
       visibility: context?.visibility, replyToQuestionId: context?.replyToQuestionId, images: context?.images?.length ? context.images : undefined }),
   });
   if (!response.ok) {

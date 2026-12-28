@@ -14,7 +14,7 @@ export const consoleVisualChromeArgs = root ? ["--remote-debugging-port=0"] : []
 export async function captureConsoleVisual(
   profile: string, fixtureOrigin: string, area: string, screenshotName: string,
   clip?: { x: number; y: number; width: number; height: number },
-  viewport?: { width: number; height: number; scrollTo?: string; hover?: string; check?: string },
+  viewport?: { width: number; height: number; scrollTo?: string; hover?: string; clickAfterCapture?: boolean; check?: string },
 ): Promise<void> {
   if (!root) return;
   if (!/^[a-z0-9-]+$/.test(area) || !/^[a-z0-9-]+\.png$/.test(screenshotName) ||
@@ -40,6 +40,8 @@ export async function captureConsoleVisual(
   try {
     const png = await new Promise<string>((resolve, reject) => {
       let pending = "Chrome debugger connection";
+      let click: { x: number; y: number } | undefined;
+      let captured = "";
       const failure = (reason: string) => new Error(`${area}/${screenshotName} (${pending}): ${reason}`);
       timer = setTimeout(() => reject(failure("Console screenshot capture timed out")), 5_000);
       browser.addEventListener("error", () => reject(new Error("Chrome debugger connection failed")), { once: true });
@@ -89,6 +91,7 @@ export async function captureConsoleVisual(
         if (message.id === 3 && viewport?.hover) {
           const point = message.result?.result?.value;
           if (!point || typeof point !== "object" || !("x" in point)) return reject(new Error("Console hover target was unavailable"));
+          if (viewport.clickAfterCapture) click = point;
           return send(4, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
         }
         if (message.id === 4) return send(5, "Runtime.evaluate", {
@@ -118,7 +121,13 @@ export async function captureConsoleVisual(
           return capture();
         }
         if (message.id === 8) return reject(failure(`Console viewport layout assertion failed ${message.result?.result?.value}`));
+        if (message.id === 9 && click) return send(10, "Input.dispatchMouseEvent", { type: "mouseReleased", ...click, button: "left", clickCount: 1 });
+        if (message.id === 10) return resolve(captured);
         if (message.id !== 1) return;
+        if (message.result?.data && click) {
+          captured = message.result.data;
+          return send(9, "Input.dispatchMouseEvent", { type: "mousePressed", ...click, button: "left", clickCount: 1 });
+        }
         if (message.result?.data) resolve(message.result.data);
         else reject(new Error("Chrome returned no screenshot"));
       });

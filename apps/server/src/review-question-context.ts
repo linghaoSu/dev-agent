@@ -156,9 +156,11 @@ function chatFocus(selection: ReviewViewAskSelection, files: GitLabFileDiff[], b
     if (!selection.fileReferences.length || count + selection.fileReferences.length > maxFragments) {
       throw new Error("Invalid number of selected files");
     }
-    focus.fileReferences = selection.fileReferences.map(({ oldPath, newPath }) => {
-      if (!selectedFile({ oldPath, newPath }, files)) throw new Error("The selected files are unavailable in the pinned GitLab diff");
-      return { oldPath, newPath };
+    focus.fileReferences = selection.fileReferences.map(({ oldPath, newPath, hunk }) => {
+      // Whole-file and hunk locators need no inline patch. GitLab may only provide it via raw diff.
+      const matches = files.filter(file => file?.old_path === oldPath && file.new_path === newPath);
+      if (matches.length !== 1) throw new Error("The selected files are unavailable in the pinned GitLab diff");
+      return { oldPath, newPath, ...(hunk && { hunk }) };
     });
   }
   if (selection.selections) {
@@ -285,7 +287,10 @@ async function chatEvidence(files: GitLabFileDiff[], selection: ReviewViewAskSel
     if (entry.diff) {
       const part = selection.selections?.find(item => item.position.newPath === entry.newPath)
         ?? (selection.scope !== "review" && selection.position.newPath === entry.newPath ? selection : undefined);
-      clipped.diff = clipText(entry.diff, room, part ? lineOffset(entry.diff, part.anchor) : 0);
+      const range = selection.fileReferences?.find(file => file.hunk && file.newPath === entry.newPath)?.hunk;
+      const focus = part?.anchor ?? (range && (range.newLines
+        ? { side: "new" as const, line: range.newStart } : { side: "old" as const, line: range.oldStart }));
+      clipped.diff = clipText(entry.diff, room, focus ? lineOffset(entry.diff, focus) : 0);
     }
     result.files.push(clipped);
     remaining -= jsonBytes(clipped) + 1;
@@ -293,7 +298,7 @@ async function chatEvidence(files: GitLabFileDiff[], selection: ReviewViewAskSel
   return JSON.stringify(result) + "\n";
 }
 
-function lineOffset(diff: string, anchor: SelectedCode["anchor"]) {
+function lineOffset(diff: string, anchor: Pick<SelectedCode["anchor"], "side" | "line">) {
   const key = anchor.side === "old" ? "oldLine" : "newLine";
   let offset = 0;
   parseUnifiedDiff(diff, (row, start) => {

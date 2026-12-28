@@ -48,7 +48,7 @@ const PREVIEW_OPEN_MS = 300;
 const PREVIEW_CLOSE_MS = 150;
 const PREVIEW_WIDTH = 480;
 
-export type EvidenceSourceBackend = Pick<ReviewViewBackend, "evidenceSource" | "file" | "lookup" | "componentDoc"> & { question?: boolean };
+export type EvidenceSourceBackend = Pick<ReviewViewBackend, "evidenceSource" | "file" | "lookup" | "componentDoc"> & { question?: Map<string, EvidenceRead | Promise<EvidenceRead>> };
 
 // ---------------------------------------------------------------------------
 // Data: the cited source (and the file's hunks), cached per view and evidence
@@ -66,20 +66,22 @@ type Read = { state: "loading" } | ({ state: "ready" } & EvidenceRead) | { state
 const reads = new Map<string, Promise<EvidenceRead>>();
 const CACHE_LIMIT = 100;
 
-function readEvidence(backend: EvidenceSourceBackend, viewId: string, evidenceId: string): Promise<EvidenceRead> {
-  const key = `${viewId}|${evidenceId}`;
-  let read = backend.question ? undefined : reads.get(key);
-  if (!read) {
-    read = backend.evidenceSource(evidenceId).then(async (source) => {
-      // A file of the diff: its hunks colour the rows; a failure leaves them plain.
-      const file = source.side === "new" && source.fileId ? await backend.file(source.fileId).catch(() => null) : null;
-      return { source, hunks: file?.hunks ?? null, slice: file?.hover && file.hover.tokens.length > 0 ? file.hover : null };
-    });
-    if (backend.question) return read;
-    read.catch(() => reads.delete(key));
-    reads.set(key, read);
-    while (reads.size > CACHE_LIMIT) reads.delete(reads.keys().next().value!);
-  }
+function readEvidence(backend: EvidenceSourceBackend, viewId: string, evidenceId: string) {
+  // Private reads only live inside the authorized, open chat. Share both the
+  // in-flight request and its result with the dialog, never the public cache.
+  const key = backend.question ? evidenceId : `${viewId}|${evidenceId}`;
+  const cache = backend.question ?? reads;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const read: Promise<EvidenceRead> = backend.evidenceSource(evidenceId).then(async (source) => {
+    const file = source.side === "new" && source.fileId ? await backend.file(source.fileId).catch(() => null) : null;
+    const result = { source, hunks: file?.hunks ?? null, slice: file?.hover && file.hover.tokens.length > 0 ? file.hover : null };
+    if (backend.question && backend.question.get(key) === read) backend.question.set(key, result);
+    return result;
+  });
+  read.catch(() => { if (cache.get(key) === read) cache.delete(key); });
+  cache.set(key, read);
+  while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);
   return read;
 }
 
@@ -94,11 +96,16 @@ function messageOf(error: unknown): string {
 function useEvidenceRead(backend: EvidenceSourceBackend, viewId: string, evidenceId: string | null): [Read, (next: (source: ReviewViewDefinitionSource) => ReviewViewDefinitionSource) => void, () => void] {
   const [read, setRead] = useState<Read>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    if (!evidenceId) return;
+  useLayoutEffect(() => {
+    if (!evidenceId) { setRead({ state: "loading" }); return; }
+    const result = readEvidence(backend, viewId, evidenceId);
+    if (!(result instanceof Promise)) {
+      setRead({ state: "ready", ...result });
+      return;
+    }
     let live = true;
     setRead({ state: "loading" });
-    readEvidence(backend, viewId, evidenceId).then(
+    result.then(
       (value) => live && setRead({ state: "ready", ...value }),
       (error: unknown) => live && setRead({ state: "error", message: messageOf(error) }),
     );
@@ -175,8 +182,7 @@ function EvidenceTable({ source, rows, twoColumns, live }: { source: ReviewViewD
   );
 }
 
-function Verification({ evidence, location }: { evidence: VerifiedEvidence; location?: boolean }) {
-  if (location) return <span className="rv-ev-verify rv-ok"><Icon name="check" /> 已核实行号</span>;
+function Verification({ evidence }: { evidence: VerifiedEvidence }) {
   return evidence.verification === "unverified" ? (
     <span className="rv-ev-verify rv-warn">
       <Icon name="warning" /> 未核实
@@ -208,7 +214,10 @@ interface PreviewTarget {
  * evidence) shows its preview; none on a touch screen (a tap opens the dialog),
  * none while a dialog is open.
  */
-export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend: EvidenceSourceBackend; viewId: string; evidenceById: ReadonlyMap<string, VerifiedEvidence> }) {
+export function EvidenceHoverLayer({ backend, viewId, evidenceById, onOpen }: {
+  backend: EvidenceSourceBackend; viewId: string; evidenceById: ReadonlyMap<string, VerifiedEvidence>;
+  onOpen?: (id: string) => void;
+}) {
   const [target, setTarget] = useState<PreviewTarget | null>(null);
   const targetRef = useRef<PreviewTarget | null>(null);
   targetRef.current = target;
@@ -218,7 +227,7 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend:
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
 
   useEffect(() => {
-    if (typeof window.matchMedia === "function" && !window.matchMedia("(hover: hover)").matches) return;
+    if (!backend.question && typeof window.matchMedia === "function" && !window.matchMedia("(hover: hover)").matches) return;
     let openTimer: number | undefined;
     let closeTimer: number | undefined;
     const triggerOf = (node: EventTarget | null): { anchor: HTMLElement; evidence: SourceEvidenceEntry } | null => {
@@ -233,8 +242,9 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend:
     };
     const show = (next: PreviewTarget, delay: number) => {
       window.clearTimeout(closeTimer);
-      if (targetRef.current?.anchor === next.anchor) return;
       window.clearTimeout(openTimer);
+      if (targetRef.current?.anchor === next.anchor) return;
+      if (backend.question) setTarget(null);
       openTimer = window.setTimeout(() => {
         if (!next.anchor.isConnected || document.querySelector(next.anchor.closest(".rv-question-dialog") ? "dialog[open]:not(.rv-question-dialog)" : "dialog[open]")) return;
         setTarget(next);
@@ -243,13 +253,16 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend:
     const hideSoon = () => {
       window.clearTimeout(openTimer);
       window.clearTimeout(closeTimer);
-      closeTimer = window.setTimeout(() => setTarget(null), PREVIEW_CLOSE_MS);
+      closeTimer = window.setTimeout(() => setTarget(null), backend.question ? 400 : PREVIEW_CLOSE_MS);
     };
     const pointerover = (event: PointerEvent) => {
       if (event.pointerType === "touch") return;
       const trigger = triggerOf(event.target);
       if (trigger) show(trigger, PREVIEW_OPEN_MS);
-      else if (event.target instanceof Element && event.target.closest(".rv-ev-preview")) window.clearTimeout(closeTimer);
+      else if (event.target instanceof Element && boxRef.current?.contains(event.target)) {
+        window.clearTimeout(openTimer);
+        window.clearTimeout(closeTimer);
+      }
     };
     const pointerout = (event: PointerEvent) => {
       const from = event.target instanceof Element ? event.target.closest("[data-evidence-id],.rv-ev-preview") : null;
@@ -264,16 +277,21 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend:
       if (trigger && event.target instanceof Element && event.target.matches(":focus-visible")) show(trigger, 0);
       else if (!(event.target instanceof Element && event.target.closest(".rv-ev-preview"))) hide();
     };
+    const pointerdown = (event: PointerEvent) => {
+      if (backend.question && event.target instanceof Node && boxRef.current?.contains(event.target)) return;
+      hide();
+    };
     const keydown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape" && targetRef.current) {
         event.preventDefault();
+        if (backend.question) event.stopPropagation();
         hide();
       }
     };
     document.addEventListener("pointerover", pointerover);
     document.addEventListener("pointerout", pointerout);
     document.addEventListener("focusin", focusin);
-    document.addEventListener("pointerdown", hide);
+    document.addEventListener("pointerdown", pointerdown);
     document.addEventListener("keydown", keydown, true);
     document.addEventListener("scroll", hide, true);
     return () => {
@@ -281,13 +299,29 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend:
       document.removeEventListener("pointerover", pointerover);
       document.removeEventListener("pointerout", pointerout);
       document.removeEventListener("focusin", focusin);
-      document.removeEventListener("pointerdown", hide);
+      document.removeEventListener("pointerdown", pointerdown);
       document.removeEventListener("keydown", keydown, true);
       document.removeEventListener("scroll", hide, true);
     };
-  }, []);
+  }, [backend.question]);
 
-  const [read] = useEvidenceRead(backend, viewId, target?.evidence.id ?? null);
+  const active = target && evidenceById.has(target.evidence.id) ? target : null;
+  const [read] = useEvidenceRead(backend, viewId, active?.evidence.id ?? null);
+  const source = active && backend.question && read.state === "ready" ? read.source : null;
+  useLayoutEffect(() => {
+    if (!source?.fileId) return;
+    const selector = '#rv-main code[data-question-file="' + CSS.escape(source.fileId) + '"]';
+    const marked: HTMLElement[] = [];
+    for (const code of document.querySelectorAll<HTMLElement>(selector)) {
+      const line = Number(source.side === code.dataset.side ? code.dataset.number :
+        source.side === "old" ? code.dataset.questionOld : undefined);
+      if (line >= source.declStart && line <= source.declEnd) {
+        code.dataset.cited = "";
+        marked.push(code);
+      }
+    }
+    return () => { for (const code of marked) delete code.dataset.cited; };
+  }, [source]);
 
   // Beside the trigger: to its left (toward the diff) where it fits, else to its right; kept in the viewport.
   useLayoutEffect(() => {
@@ -297,15 +331,16 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend:
     }
     const anchor = target.anchor.getBoundingClientRect();
     const height = boxRef.current.offsetHeight;
+    const edge = target.anchor.closest(".rv-question-dialog")?.getBoundingClientRect() ?? anchor;
     const width = Math.min(PREVIEW_WIDTH, window.innerWidth - 16);
-    const leftSide = anchor.left - width - 10;
-    const left = leftSide >= 8 ? leftSide : Math.min(anchor.right + 10, window.innerWidth - width - 8);
+    const leftSide = edge.left - width - 10;
+    const left = leftSide >= 8 ? leftSide : Math.min(edge.right + 10, window.innerWidth - width - 8);
     const top = Math.max(8, Math.min(anchor.top - 8, window.innerHeight - height - 8));
     if (!place || place.left !== left || place.top !== top) setPlace({ left, top });
   });
 
-  if (!target || !evidenceById.has(target.evidence.id)) return null;
-  const { evidence } = target;
+  if (!active) return null;
+  const { evidence } = active;
   const cited = citedRange(evidence);
   let body: ReactNode;
   if (read.state === "loading") {
@@ -322,7 +357,8 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend:
     body = <p className="rv-ev-message">这几行在 head 上不存在</p>;
   } else {
     const rows = evidenceRows(read.source, cited, read.hunks);
-    const shown = previewRows(rows, cited);
+    // Interleaved deletions in a replacement can push the entire citation below the fold.
+    const shown = previewRows(backend.question ? rows.filter(row => row.index !== undefined) : rows, cited);
     body = (
       <>
         <div className="rv-ev-preview-code">
@@ -337,7 +373,13 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend:
     <div
       className="rv-ev-preview"
       ref={boxRef}
-      role="tooltip"
+      role={onOpen ? "group" : "tooltip"}
+      data-question={onOpen ? "" : undefined}
+      onClick={onOpen && (event => {
+        const selected = getSelection();
+        if (selected && !selected.isCollapsed && selected.containsNode(event.currentTarget, true)) return;
+        onOpen(evidence.id);
+      })}
       style={place ? { left: place.left, top: place.top, width: Math.min(PREVIEW_WIDTH, window.innerWidth - 16) } : { left: 0, top: 0, visibility: "hidden", width: PREVIEW_WIDTH }}
     >
       <div className="rv-ev-preview-head">
@@ -349,12 +391,14 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend:
           <code dir="rtl" title={citedPath(evidence)}>
             <bdi>{citedPath(evidence)}</bdi>
           </code>
-          <Verification evidence={evidence} location={backend.question && read.state === "ready"} />
+          {!backend.question && <Verification evidence={evidence} />}
+          {source && <span className="rv-ev-verify">{source.side === "old" ? "base" : "head"} {source.sha?.slice(0, 8)}</span>}
           {read.state === "ready" ? <PlaceTag side={read.source.side} additions={0} inDiff={inDiff} preview /> : null}
         </div>
       </div>
       {body}
-      <div className="rv-ev-preview-foot">{backend.question ? "点击查看上下文 · Esc 返回回答" : "点击打开 · 打开后可悬停查看类型、下钻"}</div>
+      {onOpen ? <button type="button" className="rv-ev-preview-foot" aria-haspopup="dialog">查看完整上下文 ↗</button>
+        : <div className="rv-ev-preview-foot">点击打开 · 打开后可悬停查看类型、下钻</div>}
     </div>
   );
 }
@@ -413,7 +457,10 @@ function EvidenceCodeBody({
   const cited = citedRange(evidence);
   const source = read.state === "ready" ? read.source : null;
   const hunks = read.state === "ready" ? read.hunks : null;
-  const rows = useMemo(() => (source ? evidenceRows(source, cited, hunks) : []), [source, hunks, cited.start, cited.end]);
+  const rows = useMemo(() => {
+    const rows = source ? evidenceRows(source, cited, hunks) : [];
+    return backend.question ? rows.filter(row => row.index !== undefined) : rows;
+  }, [source, hunks, cited.start, cited.end, backend.question]);
   const inDiff = Boolean(source?.fileId);
   const lastChain = chain[chain.length - 1];
 
@@ -573,7 +620,7 @@ function EvidenceCodeBody({
           <code>{citedPath(evidence)}</code>
           <CopyPathButton text={citedPath(evidence)} />
         </span>
-        <Verification evidence={evidence} location={backend.question && !!source} />
+        {!backend.question && <Verification evidence={evidence} />}
         {source ? <PlaceTag side={source.side} additions={citedAdditions(rows)} inDiff={inDiff} /> : null}
         <span className="rv-faint">
           {source?.side === "old" ? "base" : "head"} <code>{headSha.slice(0, 7)}</code>

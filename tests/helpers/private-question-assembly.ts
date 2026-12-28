@@ -227,7 +227,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     });
     app.get("/api/review-views/" + view.id, async request => ({ enabled: await available(request, view.id) }));
     const url = "/api/review-views/" + view.id + "/questions";
-    const payload = { requestId: randomUUID(), fileId: "f", fileIds: ["f"], anchor: { hunkId: "h", side: "new", line: 1 },
+    const payload = { requestId: randomUUID(), fileId: "f", fileIds: ["f"], hunks: [{ fileId: "f", hunkId: "h" }], anchor: { hunkId: "h", side: "new", line: 1 },
       question: "Only my question", startSha, baseSha, headSha, viewTaskId: producer.id };
     const submit = () => app.inject({ method: "POST", url, headers: { viewer: "31", origin }, payload });
     const get = await app.inject({ method: "GET", url: "/api/review-views/" + view.id, headers: { viewer: "31" } });
@@ -272,6 +272,8 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
           expect(discussionVersion).toBe(tasks.length);
           expect(prompt.includes("Discussion revision " + tasks.length)).toBe(true);
           expect(prompt.includes('"fileReferences"')).toBe(!replyToQuestionId);
+          expect(prompt.includes('"oldStart":1') && prompt.includes('"newLines":1')).toBe(!replyToQuestionId);
+          expect(prompt.includes("smallest directly supporting lines")).toBe(true);
           expect(prompt.includes('"selection"')).toBe(!replyToQuestionId);
           const count = (pattern: RegExp) => prompt.match(pattern)?.length ?? 0;
           expect({
@@ -309,6 +311,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
           if (row.id !== initial) {
             expect(row.scope).toBe("review");
             expect(row).not.toHaveProperty("fileIds");
+            expect(row).not.toHaveProperty("hunks");
           }
         }
         expect((await change("32", next, "private")).statusCode).toBe(409);
@@ -405,7 +408,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       expect(String(init?.body)).toContain("unrelated");
       const list = async (viewer: string) => (await app.inject({ method: "GET", url, headers: { viewer } })).json().questions;
       expect(await list("31")).toMatchObject([{ answer: "viewer-only answer", status: "COMPLETED", fileId: "f",
-        ...(!browser && { fileIds: ["f"] }) }]);
+        ...(!browser && { fileIds: ["f"], hunks: [{ fileId: "f", hunkId: "h" }] }) }]);
       expect(await list("32")).toEqual([]);
     }
     expect(await db.tokenUsageEvent.count({ where: { taskId: tasks[0]! } })).toBe(0);

@@ -1,7 +1,7 @@
 import type { ReviewQuestionImage } from "../review-question-images.ts";
 import type { ProjectCapacity } from "../project-capacity.ts";
 import type { GitLabDiscussionPosition } from "@ci-agent/gitlab";
-import type { MergeRequestRef, ProjectRef, PromptLanguage, ReviewViewCommentAnchor } from "@ci-agent/shared";
+import type { DiffHunk, MergeRequestRef, ProjectRef, PromptLanguage, ReviewViewCommentAnchor } from "@ci-agent/shared";
 
 export interface ReviewViewFragment {
   fileId: string;
@@ -19,7 +19,8 @@ export type ReviewViewAskSelection = {
   shareOnCreate?: true;
   imageHashes?: string[];
   /** Resolved in the authorized snapshot. No file contents are stored with the question. */
-  fileReferences?: Array<{ fileId: string; oldPath: string; newPath: string }>;
+  fileReferences?: Array<{ fileId: string; oldPath: string; newPath: string;
+    hunk?: Pick<DiffHunk, "hunkId" | "oldStart" | "oldLines" | "newStart" | "newLines"> }>;
   viewId: string;
   viewTaskId: string;
   projectId: number;

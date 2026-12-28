@@ -149,6 +149,28 @@ describe("AX MR /ask diff context", () => {
     expect(reviewViewAskFiles(stale, ["run"], result.selection)).toEqual({ ok: false, error: "review_view_stale" });
   });
 
+  it("binds a large hunk to both sides without serializing its contents as an excerpt", async () => {
+    const result = reviewOverview(view, range);
+    if (!result.ok) throw new Error(result.error);
+    const large = structuredClone(view);
+    const hunk = large.diff!.files[0]!.hunks[0]!;
+    hunk.newLines = 420;
+    delete hunk.lines;
+    const focus = { fileId: "run", hunkId: hunk.hunkId };
+    const resolved = reviewViewAskFiles(large, [], result.selection, [focus]);
+    if (!resolved.ok) throw new Error(resolved.error);
+    const selection = { ...result.selection, fileReferences: resolved.fileReferences };
+    const input = fixture();
+    input.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({
+      ...version, diffs: [{ old_path: "src/run.ts", new_path: "src/run.ts", collapsed: true }],
+    });
+    const evidence = JSON.parse(await loadReviewQuestionContext({ ...input, selection, chat: {} }));
+    expect(evidence.fileReferences).toEqual([{ oldPath: "src/run.ts", newPath: "src/run.ts",
+      hunk: { hunkId: "first", oldStart: 1, oldLines: 1, newStart: 1, newLines: 420 } }]);
+    expect(evidence.incomplete).toBe(true);
+    expect(reviewViewAskFiles(view, Array(8).fill("run"), result.selection, [focus]).ok).toBe(false);
+  });
+
   it("uses the whole PR for a single declaration, excluding internal and foreign notes", async () => {
     const result = reviewViewAskSelections(view, { baseSha, headSha, selections: [{ ...range, startColumn: 1, endColumn: 3 }] });
     if (!result.ok) throw new Error(result.error);
