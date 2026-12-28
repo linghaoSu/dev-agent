@@ -55,6 +55,21 @@ function actorScope(actor: SubstrateActorIdentity) {
 export class SubstrateViewPrewarmReceipts {
   constructor(private readonly db: Db, private readonly repositoryOrigin: string) {}
 
+  async hasWaitingReview(projectIds: number[]): Promise<boolean> {
+    if (!projectIds.length) return false;
+    // A claimed native review has priority even while it is preparing its first Actor reservation.
+    const [waiting] = await this.db.$queryRaw<{ id: string }[]>(Prisma.sql`
+      SELECT review.id FROM "Task" AS review
+      LEFT JOIN "SubstrateActorRun" AS run ON run."runId" = review.id
+      WHERE review.status = 'RUNNING' AND review."projectId" IN (${Prisma.join(projectIds)})
+        AND review.trigger::text IN (${Prisma.join([...REVIEW_TRIGGERS])})
+        AND review."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND review."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+        AND (run.state IS NULL OR run.state IN ('planned', 'creating', 'policy', 'rotating', 'starting'))
+      LIMIT 1`);
+    return !!waiting;
+  }
+
   stage(claim: Claim, value: Omit<SubstrateViewPrewarmInput, "runId" | "mode">,
     partition?: PrewarmPartition): Promise<SubstrateViewPrewarmInput | undefined> {
     if (partition && (partition === "reviewVue" ? "vue" : partition) !== value.language) return Promise.resolve(undefined);

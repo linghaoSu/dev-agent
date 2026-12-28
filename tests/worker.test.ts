@@ -3048,20 +3048,21 @@ describe("Worker", () => {
   });
 
   it.each([
-    "first", "invalid head", "new push", "reopened", "push during verification", "lagging diff", "wrong branch",
-  ] as const)("warms only the verified native /review lifecycle head (%s)", async scenario => {
+    "first", "assigned", "invalid head", "new push", "reopened", "push during verification", "lagging diff", "wrong branch",
+  ] as const)("warms only the verified native review head once the Worker is ready (%s)", async scenario => {
     const store = new InMemoryStore();
     const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
     const previous = "d".repeat(40), newer = "e".repeat(40);
     const generation = scenario === "reopened" ? 2 : 1;
     const mergeRequest = { iid: 29, sourceBranch: "feature", targetBranch: "main", title: "Draft: Add a table" };
-    const task = await store.createTask({ ...createStatusInput(), trigger: "SLASH_REVIEW", generation, mergeRequest, headSha,
-      command: { kind: "review", scope: "diff" }, payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth",
+    const assigned = scenario === "assigned";
+    const task = await store.createTask({ ...createStatusInput(), trigger: assigned ? "MR_ASSIGNED_REVIEW" : "SLASH_REVIEW", generation, mergeRequest, headSha,
+      command: assigned ? undefined : { kind: "review", scope: "diff" }, payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth",
         credentialId: "fixture-credential", model: "fixture-model" } } });
     const projectId = task.project.id;
     const lifecycle = () => store.getMergeRequestLifecycle(projectId, mergeRequest.iid);
     const prior = { projectId, mergeRequestIid: mergeRequest.iid, generation, status: "OPEN" as const,
-      headSha: previous, lastReviewedSha: previous, containerId: "retained", workspacePath: "/workspace/retained" };
+      headSha: assigned ? headSha : previous, lastReviewedSha: previous, containerId: "retained", workspacePath: "/workspace/retained" };
     const first = scenario === "first" || scenario === "invalid head";
     if (!first) await store.upsertMergeRequestLifecycle(prior);
     const getBranchHeadSha = vi.fn(async () => {
@@ -3072,13 +3073,28 @@ describe("Worker", () => {
     const getMergeRequest = async () => ({ draft: true, state: "opened", iid: mergeRequest.iid, project_id: projectId,
       source_project_id: projectId, source_branch: scenario === "wrong branch" ? "other" : mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch,
       diff_refs: { base_sha: baseSha, start_sha: startSha, head_sha: scenario === "invalid head" ? previous : headSha } });
+    const order: string[] = [];
+    const start = vi.fn().mockImplementation(async () => {
+      order.push("allocated");
+      return { progress: { state: "running" } };
+    });
+    if (!assigned) start.mockImplementationOnce(async () => {
+      order.push("waiting");
+      return { progress: { state: "starting" }, capacityWait: true };
+    });
     let staged: SubstrateReviewInput | undefined;
     const substrateReview = new SubstrateReviewDispatcher({
       project: task.project, modelProvider: "codex-native-oauth", gitlabOrigin: "https://gitlab.example",
       gitlab: { getMergeRequest, getProject: async () => ({ id: projectId, path_with_namespace: task.project.pathWithNamespace }) },
       receipts: { stagedInput: async () => staged, stageInput: async (_id, _owner, _run, input) => { staged = input; return true; },
-        result: async () => ({ status: "completed", targetSha: headSha, review: { changeSummary: "Reviewed the table", comments: [] } }) },
-      plan: vi.fn(), actors: { start: vi.fn() }, runs: { get: async () => undefined },
+        result: async () => {
+          if (scenario === "first" && start.mock.calls.length < 2) return;
+          if (assigned && !start.mock.calls.length) return;
+          order.push("result");
+          return { status: "completed", targetSha: headSha, review: { changeSummary: "Reviewed the table", comments: [] } };
+        } },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "review" }, templateVersion: "v1", rules: [] }),
+      actors: { start }, runs: { get: async () => undefined },
     });
     const queued = vi.fn();
     const runPrewarm = vi.fn(async () => ({ status: "prewarmed" as const, preparedRoots: 1 }));
@@ -3094,6 +3110,7 @@ describe("Worker", () => {
     const begin = hook.onReviewStarted!;
     const observed = vi.fn();
     hook.onReviewStarted = async (ctx, ports) => {
+      order.push("prewarm");
       observed(await lifecycle());
       return begin(ctx, ports);
     };
@@ -3105,6 +3122,8 @@ describe("Worker", () => {
       expect(queued).not.toHaveBeenCalled();
       return;
     }
+    if (scenario === "first") expect(order).toEqual(["waiting", "allocated", "prewarm", "result"]);
+    if (assigned) expect(order).toEqual(["allocated", "prewarm", "result"]);
     expect(observed).toHaveBeenCalledOnce();
     expect(observed).toHaveBeenCalledWith(expect.objectContaining({ ...(!first ? prior : {}), generation, headSha, status: "OPEN" }));
     await eventually(() => expect(queued).toHaveBeenCalledWith(expect.objectContaining({

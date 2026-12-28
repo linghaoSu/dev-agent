@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import type { Task } from "@ci-agent/shared";
 import { providerResolvedFromTask } from "../../provider-config.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
@@ -38,8 +37,7 @@ export function reviewStoreFor(task: Task, review: SubstrateReviewOptions, hover
 export type ReviewStoreRecipe = NonNullable<ReturnType<typeof reviewStoreFor>>;
 type Prepare = NonNullable<NativeViewHoverPort["runPrewarm"]>;
 
-// Review hooks enqueue hover before the execution worker pins the model and visual decision.
-// The original hover lanes run independently. Never let a queued parent block this worker.
+// The visual review requests its own store before launch. Later hover work must not build it again.
 export function withReviewStore(hover: NativeViewHoverPort, store: Pick<TaskStore, "getTask">,
   getRecipe: (parent: Task) => ReviewStoreRecipe | undefined | Promise<ReviewStoreRecipe | undefined>, prepare: (recipe: ReviewStoreRecipe) => Prepare): NativeViewHoverPort {
   const extra: Prepare = async (ctx, input) => {
@@ -48,34 +46,21 @@ export function withReviewStore(hover: NativeViewHoverPort, store: Pick<TaskStor
     const skipped = { status: "prewarmed" as const, preparedRoots: 0 };
     if (!id || typeof id !== "string" || !hover.supports(task)) return skipped;
     const deadline = performance.now() + input.budgetMs;
-    for (let attempt = 0; attempt < 21; attempt++) {
-      ctx.signal.throwIfAborted();
-      const parent = await store.getTask(id);
-      if (!parent || parent.id !== id || parent.status !== "RUNNING" || !isPinnedSubstrateReview(parent)
-        || parent.agent !== "codex" || parent.project.id !== task.project.id
-        || parent.project.pathWithNamespace !== task.project.pathWithNamespace || parent.generation !== task.generation
-        || parent.mergeRequest?.iid !== task.mergeRequest?.iid || parent.headSha !== task.headSha) return skipped;
-      const budgetMs = Math.floor(deadline - performance.now());
-      if (budgetMs < 1000) return skipped;
-      if ((parent.payload as Record<string, unknown>).substrateVisualVerification) {
-        const recipe = await getRecipe(parent);
-        return recipe ? prepare(recipe)(ctx, { ...input, budgetMs }) : skipped;
-      }
-      await delay(1000, undefined, { signal: ctx.signal });
-    }
-    return skipped;
+    ctx.signal.throwIfAborted();
+    const parent = await store.getTask(id);
+    if (!parent || parent.id !== id || parent.status !== "RUNNING" || !isPinnedSubstrateReview(parent)
+      || parent.agent !== "codex" || parent.project.id !== task.project.id
+      || parent.project.pathWithNamespace !== task.project.pathWithNamespace || parent.generation !== task.generation
+      || parent.mergeRequest?.iid !== task.mergeRequest?.iid || parent.headSha !== task.headSha) return skipped;
+    const recipe = await getRecipe(parent);
+    ctx.signal.throwIfAborted();
+    const budgetMs = Math.floor(deadline - performance.now());
+    return recipe && budgetMs >= 1000 ? prepare(recipe)(ctx, { ...input, budgetMs }) : skipped;
   };
   return {
     language: hover.language, supports: hover.supports.bind(hover), supportsTargets: hover.supportsTargets?.bind(hover),
     run: hover.run.bind(hover),
     runReviewStorePrewarm: extra,
-    async runPrewarm(ctx, input) {
-      const [ordinary, review] = await Promise.allSettled([hover.runPrewarm!(ctx, input), extra(ctx, input)]);
-      ctx.signal.throwIfAborted();
-      if (ordinary.status === "rejected") throw ordinary.reason;
-      if (review.status === "fulfilled" && review.value.status === "prewarmed") return ordinary.value;
-      const reviewStoreFailure = review.status === "fulfilled" ? review.value.vueFailure ?? "failed" : "unconfirmed";
-      return { ...ordinary.value, reviewStoreFailure, status: ordinary.value.status === "failed" ? "failed" : "partial" };
-    },
+    runPrewarm: hover.runPrewarm?.bind(hover),
   };
 }

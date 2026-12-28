@@ -83,6 +83,35 @@ describe("native early hover preparation", () => {
 });
 
 
+it("yields a pending prewarm to a competing review and resumes the same reservation when ready", async () => {
+  const project = { id: 18, pathWithNamespace: "sample/priority" };
+  const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
+  const headSha = "a".repeat(40), baseSha = "b".repeat(40);
+  const task = await new InMemoryStore().createTask({ project, mergeRequest, headSha, generation: 1, trigger: "MR_REVIEW_VIEW_HOVER",
+    agent: "codex", payload: { reviewViewHover: { reviewTaskId: "source", prewarm: { baseSha } } } });
+  const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
+  const order: string[] = [];
+  const start = vi.fn().mockImplementation(async () => { order.push("start"); });
+  const result = { status: "prewarmed", preparedRoots: 1 };
+  const dispatcher = new SubstrateViewHoverDispatcher({
+    project, language: "go", gitlabBaseUrl: "https://gitlab.example.test", actors: { start },
+    gitlab: {
+      getProject: vi.fn().mockResolvedValue({ id: project.id, path_with_namespace: project.pathWithNamespace }),
+      getMergeRequest: vi.fn().mockResolvedValue({ iid: mergeRequest.iid, project_id: project.id, source_project_id: project.id,
+        state: "opened", diff_refs: { head_sha: headSha, base_sha: baseSha } }),
+    },
+    receipts: { stage: vi.fn(), read: vi.fn() },
+    prewarmReceipts: { stage: vi.fn().mockResolvedValue({ runId: "warm" }),
+      read: vi.fn().mockImplementation(async () => ({ result: start.mock.calls.length ? result : null })) },
+    runs: { get: vi.fn().mockResolvedValue({ progress: { state: "starting" } }) },
+    plan: vi.fn().mockResolvedValue({ rules: [] }),
+    reviewWaiting: async () => { order.push("check"); return order.length === 1; },
+  });
+  await expect(dispatcher.runPrewarm(ctx, { baseSha, startSha: baseSha, budgetMs: 30_000 })).resolves.toEqual(result);
+  expect(order).toEqual(["check", "check", "start"]);
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ runId: "warm" }), expect.any(AbortSignal));
+});
+
 it.each([false, true])("publishes an authenticated checkpoint with reviewStoreOnly=%s and preserves the Actor cap", async reviewStoreOnly => {
   const store = new InMemoryStore();
   const project = { id: 18, pathWithNamespace: "sample/cache" };
@@ -247,7 +276,12 @@ it("warm-prepares both languages under the same mixed task without requesting a 
   const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
   const task = await store.createTask({ project, mergeRequest, generation: 1, headSha, agent: "codex", trigger: "MR_REVIEW_VIEW_HOVER",
     payload: { reviewViewHover: { reviewTaskId: "before-view", prewarm: { baseSha, startSha } } } });
-  const go = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 2, cachePublished: true });
+  let releaseGo!: () => void;
+  const firstGo = new Promise<void>(resolve => { releaseGo = resolve; });
+  const go = vi.fn(async () => {
+    await firstGo;
+    return { status: "prewarmed" as const, preparedRoots: 2, cachePublished: true as const };
+  });
   const vue = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 1, cachePublished: true });
   const lane = { run: vi.fn(), supports: () => true };
   const nativeViewHover = new SubstrateMixedViewHover({
@@ -257,7 +291,13 @@ it("warm-prepares both languages under the same mixed task without requesting a 
   const handler = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined, nativeViewHover });
   const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
   const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
-  expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "Go / Vue 依赖缓存已保存（3 处）" });
+  const concurrent = handler.run(ctx, ports);
+  await vi.waitFor(() => {
+    expect(go).toHaveBeenCalledOnce();
+    expect(vue).toHaveBeenCalledOnce();
+  });
+  releaseGo();
+  expect(await concurrent).toEqual({ status: "COMPLETED", log: "Go / Vue 依赖缓存已保存（3 处）" });
   for (const prepare of [go, vue]) {
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(prepare).toHaveBeenCalledWith(ctx, expect.objectContaining({ baseSha, startSha, budgetMs: expect.any(Number) }));
@@ -269,11 +309,13 @@ it("warm-prepares both languages under the same mixed task without requesting a 
   expect(await handler.run(ctx, ports)).toMatchObject({ status: "FAILED", reason: "Task failed: Go 和 Vue 依赖预热均未返回结果" });
   const warm = vi.fn();
   const reporting = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined,
-    nativeViewHover: { ...lane, language: "mixed", runPrewarm: warm } });
-  warm.mockResolvedValueOnce({ status: "partial", preparedRoots: 3, reviewStoreFailure: "head-timeout" });
-  expect(await reporting.run(ctx, ports)).toMatchObject({ log: "包代理预热未全部完成（3 处），浏览器评审依赖缓存未发布（head-timeout）" });
-  warm.mockResolvedValueOnce({ status: "partial", preparedRoots: 3, reviewStoreFailure: "unconfirmed" });
-  expect(await reporting.run(ctx, ports)).toMatchObject({ log: "包代理预热未全部完成（3 处），未确认浏览器评审依赖缓存已发布" });
+    nativeViewHover: { ...lane, language: "mixed", runReviewStorePrewarm: warm } });
+  const browser = { ...ctx, task: { ...task, payload: { reviewViewHover: {
+    reviewTaskId: "before-view", prewarm: { baseSha, startSha, reviewStoreOnly: true } } } } };
+  warm.mockResolvedValueOnce({ status: "failed", preparedRoots: 0, vueFailure: "head-timeout" });
+  expect(await reporting.run(browser, ports)).toMatchObject({ log: "浏览器评审依赖缓存未发布（head-timeout）" });
+  warm.mockResolvedValueOnce({ status: "prewarmed", preparedRoots: 0 });
+  expect(await reporting.run(browser, ports)).toMatchObject({ log: "未确认浏览器评审依赖缓存已发布" });
   expect(lane.run).not.toHaveBeenCalled();
   expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
 });

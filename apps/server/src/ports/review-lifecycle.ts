@@ -106,7 +106,7 @@ export interface WritebackContribution<State = unknown> {
 
 export interface ReviewLifecycleHooks<State = unknown> {
   /**
-   * 评审开始时（工作区已准备、agent 运行前）：只做不阻塞评审的事，如入队悬停依赖预热。
+   * Docker 工作区准备好或 Substrate 主评审拿到 Worker 后，只做不阻塞评审的事，如入队悬停依赖预热。
    * 平台不等待其完成；失败只写日志。
    */
   onReviewStarted?(event: ReviewRunContext, ports: ModulePorts): void | Promise<void>;

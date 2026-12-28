@@ -30,6 +30,7 @@ interface DispatchDeps {
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
   receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read"> & Partial<Pick<SubstrateViewHoverReceipts, "preparedDependencyDigest">>;
   prewarmReceipts?: Pick<SubstrateViewPrewarmReceipts, "stage" | "read">;
+  reviewWaiting?: () => Promise<boolean>;
   preparedCache?: {
     publisher: Pick<SubstrateHoverCachePublisher, "publish">;
     store?: Pick<SubstrateHoverPreparedCache, "get">;
@@ -112,8 +113,10 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
       if (prior?.progress.state !== "running") {
         plan ??= { ...await this.deps.plan(prior, signal), taskId: claim.taskId, runId, targetSha: staged.headSha };
         if (!await prewarmReceipts.read(claim, runId)) throw new Error("Prewarm claim changed");
-        try { await actors.start(plan, signal); }
-        catch (error) { if (!(error instanceof SubstrateControlError) || !retryable.has(error.code)) throw error; }
+        if (!await this.deps.reviewWaiting?.()) {
+          try { await actors.start(plan, signal); }
+          catch (error) { if (!(error instanceof SubstrateControlError) || !retryable.has(error.code)) throw error; }
+        }
       }
       await delay(1000, undefined, { signal });
     }
