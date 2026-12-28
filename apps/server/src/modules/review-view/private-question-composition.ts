@@ -22,7 +22,7 @@ import { createDockerPrivateQuestionExecution } from "./docker-question-executio
 import { createDockerPrivateQuestionOAuth } from "./docker-question-oauth.ts";
 import { createDockerPrivateQuestionProvider } from "./docker-question-provider.ts";
 import { createDockerQuestionResponsesGrants } from "./docker-question-responses.ts";
-import { privateQuestionCancellation, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "./question-task-postgres.ts";
+import { privateQuestionCancellation, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks, postgresQuestionActivity } from "./question-task-postgres.ts";
 
 export async function composePrivateReviewQuestions(input: {
   db: PrismaClient;
@@ -41,7 +41,10 @@ export async function composePrivateReviewQuestions(input: {
   const imageKey = parseEncryptionKey(input.docker?.config.gitlabUserTokenEncryptionKey);
   const privateTasks = postgresPrivateQuestionTasks(input.db, imageKey);
   const cancel = privateQuestionCancellation(input.db);
-  const access = { userAuth: input.userAuth, gitlabForUser: input.gitlab.asUser, projectAccess: input.gitlab.projectAccess };
+  const access = {
+    activitySnapshot: postgresQuestionActivity(input.db), integrationParamPrefixes: input.docker?.config.integrationParamPrefixes,
+    userAuth: input.userAuth, gitlabForUser: input.gitlab.asUser, projectAccess: input.gitlab.projectAccess,
+  };
   const docker = input.docker;
   let dispatchDocker: ReturnType<typeof createDockerPrivateQuestionExecution> | undefined;
   let dockerAdmission;

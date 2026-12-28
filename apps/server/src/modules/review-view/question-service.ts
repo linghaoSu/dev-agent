@@ -17,7 +17,7 @@ interface ReviewViewQuestionServiceDeps {
   direct?(route: PrivateQuestionRoute, scope: Parameters<ReviewViewQuestionStore["create"]>[0], viewTaskId: string,
     questionId: string, requestId: string, text: string): Promise<boolean>;
   canAskReview?(view: ReviewViewRecord): Promise<boolean>;
-  questions: Pick<ReviewViewQuestionStore, "listForOwner"> & Partial<Pick<ReviewViewQuestionStore, "create">>;
+  questions: Pick<ReviewViewQuestionStore, "listForOwner" | "setShared"> & Partial<Pick<ReviewViewQuestionStore, "create">>;
   gitlabForUser: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getMergeRequest"> & Partial<Pick<GitLabClient, "getProject" | "getProjectAccessLevel">>;
   projectAccess?: GitLabAccessPort["projectAccess"];
   expiresAt: () => Date;
@@ -31,7 +31,7 @@ interface ReviewViewQuestionServiceDeps {
 type SelectionRequest = Parameters<typeof reviewViewAskSelection | typeof reviewViewAskSelections>[1];
 type FollowUp = { replyToQuestionId: string; headSha: string; baseSha: string };
 type QuestionRequest = (SelectionRequest | FollowUp | { scope: "review"; headSha: string; baseSha: string }) & {
-  fileIds?: string[]; images?: unknown; replyToQuestionId?: string; requestId: string; question: string; startSha?: string; viewTaskId?: string;
+  visibility?: "private" | "review"; fileIds?: string[]; images?: unknown; replyToQuestionId?: string; requestId: string; question: string; startSha?: string; viewTaskId?: string;
 };
 
 function belongsToView(selection: ReviewViewAskSelection, view: ReviewViewRecord) {
@@ -139,7 +139,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       if (owner.liveHeadForHistory) return "history" as const;
       try {
         const route = await owner.readRoute();
-        return Boolean(route && await deps.acceptsRoute(route, owner.scope, owner.view));
+        return route && await deps.acceptsRoute(route, owner.scope, owner.view) ? true : "read" as const;
       } catch (error) {
         if (error instanceof ReviewQuestionGitLabUnavailable) return false;
         throw error;
@@ -167,6 +167,12 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         throw error;
       }
     },
+    async setVisibility(request: FastifyRequest, viewId: string, id: string, visibility: "private" | "review") {
+      const owner = await authorize(request, viewId, "availability");
+      if (!owner.ok) return owner;
+      return await deps.questions.setShared(owner.scope, id, visibility === "review", owner.liveHeadForHistory)
+        ? { ok: true } as const : { ok: false, error: "review_view_question_changed" } as const;
+    },
     async cancel(request: FastifyRequest, viewId: string, id: string) {
       const owner = await authorize(request, viewId);
       if (!owner.ok) return owner;
@@ -184,13 +190,14 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       const rejected = { ok: false, error: "review_view_question_rejected" } as const;
       const images = parseReviewQuestionImages(input.images);
       if (!images || (images.length && !deps.enqueue)) return rejected;
-      let parent: ReviewViewAskSelection | undefined;
       if (parentId !== undefined) {
         const prior = (await deps.questions.listForOwner(owner.scope, { id: parentId })).find(row => row.id === parentId);
-        if (!prior?.canFollowUp || (prior.status !== "COMPLETED" && prior.status !== "CANCELLED")) return rejected;
-        parent = prior.selection;
+        if (!prior?.canFollowUp || prior.readOnly || (prior.status !== "COMPLETED" && prior.status !== "CANCELLED")) return rejected;
+        if (input.visibility && (input.visibility === "review") !== Boolean(prior.shared)) {
+          return { ok: false, error: "review_view_question_changed" } as const;
+        }
         const view = owner.view;
-        if (!belongsToView(parent, view) || input.headSha !== view.headSha || input.baseSha !== view.baseSha) {
+        if (!belongsToView(prior.selection, view) || input.headSha !== view.headSha || input.baseSha !== view.baseSha) {
           return { ok: false, error: "review_view_stale" } as const;
         }
       }
@@ -198,18 +205,20 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       const selection = "scope" in input ? reviewOverview(owner.view, input)
         : "selections" in input ? reviewViewAskSelections(owner.view, input)
         : "fileId" in input && "anchor" in input ? reviewViewAskSelection(owner.view, input)
-        : parent && !("fileId" in input || "anchor" in input || "fileIds" in input) ? { ok: true as const, selection: parent } : rejected;
+        : parentId && !("fileId" in input || "anchor" in input || "fileIds" in input) ? reviewOverview(owner.view, input) : rejected;
       if (!selection.ok) return selection;
       try {
-        // Image material and digests belong to this turn only.
+        // A reply links history, never the previous turn's references or attachments.
         const target: ReviewViewAskSelection = { ...selection.selection };
+        const batch = owner.view.view?.batch;
+        if (batch && target.scope !== "review") target.review = { title: batch.title, summary: batch.summary };
         if (input.fileIds) {
           const files = reviewViewAskFiles(owner.view, input.fileIds, target);
           if (!files.ok) return files;
           target.fileReferences = files.fileReferences;
         }
-        delete target.imageHashes;
         if (parentId) target.replyToQuestionId = parentId;
+        else if (input.visibility === "review") target.shareOnCreate = true;
         if (images.length) target.imageHashes = images.map(image => image.sha256);
         const args = [owner.scope, input.requestId, target, input.question, deps.expiresAt()] as const;
         const saved = deps.enqueue ? await deps.enqueue(...args, owner.readRoute, images) : await deps.questions.create?.(...args);
@@ -224,16 +233,19 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       const owner = await authorize(request, viewId, history ? "history" : "current");
       if (!owner.ok) return owner;
       const { view } = owner;
-      const page = await deps.questions.listForOwner(owner.scope, { before, peek: true, liveHeadForHistory: owner.liveHeadForHistory });
+      const page = await deps.questions.listForOwner(owner.scope, { before, peek: true, includeShared: true, liveHeadForHistory: owner.liveHeadForHistory });
       const rows = page.slice(0, questionPageSize).filter(({ selection }) => belongsToView(selection, view));
       const canAskReview = !history && await deps.canAskReview?.(view);
       const nextBefore = page.length > questionPageSize && rows.at(-1)?.id;
-      return { ok: true, ...(nextBefore && { nextBefore }), ...(canAskReview && { canAskReview }), questions: rows.map(({ id, question, answer, selection, status, createdAt, canFollowUp, canSteer, admissionFailed, failureReason }) => ({
-        id, question, answer: status === "COMPLETED" ? answer : null, status, createdAt, viewTaskId: selection.viewTaskId,
-        ...(status === "FAILED" && admissionFailed && { admissionFailed: true }),
-        ...(status === "FAILED" && failureReason && { failureReason }),
-        ...(canSteer && canAskReview && deps.direct ? { canSteer: true } : {}),
-        ...(!history && canFollowUp && deps.cancel && { canFollowUp: true }),
+      return { ok: true, ...(nextBefore && { nextBefore }), ...(canAskReview && { canAskReview }), questions: rows.map(({
+        id, conversationId, shared, readOnly, question, answer, selection, status, createdAt, canFollowUp, canSteer, admissionFailed, failureReason,
+      }) => ({
+        id, conversationId: conversationId ?? id, visibility: shared ? "review" : "private", ...(readOnly && { readOnly }),
+        question, answer: status === "COMPLETED" ? answer : null, status, createdAt, viewTaskId: selection.viewTaskId,
+        ...(!readOnly && status === "FAILED" && admissionFailed && { admissionFailed: true }),
+        ...(!readOnly && status === "FAILED" && failureReason && { failureReason }),
+        ...(!readOnly && canSteer && canAskReview && deps.direct ? { canSteer: true } : {}),
+        ...(!readOnly && !history && canFollowUp && deps.cancel && { canFollowUp: true }),
         ...(selection.replyToQuestionId && { replyToQuestionId: selection.replyToQuestionId }),
         ...(selection.imageHashes && { attachmentCount: selection.imageHashes.length }),
         ...(selection.scope === "review" && { scope: selection.scope }),

@@ -1,11 +1,20 @@
 import { GitLabResponseTooLargeError, type GitLabClient, type GitLabFileDiff, type GitLabMergeRequestDetails, type GitLabMergeRequestDiffVersion } from "@ci-agent/gitlab";
-import type { Task } from "@ci-agent/shared";
+import { createPatternRedactor, type Task } from "@ci-agent/shared";
 
 import type { ReviewViewAskSelection } from "./ports/review-view-question.ts";
 import { fragmentReader, maxFragments, maxSelectionBytes, maxSelectionLines } from "./review-question-fragment.ts";
+import { inspectIntegrationDescription } from "./gitlab-context.ts";
 import { parseUnifiedDiff } from "./gitlab-unified-diff.ts";
 
-export type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">;
+export type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">
+  & Partial<Pick<GitLabClient, "listMergeRequestContextPages" | "listMergeRequestCommits">>;
+interface ChatOptions {
+  maxBytes?: number;
+  integrationParamPrefixes?: string[];
+  validateOnly?: boolean;
+  snapshot?: (read: () => Promise<ChatActivity>) => Promise<ChatActivity>;
+}
+
 const maxFileBytes = 64 * 1024;
 const maxContextBytes = 256 * 1024;
 const selectedContextLines = 3;
@@ -17,7 +26,7 @@ export async function loadReviewQuestionContext(input: {
   gitlab: GitLabAskReader;
   stillCurrent: () => Promise<boolean>;
   selection?: ReviewViewAskSelection;
-  selectionOnly?: boolean;
+  chat?: ChatOptions;
   signal?: AbortSignal;
 }): Promise<string> {
   const { task, gitlab } = input;
@@ -64,6 +73,17 @@ export async function loadReviewQuestionContext(input: {
       !["collected", "overflow"].includes(response.detail.state) || !Array.isArray(response.detail.diffs))) {
     throw new Error("AX /ask diff response does not match the pinned merge request version");
   }
+  const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
+    baseSha: refs.base_sha, startSha: refs.start_sha };
+  const filesInVersion = response.omittedAll ? [] : response.detail.diffs!;
+  let chat: string | undefined;
+  if (input.chat && selection) {
+    const focus = chatFocus(selection, filesInVersion, binding);
+    const options = input.chat;
+    chat = options.validateOnly ? "" : await chatEvidence(filesInVersion, selection, binding, focus, options,
+      response.omittedAll || response.detail.state === "overflow",
+      () => chatActivity(gitlab, projectId, iid, mr, signal, options.integrationParamPrefixes));
+  }
   const current = await gitlab.getMergeRequest(projectId, iid, signal);
   if (!sameOpenMr(current) || current.id !== mergeRequestId || current.diff_refs?.base_sha !== refs.base_sha ||
       current.diff_refs?.start_sha !== refs.start_sha) {
@@ -71,80 +91,10 @@ export async function loadReviewQuestionContext(input: {
   }
   await assertCurrent();
 
-  const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
-    baseSha: refs.base_sha, startSha: refs.start_sha };
-  let fileEvidence: { files: Array<{ oldPath: string; newPath: string; diff: string }>; incomplete: boolean } | undefined;
-  if (selection?.fileReferences) {
-    const unavailable = new Error("The selected files are unavailable in the pinned GitLab diff");
-    const references = selection.fileReferences;
-    const fragments = selection.scope === "review" ? 0 : selection.selections?.length ?? 1;
-    if (!input.selectionOnly || response.omittedAll || !references.length || references.length + fragments > maxFragments) throw unavailable;
-    // Reserve room for each requested file. Never replace an omitted reference with a general review.
-    const budget = Math.floor(40 * 1024 / references.length);
-    let incomplete = false;
-    const files = references.map(({ oldPath, newPath }) => {
-      const file = selectedFile({ oldPath, newPath }, response.detail.diffs!);
-      if (!file) throw unavailable;
-      const excerpt = { oldPath, newPath, diff: file.diff!.slice(0, 4096) };
-      while (Buffer.byteLength(JSON.stringify(excerpt)) + 1 > budget) {
-        if (!excerpt.diff) throw unavailable;
-        excerpt.diff = excerpt.diff.slice(0, Math.floor(excerpt.diff.length / 2));
-      }
-      if (excerpt.diff !== file.diff) incomplete = true;
-      return excerpt;
-    });
-    fileEvidence = { files, incomplete };
-  }
-  if (selection?.scope === "review") {
-    if (!input.selectionOnly) throw new Error("Review overview requires a private question");
-    if (fileEvidence) return JSON.stringify({ mergeRequest: binding, ...fileEvidence }) + "\n";
-    const files: GitLabFileDiff[] = response.omittedAll ? [] : response.detail.diffs!;
-    const excerpts = [];
-    let remaining = 40 * 1024;
-    let incomplete = response.omittedAll || response.detail.state === "overflow";
-    for (const file of files) {
-      if (!file || !file.old_path || !file.new_path || file.collapsed || file.too_large || typeof file.diff !== "string") {
-        incomplete = true;
-        continue;
-      }
-      const excerpt = { oldPath: file.old_path, newPath: file.new_path, diff: file.diff.slice(0, 4096) };
-      const size = Buffer.byteLength(JSON.stringify(excerpt)) + 1;
-      if (size > remaining) {
-        incomplete = true;
-        continue;
-      }
-      remaining -= size;
-      if (excerpt.diff !== file.diff) incomplete = true;
-      excerpts.push(excerpt);
-    }
-    return JSON.stringify({ mergeRequest: binding, review: selection.review, incomplete, files: excerpts }) + "\n";
-  }
-  if (selection?.selections) {
-    const unavailable = new Error("The selected fragments are unavailable in the pinned GitLab diff");
-    if (!input.selectionOnly || response.omittedAll || !selection.selections.length ||
-        selection.selections.length > maxFragments) throw unavailable;
-    const read = fragmentReader();
-    const selections = selection.selections.map(part => {
-      const { position, anchor, startColumn, endColumn } = part;
-      if (position.baseSha !== binding.baseSha || position.startSha !== binding.startSha ||
-          position.headSha !== binding.headSha) throw unavailable;
-      const file = selectedFile(position, response.detail.diffs!);
-      if (!file) throw unavailable;
-      for (const hunk of parseUnifiedDiff(file.diff!)) {
-        const clip = read(hunk.lines, part);
-        if (!clip) continue;
-        if (clip.contentHash !== part.contentHash) throw unavailable;
-        return { anchor, position, startColumn, endColumn, text: clip.text };
-      }
-      throw unavailable;
-    });
-    return JSON.stringify({ mergeRequest: binding, ...fileEvidence, selections }) + "\n";
-  }
-  const selected = selection ? evidenceForSelection(selection, response.omittedAll ? [] : response.detail.diffs!, input.selectionOnly) : undefined;
-  if (input.selectionOnly) {
-    if (selected?.status !== "available") throw new Error("The selected lines are unavailable in the pinned GitLab diff");
-    return JSON.stringify({ mergeRequest: binding, ...fileEvidence, selection: selected }) + "\n";
-  }
+  if (chat !== undefined) return chat;
+  if (selection?.fileReferences) throw new Error("The selected files require a private question");
+  if (selection?.scope === "review" || selection?.selections) throw new Error("Review overview requires a private question");
+  const selected = selection ? evidenceForSelection(selection, filesInVersion) : undefined;
   const selectionField = selected ? { selection: selected } : {};
   if (response.omittedAll) {
     return JSON.stringify({
@@ -187,6 +137,170 @@ export async function loadReviewQuestionContext(input: {
     return (value.target_project_id ?? value.project_id) === projectId && value.iid === iid &&
       value.state === "opened" && value.sha === headSha && value.diff_refs?.head_sha === headSha;
   }
+}
+
+// Explicit references select the focus of this turn. They never narrow the MR evidence.
+function chatFocus(selection: ReviewViewAskSelection, files: GitLabFileDiff[], binding: { baseSha: string; headSha: string; startSha: string }) {
+  const focus: { selection?: ReturnType<typeof evidenceForSelection>; selections?: unknown[]; fileReferences?: unknown[] } = {};
+  if (selection.fileReferences) {
+    const count = selection.scope === "review" ? 0 : selection.selections?.length ?? 1;
+    if (!selection.fileReferences.length || count + selection.fileReferences.length > maxFragments) {
+      throw new Error("Invalid number of selected files");
+    }
+    focus.fileReferences = selection.fileReferences.map(({ oldPath, newPath }) => {
+      if (!selectedFile({ oldPath, newPath }, files)) throw new Error("The selected files are unavailable in the pinned GitLab diff");
+      return { oldPath, newPath };
+    });
+  }
+  if (selection.selections) {
+    const unavailable = new Error("The selected fragments are unavailable in the pinned GitLab diff");
+    if (!selection.selections.length ||
+        selection.selections.length > maxFragments) throw unavailable;
+    const read = fragmentReader();
+    focus.selections = selection.selections.map(part => {
+      const { position, anchor, startColumn, endColumn } = part;
+      if (position.baseSha !== binding.baseSha || position.startSha !== binding.startSha ||
+          position.headSha !== binding.headSha) throw unavailable;
+      const file = selectedFile(position, files);
+      if (!file) throw unavailable;
+      for (const hunk of parseUnifiedDiff(file.diff!)) {
+        const clip = read(hunk.lines, part);
+        if (!clip) continue;
+        if (clip.contentHash !== part.contentHash) throw unavailable;
+        return { anchor, position, startColumn, endColumn, text: clip.text };
+      }
+      throw unavailable;
+    });
+  } else if (selection.scope !== "review") {
+    const selected = evidenceForSelection(selection, files, true);
+    if (selected.status !== "available") throw new Error("The selected lines are unavailable in the pinned GitLab diff");
+    focus.selection = selected;
+  }
+  return focus;
+}
+
+async function chatActivity(gitlab: GitLabAskReader, projectId: number, iid: number, mr: GitLabMergeRequestDetails,
+  signal: AbortSignal, integrationParamPrefixes: string[] = []) {
+  const [pages, commits] = await Promise.all([
+    gitlab.listMergeRequestContextPages?.(projectId, iid, signal),
+    gitlab.listMergeRequestCommits?.(projectId, iid, { signal }),
+  ]);
+  const notes = new Map<string, { body: string; path?: string; line?: number; resolved?: boolean }>();
+  for (const note of [...(pages?.notes ?? []), ...(pages?.discussions.flatMap(d => d.notes ?? []) ?? [])]) {
+    // A shared answer must never draw on internal notes, drafts or another MR.
+    if (note.project_id !== projectId || note.noteable_id !== mr.id || note.noteable_iid !== iid ||
+        note.noteable_type !== "MergeRequest" || note.system !== false || !note.body ||
+        note.internal === true || note.confidential === true || !(note.internal === false || note.confidential === false)) continue;
+    const pos = note.position;
+    notes.set(String(note.id), { body: note.body, path: pos?.new_path ?? pos?.old_path,
+      line: pos?.new_line ?? pos?.old_line, resolved: note.resolved });
+  }
+  const { title, description, source_branch, target_branch, labels } = mr;
+  const redacted = inspectIntegrationDescription(description, integrationParamPrefixes).redacted;
+  return {
+    metadata: { title, sourceBranch: source_branch, targetBranch: target_branch, labels },
+    description: createPatternRedactor().redact(redacted),
+    notes: [...notes.values()],
+    commits: commits?.map(({ id, message, title }) => ({ id, message: message ?? title })) ?? [],
+    incomplete: Boolean(pages?.pagesTruncated || (commits && commits.length >= 1000)),
+  };
+}
+
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+export type ChatActivity = Awaited<ReturnType<typeof chatActivity>>;
+
+async function chatEvidence(files: GitLabFileDiff[], selection: ReviewViewAskSelection, binding: object,
+  focus: ReturnType<typeof chatFocus>, options: ChatOptions, incomplete: boolean, read: () => Promise<ChatActivity>) {
+  const maxBytes = options.maxBytes ?? 128 * 1024;
+  const header = { review: selection.review, ...focus, description: "", commits: [], notes: [], incomplete: false, files: [] };
+  const paths = new Set(selection.fileReferences?.map(file => file.newPath));
+  if (selection.scope !== "review") paths.add(selection.position.newPath);
+  for (const part of selection.selections ?? []) paths.add(part.position.newPath);
+  const patches = files.filter(file => file?.old_path && file.new_path).map(file => {
+    const entry = { oldPath: file.old_path, newPath: file.new_path,
+      diff: file.collapsed || file.too_large || typeof file.diff !== "string" ? undefined : file.diff };
+    return { entry, focused: paths.has(entry.newPath), size: jsonBytes(entry) + 1 };
+  });
+  const codeBytes = patches.reduce((sum, patch) => sum + patch.size, 0);
+  // Snapshot only bounded, public activity. The pinned code and access checks stay live.
+  async function prepare() {
+    const activity = await read();
+    const available = maxBytes - jsonBytes({ ...header, mergeRequest: { ...binding, ...activity.metadata } }) - 1;
+    let extra = Math.max(available - codeBytes, Math.floor(available / 4));
+    const description = clipText(activity.description, extra, 0);
+    extra -= jsonBytes(description) - 2;
+    let omitted = activity.incomplete || description !== activity.description;
+    function include(value: unknown) {
+      const size = jsonBytes(value) + 1;
+      if (size > extra) { omitted = true; return false; }
+      extra -= size;
+      return true;
+    }
+    const notes = activity.notes.filter(include);
+    const commits = activity.commits.filter(include);
+    return { metadata: activity.metadata, description, notes, commits, incomplete: omitted };
+  }
+  const activity = await (options.snapshot ? options.snapshot(prepare) : prepare());
+  const result = { mergeRequest: { ...binding, ...activity.metadata }, ...header,
+    description: activity.description, commits: activity.commits, notes: activity.notes,
+    incomplete: incomplete || activity.incomplete || patches.length !== files.length,
+    files: [] as { oldPath: string; newPath: string; diff?: string; truncated?: boolean }[] };
+  let remaining = maxBytes - jsonBytes(result) - 1;
+  if (remaining < 0) throw new Error("The selected evidence exceeds the review chat budget");
+
+  // When a patch is too large, split the available bytes across files. Small complete
+  // patches leave their unused allowance for larger ones. Always leave room for callers.
+  const fits = codeBytes <= remaining;
+  patches.sort((a, b) => Number(b.focused) - Number(a.focused) || (fits ? 0 : a.size - b.size));
+  let focusedCount = patches.filter(patch => patch.focused).length;
+  const otherBytes = patches.reduce((sum, patch) => sum + (patch.focused ? 0 : patch.size), 0);
+  const reserve = Math.min(otherBytes, Math.floor(remaining / 3));
+  for (const [index, { entry, focused, size }] of patches.entries()) {
+    const budget = fits ? remaining : Math.floor(focused
+      ? (remaining - reserve) / focusedCount-- : remaining / (patches.length - index));
+    if (entry.diff !== undefined && size <= budget) {
+      result.files.push(entry);
+      remaining -= size;
+      continue;
+    }
+    result.incomplete = true;
+    const clipped = { ...entry, diff: "", truncated: true };
+    const room = budget - jsonBytes(clipped) - 1;
+    if (room < 0) {
+      if (focused) throw new Error("The selected files exceed the review chat budget");
+      continue;
+    }
+    if (entry.diff) {
+      const part = selection.selections?.find(item => item.position.newPath === entry.newPath)
+        ?? (selection.scope !== "review" && selection.position.newPath === entry.newPath ? selection : undefined);
+      clipped.diff = clipText(entry.diff, room, part ? lineOffset(entry.diff, part.anchor) : 0);
+    }
+    result.files.push(clipped);
+    remaining -= jsonBytes(clipped) + 1;
+  }
+  return JSON.stringify(result) + "\n";
+}
+
+function lineOffset(diff: string, anchor: SelectedCode["anchor"]) {
+  const key = anchor.side === "old" ? "oldLine" : "newLine";
+  let offset = 0;
+  parseUnifiedDiff(diff, (row, start) => {
+    if (row[key] === anchor.line) offset = start;
+  });
+  return offset;
+}
+
+function clipText(diff: string, bytes: number, at: number) {
+  let length = Math.min(diff.length, bytes);
+  while (length > 0) {
+    const start = Math.max(0, Math.min(at - Math.floor(length / 3), diff.length - length));
+    const text = diff.slice(start, start + length);
+    const size = jsonBytes(text) - 2;
+    if (size <= bytes) return text;
+    length = Math.floor(length * bytes / size);
+  }
+  return "";
 }
 
 type SelectedCode = Extract<ReviewViewAskSelection, { fileId: string }>;

@@ -2812,6 +2812,7 @@ describePrisma("private review view questions", () => {
     await tasks.upsertMergeRequestLifecycle({ ...mr, status: "OPEN", containerId: "", workspacePath: "" });
     // Recreate the previous schema in this suite's disposable database and apply
     // the exact new migration with an existing lifecycle and review view.
+    await db.$executeRawUnsafe('DROP TABLE "ReviewViewQuestionShare"');
     await db.$executeRawUnsafe('DROP TABLE "ReviewViewQuestion"');
     await db.$executeRawUnsafe('ALTER TABLE "SystemSetting" DROP COLUMN "promptLanguage"');
     await db.$executeRawUnsafe('ALTER TABLE "GroupSetting" DROP COLUMN "promptLanguage"');
@@ -2825,6 +2826,7 @@ describePrisma("private review view questions", () => {
       "20261210150000_private_question_project_prompt",
       "20261215144500_review_question_images",
       "20261226120000_prompt_language",
+      "20261228120000_review_question_sharing",
     ]) {
       const migration = await readFile(new URL(`../apps/server/prisma/migrations/${name}/migration.sql`, import.meta.url), "utf8");
       for (const statement of migration.split(";").map(sql => sql.trim()).filter(Boolean)) await db.$executeRawUnsafe(statement);

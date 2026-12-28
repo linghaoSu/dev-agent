@@ -881,11 +881,12 @@ function ReviewWorkspace({
 
   const archivedQuestions = data.capabilities.privateQuestionHistory === true;
   const questionSource = useMemo(() => comparison ? null : questionRevision(data, archivedQuestions), [comparison, data, archivedQuestions]);
-  const questionVersion = archivedQuestions ? null : questionSource;
+  const readOnlyQuestions = data.capabilities.reviewQuestionsReadOnly === true;
+  const questionVersion = archivedQuestions || readOnlyQuestions ? null : questionSource;
   const questionFiles = useMemo(() => new Map(changeFiles.map(file => [file.fileId, file])), [changeFiles]);
   const lines = useLineComposer(index, omitted, lazy, comments.controls.comment.enabled);
   const { composer, gapComposer, composerTarget, dragging, gapDragging } = lines;
-  const questionScope = (archivedQuestions ? "history-" : "") + questionDraftScope(data.currentUser?.username, view, questionSource);
+  const questionScope = (archivedQuestions ? "history-" : readOnlyQuestions ? "read-" : "") + questionDraftScope(data.currentUser?.username, view, questionSource);
   const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; items: QuestionReference[]; denied?: boolean } | null>(null);
   const privateDialog = questionDialog?.scope === questionScope ? questionDialog : null;
   const denied = privateDialog?.denied === true;
@@ -1430,7 +1431,7 @@ function ReviewWorkspace({
               <PrivateReviewQuestions
                 key={denied ? "denied-" + questionScope : questionScope} denied={denied} onAccessLost={forgetQuestions}
                 viewer={data.currentUser?.username} onJump={revealReference} viewId={view.id} revision={questionSource}
-                archived={archivedQuestions} onReload={onReload} open={privateDialog?.open ?? false}
+                archived={archivedQuestions} readOnly={readOnlyQuestions} onReload={onReload} open={privateDialog?.open ?? false}
                 onJumpFile={fileId => {
                   openAndScroll([fileFoldKey(fileId)], "rv-file-" + fileId);
                   setSearchParams(filesSearch(fileId));

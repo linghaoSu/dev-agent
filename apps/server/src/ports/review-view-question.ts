@@ -15,6 +15,8 @@ export interface ReviewViewFragment {
 
 export type ReviewViewAskSelection = {
   replyToQuestionId?: string;
+  /** Immutable creation choice for request deduplication. Live visibility belongs to the conversation. */
+  shareOnCreate?: true;
   imageHashes?: string[];
   /** Resolved in the authorized snapshot. No file contents are stored with the question. */
   fileReferences?: Array<{ fileId: string; oldPath: string; newPath: string }>;
@@ -25,6 +27,7 @@ export type ReviewViewAskSelection = {
   generation: number;
 } & ({
   scope?: "selection";
+  review?: { title: string; summary: string };
   /** With fragments, the legacy locator mirrors the first one for older history readers. */
   selections?: ReviewViewFragment[];
   fileId: string;

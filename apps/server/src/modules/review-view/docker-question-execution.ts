@@ -75,7 +75,7 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
           const question = await deps.questions.readClaimedDockerQuestion(scope);
           if (!claimed || !question) return "retained" as const;
           const evidence = await readAuthorizedPrivateQuestionEvidence(deps, {
-            task: claimed, gitlabUserId: scope.gitlabUserId, selection: scope.selection, signal,
+            task: claimed, prompt: question, gitlabUserId: scope.gitlabUserId, selection: scope.selection, signal,
             stillCurrent: async () => isDeepStrictEqual(await deps.questions.readClaimedDockerQuestion(scope), question),
           });
           if (evidence === undefined) return "retained" as const;

@@ -74,12 +74,17 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       { old_path: "other.ts", new_path: "other.ts", diff: "@@ -1 +1 @@\n-old\n+unrelated" },
     ] };
   let access = 20;
+  let discussionVersion = 0;
   const gitlab: Composition["gitlab"] = {
     asUser: () => ({
       getProject: async () => ({ id: 7, path_with_namespace: project.pathWithNamespace }),
       getMergeRequest: async () => ({ id: 306, iid: 3, project_id: 7, source_project_id: 7, state: "opened",
         sha: headSha, source_branch: "feature", target_branch: "main",
         diff_refs: { base_sha: baseSha, start_sha: startSha, head_sha: headSha } }),
+      listMergeRequestContextPages: async () => ({ discussions: [], notes: [{
+        id: 1, project_id: 7, noteable_id: 306, noteable_iid: 3, noteable_type: "MergeRequest",
+        system: false, internal: false, body: "Discussion revision " + ++discussionVersion,
+      }] }),
       listMergeRequestDiffVersions: async () => [version], getMergeRequestDiffVersion: async () => version,
     }) as unknown as ReturnType<Composition["gitlab"]["asUser"]>,
     projectAccess: async () => access,
@@ -211,7 +216,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       question: "Only my question", startSha, baseSha, headSha, viewTaskId: producer.id };
     const submit = () => app.inject({ method: "POST", url, headers: { viewer: "31", origin }, payload });
     const get = await app.inject({ method: "GET", url: "/api/review-views/" + view.id, headers: { viewer: "31" } });
-    expect(get.json()).toEqual({ enabled: mode !== "disabled" });
+    expect(get.json()).toEqual({ enabled: mode === "disabled" ? "read" : true });
     if (mode === "disabled") {
       expect(composition.register).toBeUndefined();
       const blocked = await submit();
@@ -231,7 +236,8 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       try {
         const ask = async (language: "en" | "zh-CN" | "none", replyToQuestionId?: string) => {
           const response = await app.inject({ method: "POST", url, headers: { viewer: "31", origin },
-            payload: { ...payload, requestId: randomUUID(), replyToQuestionId } });
+            payload: { ...(replyToQuestionId ? { headSha, baseSha, startSha, viewTaskId: producer.id, question: "Explain more" } : payload),
+              requestId: randomUUID(), replyToQuestionId, visibility: language === "en" ? "review" : "private" } });
           expect(response.statusCode).toBe(202);
           const taskId = tasks.at(-1)!;
           await worker.processTask(taskId);
@@ -241,6 +247,11 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
           // prompt, headers, or the private turn in a failure report.
           const body = JSON.parse(String(fetch.mock.calls.at(-1)![1]?.body));
           const prompt = String(body.input);
+          expect(prompt.includes("other.ts")).toBe(true);
+          expect(discussionVersion).toBe(tasks.length);
+          expect(prompt.includes("Discussion revision " + tasks.length)).toBe(true);
+          expect(prompt.includes('"fileReferences"')).toBe(!replyToQuestionId);
+          expect(prompt.includes('"selection"')).toBe(!replyToQuestionId);
           const count = (pattern: RegExp) => prompt.match(pattern)?.length ?? 0;
           expect({
             contracts: count(/Final output language contract:/g), english: count(/human-facing JSON text in English/g),
@@ -261,9 +272,31 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         const neutral = await ask("none");
         await store.updateGroupSettings("sample", { promptLanguage: null });
         await store.updateProjectSettings(project.id, { promptLanguage: null });
-        await ask("en", next);
+        const latest = await ask("en", next);
         await ask("none", neutral);
         await ask("zh-CN");
+        const shared = async () => (await app.inject({ method: "GET", url, headers: { viewer: "32" } })).json().questions;
+        const change = (viewer: string, id: string, visibility: "private" | "review") => app.inject({
+          method: "POST", url: url + "/" + id + "/visibility", headers: { viewer, origin }, payload: { visibility },
+        });
+        const rows = await shared();
+        expect(rows).toHaveLength(3);
+        expect(rows.map((row: { id: string }) => row.id).sort()).toEqual([initial, next, latest].sort());
+        for (const row of rows) {
+          expect(row).toMatchObject({ visibility: "review", conversationId: initial, readOnly: true, status: "COMPLETED" });
+          for (const key of ["canFollowUp", "canSteer", "gitlabUserId", "images", "taskId", "activitySnapshot"]) expect(row).not.toHaveProperty(key);
+          if (row.id !== initial) {
+            expect(row.scope).toBe("review");
+            expect(row).not.toHaveProperty("fileIds");
+          }
+        }
+        expect((await change("32", next, "private")).statusCode).toBe(409);
+        expect((await app.inject({ method: "POST", url, headers: { viewer: "32", origin },
+          payload: { ...payload, requestId: randomUUID(), replyToQuestionId: initial } })).statusCode).toBe(422);
+        expect((await change("31", next, "private")).statusCode).toBe(200);
+        expect(await shared()).toEqual([]);
+        expect((await change("31", initial, "review")).statusCode).toBe(200);
+        expect(await shared()).toHaveLength(3);
         expect(launch.mock.calls.length).toBe(docker ? tasks.length : 0);
       } finally {
         launch.mockRestore();
@@ -348,7 +381,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       expect(new Headers(init?.headers).get("authorization")).toBe(method === "oauth" ? "Bearer synthetic-owner" : "Bearer synthetic-key");
       expect(String(init?.body)).toContain("selected");
       if (!browser) expect(String(init?.body)).toContain("+selected");
-      expect(String(init?.body)).not.toContain("unrelated");
+      expect(String(init?.body)).toContain("unrelated");
       const list = async (viewer: string) => (await app.inject({ method: "GET", url, headers: { viewer } })).json().questions;
       expect(await list("31")).toMatchObject([{ answer: "viewer-only answer", status: "COMPLETED", fileId: "f",
         ...(!browser && { fileIds: ["f"] }) }]);

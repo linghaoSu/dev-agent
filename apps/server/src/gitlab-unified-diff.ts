@@ -18,12 +18,15 @@ export interface DiffHunk {
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
 
-export function parseUnifiedDiff(diff: string): DiffHunk[] {
+export function parseUnifiedDiff(diff: string, onLine?: (line: DiffLine, offset: number) => void): DiffHunk[] {
   const hunks: DiffHunk[] = [];
   let current: DiffHunk | undefined;
   let oldLine = 0;
   let newLine = 0;
+  let offset = 0;
   for (const raw of diff.split("\n")) {
+    const start = offset;
+    offset += raw.length + 1;
     const header = HUNK_HEADER.exec(raw);
     if (header) {
       current = {
@@ -54,7 +57,8 @@ export function parseUnifiedDiff(diff: string): DiffHunk[] {
       current.lines.push({ kind: " ", text: raw.slice(1), oldLine, newLine });
       oldLine += 1;
       newLine += 1;
-    }
+    } else continue;
+    onLine?.(current.lines.at(-1)!, start);
   }
   return hunks;
 }

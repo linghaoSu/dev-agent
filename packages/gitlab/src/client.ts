@@ -989,11 +989,11 @@ export class GitLabClient {
   }
 
   /** The MR's commits (`GET /merge_requests/:iid/commits`), newest first as GitLab returns them. */
-  async listMergeRequestCommits(projectId: number | string, mergeRequestIid: number, options: { maxPages?: number } = {}): Promise<GitLabCommit[]> {
+  async listMergeRequestCommits(projectId: number | string, mergeRequestIid: number, options: { maxPages?: number; signal?: AbortSignal } = {}): Promise<GitLabCommit[]> {
     return (await this.requestPagesUpTo<GitLabCommit>(
       `${mergeRequestPath(projectId, mergeRequestIid)}/commits?per_page=100`,
       options.maxPages ?? 10,
-      "truncate",
+      "truncate", true, options.signal,
     )).items;
   }
 
@@ -1115,14 +1115,14 @@ export class GitLabClient {
   }
 
   /** Keep recent replies even when their original discussion falls outside the page budget. */
-  async listMergeRequestContextPages(projectId: number | string, iid: number) {
+  async listMergeRequestContextPages(projectId: number | string, iid: number, signal?: AbortSignal) {
     const base = mergeRequestPath(projectId, iid);
     const [notes, discussions] = await Promise.all([
       this.requestPagesUpTo<GitLabMergeRequestNote>(
-        base + "/notes?per_page=100&sort=desc&order_by=created_at", 10, "truncate", true,
+        base + "/notes?per_page=100&sort=desc&order_by=created_at", 10, "truncate", true, signal,
       ),
       this.requestPagesUpTo<GitLabMergeRequestDiscussion>(
-        base + "/discussions?per_page=100", 10, "truncate", true,
+        base + "/discussions?per_page=100", 10, "truncate", true, signal,
       ),
     ]);
     return { notes: notes.items, discussions: discussions.items, pagesTruncated: notes.truncated || discussions.truncated };

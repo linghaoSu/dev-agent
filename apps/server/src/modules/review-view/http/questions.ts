@@ -29,7 +29,7 @@ interface CredentialQuestionAdmission {
 
 export interface ReviewViewQuestionRoutesDeps {
   views: CurrentViewStore;
-  questions: Pick<ReviewViewQuestionStore, "listForOwner">;
+  questions: Pick<ReviewViewQuestionStore, "listForOwner" | "setShared">;
   docker?: CredentialQuestionAdmission & { cancel?: ReviewViewQuestionStore["cancel"] };
   native?: {
     readProducer(viewTaskId: string): Promise<Pick<Task, "id" | "trigger" | "status" | "project" | "payload" | "runnerExecution"> | undefined>;
@@ -75,6 +75,7 @@ const requestSchema = {
       },
     },
     scope: { const: "review" },
+    visibility: { enum: ["private", "review"] },
     replyToQuestionId: { type: "string", format: "uuid" },
     requestId: { type: "string", minLength: 36, maxLength: 36 },
     question: { type: "string", minLength: 1, maxLength: 4000 },
@@ -112,7 +113,7 @@ function statusFor(error: string) {
 }
 
 export function isReviewViewQuestionReaderPost(method: string, path: string): boolean {
-  return method === "POST" && /^\/api\/review-views\/[^/]+\/questions(?:\/[0-9a-f-]{36}\/(?:cancel|steer))?$/.test(path);
+  return method === "POST" && /^\/api\/review-views\/[^/]+\/questions(?:\/[0-9a-f-]{36}\/(?:cancel|steer|visibility))?$/.test(path);
 }
 
 /** Register only with the same private executor and database used by the queue consumer. */
@@ -213,6 +214,15 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
   app.post<{ Params: Params & { questionId: string } }>("/api/review-views/:viewId/questions/:questionId/cancel", {
     bodyLimit: 128, schema: { params: { type: "object", properties: { questionId: { type: "string", format: "uuid" } } } },
   }, async (request, reply) => respond(reply, 200, await service.cancel(request, request.params.viewId, request.params.questionId)));
+  app.post<{ Params: Params & { questionId: string }; Body: { visibility: "private" | "review" } }>(
+    "/api/review-views/:viewId/questions/:questionId/visibility", {
+      bodyLimit: 128, schema: {
+        params: { type: "object", properties: { questionId: { type: "string", format: "uuid" } } },
+        body: { type: "object", additionalProperties: false, required: ["visibility"],
+          properties: { visibility: requestSchema.properties.visibility } },
+      },
+    }, async (request, reply) => respond(reply, 200,
+      await service.setVisibility(request, request.params.viewId, request.params.questionId, request.body.visibility)));
   const { baseSha, headSha, startSha, viewTaskId, question: text } = requestSchema.properties;
   app.post<{ Params: Params & { questionId: string }; Body: Parameters<typeof service.direct>[3] }>(
     "/api/review-views/:viewId/questions/:questionId/steer", {

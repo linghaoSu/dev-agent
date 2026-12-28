@@ -12,8 +12,8 @@ import { normalizePrivateQuestionStream, type ProjectionFailure } from "./substr
 import { createPrivateQuestionApiKeyAccess, type PrivateQuestionApiKeyDeps } from "./question-api-key.ts";
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
 
-export interface PrivateQuestionAccessDeps extends PrivateQuestionApiKeyDeps {
-  projectAccess: PrivateQuestionEvidenceAccess["projectAccess"];
+export interface PrivateQuestionAccessDeps extends PrivateQuestionApiKeyDeps,
+  Pick<PrivateQuestionEvidenceAccess, "projectAccess" | "activitySnapshot" | "integrationParamPrefixes"> {
   store: PrivateQuestionApiKeyDeps["store"] & Pick<TaskStore, "getTask">;
   getAuthorization(credential: AgentCredentialRecord): Promise<NativeCodexModelAuthorization | undefined>;
   modelUpstream: Pick<ModelUpstream, "fetch">;
@@ -64,7 +64,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     const task = await deps.store.getTask(binding.taskId);
     if (!task?.privateReviewQuestion || task.status !== "RUNNING" || task.runOwner !== binding.runOwner) return;
     const evidence = await readAuthorizedPrivateQuestionEvidence(access, {
-      task, gitlabUserId: binding.gitlabUserId, selection: binding.selection, signal, stillCurrent: current,
+      task, prompt: binding, gitlabUserId: binding.gitlabUserId, selection: binding.selection, signal, stillCurrent: current,
     });
     if (evidence === undefined) return;
     const text = buildPrivateReviewQuestionPrompt(binding, evidence);

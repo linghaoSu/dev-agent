@@ -144,7 +144,7 @@ h2{margin:0;font-size:19px}.summary{padding:18px 20px}p{margin:8px 0}.seg{displa
 #composer{padding:8px;margin:0 13px 10px;border:1px solid var(--line-hi);border-radius:14px;background:var(--bg-raise);box-shadow:var(--sh)}#composer:focus-within{border-color:var(--ac)}#draft{display:block;width:100%;height:72px;padding:8px;resize:none;outline:none;font-size:14px}#composer button{padding:6px 8px}
 #attachments{display:flex;gap:6px;flex-wrap:wrap;max-height:110px;overflow:auto}.pill{display:inline-flex;align-items:center;gap:1px;background:var(--panel-hi);border:1px solid var(--line-hi);border-radius:7px;max-width:100%}#attachments button{min-height:26px;padding:3px 6px;overflow:hidden;text-overflow:ellipsis;display:block}
 #preview{margin:6px 0;background:var(--panel);padding:8px;border-radius:8px}#preview pre{max-height:90px;overflow:auto;margin:0}
-#chat footer{justify-content:center;padding:0 8px 12px}#notice{padding:8px 15px;background:var(--warn-soft);color:var(--warn);font-size:13px}
+#chat select{width:auto;font:inherit;color:var(--ac-strong);background:var(--bg-side);border:1px solid var(--line);border-radius:6px;padding:3px 5px}#chat footer{justify-content:center;padding:0 8px 12px}#notice{padding:8px 15px;background:var(--warn-soft);color:var(--warn);font-size:13px}
 .empty{text-align:center;margin:20% auto 24px}.empty .mark{margin:auto}.suggest{display:block;border:1px solid var(--line-hi);border-radius:12px;padding:10px 14px;margin:9px auto;width:100%;text-align:left;white-space:normal}
 #guide,#continue{margin:0 12px 8px;color:var(--ac-strong)}.icon{width:34px;height:34px;border-radius:50%}
 
@@ -194,7 +194,7 @@ dialog{position:fixed;padding:12px;color:var(--t1);max-width:85vw;max-height:85v
 <div id="restore" class="box" role="status" hidden></div>
 <dialog id="imageDialog" class="box"><div class="bar">图片预览<span class="space"></span><button id="done">关闭</button></div><img id="full" alt="已选配图"></dialog>
 <section id="chat" role="region" aria-label="评审 Agent 私聊" class="box">
-<div class="title bar"><span class="mark" data-icon="chat"></span><div><strong>智能问答</strong><small>本次审查 · 仅你可见　<span class="ok" id="status">就绪</span></small></div><span class="space"></span><button id="side">移至左侧</button><button id="min" aria-label="收起私聊" title="收起私聊" data-icon="min"></button></div>
+<div class="title bar"><span class="mark" data-icon="chat"></span><div><strong>智能问答</strong><small>当前 PR · 全部变更　<span class="ok" id="status">就绪</span></small></div><span class="space"></span><button id="side">移至左侧</button><button id="min" aria-label="收起私聊" title="收起私聊" data-icon="min"></button></div>
 <div id="notice" role="status" hidden></div><div id="history" role="log" aria-live="polite"></div>
 <button id="guide" hidden>用下方输入引导本轮　↘</button><button id="continue" class="solid" hidden>继续回答</button>
 <section id="composer">
@@ -202,7 +202,7 @@ dialog{position:fixed;padding:12px;color:var(--t1);max-width:85vw;max-height:85v
 <textarea id="draft" aria-label="私聊输入" placeholder="追问或粘贴图片…"></textarea>
 <div class="bar"><button id="at" aria-label="添加提交、文件或行段">＋ 上下文</button><button id="photo" aria-label="添加图片" title="添加合成示例图">图片</button><small id="counter"></small><small id="hint">↵ 发送</small><span class="space"></span><button id="stop" aria-label="打断回答" class="solid" hidden>■ 停止</button><button id="send" class="primary icon" aria-label="发送" data-icon="send"></button></div>
 </section>
-<footer><span data-icon="lock"></span>仅你可见 · 不发布到 GitLab</footer>
+<footer><label for="visibility" id="scope">本会话</label><select id="visibility"><option>仅你可见</option><option>PR 查看者可见</option></select><span>不发布到 GitLab</span><button id="fresh">新对话</button></footer>
 </section>
 <script>
 const $=id=>document.getElementById(id), el=(tag,t='',cls='')=>Object.assign(document.createElement(tag),{textContent:t,className:cls});
@@ -362,9 +362,20 @@ function synthetic(){
  g.fillText('09:21:03        请求提交           ¥ 128',32,116);g.fillStyle='#ad4c4c';g.fillText('09:21:04        重复提交           ¥ 128',32,172);
  return ['图片 1',c.toDataURL(),'image']
 }
-function msg(text,cls='reply'){const p=el('div',text,cls);$('history').append(p);return p}
+function msg(text,cls='reply'){
+ const p=el('div',text,cls);$('history').append(p);
+ if(cls==='mine'){
+  const label=el('small',$('visibility').value,'audience');p.append(el('br'),label);
+  $('scope').textContent='本会话';$('fresh').hidden=false
+ }
+ return p
+}
+$('visibility').onchange=()=>document.querySelectorAll('.audience').forEach(label=>label.textContent=$('visibility').value);
+$('fresh').onclick=()=>setup('empty');
 function stage(next){
  mode=next;
+ $('visibility').closest('footer').hidden=locked();
+ $('fresh').disabled=next==='streaming';
  const errors={stale:'分支已有新提交。此对话仅供查阅，旧引用不会自动移到新版本。',expired:'评审连接已过期。草稿仍在，重新连接后请核对引用。',legacy:'历史提问 · 只能查看，无法继续原会话。',denied:'当前账户无权查看此私聊。'};
  $('notice').hidden=!errors[next];$('notice').textContent=errors[next]||'';
  $('status').textContent=({expired:'已断开',stale:'旧版本',legacy:'旧版',denied:'不可用',streaming:'回答中',stopped:'已停止'})[next]||'就绪';
@@ -397,6 +408,7 @@ $('send').onclick=()=>{
 $('draft').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('send').click()}};
 $('chat').onkeydown=e=>{if(e.key==='Escape'){if(!$('preview').hidden)$('preview').hidden=true;else fold()}};
 function setup(state){
+ $('visibility').selectedIndex=0;$('scope').textContent='新会话';$('fresh').hidden=true;
  clearInterval(timer);$('history').replaceChildren();$('draft').value='';spans=[];refs();
  for(const url of pasted)URL.revokeObjectURL(url);pasted.clear();imageCount=0;$('restore').hidden=true;
  getSelection().removeAllRanges();suppressed='';popup.hidden=true;side(state==='left');
@@ -412,7 +424,7 @@ function setup(state){
  const intro=msg('','empty');intro.append(el('strong','想了解这次变更的哪一部分？'),el('p','直接提问，或在差异中拖选代码加入对话。'));
  for(const t of ['概括这次修改和影响范围','哪些改动最容易引入回归？','有哪些值得补充的测试？']){const b=button(t,()=>{$('draft').value=t;$('draft').oninput();$('draft').focus()});b.className='suggest';b.append(el('span','↗'));$('history').append(b)}return}
  msg('现在还会重复退款吗？','mine').append(el('br'),el('small','src/refund.ts:26–28 · 新侧'));
- msg('Codex　·　已查看 src/refund.ts','status');
+ msg('Codex　·　已查看 src/refund.ts 和 src/payment.ts','status');
  msg('能挡住已完成的退款。第 26 行在调用支付接口前检查了 refunded，重复提交同一笔已完成的订单时，会直接返回。');
  const feedback=el('div','','bar');
  const copy=button('复制回答',()=>{copy.textContent='已复制（演示）'});
@@ -431,7 +443,7 @@ function setup(state){
  msg('可以先尝试一次条件更新，只有成功把订单改成「退款中」的请求才能继续。');
  if(state==='stopped'){msg('已停止 · 保留以上回答','status');return}
  msg('再用订单号作为支付请求的幂等键，防止网络重试触发第二次退款。');
- msg('已完成','status');add(files[0]);$('draft').blur()
+ msg('已完成','status');$('draft').blur()
 }
 function theme(t){document.documentElement.dataset.theme=t;$('theme').textContent=t==='light'?'切换深色':'切换浅色'}
 $('theme').onclick=()=>theme(document.documentElement.dataset.theme==='light'?'dark':'light');

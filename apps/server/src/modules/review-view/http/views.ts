@@ -107,7 +107,7 @@ const DEVELOPER_ACCESS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface ReviewViewRoutesDeps {
-  privateQuestionsAvailable?(request: FastifyRequest, viewId: string): Promise<boolean | "history">;
+  privateQuestionsAvailable?(request: FastifyRequest, viewId: string): Promise<boolean | "history" | "read">;
   store: ViewRoutesStore;
   config: AppConfig;
   codeIndexStore?: Pick<CodeIndexStore, "load">;
@@ -279,7 +279,8 @@ export function registerReviewViewRoutes(fastify: FastifyInstance, deps: ReviewV
         hasSuggestionItems: Boolean(content?.units.some((unit) => unit.suggestion.items.length > 0)),
         actionsAvailable: REVIEW_VIEW_ACTIONS_AVAILABLE,
         hasDiff: Boolean(view.diff),
-      }), ...(privateQuestions === "history" ? { privateQuestionHistory: true } : privateQuestions ? { privateQuestions: true } : {}) },
+      }), ...(privateQuestions === "history" ? { privateQuestionHistory: true }
+        : privateQuestions === "read" ? { reviewQuestionsReadOnly: true } : privateQuestions ? { privateQuestions: true } : {}) },
       ...(diff ? { diff: diff.diff, ...(diff.linesOmitted ? { diffLinesOmitted: true } : {}) } : {}),
       // §13.9: from the full snapshot, lines included, whatever the response omits.
       ...(view.diff ? { triviaSummary: summarizeDiffTrivia(view.diff.files, reviewViewConfig(config).triviaMaxChangedLines, reviewViewConfig(config).triviaExtensions) } : {}),

@@ -94,7 +94,8 @@ export async function verifyStatelessQuestions(input: {
     assert.deepEqual(JSON.parse(Buffer.concat(body).toString()), { model, input: expectedInput, store: false });
     assert.match(expectedPrompt, /privateOld/);
     assert.doesNotMatch(expectedPrompt, /synthetic-stateless-upstream|synthetic-read-api/);
-    if (!attached) assert.doesNotMatch(expectedPrompt, /privateNew/);
+    assert.match(expectedPrompt, /privateNew/);
+    assert.match(expectedPrompt, /unrelatedFileChange/);
     posts++;
     const output = returnTool
       ? [{ type: "function_call", name: "unexpected_tool", arguments: "{}" }]

@@ -46,9 +46,13 @@ export function questionAttempt(previous: QuestionAttempt | null, key: string): 
   return { key, id };
 }
 
+export type QuestionVisibility = "private" | "review";
 type QuestionPosition = Omit<QuestionRevision, "viewTaskId">;
 export type ReviewQuestion = {
   id: string;
+  conversationId?: string;
+  visibility?: QuestionVisibility;
+  readOnly?: boolean;
   viewTaskId?: string;
   admissionFailed?: boolean;
   failureReason?: "timeout" | "model_http";
@@ -110,13 +114,13 @@ interface QuestionAvailability {
   currentUser: Pick<NonNullable<ReviewViewResponse["currentUser"]>, "username"> | null;
   view: Pick<ReviewViewResponse["view"], "headSha" | "viewTaskId" | "status">;
   diff?: Pick<NonNullable<ReviewViewResponse["diff"]>, "headSha" | "baseSha" | "startSha"> | null;
-  capabilities: Pick<ReviewViewResponse["capabilities"], "comment" | "privateQuestions" | "privateQuestionHistory">;
+  capabilities: Pick<ReviewViewResponse["capabilities"], "comment" | "privateQuestions" | "privateQuestionHistory" | "reviewQuestionsReadOnly">;
 }
 
 export function questionRevision({ currentUser, view, diff, capabilities }: QuestionAvailability, archived = false): QuestionRevision | null {
   if (!currentUser || !diff || !view.viewTaskId || diff.headSha !== view.headSha) return null;
   if (archived ? !capabilities.privateQuestionHistory || (view.status !== "SUPERSEDED" && view.status !== "READY")
-    : capabilities.privateQuestions !== true || view.status !== "READY") return null;
+    : (!capabilities.privateQuestions && !capabilities.reviewQuestionsReadOnly) || view.status !== "READY") return null;
   return { headSha: view.headSha, baseSha: diff.baseSha, startSha: diff.startSha, viewTaskId: view.viewTaskId };
 }
 
@@ -147,7 +151,7 @@ export async function listPrivateQuestions(viewId: string, signal?: AbortSignal,
   if (archived) params.set("history", "1");
   const url = path(viewId) + (params.size ? "?" + params : "");
   const response = await fetch(url, { credentials: "same-origin", cache: "no-store", signal, ...(viewer && { headers: viewerHeaders(viewer) }) });
-  if (!response.ok) throw new ApiError(response.status, "无法读取私有提问");
+  if (!response.ok) throw new ApiError(response.status, "无法读取智能问答");
   const { questions, canAskReview, nextBefore } = await response.json() as {
     questions: ReviewQuestion[]; canAskReview?: boolean; nextBefore?: string;
   };
@@ -187,7 +191,7 @@ export async function readQuestionHistory(viewId: string, revision: QuestionRevi
     }
     nextBefore = page.nextBefore;
     if (!nextBefore) break;
-    if (cursors.has(nextBefore)) throw new ApiError(502, "暂时无法续读私有提问");
+    if (cursors.has(nextBefore)) throw new ApiError(502, "暂时无法续读智能问答");
     cursors.add(nextBefore);
   } while (pending.size || matching < options.minimum);
   return { questions: [...rows.values()], canAskReview, hasMore: Boolean(nextBefore) };
@@ -195,6 +199,14 @@ export async function readQuestionHistory(viewId: string, revision: QuestionRevi
 
 export function questionInProgress(row: ReviewQuestion) {
   return row.status === "PENDING" || row.status === "RUNNING";
+}
+
+export async function setQuestionVisibility(viewId: string, questionId: string, visibility: QuestionVisibility, viewer?: string) {
+  const response = await fetch(path(viewId) + "/" + encodeURIComponent(questionId) + "/visibility", {
+    method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(15_000),
+    headers: { "content-type": "application/json", ...viewerHeaders(viewer) }, body: JSON.stringify({ visibility }),
+  });
+  if (!response.ok) throw new ApiError(response.status, "无法更改会话可见性");
 }
 
 export async function cancelPrivateQuestion(viewId: string, questionId: string, viewer?: string): Promise<void> {
@@ -240,7 +252,7 @@ export async function pastePrivateImages(current: PrivateImage[], files: File[])
 }
 
 export async function postPrivateQuestion(viewId: string, input: QuestionReference | QuestionReference[], question: string,
-  requestId: string, context?: { viewer?: string; replyToQuestionId?: string; revision: QuestionRevision; images?: PrivateImage[] }): Promise<string> {
+  requestId: string, context?: { viewer?: string; visibility?: QuestionVisibility; replyToQuestionId?: string; revision: QuestionRevision; images?: PrivateImage[] }): Promise<string> {
   const items = Array.isArray(input) ? input : [input];
   const lines = items.filter((item): item is QuestionSelection => "anchor" in item);
   const fileIds = items.filter(item => !("anchor" in item)).map(item => item.fileId);
@@ -257,11 +269,11 @@ export async function postPrivateQuestion(viewId: string, input: QuestionReferen
     credentials: "same-origin",
     headers: { "content-type": "application/json", ...viewerHeaders(context?.viewer) },
     body: JSON.stringify({ ...target, fileIds: fileIds.length ? fileIds : undefined, headSha, baseSha, startSha, viewTaskId, question, requestId,
-      replyToQuestionId: context?.replyToQuestionId, images: context?.images?.length ? context.images : undefined }),
+      visibility: context?.visibility, replyToQuestionId: context?.replyToQuestionId, images: context?.images?.length ? context.images : undefined }),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
-    throw new ApiError(response.status, "无法提交私有提问", body?.error);
+    throw new ApiError(response.status, "无法提交智能问答", body?.error);
   }
   return ((await response.json()) as { id: string }).id;
 }

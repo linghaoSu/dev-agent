@@ -130,7 +130,9 @@ After the bot writes its review back to GitLab it runs one more task, `MR_REVIEW
 - **Regenerate**: when the view failed, is ready, or was superseded, Developers and above can regenerate it from the page. Regenerating starts fresh instead of continuing the review's agent session. It clears the previous hover types while the new calculation is queued. When the agent's JSON is not closed, the failure reads 「最终消息的 JSON 没有闭合，结构不完整」 (the final message's JSON is not closed); the one exception is a `batch` left unclosed after its summary, which the server restores, recording a repair, and the view is generated as usual.
 - **After the MR ends**: once the MR is merged, closed, or `/cancel`ed the view becomes read-only with its content kept and can no longer be regenerated; it is retained for 15 days by default, capped by the merge request lifecycle retention, after which the link stops working.
 
-### Ask the agent privately
+### Review chat
+
+New conversations default to **仅你可见** (only you). Choose **PR 查看者可见** (PR viewers) below the composer before sending, or change the visibility on any sent question. The setting covers the entire conversation, including earlier answers and future replies. Other authorized viewers of the review and MR can read shared conversations without a model credential. Only the creator can follow up, steer, stop or change visibility. Check the questions and answers for sensitive details before sharing. Chat stays in the console.
 
 In the current, ready review view, select code and click **添加到对话** (Add to chat) beside the selection or press Alt+Enter. Add excerpts from several files without expanding the chat. The launcher shows the count. Expand an excerpt to check it or click × to remove it. Click **定位代码** or a file name in a sent message to jump back to the code. The panel minimizes if it covers the excerpt. You can attach up to eight excerpts totalling 100 lines and 16 KiB. The server resolves the text against this review version. Questions have a separate 4,000-character limit. You can also select a line or range using the line numbers. Click one line, drag over a range, or hold Shift to extend your selection. With the keyboard, focus a line number and press Enter, or Shift+Enter to extend the selection. Choose **添加到对话** (Add to chat), check the file, line range and full HEAD commit SHA, then enter and submit your question. Open **智能问答** (Review chat) at the bottom right to read answers. Move the panel to either side or minimize it without losing the current selection’s draft. Enter sends and Shift+Enter adds a line. Independent questions start without prior context. When the panel has no questions, it shows how to start from the diff.
 
@@ -138,15 +140,15 @@ Choose fragments from the same review version. Each fragment belongs to one side
 
 If Substrate generated the review view, private questions require a verified private launcher for the same project. Each question uses your own bound Codex OAuth credential or API key. If this route is unavailable, the console cannot send your question through Docker or a public MR comment.
 
-Ask about the review or attach selected excerpts. Without a selection, the agent receives the review title, summary and a sample of the pinned diff. Each file contributes up to its first 4,096 UTF-16 code units, with a 40 KiB total budget for file excerpts. Large diffs may be omitted. Attach specific code if you need it checked.
+Each question uses the current PR title, description, commits, public discussions, review summary and pinned diff across files. References identify the focus. If GitLab omits a file or the complete prompt exceeds 128 KiB, the agent receives an incomplete-context marker. Selected excerpts and nearby code take priority.
 
-On Docker and Substrate, the owner can stop pending or running work and follow up on a completed or stopped question. Without a new selection, the follow-up reuses the previous selection.
+On Docker and Substrate, the owner can stop pending or running work and follow up on a completed or stopped question. Follow-ups retain conversation history. Code selections, files and images apply to one turn only. Choose **新对话** to start a separate conversation.
 
 When a failure is confirmed, the panel can identify a launch failure, an answer timeout or a model service error. Choose **重新编辑** (Edit again) to restore the question, available code excerpts and original parent in an empty composer. Check the draft before sending. Existing drafts stay intact. Images are available only for the original turn. If the original answer, excerpts or images are unavailable, choose **复制问题** (Copy question) and follow the prompts to select the context again.
 
 Collapsing the chat keeps your draft. When you reopen it, your draft and messages appear after the account and access checks succeed. Refresh the review view after switching accounts.
 
-After a new push, select the original commit from the version menu in the header and open **智能问答**. You can read your retained questions while the same MR lifecycle is open and you still have access to the project and MR. A citation opens the original diff even if a later commit removed the line. To ask again, return to the latest ready view and select the relevant code there.
+After a new push, select the original commit from the version menu in the header and open **智能问答**. You can read your retained questions and shared conversations while the same MR lifecycle is open and you still have access to the project and MR. A citation opens the original diff even if a later commit removed the line. To ask again, return to the latest ready view and select the relevant code there.
 
 Once a question is accepted, its code references stay in the message and leave the composer. Selections added while sending stay in your next draft. If submission fails, the draft keeps its references.
 
@@ -162,7 +164,7 @@ Docker can use a Codex API key you own and have bound to the project, with a con
 
 Choose a starter to fill the draft without sending. You can copy Markdown answers and jump to the latest turn. If the latest ready view cannot accept questions, check your Codex binding in **我的凭证** and ask an administrator to check the corresponding executor and image.
 
-Only the GitLab account that asked the question can read it and its answer in the review view. They are not posted to the merge request. Eligible signed-in viewers, including Reporters, can ask when the project has a supported private-question route. Docker needs a compatible local runner and a Codex credential owned by the viewer and bound to the project. The stock runner supports native Codex OAuth when the credential is available for a read-only snapshot. Docker also supports Codex API keys. The action is separate from the permission to post a GitLab comment.
+Eligible signed-in viewers, including Reporters, can ask when the project has a supported private-question route. Docker needs a compatible local runner and a Codex credential owned by the viewer and bound to the project. The stock runner supports native Codex OAuth when the credential is available for a read-only snapshot. Docker also supports Codex API keys. The action is separate from the permission to post a GitLab comment.
 
 A question is tied to the selected lines and the exact review version. If the MR changes before submission, open its new ready review view and select the lines again. If a temporary error occurs, retry from the same selection and draft.
 

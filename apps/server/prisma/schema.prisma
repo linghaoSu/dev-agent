@@ -1087,6 +1087,7 @@ model ReviewView {
   updatedAt              DateTime  @updatedAt
   viewerStates           ReviewViewViewerState[]
   questions              ReviewViewQuestion[]
+  questionShares         ReviewViewQuestionShare[]
   comparisonsFrom        ReviewViewComparison[] @relation("ComparisonFrom")
   comparisonsTo          ReviewViewComparison[] @relation("ComparisonTo")
   hoverIndex             ReviewViewHoverIndex?
@@ -1121,7 +1122,18 @@ model ReviewViewViewerState {
 }
 
 /// Private, OAuth-owner-bound question about one published view execution.
+model ReviewViewQuestionShare {
+  viewId         String
+  gitlabUserId   Int
+  conversationId String
+  view           ReviewView @relation(fields: [viewId], references: [id], onDelete: Cascade)
+
+  @@id([viewId, gitlabUserId, conversationId])
+}
+
 model ReviewViewQuestion {
+  conversationId String?
+  activitySnapshot String?
   taskId       String? @unique
   task         Task? @relation(fields: [taskId], references: [id], onDelete: SetNull)
   stagedAnswer String?

@@ -150,7 +150,7 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => history.state?.usr?.rvReturn?.anchor?.id === "origin-note" &&
     Math.abs(thread().getBoundingClientRect().top - beforeThread) <= 2, "discussion was not restored on return");
   await render("private-selection", 14);
-  const questionDialog = 'dialog[aria-label="私有提问"][open]';
+  const questionDialog = 'dialog[aria-label="智能问答"][open]';
   const openQuestions = () => [...document.querySelectorAll(".rv-main-inner .rv-chat-launcher")]
     .find(button => button.textContent.startsWith("智能问答"));
   await wait(openQuestions, "private questions button missing");
@@ -163,7 +163,7 @@ if (location.pathname === "/reviews/signed-out") {
       diffWidth !== document.querySelector(".rv-main-inner").clientWidth) throw new Error("Private chat changed diff layout");
   panel.querySelector(".rv-dialog-head button").click();
   await wait(() => panel.getBoundingClientRect().left <= 21, "chat did not move left");
-  panel.querySelector('[aria-label="关闭私有提问"]').click();
+  panel.querySelector('[aria-label="关闭智能问答"]').click();
   await wait(() => !document.querySelector(questionDialog), "private questions did not close");
   if (openQuestions().getBoundingClientRect().left > 21) throw new Error("collapsed launcher lost side");
   const first = document.querySelector('button[aria-label^="选择旧代码第 12 行"]');
@@ -278,7 +278,7 @@ if (location.pathname === "/reviews/signed-out") {
         answer.left - record.left < 12 || record.bottom - answer.bottom < 10 ||
         !card.textContent.includes("我的问题") || !card.textContent.includes("Agent 回答") ||
         card.querySelector(".rv-question-status").textContent !== "已回答" ||
-        !body.querySelector('[data-status="FAILED"]') || !head.querySelector('[aria-label="关闭私有提问"]')) {
+        !body.querySelector('[data-status="FAILED"]') || !head.querySelector('[aria-label="关闭智能问答"]')) {
       throw new Error("Private question gutters, history or close control missing: " + theme);
     }
     const top = head.getBoundingClientRect().top;
@@ -391,7 +391,7 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => document.querySelector(".rv-chat-preview img")?.naturalWidth === 1, "no full preview");
   nativeInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   await wait(() => nativeInput() && !document.querySelector(".rv-chat-preview"), "Escape should dismiss the preview first");
-  document.querySelector('[aria-label="关闭私有提问"]').click();
+  document.querySelector('[aria-label="关闭智能问答"]').click();
   await wait(() => openQuestions()?.textContent.endsWith("1"), "image missing from launcher count");
   openQuestions().click();
   await wait(nativeInput, "chat did not reopen");
@@ -401,6 +401,10 @@ if (location.pathname === "/reviews/signed-out") {
     await wait(() => !nativeInput().form.querySelector('button[type="submit"]').disabled, "native submit unavailable");
     nativeInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   };
+  const visibility = document.querySelector('.rv-chat-privacy select');
+  if (visibility?.value !== "private") throw new Error("new conversation should be private");
+  visibility.value = "review";
+  visibility.dispatchEvent(new Event("change", { bubbles: true }));
   await askNative("Check this review");
   await wait(() => nativeInput().form.textContent.includes("引导会先停止"), "steer was not offered");
   if (document.querySelector(".rv-private-images")) throw new Error("private image reused");
@@ -425,7 +429,15 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => nativeInput().form.textContent.includes("系统不会自动重发") && nativeInput().value === "Check the other branch", "timeout lost draft");
   await askNative("Focus on concurrency");
   await wait(() => document.querySelector(questionDialog)?.textContent.includes("Guided answer") && nativeInput().value === "", "live steer failed");
+  if (nativeInput().form.querySelector(".rv-chat-ref") || !nativeInput().form.textContent.includes("新对话"))
+    throw new Error("sent question was pinned to the next draft");
   if (!nativeInput().form.textContent.includes("继续对话")) throw new Error("did not keep the same reply target");
+  const audience = document.querySelector(".rv-chat-privacy select");
+  if (audience.value !== "review") throw new Error("follow-up lost the shared conversation");
+  audience.value = "private";
+  audience.dispatchEvent(new Event("change", { bubbles: true }));
+  await wait(() => !nativeInput().readOnly && [...document.querySelectorAll(".rv-chat-mine select")].every(s => s.value === "private"),
+    "revocation did not update the entire conversation");
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(nativeInput(), "Private draft");
   nativeInput().dispatchEvent(new Event("input", { bubbles: true }));
   // Simulate a gap larger than one server page. Disconnect before the second
@@ -503,7 +515,7 @@ if (location.pathname === "/reviews/signed-out") {
       throw new Error("history or composer restored without fresh access");
   };
   const reopen = async count => {
-    document.querySelector('[aria-label="关闭私有提问"]').click();
+    document.querySelector('[aria-label="关闭智能问答"]').click();
     await wait(openQuestions, "chat did not collapse");
     openQuestions().click();
     await wait(() => pendingReads.length === count, "missing fresh authorization");
@@ -521,7 +533,7 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => !turnsShown().length, "search did not filter before switching accounts");
   await reopen(3);
   pendingReads[2].resolve(new Response("{}", { status: 403 }));
-  await wait(() => document.querySelector(questionDialog).textContent.includes("无法读取私有提问"), "no access denial");
+  await wait(() => document.querySelector(questionDialog).textContent.includes("无法读取智能问答"), "no access denial");
   expectHidden();
   let staleRead = false;
   pendingReads[0].resolve({ ok: true, json: async () => {
@@ -534,7 +546,7 @@ if (location.pathname === "/reviews/signed-out") {
   expectHidden();
   const reopenAfterDenial = async () => {
     window.fetch = sendFetch;
-    document.querySelector('[aria-label="关闭私有提问"]').click();
+    document.querySelector('[aria-label="关闭智能问答"]').click();
     await wait(openQuestions, "denied chat did not collapse");
     if (openQuestions().querySelector("span")) throw new Error("revoked attachment count retained");
     openQuestions().click();
@@ -593,12 +605,12 @@ if (location.pathname === "/reviews/signed-out") {
   window.fetch = (url, options) => url === "/api/review-views/previous-review/questions?history=1"
     ? Promise.resolve(new Response("{}", { status: 403 })) : sendFetch(url, options);
   window.dispatchEvent(new Event("online"));
-  await wait(() => chat()?.textContent.includes("无法读取私有提问"), "archived access was not rechecked");
+  await wait(() => chat()?.textContent.includes("无法读取智能问答"), "archived access was not rechecked");
   if (chat().textContent.includes("Archived explanation") || chat().querySelector(".rv-chat-target"))
     throw new Error("revoked history leaked a private answer or citation");
   window.fetch = sendFetch;
   // The file citation selected the Files tab. The version picker lives on the overview.
-  document.querySelector('[aria-label="关闭私有提问"]').click();
+  document.querySelector('[aria-label="关闭智能问答"]').click();
   document.querySelector(".rv-sidebar-tabs a").click();
   await wait(versions, "version menu missing after returning from the archived file");
   versions().click();
@@ -701,6 +713,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
   const submitted: Array<Record<string, unknown>> = [];
   const turns: Array<Record<string, unknown>> = [];
   const directions: Array<Record<string, unknown>> = [];
+  let chatVisibility = "review";
   let stops = 0;
   let retried: unknown;
   let regenerations = 0;
@@ -788,6 +801,14 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       });
       return;
     }
+    if (req.url === "/api/review-views/regenerate-source/questions/guided/visibility" && req.method === "POST") {
+      let body = "";
+      req.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
+        chatVisibility = JSON.parse(body).visibility;
+        res.writeHead(200).end("{}");
+      });
+      return;
+    }
     if (req.url?.startsWith("/api/review-views/regenerate-source/questions/") && req.method === "POST") {
       stops++;
       res.writeHead(req.url.endsWith("/initial/cancel") ? 200 : 409).end("{}");
@@ -810,6 +831,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       const answered = directions.length === 3;
       const questions = turns.map((turn, i) => ({ id: i ? "guided" : "initial", question: turn.question,
         scope: "review", position, canFollowUp: true, replyToQuestionId: turn.replyToQuestionId,
+        conversationId: "initial", visibility: chatVisibility,
         ...(Array.isArray(turn.images) && { attachmentCount: turn.images.length }),
         ...(i && !answered ? { canSteer: true } : {}),
         status: i ? (answered ? "COMPLETED" : "RUNNING") : stops ? "CANCELLED" : "RUNNING", answer: i && answered ? "Guided answer" : null }));
@@ -908,6 +930,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         reverted: expect.stringMatching(/本版撤回的改动行\s+\+.*return input \* 2;/) } });
     expect(regenerations).toBe(1);
     expect(stops).toBe(1);
+    expect(chatVisibility).toBe("private");
     expect(directions).toEqual(["Address retries", "Check the other branch", "Focus on concurrency"].map(text => ({
       text, headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha,
       requestId: expect.stringMatching(/^[0-9a-f-]{36}$/), viewTaskId: "regenerated-view-task",
@@ -915,7 +938,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     expect(new Set(directions.map(d => d.requestId)).size).toBe(3);
     expect(turns).toHaveLength(2);
     expect(turns[1]?.requestId).toBe(retried);
-    expect(turns[0]).toMatchObject({ scope: "review", viewTaskId: "regenerated-view-task",
+    expect(turns[0]).toMatchObject({ visibility: "review", scope: "review", viewTaskId: "regenerated-view-task",
       images: [{ mimeType: "image/png", data: expect.stringMatching(/^iVBOR/) }] });
     expect(turns[1]).toMatchObject({ replyToQuestionId: "initial", question: "Focus on the condition" });
     expect(turns[1]).not.toHaveProperty("images");
@@ -930,7 +953,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         {fileId: "question-file", anchor: { hunkId: "question-hunk", side: "new", line: 12 }, startColumn: 2, endColumn: 8},
       ],
       headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha,
-      viewTaskId: "pinned-view-task", question: "Why did these two lines change?", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      viewTaskId: "pinned-view-task", visibility: "private", question: "Why did these two lines change?", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
   } finally {
     clearTimeout(timer);

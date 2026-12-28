@@ -103,6 +103,46 @@ it("takes the owner from the read-only OAuth session and prevents another author
   }
 });
 
+it("shares one conversation with authorized readers and restricts visibility changes to its owner", async () => {
+  const test = await fixture(undefined, { tasks: { enqueue: vi.fn() } });
+  try {
+    const base = "/api/review-views/" + test.view.id;
+    const owner = { viewId: test.view.id, projectId: test.view.projectId, gitlabUserId: 21 };
+    const url = base + "/questions";
+    const headers = (user: number) => ({ "test-user": String(user), origin: "https://console.example.test" });
+    const list = async (user: number) => (await test.app.inject({ method: "GET", url, headers: headers(user) })).json().questions;
+    const change = (user: number, id: string, visibility: string) => test.app.inject({
+      method: "POST", url: url + "/" + id + "/visibility", headers: headers(user), payload: { visibility },
+    });
+    const input = { ...test.input, visibility: "review" };
+    const { id } = (await test.use(21, input)).json();
+    const deadline = new Date(Date.now() + 60_000);
+    const claimed = await test.questions.claim(owner, id, "worker", deadline);
+    expect(await test.questions.settle(owner, id, "worker", { answer: "Shared explanation" })).toBe(true);
+    const selection = { ...claimed!.selection, shareOnCreate: undefined };
+    const child = await test.questions.create(owner, randomUUID(), { ...selection, replyToQuestionId: id }, "Follow up?", deadline);
+    await test.questions.create(owner, randomUUID(), selection, "Separate private question", deadline);
+    const peer = await list(22);
+    expect(peer).toHaveLength(2);
+    expect(peer).toContainEqual(expect.objectContaining({ id, visibility: "review", readOnly: true, answer: "Shared explanation" }));
+    expect(peer.every((row: { conversationId: string }) => row.conversationId === id)).toBe(true);
+    expect((await test.app.inject({ method: "GET", url: base, headers: headers(22) })).json().capabilities.reviewQuestionsReadOnly).toBe(true);
+    expect((await change(22, id, "private")).statusCode).toBe(409);
+    expect((await change(23, id, "private")).statusCode).toBe(404);
+    expect((await change(21, id, "everyone")).statusCode).toBe(400);
+    expect((await change(21, child!.id, "private")).statusCode).toBe(200);
+    expect((await test.use(21, input)).json().id).toBe(id);
+    expect(await list(22)).toEqual([]);
+    expect((await change(21, id, "review")).statusCode).toBe(200);
+    expect(await list(22)).toHaveLength(2);
+    expect(await list(21)).toHaveLength(3);
+    test.getMergeRequest.mockRejectedValueOnce(new GitLabRequestError(403, "Access revoked"));
+    expect((await test.app.inject({ method: "GET", url, headers: headers(22) })).statusCode).toBe(404);
+  } finally {
+    await test.app.close();
+  }
+});
+
 it("pages private history by owner and pinned version, including when new questions arrive", async () => {
   let time = Date.now();
   const test = await fixture(undefined, { tasks: { enqueue: vi.fn() } }, () => new Date(time));
@@ -340,10 +380,14 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
         expect((await reply()).statusCode).toBe(202);
         expect(history).toHaveBeenLastCalledWith({ viewId: test.view.id, projectId: 3, gitlabUserId: 21 }, { id });
         expect(admitted.mock.calls.at(-1)).toMatchObject([
-          expect.anything(), expect.anything(), { ...selection, replyToQuestionId: id }, "Narrow this down",
+          expect.anything(), expect.anything(), { scope: "review", replyToQuestionId: id }, "Narrow this down",
           expect.anything(), expect.anything(), expect.anything(),
         ]);
-        expect((admitted.mock.calls.at(-1) as unknown[])[6]).not.toHaveProperty("promptLanguage");
+        const last = admitted.mock.calls.at(-1) as unknown[];
+        expect(last[6]).not.toHaveProperty("promptLanguage");
+        for (const key of ["fileId", "anchor", "fileReferences", "selections", "imageHashes"]) {
+          expect(last[2]).not.toHaveProperty(key);
+        }
 
         // Use the selection admitted by this backend, including its original file and line.
         const owner = { viewId: test.view.id, projectId: 3, gitlabUserId: 21 };
