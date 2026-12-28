@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:https";
 import { promisify } from "node:util";
 import { GitLabClient } from "../packages/gitlab/src/index.ts";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -8,8 +10,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import Fastify from "fastify";
 
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { commitsTls, gitHttp } from "../fixtures/docker-issue-plan/gitlab.mts";
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { taskForOperatorApi } from "../apps/server/src/http/operator-api.ts";
 import { registerDockerGeminiReviewGateway } from "../apps/server/src/http/gateway-proxy.ts";
@@ -3626,13 +3629,13 @@ describe("Worker", () => {
   });
 
   it.each([
-    { supported: true, refused: false, commits: true, outcome: "publishes reorganized commits on the original base" },
+    { supported: true, refused: false, commits: true, retryFetch: true, outcome: "publishes Substrate commits on the original base after a fetch retry" },
     { supported: true, refused: false, commits: true, retry: "fresh", outcome: "publishes a new native /ci-commits after a source change" },
     { supported: true, refused: false, commits: true, retry: "fresh", docker: true, outcome: "publishes a new Docker /ci-commits after a source change" },
     { supported: true, refused: false, commits: true, retry: "race", outcome: "keeps a newer head observed during native branch verification" },
     { supported: true, refused: false, commits: true, retry: "denied", outcome: "keeps the old head when the native actor lost branch access" },
     { supported: true, refused: false, commits: true, interrupted: "push", outcome: "reconciles the native push without an acknowledgement" },
-    { supported: true, refused: false, commits: true, docker: true, outcome: "publishes the Docker rewrite after a local retry" },
+    { supported: true, refused: false, commits: true, docker: true, retryFetch: true, outcome: "publishes the Docker rewrite after local and fetch retries" },
     { supported: true, refused: false, commits: true, docker: true, interrupted: "push", outcome: "reconciles the Docker push without an acknowledgement" },
     { supported: true, refused: false, commits: true, docker: true, interrupted: "before", outcome: "reconciles Docker after a failed completion write" },
     { supported: true, refused: false, commits: true, docker: true, unconfirmed: true, outcome: "keeps an unconfirmed Docker writer fenced" },
@@ -3642,7 +3645,7 @@ describe("Worker", () => {
     { supported: true, refused: false, outcome: "reports the authorized publication" },
     { supported: true, refused: true, outcome: "stops an ambiguous resolution before publication" },
     { supported: false, refused: false, outcome: "fails before launching another runtime" },
-  ])("verified Git publication $outcome", async ({ supported, refused, commits, unchanged, interrupted, docker, unconfirmed, retry }) => {
+  ])("verified Git publication $outcome", async ({ supported, refused, commits, unchanged, interrupted, docker, unconfirmed, retry, retryFetch }) => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-rebase-"));
     const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
       "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
@@ -3666,12 +3669,30 @@ describe("Worker", () => {
       const target = await git(tempDir, "rev-parse", "HEAD");
       const repositories = path.join(tempDir, ".git", "fixtures");
       const remote = path.join(repositories, "group/project.git");
-      const gitlabUrl = pathToFileURL(repositories).href;
+      let gitlabUrl = pathToFileURL(repositories).href;
+      let fetchAttempts = 0;
+      if (retryFetch) {
+        const tls = await commitsTls(tempDir);
+        const server = createServer(tls.options, (request, reply) => {
+          const url = new URL(request.url!, gitlabUrl);
+          if (url.searchParams.get("service") === "git-upload-pack" && ++fetchAttempts === 1) {
+            return reply.writeHead(503).end();
+          }
+          gitHttp(request, reply, repositories, url);
+        });
+        onTestFinished(() => { server.close(); tls.restore(); });
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+        gitlabUrl = `https://127.0.0.1:${address.port}`;
+      }
       const provider = new WorkspaceProvider({ gitlabUrl, gitlabToken: "fixture-token", defaultBranch: "main",
         workspaceRoot: tempDir, gitUserName: "Fixture Bot", gitUserEmail: "fixture-bot@example.test" });
       if (commits) {
         await mkdir(remote, { recursive: true });
         await git(remote, "init", "--bare", "--template=", "--object-format=sha1");
+        if (retryFetch) await git(remote, "config", "http.receivepack", "true");
         await git(tempDir, "push", remote, "topic", "main");
         await git(tempDir, "switch", "--detach", source);
         if (!unchanged) {
@@ -3717,6 +3738,7 @@ describe("Worker", () => {
       const enqueueReportRetry = vi.fn(async () => undefined);
       const publishVerifiedRebase = vi.fn(async (input: PublishVerifiedRebaseInput) => {
         if (commits) {
+          if (retryFetch) expect(fetchAttempts).toBe(2);
           expect(releaseWriter).not.toHaveBeenCalled();
           const key = docker ? "dockerCommitsPublication" : "substrateRebasePublication";
           expect((await store.getTask(task.id))?.payload).toMatchObject({
@@ -3788,7 +3810,7 @@ describe("Worker", () => {
             prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn(),
             readDockerHead: provider.readDockerHead.bind(provider),
             exportDockerCommitsCandidate: provider.exportDockerCommitsCandidate.bind(provider),
-            prepareVerifiedRebaseReferences: async cwd => {
+            prepareVerifiedRebaseReferences: retryFetch ? provider.prepareVerifiedRebaseReferences.bind(provider) : async cwd => {
               if (commits) await git(cwd, "remote", "add", "origin", pathToFileURL(remote).href);
               await git(cwd, "fetch", "--no-tags", "--", commits ? "origin" : tempDir, "topic", "main");
             },
