@@ -41,7 +41,7 @@ export async function composePrivateReviewQuestions(input: {
   const imageKey = parseEncryptionKey(input.docker?.config.gitlabUserTokenEncryptionKey);
   const privateTasks = postgresPrivateQuestionTasks(input.db, imageKey);
   const cancel = privateQuestionCancellation(input.db);
-  const access = { userAuth: input.userAuth, gitlabForUser: input.gitlab.asUser, projectAccess: input.gitlab.projectAccess };
+  const access = { integrationParamPrefixes: input.docker?.config.integrationParamPrefixes, userAuth: input.userAuth, gitlabForUser: input.gitlab.asUser, projectAccess: input.gitlab.projectAccess };
   const docker = input.docker;
   let dispatchDocker: ReturnType<typeof createDockerPrivateQuestionExecution> | undefined;
   let dockerAdmission;

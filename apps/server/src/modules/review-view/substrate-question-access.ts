@@ -64,7 +64,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     const task = await deps.store.getTask(binding.taskId);
     if (!task?.privateReviewQuestion || task.status !== "RUNNING" || task.runOwner !== binding.runOwner) return;
     const evidence = await readAuthorizedPrivateQuestionEvidence(access, {
-      task, gitlabUserId: binding.gitlabUserId, selection: binding.selection, signal, stillCurrent: current,
+      task, prompt: binding, gitlabUserId: binding.gitlabUserId, selection: binding.selection, signal, stillCurrent: current,
     });
     if (evidence === undefined) return;
     const text = buildPrivateReviewQuestionPrompt(binding, evidence);

@@ -6,6 +6,7 @@ export type AskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCEL
 export const questionPageSize = 50;
 export type AskWindow = {
   before?: string;
+  includeShared?: boolean;
   peek?: boolean;
   id?: string;
   /** Read-only history of an older view. Supplied by the service from the live MR, never from a client. */
@@ -13,6 +14,9 @@ export type AskWindow = {
 };
 
 export interface VisibleQuestion {
+  conversationId?: string;
+  shared?: boolean;
+  readOnly?: boolean;
   admissionFailed?: boolean;
   failureReason?: "timeout" | "model_http" | null;
   canFollowUp?: boolean;
@@ -27,6 +31,7 @@ export interface VisibleQuestion {
 
 export interface ReviewViewQuestionStore {
   create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date): Promise<{ id: string } | undefined>;
+  setShared(scope: AskScope, id: string, shared: boolean, liveHeadForHistory?: string): Promise<boolean>;
   listForOwner(scope: AskScope, window?: AskWindow): Promise<VisibleQuestion[]>;
   claim(scope: AskScope, id: string, runOwner: string, claimUntil: Date): Promise<Pick<VisibleQuestion, "question" | "selection"> | undefined>;
   settle(scope: AskScope, id: string, runOwner: string, result: { answer: string } | { failed: true }): Promise<boolean>;

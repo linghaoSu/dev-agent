@@ -55,7 +55,7 @@ Docker 根据本次 Worker 认领期间的进程退出结果或已恢复的回�
 | MR 或 Issue 的 `/plan revise` 和 `/plan approve` | 核对最新计划哈希、批准人及唯一提交或 Draft MR。拒绝过期审批。 | `webhook-async-prepare`、`worker`、`substrate-review-dispatch` |
 | `/ci-commits` 和 `/ci-rebase` | 核对提交数、文件树和远端分支。源提交变化时拒绝发布。 | `worker`、Docker 工作流 `docker-issue-plan.yml` |
 | MR 公开 `/ask` | Docker 核对评论和活跃会话所用助手。Substrate 可按用户、凭据、评审和版本关联已发布回答。仅凭讨论串编号不能选取上轮回答。 | `webhook-async-prepare`、`substrate-public-mr-question`、`public-mr-ask-evidence` |
-| 私有问答与追问 | 指定同一父问题，比较模型收到的指令次数，拒绝其他用户读取。 | `prisma-store.integration`、`review-view-question-service` |
+| 私有问答与追问 | 指定同一父问题，比较模型收到的指令次数和跨文件上下文。核对默认私有、共享只读和收回共享后的访问权限。 | `prisma-store.integration`、`review-view-question-service` |
 | `/session open`、`url`、重连与 `close` | 核对归属、原终端及关闭后的清理。仅收到链接无法证明进程已启动。 | `session-manager`、`session-pty-startup`、`auth-boundary` |
 | 审查视图、版本说明、悬浮查询 | 核对保存的版本和文件。分别验证悬浮查询和模型生成。 | `review-view-task`、`review-view-compare-api`、`review-view-hover` |
 | Playwright | 核对允许来源、截图、录像和清理。浏览器关闭时工具数和使用指引数均为零。 | 工作流 `docker-playwright-task.yml` 和 `substrate-playwright.yml`、`worker-preparation` |

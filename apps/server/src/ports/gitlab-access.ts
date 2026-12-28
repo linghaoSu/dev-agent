@@ -30,6 +30,7 @@ export type ModuleGitLabClient = Pick<
   | "getMergeRequestNote"
   | "createMergeRequestNote"
   | "listAllMergeRequestDiscussions"
+  | "listMergeRequestContextPages"
   | "listMergeRequestNoteRenderings"
   | "createMergeRequestDiscussion"
   | "createMergeRequestDiscussionNote"

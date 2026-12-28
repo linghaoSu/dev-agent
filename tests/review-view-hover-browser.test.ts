@@ -401,6 +401,10 @@ if (location.pathname === "/reviews/signed-out") {
     await wait(() => !nativeInput().form.querySelector('button[type="submit"]').disabled, "native submit unavailable");
     nativeInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   };
+  const visibility = document.querySelector('.rv-chat-privacy select');
+  if (visibility?.value !== "private") throw new Error("new conversation should be private");
+  visibility.value = "review";
+  visibility.dispatchEvent(new Event("change", { bubbles: true }));
   await askNative("Check this review");
   await wait(() => nativeInput().form.textContent.includes("引导会先停止"), "steer was not offered");
   if (document.querySelector(".rv-private-images")) throw new Error("private image reused");
@@ -425,6 +429,8 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => nativeInput().form.textContent.includes("系统不会自动重发") && nativeInput().value === "Check the other branch", "timeout lost draft");
   await askNative("Focus on concurrency");
   await wait(() => document.querySelector(questionDialog)?.textContent.includes("Guided answer") && nativeInput().value === "", "live steer failed");
+  if (nativeInput().form.querySelector(".rv-chat-ref") || !nativeInput().form.textContent.includes("新对话"))
+    throw new Error("sent question was pinned to the next draft");
   if (!nativeInput().form.textContent.includes("继续对话")) throw new Error("did not keep the same reply target");
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(nativeInput(), "Private draft");
   nativeInput().dispatchEvent(new Event("input", { bubbles: true }));
@@ -915,7 +921,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     expect(new Set(directions.map(d => d.requestId)).size).toBe(3);
     expect(turns).toHaveLength(2);
     expect(turns[1]?.requestId).toBe(retried);
-    expect(turns[0]).toMatchObject({ scope: "review", viewTaskId: "regenerated-view-task",
+    expect(turns[0]).toMatchObject({ visibility: "review", scope: "review", viewTaskId: "regenerated-view-task",
       images: [{ mimeType: "image/png", data: expect.stringMatching(/^iVBOR/) }] });
     expect(turns[1]).toMatchObject({ replyToQuestionId: "initial", question: "Focus on the condition" });
     expect(turns[1]).not.toHaveProperty("images");
@@ -930,7 +936,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         {fileId: "question-file", anchor: { hunkId: "question-hunk", side: "new", line: 12 }, startColumn: 2, endColumn: 8},
       ],
       headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha,
-      viewTaskId: "pinned-view-task", question: "Why did these two lines change?", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      viewTaskId: "pinned-view-task", visibility: "private", question: "Why did these two lines change?", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
   } finally {
     clearTimeout(timer);

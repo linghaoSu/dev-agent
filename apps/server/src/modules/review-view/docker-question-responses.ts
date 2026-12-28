@@ -29,7 +29,7 @@ export function createDockerQuestionResponsesGrants(deps: PrivateQuestionEvidenc
     const task = await deps.getTask(scope.taskId);
     if (!task?.privateReviewQuestion || task.runOwner !== scope.runOwner) return false;
     const evidence = await readAuthorizedPrivateQuestionEvidence(deps, {
-      task, selection: scope.selection, gitlabUserId: scope.gitlabUserId, signal,
+      task, prompt: binding, selection: scope.selection, gitlabUserId: scope.gitlabUserId, signal,
       stillCurrent: async () => isDeepStrictEqual(await deps.grants.load(scope, identity, fingerprint), binding),
     });
     return evidence !== undefined && digest(buildPrivateReviewQuestionPrompt(binding, evidence)) === identity.inputSha256;

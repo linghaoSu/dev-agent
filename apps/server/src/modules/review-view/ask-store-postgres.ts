@@ -34,18 +34,28 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
       const { position, viewTaskId } = selection;
       const encodedSelection = JSON.stringify(selection);
       const [created] = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        WITH created AS (
         INSERT INTO "ReviewViewQuestion"
-          (id, "requestId", "viewId", "gitlabUserId", "viewTaskId", generation, "baseSha", "startSha", "headSha", selection, question,
+          (id, "conversationId", "requestId", "viewId", "gitlabUserId", "viewTaskId", generation, "baseSha", "startSha", "headSha", selection, question,
             "projectPromptSnapshot", "expiresAt")
-        SELECT ${id}, ${requestId}, v.id, ${scope.gitlabUserId}, v."viewTaskId", v.generation, v."baseSha", v."startSha", v."headSha",
+        SELECT ${id}, COALESCE(parent."conversationId", parent.id, ${id}), ${requestId}, v.id, ${scope.gitlabUserId}, v."viewTaskId", v.generation, v."baseSha", v."startSha", v."headSha",
           ${encodedSelection}::jsonb, ${text},
           (SELECT setting."projectPrompt" FROM "ProjectSetting" setting WHERE setting."projectId" = v."projectId"), ${expiresAt}
-        FROM "ReviewView" v WHERE v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId}
+        FROM "ReviewView" v
+        LEFT JOIN "ReviewViewQuestion" parent ON parent.id = ${selection.replyToQuestionId ?? null}
+          AND parent."viewId" = v.id AND parent."gitlabUserId" = ${scope.gitlabUserId}
+          AND parent."expiresAt" > ${now}
+        WHERE v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId}
+          ${selection.replyToQuestionId ? Prisma.sql`AND parent.id IS NOT NULL` : Prisma.empty}
           AND v."mergeRequestIid" = ${selection.iid} AND v.generation = ${selection.generation}
           AND v."viewTaskId" = ${viewTaskId} AND v."baseSha" = ${position.baseSha} AND v."startSha" = ${position.startSha}
           AND v."headSha" = ${position.headSha} AND ${currentReviewQuestionView} AND ${expiresAt} > ${now}
         ON CONFLICT ("viewId", "gitlabUserId", "requestId") DO NOTHING
-        RETURNING id`);
+        RETURNING id, "viewId", "gitlabUserId"
+        ), initial_share AS (
+          INSERT INTO "ReviewViewQuestionShare" ("viewId", "gitlabUserId", "conversationId")
+          SELECT "viewId", "gitlabUserId", id FROM created WHERE ${!selection.replyToQuestionId && !!selection.shareOnCreate}
+        ) SELECT id FROM created`);
       if (created) return created;
       // A new statement sees the winning committed row after a concurrent insert.
       const [existing] = await db.$queryRaw<Array<{ id: string; matches: boolean }>>(Prisma.sql`
@@ -56,18 +66,38 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
       if (existing) return { id: existing.id };
     },
 
+    async setShared(scope, id, enabled, liveHeadForHistory) {
+      const [result] = await db.$queryRaw<{ found: boolean }[]>(Prisma.sql`
+        WITH owned AS (
+          SELECT v.id AS "viewId", q."gitlabUserId", COALESCE(q."conversationId", q.id) AS "conversationId"
+          FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
+          WHERE q.id = ${id} AND ${ownerScope(scope)} AND ${pinnedReviewQuestion} AND ${questionView(liveHeadForHistory)}
+        ), changed AS (
+          ${enabled ? Prisma.sql`INSERT INTO "ReviewViewQuestionShare" SELECT * FROM owned ON CONFLICT DO NOTHING`
+            : Prisma.sql`DELETE FROM "ReviewViewQuestionShare" s USING owned o
+                WHERE s."viewId" = o."viewId" AND s."gitlabUserId" = o."gitlabUserId" AND s."conversationId" = o."conversationId"`}
+        ) SELECT EXISTS (SELECT 1 FROM owned) AS found`);
+      return result?.found === true;
+    },
+
     /** Call after authenticating the OAuth user and checking live project permission. */
-    async listForOwner(scope: AskScope, { before, peek, id, liveHeadForHistory }: AskWindow = {}) {
-      // Resolve the cursor under the same owner and version predicates as the page.
+    async listForOwner(scope: AskScope, { before, peek, id, liveHeadForHistory, includeShared }: AskWindow = {}) {
+      const shares = Prisma.sql`LEFT JOIN "ReviewViewQuestionShare" s ON s."viewId" = q."viewId"
+        AND s."gitlabUserId" = q."gitlabUserId" AND s."conversationId" = COALESCE(q."conversationId", q.id)`;
+      const visible = Prisma.sql`v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId}
+        AND (q."gitlabUserId" = ${scope.gitlabUserId} ${includeShared ? Prisma.sql`OR s."conversationId" IS NOT NULL` : Prisma.empty})`;
+      // Resolve the cursor under the same visibility and version predicates as the page.
       // Use database timestamps directly so tied rows and concurrent inserts are stable.
       const boundary = !before ? Prisma.empty : Prisma.sql`
         JOIN (
           SELECT q.id, q."createdAt" FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
-          WHERE q.id = ${before} AND ${ownerScope(scope)} AND ${pinnedReviewQuestion}
+          ${shares}
+          WHERE q.id = ${before} AND ${visible} AND ${pinnedReviewQuestion}
         ) cursor_row ON q."createdAt" < cursor_row."createdAt"
           OR (q."createdAt" = cursor_row."createdAt" AND q.id > cursor_row.id)`;
       return db.$queryRaw<VisibleQuestion[]>(Prisma.sql`
-        SELECT q.id, q.question, q.answer, q.selection,
+        SELECT q.id, q.question, q.answer, q.selection, COALESCE(q."conversationId", q.id) AS "conversationId",
+          s."conversationId" IS NOT NULL AS shared, q."gitlabUserId" <> ${scope.gitlabUserId} AS "readOnly",
           COALESCE(t.status = 'FAILED' AND t."startedAt" IS NULL, false) AS "admissionFailed",
           CASE t."errorMessage" WHEN 'private_question_timeout' THEN 'timeout'
             WHEN 'private_question_model_http' THEN 'model_http' END AS "failureReason",
@@ -84,9 +114,10 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
           CASE WHEN q.status = 'PENDING' AND t.status IN ('RUNNING', 'CANCELLED', 'FAILED')
             THEN t.status::text ELSE q.status::text END AS status, q."createdAt"
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
+        ${shares}
         ${boundary}
         LEFT JOIN "Task" t ON t.id = q."taskId" AND t."privateReviewQuestion"
-        WHERE ${ownerScope(scope)} AND ${pinnedReviewQuestion} AND ${questionView(liveHeadForHistory)}
+        WHERE ${visible} AND ${pinnedReviewQuestion} AND ${questionView(liveHeadForHistory)}
           ${id ? Prisma.sql`AND q.id = ${id}` : Prisma.empty}
         ORDER BY q."createdAt" DESC, q.id LIMIT ${questionPageSize + (peek ? 1 : 0)}`);
     },

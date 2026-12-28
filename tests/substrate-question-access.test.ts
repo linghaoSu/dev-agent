@@ -107,7 +107,8 @@ it("binds Docker and Substrate to the same compact private follow-up without los
   expect(after.prompt).toContain(latest.answer);
   expect(after.prompt).toContain(open.question);
   expect(after.prompt).toContain('"omittedTurnsBefore":1');
-  expect(after.prompt).not.toMatch(/old-side|other.ts|background|not-sent|synthetic-key/);
+  expect(after.prompt).toContain("other.ts");
+  expect(after.prompt).not.toMatch(/background|not-sent|synthetic-key/);
   const measure = (text: string) => ({ utf8Bytes: Buffer.byteLength(text), estimatedTokens: estimateProfileTokens(text) });
   const sizes = { before: measure(before.prompt), after: measure(after.prompt) };
   expect(sizes.after.utf8Bytes).toBeLessThan(sizes.before.utf8Bytes);
@@ -130,7 +131,7 @@ it("binds Docker and Substrate to the same compact private follow-up without los
   expect(await verify(after.inputSha256)).toBe(false);
   binding.history = history;
   // Neither adapter may reuse the prompt after the pinned file changes.
-  f.version.diffs[0]!.diff += "-changed";
+  f.version.diffs[1]!.diff += "-changed";
   expect(await verify(after.inputSha256)).toBe(false);
   expect(await f.resolver.prompt({ ...binding, inputSha256: after.inputSha256 }, f.current, f.controller.signal)).toBeUndefined();
   expect(f.fetch).not.toHaveBeenCalled();
@@ -138,13 +139,15 @@ it("binds Docker and Substrate to the same compact private follow-up without los
 });
 
 describe("private Substrate evidence-only Responses authority", () => {
-  it.each(["oauth", "apikey"] as const)("binds %s only to the selected side, reviewed snapshot and frozen destination", async method => {
+  it.each(["oauth", "apikey"] as const)("binds %s to the selection and complete PR snapshot at the frozen destination", async method => {
     const f = await fixture(method);
     const { prompt, inputSha256 } = f.input;
     expect(prompt).toContain("Project glossary");
     expect(prompt).toContain("in English");
     expect(prompt).toContain("selected-side");
-    expect(prompt).not.toMatch(/old-side|other.ts|unrelated|not-sent|synthetic-key/);
+    expect(prompt).toContain("old-side");
+    expect(prompt).toContain("other.ts");
+    expect(prompt).not.toMatch(/not-sent|synthetic-key/);
     expect(inputSha256).toBe(createHash("sha256").update(prompt).digest("hex"));
     const result = await f.send();
     expect(await new Response(result?.stream).text()).toBe("synthetic output");
@@ -227,7 +230,7 @@ describe("private Substrate evidence-only Responses authority", () => {
       { conversation: "hidden" }, { previous_response_id: "other" }, { instructions: "other" }, { metadata: {} }]) {
       expect(await f.send({ ...f.payload, ...patch })).toBeUndefined();
     }
-    f.version.diffs[0]!.diff += "-changed";
+    f.version.diffs[1]!.diff += "-changed";
     expect(await f.send()).toBeUndefined();
     expect(f.consume).not.toHaveBeenCalled();
     expect(f.fetch).not.toHaveBeenCalled();

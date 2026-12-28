@@ -13,7 +13,7 @@ import { filePath } from "./model.ts";
 import {
   cancelPrivateQuestion, matchesPrivateQuestion, pastePrivateImages, postPrivateQuestion, questionAccessLost,
   questionAnchorLabel, questionAttempt, questionInProgress, readQuestionHistory, recoverQuestionSelections,
-  sameQuestionRevision, steerPrivateQuestion, type PrivateImage, type QuestionAttempt, type QuestionReference,
+  sameQuestionRevision, setQuestionVisibility, steerPrivateQuestion, type QuestionVisibility, type PrivateImage, type QuestionAttempt, type QuestionReference,
   type QuestionRevision, type QuestionSelection, type ReviewQuestion,
 } from "./private-questions.ts";
 
@@ -35,11 +35,12 @@ function questionStatus({ status, admissionFailed, failureReason }: PrivateRow, 
   return labels.FAILED;
 }
 
-export function PrivateReviewQuestions({ viewer, viewId, revision, archived, open, denied, onAccessLost, onReload, items, onJump, onJumpFile, onRemove, onRestore, onSent, files, onOpen, onClose }: {
+export function PrivateReviewQuestions({ viewer, viewId, revision, archived, readOnly, open, denied, onAccessLost, onReload, items, onJump, onJumpFile, onRemove, onRestore, onSent, files, onOpen, onClose }: {
   viewer?: string;
   viewId: string;
   revision: QuestionRevision | null;
   archived: boolean;
+  readOnly?: boolean;
   open: boolean;
   denied: boolean;
   onAccessLost: () => void;
@@ -76,6 +77,8 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
   const [loadError, setLoadError] = useState<"retrying" | "stopped" | "stale" | null>(null);
   const [error, setError] = useState("");
   const [staleRevision, setStaleRevision] = useState<QuestionRevision | null>(null);
+  const [draftVisibility, setDraftVisibility] = useState<QuestionVisibility>("private");
+  const [visibilityError, setVisibilityError] = useState("");
   const [posting, setBusy] = useState(false);
   const busy = posting || reading;
   const [submitted, setSubmitted] = useState<string | null>(null);
@@ -110,14 +113,16 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const reply = questions.find(row => row.id === replyId && row.canFollowUp === true && row.status !== "FAILED");
+  const reply = questions.find(row => !row.readOnly && row.id === replyId && row.canFollowUp === true && row.status !== "FAILED");
   const active = reply?.status === "PENDING" || reply?.status === "RUNNING";
   const steer = reply?.status === "RUNNING" && reply.canSteer === true && !items.length && !images.length;
   // Once a running turn offered live steering, a transient capability loss
   // must never turn Enter into cancellation. Stopping is still explicit.
   const awaitingControl = active && reply?.hadControl && !reply.canSteer && !items.length && !images.length;
-  const selection = archived ? null : items[0] ?? (replyId || canAskReview || images.length ? revision : null);
-  const selectionKey = JSON.stringify([items, replyId]);
+  const explicitReply = replyId && replyId !== submitted;
+  const visibility = replyId ? reply?.visibility ?? "private" : draftVisibility;
+  const selection = archived || readOnly ? null : items[0] ?? (replyId || canAskReview || images.length ? revision : null);
+  const selectionKey = JSON.stringify([items, replyId, visibility]);
   const references = items.map(item => {
     if (!("anchor" in item)) {
       const file = files.get(item.fileId);
@@ -197,6 +202,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
         retryDelay = 4000;
         if (inProgress.length ||
             (submitted && !rows.some(({ id }) => id === submitted))) timer = window.setTimeout(load, 4000);
+        else if (rows.some(row => row.readOnly)) timer = window.setTimeout(load, 15_000);
       } catch (failure) {
         if (controller.signal.aborted) return;
         if (questionAccessLost(failure)) return onAccessLost();
@@ -207,7 +213,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
           setLoadError(failure.status === 409 ? "stale" : "stopped");
           return;
         }
-        if (archived) setLoaded(false);
+        if (archived || readOnly) setLoaded(false);
         setLoadError("retrying");
         timer = window.setTimeout(load, retryDelay);
         retryDelay = Math.min(retryDelay * 2, 30_000);
@@ -215,7 +221,37 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
     };
     void load();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [open, viewer, viewId, revision, archived, available, submitted, refresh, onAccessLost]);
+  }, [open, viewer, viewId, revision, archived, readOnly, available, submitted, refresh, onAccessLost]);
+
+  const updateVisibility = async (row: PrivateRow, next: QuestionVisibility) => {
+    setBusy(true);
+    setVisibilityError("");
+    try {
+      await setQuestionVisibility(viewId, row.id, next, viewer);
+      if (!mounted.current) return;
+      setQuestions(rows => rows.map(item => (item.conversationId ?? item.id) === (row.conversationId ?? row.id)
+        ? { ...item, visibility: next } : item));
+    } catch (failure) {
+      if (questionAccessLost(failure)) return onAccessLost();
+      setVisibilityError("未能确认可见性，请核对会话后重试。");
+    } finally {
+      setBusy(false);
+      setRefresh(value => value + 1);
+    }
+  };
+  const visibilitySelect = (row?: PrivateRow) => (
+    <select className="rv-chat-visibility" aria-label={row ? "更改整段会话的可见性" : "新会话可见性"}
+      title="适用于整个会话，包括已有问答和后续追问" disabled={busy}
+      value={row ? row.visibility ?? "private" : draftVisibility}
+      onChange={event => {
+        const next = event.target.value === "review" ? "review" : "private";
+        if (row) void updateVisibility(row, next);
+        else setDraftVisibility(next);
+      }}>
+      <option value="private">仅你可见</option>
+      <option value="review">PR 查看者可见</option>
+    </select>
+  );
 
   const focusReply = (id: string | null) => {
     setReplyId(id);
@@ -239,7 +275,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
     const parent = parentId && questions.find(prior => prior.id === parentId && prior.canFollowUp &&
       (prior.status === "COMPLETED" || prior.status === "CANCELLED"));
     const restored = revision && recoverQuestionSelections(row, revision, files);
-    const canRestore = row.fileIds?.length || row.scope !== "review" || (parent ? parent.scope === "review" : canAskReview);
+    const canRestore = row.fileIds?.length || row.scope !== "review" || parent || canAskReview;
     if (!restored || row.attachmentCount || (parentId && !parent) || !canRestore) {
       return <div className="rv-discussion-body rv-muted"><small>
         请复制问题后重试。
@@ -256,6 +292,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
         setError("");
         if (restored.length) onRestore(restored);
         setText(row.question);
+        setDraftVisibility(row.visibility ?? "private");
         focusReply(parentId);
       }}>重新编辑</button>
       {occupied && <small className="rv-muted"> 请先处理当前草稿或引用。</small>}
@@ -319,7 +356,9 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
         return;
       }
       if (reply && active && !await interrupt(reply.id)) return;
-      const next = await postPrivateQuestion(viewId, items, question, id, { viewer, replyToQuestionId: reply?.id, revision: selection, images });
+      const next = await postPrivateQuestion(viewId, items, question, id, {
+        viewer, replyToQuestionId: reply?.id, revision: selection, images, visibility,
+      });
       browse(latest);
       setSubmitted(next);
       if (items.length) onSent(items);
@@ -328,12 +367,17 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
         attempt.current = null;
         setPreview(null);
         setImages([]);
+        setDraftVisibility("private");
         setReplyId(canAskReview || reply ? next : null);
       }
     } catch (failure) {
       if (!mounted.current) return;
       if (questionAccessLost(failure)) return onAccessLost();
       if (failure instanceof ApiError && failure.reason === "review_view_stale") setStaleRevision(selection);
+      else if (failure instanceof ApiError && failure.reason === "review_view_question_changed" && !steer) {
+        setError("会话已变化，请核对可见性后重新发送。");
+        setRefresh(value => value + 1);
+      }
       else if (steer) setError(failure instanceof ApiError && failure.status === 409
         ? "本轮暂不接受引导，已保留草稿。请核对回答状态。"
         : "未确认引导是否送达，已保留草稿。请先核对回答，系统不会自动重发。");
@@ -392,7 +436,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
         <div className="rv-dialog-head">
           <div className="rv-chat-heading">
             <MessagesSquare size={19} aria-hidden="true" />
-            <div><h2>智能问答</h2><small>{archived ? "旧版本 · 只读" : "本次审查"} · {verified && active ? "正在回答" : "仅你可见"}</small></div>
+            <div><h2>智能问答</h2><small>{archived ? "旧版本 · 只读" : "当前 PR · " + (readOnly ? "只读" : verified && active ? "正在回答" : "全部变更")}</small></div>
           </div>
           <button className="rv-icon-btn" onClick={() => setLeft(!left)} type="button"
             title={left ? "移至右侧" : "移至左侧"} aria-label={left ? "移至右侧" : "移至左侧"}>
@@ -418,7 +462,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
         </div>}
         <Conversation className="rv-chat-thread" initial="instant" resize="instant" contextRef={conversation}>
           {({ isAtBottom, scrollToBottom }) => <>
-            <Conversation.Content scrollClassName="rv-dialog-body" className="rv-chat-messages" role="log" aria-label="私聊记录">
+            <Conversation.Content scrollClassName="rv-dialog-body" className="rv-chat-messages" role="log" aria-label="问答记录">
               {!revision && <div className="rv-chat-empty"><MessagesSquare size={24} />
                 <h3>本次审查暂时无法提问</h3>
                 <p>请确认这是最新的审查版本，并检查个人 Codex 凭证是否已绑定此项目。仍不可用时，请管理员检查问答执行器。</p>
@@ -427,7 +471,9 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
               {denied && <p role="status">无法读取私有提问。请确认登录账号和项目权限。草稿已清除，关闭后重新打开可重试。</p>}
               {available && !verified && !loadError && <p role="status">正在读取私有提问…</p>}
               {verified && archived && !questions.length && !loadError && <p>此版本没有保留的私有问答。</p>}
-              {verified && !archived && !selection && !loadError &&
+              {verified && readOnly && !questions.length && !loadError &&
+                <p>暂无可查看的会话。绑定个人 Codex 凭证后可在已启用问答的项目中提问。</p>}
+              {verified && !archived && !readOnly && !selection && !loadError &&
                 <p>在差异中选择代码行，再点击「添加到对话」。</p>}
               {loadError === "retrying" && <p role="status">暂时无法读取私有提问，正在重试。</p>}
               {loadError === "stale" && <p role="status">审查版本已变化。请打开最新审查，核对提交后重新选择代码行。
@@ -450,7 +496,10 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
               {verified && page.map(question => (
                 <section className="rv-discussion" key={question.id}>
                   <div className="rv-chat-mine">
-                    <strong>{question.replyToQuestionId ? "我的追问" : "我的问题"}</strong>
+                    {question.readOnly ? <small>他人共享 · 只读</small> : <>
+                      <strong>{question.replyToQuestionId ? "我的追问" : "我的问题"}</strong>
+                      {visibilitySelect(question)}
+                    </>}
                     {question.replyToQuestionId && (hasMore || questions.some(row => row.id === question.replyToQuestionId)) &&
                       <button type="button" className="rv-chat-target" onClick={() =>
                         browse({ query: "", offset: 0, anchor: question.replyToQuestionId! })}>
@@ -485,8 +534,8 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
                   {question.answer && <div className="rv-discussion-body">
                     <Markdown privateAnswer>{question.answer}</Markdown>
                   </div>}
-                  {!archived && (question.status === "FAILED" || question.status === "CANCELLED") && renderRecovery(question)}
-                  {!archived && question.canFollowUp === true && question.status !== "FAILED" && question.id !== replyId && <button type="button" disabled={busy}
+                  {!archived && !readOnly && !question.readOnly && (question.status === "FAILED" || question.status === "CANCELLED") && renderRecovery(question)}
+                  {!archived && !readOnly && !question.readOnly && question.canFollowUp === true && question.status !== "FAILED" && question.id !== replyId && <button type="button" disabled={busy}
                     className="rv-btn" onClick={() => focusReply(question.id)}>
                     {question.status === "PENDING" || question.status === "RUNNING" ? "引导或停止" : "追问"}
                   </button>}
@@ -512,8 +561,8 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
               }} />}
             <InputGroup aria-label="问题与引用" className="rv-chat-input">
               <InputGroupAddon align="block-start" className="rv-composer-anchor">
-                {(replyId || items.length > 0) && <AttachmentGroup aria-label="对话引用" className="rv-chat-context">
-                  {replyId && <Attachment size="xs" className="rv-chat-ref">
+                {(explicitReply || items.length > 0) && <AttachmentGroup aria-label="对话引用" className="rv-chat-context">
+                  {explicitReply && <Attachment size="xs" className="rv-chat-ref">
                     <AttachmentTitle>{reply ? (active ? "引导 · " : "追问 · ") + reply.question.slice(0, 70) : questions.some(row => row.id === replyId) ? "本轮不可追问，请取消关联。" : "正在确认本轮状态…"}</AttachmentTitle>
                     <AttachmentAction type="button" className="rv-icon-btn" disabled={busy} onClick={() => setReplyId(null)} aria-label="取消追问"><X size={14} /></AttachmentAction>
                   </Attachment>}
@@ -529,7 +578,9 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
                       aria-label={"移除 " + item.label}><X size={14} /></AttachmentAction>
                   </Attachment>)}
                 </AttachmentGroup>}
-                {!items.length && !replyId && <span>本次审查</span>}
+                {!items.length && !replyId && <span>当前 PR</span>}
+                {replyId && !explicitReply && <button type="button" className="rv-btn" disabled={busy}
+                  aria-label="取消追问" onClick={() => focusReply(null)}>新对话</button>}
                 {images.length > 0 && <AttachmentGroup className="rv-private-images">{images.map((image, index) =>
                   <Attachment size="xs" key={index} className="rv-chat-ref">
                     <AttachmentMedia variant="image">
@@ -578,7 +629,13 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, ope
               </InputGroupAddon>
             </InputGroup>
           </form>}
-        <footer className="rv-chat-privacy"><Icon name="lock" />仅你可见 · 不发布到 GitLab</footer>
+        {verified && visibilityError && <p className="rv-composer-error" role="alert">{visibilityError}</p>}
+        <footer className="rv-chat-privacy">
+          {verified && selection && (replyId && !reply ? "正在确认会话…" : <>
+            {reply ? "本会话" : "新会话"}{visibilitySelect(reply)}
+          </>)}
+          <span>不发布到 GitLab</span>
+        </footer>
     </dialog>
   );
 }

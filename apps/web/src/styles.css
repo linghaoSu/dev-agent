@@ -11344,6 +11344,8 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view .rv-chat-empty p{font-size:13px;line-height:1.7;margin:0 auto 22px}
 .review-view .rv-chat-empty{margin:clamp(22px,8vh,80px) auto 12px;padding:0 12px;text-align:center;color:var(--text-muted);font-size:14px}
 .review-view .rv-question-dialog .rv-dialog-head h2{font-size:15px}
+.review-view .rv-chat-visibility{max-width:100%;font:12px var(--font-body);color:var(--accent-strong);border:1px solid var(--border);background:var(--bg);border-radius:6px;padding:3px 5px;cursor:pointer}
+.review-view .rv-chat-mine .rv-chat-visibility{display:block;margin:0 0 5px auto;background:transparent;border-color:transparent;padding:0}
 .review-view .rv-chat-privacy{display:flex;gap:5px;align-items:center;justify-content:center;font-size:12px;color:var(--text-muted);padding:6px 0 12px}
 .review-view .rv-question-dialog .rv-composer:focus-within{border-color:var(--accent)}
 .review-view .rv-question-dialog .rv-composer{flex:none;margin:0 13px;border-radius:14px;max-height:55%;overflow:auto;overflow-wrap:anywhere}

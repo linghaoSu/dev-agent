@@ -41,7 +41,9 @@ export async function verifySocketQuestion(input: {
       item.type === "additional_tools" ? item.tools ?? [] : [])];
     assert(tools.every(tool => tool.type === "function" && tool.name === "update_plan"));
     assert.match(evidence, /privateOld/);
-    assert.doesNotMatch(evidence, /privateNew|synthetic-socket-upstream|synthetic-read-api/);
+    assert.match(evidence, /privateNew/);
+    assert.match(evidence, /unrelatedFileChange/);
+    assert.doesNotMatch(evidence, /synthetic-socket-upstream|synthetic-read-api/);
     nativeRequests++;
     response.writeHead(200, { "Content-Type": "text/event-stream" }).end(responseStream(answer, payload.model));
   });

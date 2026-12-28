@@ -25,7 +25,8 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
   let mrHead = refs.head_sha;
   const gitlab = {
     getProject: async () => ({ id: projectId, path_with_namespace: database.project.pathWithNamespace }),
-    getMergeRequest: async () => ({ id: 9, iid, project_id: projectId, sha: mrHead, state: "opened", diff_refs: refs }),
+    getMergeRequest: async () => ({ id: 9, iid, project_id: projectId, sha: mrHead, state: "opened", diff_refs: refs,
+      source_branch: database.mergeRequest.sourceBranch, target_branch: database.mergeRequest.targetBranch }),
     listMergeRequestDiffVersions: async () => [version],
     getMergeRequestDiffVersion: async () => ({ ...version, diffs: [{
       old_path: position.oldPath, new_path: position.newPath, diff: "@@ -12 +12 @@\n-privateOld\n+privateNew",
@@ -50,7 +51,7 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
   async function promptFor(taskId: string, question = "Synthetic private question", selection = scope.selection as ReviewViewAskSelection) {
     const task = await access.getTask(taskId);
     assert(task);
-    const evidence = await loadReviewQuestionContext({ gitlab, task, selection, selectionOnly: true,
+    const evidence = await loadReviewQuestionContext({ gitlab, task, selection, chat: {},
       stillCurrent: async () => true });
     return buildReviewQuestionPrompt(question, evidence);
   }

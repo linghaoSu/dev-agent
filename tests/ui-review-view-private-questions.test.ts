@@ -23,6 +23,8 @@ describe("review view private question contract", () => {
   it("honors the explicit server capability even when comments are unavailable", () => {
     expect(questionRevision(response())).toBeNull();
     expect(questionRevision(response(false))).toBeNull();
+    expect(questionRevision({ ...response(false), capabilities: { comment: false, reviewQuestionsReadOnly: true } }))
+      .toEqual({ ...diff, viewTaskId: view.viewTaskId });
     expect(questionRevision({ ...response(true), currentUser: null })).toBeNull();
     expect(questionRevision(response(true))).toEqual({ ...diff, viewTaskId: view.viewTaskId });
     expect(questionRevision({ ...response(true), view: { ...response(true).view, status: "SUPERSEDED" } })).toBeNull();

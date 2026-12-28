@@ -395,7 +395,7 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
     assert.equal(second.replyToQuestionId, id);
     assert.deepEqual(second.fileIds, [selection.fileId]);
     assert.match(native.expected.prompt ?? "", /\+privateNew/);
-    assert.doesNotMatch(native.expected.prompt ?? "", /unrelatedFileChange/);
+    assert.match(native.expected.prompt ?? "", /unrelatedFileChange/);
     assert.equal(second.attachmentCount, 1);
     assert.equal((await read(owner + 1)).questions.some((item: { id: string }) => item.id === secondId), false);
     await database.assertNoTaskContext(secondTask, question);
@@ -674,7 +674,8 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
       assert.match(native.expected.prompt ?? "", /privateOld/);
       assert.match(native.expected.prompt ?? "", /"side":"old","line":12/);
       assert((native.expected.prompt ?? "").includes(selection.position.headSha), "The model evidence must use the pinned review head");
-      assert.doesNotMatch(native.expected.prompt ?? "", /privateNew|synthetic-read-api/);
+      assert.match(native.expected.prompt ?? "", /privateNew/);
+      assert.doesNotMatch(native.expected.prompt ?? "", /synthetic-read-api/);
       const saved = (await read(owner)).questions.find((item: { id: string }) => item.id === privateAnswerId);
       assert.equal(saved?.answer, nativeAnswer);
       assert.equal((await read(owner + 1)).questions.some((item: { id: string }) => item.id === privateAnswerId), false);

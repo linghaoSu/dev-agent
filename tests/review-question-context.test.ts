@@ -77,24 +77,25 @@ describe("AX MR /ask diff context", () => {
     const result = reviewOverview(view, range);
     if (!result.ok) throw new Error(result.error);
     const selection = { ...result.selection, review: { title: "Role changes", summary: "Use the new roles." } };
-    const evidence = await loadReviewQuestionContext({ ...fixture(), selection, selectionOnly: true });
+    const evidence = await loadReviewQuestionContext({ ...fixture(), selection, chat: {} });
     const body = JSON.parse(evidence);
     expect(body).toMatchObject({ review: selection.review, mergeRequest: { baseSha, headSha, startSha }, incomplete: true });
     expect(body.files[0]).toMatchObject({ newPath: "src/run.ts", diff: "@@ -1 +1 @@\n-old\n+new" });
-    expect(body.files[1].diff.length).toBe(4096);
+    expect(body.files[1].diff).toBe("字".repeat(25_000));
+    expect(body.files[2]).toMatchObject({ newPath: "large.txt", truncated: true });
     expect(body).not.toHaveProperty("selection");
     expect(evidence).not.toContain("private-metadata");
     expect(reviewOverview(view, { ...range, headSha: "e".repeat(40) }).ok).toBe(false);
     await expect(loadReviewQuestionContext({ ...fixture(), selection })).rejects.toThrow("private question");
   });
 
-  it("revalidates every fragment from the pinned diff and includes only selected columns", async () => {
+  it("revalidates the exact columns while retaining the rest of the pinned diff", async () => {
     const second = { ...range, anchor: { ...range.anchor, side: "new" as const }, startColumn: 2, endColumn: 3 };
     const input = { baseSha, headSha, selections: [range, second] };
     const result = reviewViewAskSelections(view, input);
     if (!result.ok) throw new Error(result.error);
     const { selection } = result;
-    const evidence = await loadReviewQuestionContext({ ...fixture(), selection, selectionOnly: true });
+    const evidence = await loadReviewQuestionContext({ ...fixture(), selection, chat: {} });
     expect(JSON.parse(evidence).selections).toMatchObject([
       { text: "old", position: { oldLine: 1 } },
       { text: "ew", position: { newLine: 1 }, startColumn: 2, endColumn: 3 },
@@ -104,9 +105,9 @@ describe("AX MR /ask diff context", () => {
     changed.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({
       ...version, diffs: [{ old_path: "src/run.ts", new_path: "src/run.ts", diff: "@@ -1 +1 @@\n-old\n+now" }],
     });
-    await expect(loadReviewQuestionContext({ ...changed, selection, selectionOnly: true })).rejects.toThrow("fragments");
+    await expect(loadReviewQuestionContext({ ...changed, selection, chat: {} })).rejects.toThrow("fragments");
     selection.selections[1]!.position.headSha = "f".repeat(40);
-    await expect(loadReviewQuestionContext({ ...fixture(), selection, selectionOnly: true })).rejects.toThrow("fragments");
+    await expect(loadReviewQuestionContext({ ...fixture(), selection, chat: {} })).rejects.toThrow("fragments");
   });
 
   it("limits file references to the current diff, with or without exact code fragments", async () => {
@@ -115,23 +116,64 @@ describe("AX MR /ask diff context", () => {
     const selected = reviewViewAskFiles(view, ["run"], result.selection);
     if (!selected.ok) throw new Error(selected.error);
     const selection = { ...result.selection, fileReferences: selected.fileReferences };
-    const evidence = JSON.parse(await loadReviewQuestionContext({ ...fixture(), selection, selectionOnly: true }));
-    expect(evidence.files).toEqual([{ oldPath: "src/run.ts", newPath: "src/run.ts", diff: "@@ -1 +1 @@\n-old\n+new" }]);
-    expect(evidence).toMatchObject({ incomplete: false, mergeRequest: { headSha, baseSha, startSha, projectId: view.projectId } });
-    expect(evidence).not.toHaveProperty("review");
+    const evidence = JSON.parse(await loadReviewQuestionContext({ ...fixture(), selection, chat: {} }));
+    expect(evidence.files[0]).toEqual({ oldPath: "src/run.ts", newPath: "src/run.ts", diff: "@@ -1 +1 @@\n-old\n+new" });
+    expect(evidence.files[1].newPath).toBe("generated.txt");
+    expect(evidence).toMatchObject({ incomplete: true, review: result.selection.review,
+      fileReferences: [{ newPath: "src/run.ts" }], mergeRequest: { headSha, baseSha, startSha, projectId: view.projectId } });
     const parts = reviewViewAskSelections(view, { baseSha, headSha, selections: [{ ...range, startColumn: 2, endColumn: 3 }] });
     if (!parts.ok) throw new Error(parts.error);
-    const mixed = await loadReviewQuestionContext({ ...fixture(), selectionOnly: true,
+    const mixed = await loadReviewQuestionContext({ ...fixture(), chat: {},
       selection: { ...parts.selection, fileReferences: selected.fileReferences } });
     expect(JSON.parse(mixed)).toMatchObject({ files: evidence.files, selections: [{ text: "ld" }] });
     const moved = fixture();
     moved.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({
       ...version, diffs: [{ old_path: "other.ts", new_path: "src/run.ts", diff: "@@ -1 +1 @@\n-old\n+new" }],
     });
-    await expect(loadReviewQuestionContext({ ...moved, selectionOnly: true, selection })).rejects.toThrow("selected files");
+    await expect(loadReviewQuestionContext({ ...moved, chat: {}, selection })).rejects.toThrow("selected files");
     await expect(loadReviewQuestionContext({ ...fixture(), selection })).rejects.toThrow("selected files");
     const stale = { ...view, diff: { ...view.diff!, startSha: "0".repeat(40) } };
     expect(reviewViewAskFiles(stale, ["run"], result.selection)).toEqual({ ok: false, error: "review_view_stale" });
+  });
+
+  it("uses the whole PR for a single declaration, excluding internal and foreign notes", async () => {
+    const result = reviewViewAskSelections(view, { ...range, selections: [{ ...range, startColumn: 1, endColumn: 3 }] });
+    if (!result.ok) throw new Error(result.error);
+    const note = { id: 1, project_id: 1001, noteable_iid: 46, noteable_id: 306, noteable_type: "MergeRequest",
+      system: false, internal: false, body: "Check retries", position: { new_path: "service.ts", new_line: 5 } };
+    const input = fixture();
+    const gitlab = {
+      ...input.gitlab,
+      getMergeRequest: async () => ({ ...mr, title: "Retry failed reads", description: "Keep results available\nTEST_AUTH=secret" }),
+      listMergeRequestCommits: async () => [{ id: headSha, message: "Add fallback", author_email: "private@example.test" }],
+      listMergeRequestContextPages: async () => ({ notes: [note, { ...note, id: 2, internal: true, body: "private note" },
+        { ...note, id: 3, noteable_id: 999, body: "foreign note" }], discussions: [{ id: 4, notes: [note] }], pagesTruncated: false }),
+      getMergeRequestDiffVersion: async () => ({ ...version, diffs: [
+        { old_path: "service.ts", new_path: "service.ts", diff: "@@ -1 +1 @@\n-return false\n+return fetch()" },
+        { old_path: "src/run.ts", new_path: "src/run.ts", diff: "@@ -1 +1,2 @@\n-old\n+new\n+retry()" },
+      ] }),
+    };
+    const evidence = await loadReviewQuestionContext({ ...input, gitlab, selection: result.selection, chat: { integrationParamPrefixes: ["TEST_"] } });
+    expect(JSON.parse(evidence)).toMatchObject({ incomplete: false, mergeRequest: { title: "Retry failed reads" },
+      description: expect.stringContaining("Keep results available"), commits: [{ message: "Add fallback" }],
+      notes: [{ body: "Check retries", line: 5 }], selections: [{ text: "old" }],
+      files: [{ diff: expect.stringContaining("retry()") }, { diff: expect.stringContaining("fetch()") }] });
+    expect(evidence).not.toMatch(/private|foreign|secret/);
+  });
+
+  it("keeps implementation around a late selection under the actual JSON byte budget", async () => {
+    const selected = reviewViewAskSelection(view, range);
+    if (!selected.ok) throw new Error(selected.error);
+    const input = fixture();
+    input.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({ ...version, diffs: [
+      { old_path: "big", new_path: "big", diff: "x".repeat(9000) },
+      { old_path: "src/run.ts", new_path: "src/run.ts", diff: "字".repeat(5000) + "\n@@ -1 +1 @@\n-old\n+fallback()" },
+    ] });
+    const evidence = await loadReviewQuestionContext({ ...input, selection: selected.selection, chat: { maxBytes: 2048 } });
+    expect(Buffer.byteLength(evidence)).toBeLessThanOrEqual(2048);
+    const body = JSON.parse(evidence);
+    expect(body.incomplete).toBe(true);
+    expect(body.files[0].diff).toContain("fallback()");
   });
 
   it("rejects invalid later ranges, split surrogate pairs and combined oversize selections", () => {
@@ -243,7 +285,7 @@ describe("AX MR /ask diff context", () => {
     expect(context.mergeRequest.selection).not.toHaveProperty("lines");
   });
 
-  it("reloads the persisted owner and passes only the selected evidence to private execution", async () => {
+  it("reloads the persisted owner and sends the selected evidence with cross-file context", async () => {
     const selected = reviewViewAskSelection(view, range);
     if (!selected.ok) throw new Error("missing selection");
     const input = fixture();
@@ -261,7 +303,7 @@ describe("AX MR /ask diff context", () => {
     expect(authenticateUserId).toHaveBeenCalledWith(77);
     expect(gitlabForUser).toHaveBeenCalledWith(expect.objectContaining({ id: 77 }));
     expect(JSON.parse(evidence!)).toMatchObject({ selection: { status: "available", lines: [{ kind: "-", oldLine: 1, text: "old" }] } });
-    expect(JSON.parse(evidence!)).not.toHaveProperty("files");
+    expect(JSON.parse(evidence!).files.map((file: { newPath: string }) => file.newPath)).toEqual(["src/run.ts", "generated.txt", "large.txt"]);
     expect(evidence).not.toContain("synthetic-access-token");
     projectAccess.mockResolvedValueOnce(10);
     const count = input.gitlab.getMergeRequest.mock.calls.length;
