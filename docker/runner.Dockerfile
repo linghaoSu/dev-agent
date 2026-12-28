@@ -248,7 +248,8 @@ LABEL io.dev-agent.native-codex-peer="2"
 LABEL io.dev-agent.terminal-pty="1"
 COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
 COPY docker/codex-responses-loopback.mjs /opt/ci-agent/codex-responses-loopback.mjs
-LABEL io.dev-agent.private-question.responses="1"
+COPY docker/private-question-native.mjs /opt/ci-agent/private-question-native.mjs
+LABEL io.dev-agent.private-question.responses="1" io.dev-agent.private-question.reads="1"
 COPY --from=playwright-runtime /opt/ci-agent/playwright-browser-session.mjs /opt/ci-agent/playwright-task-supervisor.mjs /opt/ci-agent/playwright-task-owner.mjs /opt/ci-agent/
 COPY --from=playwright-runtime /usr/local/bin/ci-agent-playwright /usr/local/bin/ci-agent-playwright
 COPY --from=playwright-runtime /opt/ci-agent/substrate-review/browser-resources.mjs /opt/ci-agent/substrate-review/

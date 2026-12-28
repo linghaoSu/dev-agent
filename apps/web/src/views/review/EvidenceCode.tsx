@@ -48,7 +48,7 @@ const PREVIEW_OPEN_MS = 300;
 const PREVIEW_CLOSE_MS = 150;
 const PREVIEW_WIDTH = 480;
 
-export type EvidenceSourceBackend = Pick<ReviewViewBackend, "evidenceSource" | "file" | "lookup" | "componentDoc">;
+export type EvidenceSourceBackend = Pick<ReviewViewBackend, "evidenceSource" | "file" | "lookup" | "componentDoc"> & { question?: boolean };
 
 // ---------------------------------------------------------------------------
 // Data: the cited source (and the file's hunks), cached per view and evidence
@@ -68,13 +68,14 @@ const CACHE_LIMIT = 100;
 
 function readEvidence(backend: EvidenceSourceBackend, viewId: string, evidenceId: string): Promise<EvidenceRead> {
   const key = `${viewId}|${evidenceId}`;
-  let read = reads.get(key);
+  let read = backend.question ? undefined : reads.get(key);
   if (!read) {
     read = backend.evidenceSource(evidenceId).then(async (source) => {
       // A file of the diff: its hunks colour the rows; a failure leaves them plain.
-      const file = source.fileId ? await backend.file(source.fileId).catch(() => null) : null;
+      const file = source.side === "new" && source.fileId ? await backend.file(source.fileId).catch(() => null) : null;
       return { source, hunks: file?.hunks ?? null, slice: file?.hover && file.hover.tokens.length > 0 ? file.hover : null };
     });
+    if (backend.question) return read;
     read.catch(() => reads.delete(key));
     reads.set(key, read);
     while (reads.size > CACHE_LIMIT) reads.delete(reads.keys().next().value!);
@@ -174,7 +175,8 @@ function EvidenceTable({ source, rows, twoColumns, live }: { source: ReviewViewD
   );
 }
 
-function Verification({ evidence }: { evidence: VerifiedEvidence }) {
+function Verification({ evidence, location }: { evidence: VerifiedEvidence; location?: boolean }) {
+  if (location) return <span className="rv-ev-verify rv-ok"><Icon name="check" /> 已核实行号</span>;
   return evidence.verification === "unverified" ? (
     <span className="rv-ev-verify rv-warn">
       <Icon name="warning" /> 未核实
@@ -186,7 +188,8 @@ function Verification({ evidence }: { evidence: VerifiedEvidence }) {
   );
 }
 
-function PlaceTag({ inDiff, additions, preview }: { inDiff: boolean; additions: number; preview?: boolean }) {
+function PlaceTag({ inDiff, additions, preview, side }: { inDiff: boolean; additions: number; preview?: boolean; side: "old" | "new" }) {
+  if (side === "old") return <span className="rv-ev-tag">{inDiff ? "diff 内" : "diff 外"} · base</span>;
   if (!inDiff) return <span className="rv-ev-tag">{preview ? "diff 外 · head" : "diff 外 · head 版本"}</span>;
   return <span className="rv-ev-tag rv-ev-in">{!preview && additions > 0 ? `diff 内 · 新增 ${additions} 行` : "diff 内"}</span>;
 }
@@ -233,7 +236,7 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend:
       if (targetRef.current?.anchor === next.anchor) return;
       window.clearTimeout(openTimer);
       openTimer = window.setTimeout(() => {
-        if (!next.anchor.isConnected || document.querySelector("dialog[open]")) return;
+        if (!next.anchor.isConnected || document.querySelector(next.anchor.closest(".rv-question-dialog") ? "dialog[open]:not(.rv-question-dialog)" : "dialog[open]")) return;
         setTarget(next);
       }, delay);
     };
@@ -301,7 +304,7 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend:
     if (!place || place.left !== left || place.top !== top) setPlace({ left, top });
   });
 
-  if (!target) return null;
+  if (!target || !evidenceById.has(target.evidence.id)) return null;
   const { evidence } = target;
   const cited = citedRange(evidence);
   let body: ReactNode;
@@ -346,12 +349,12 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById }: { backend:
           <code dir="rtl" title={citedPath(evidence)}>
             <bdi>{citedPath(evidence)}</bdi>
           </code>
-          <Verification evidence={evidence} />
-          {read.state === "ready" ? <PlaceTag additions={0} inDiff={inDiff} preview /> : null}
+          <Verification evidence={evidence} location={backend.question && read.state === "ready"} />
+          {read.state === "ready" ? <PlaceTag side={read.source.side} additions={0} inDiff={inDiff} preview /> : null}
         </div>
       </div>
       {body}
-      <div className="rv-ev-preview-foot">点击打开 · 打开后可悬停查看类型、下钻</div>
+      <div className="rv-ev-preview-foot">{backend.question ? "点击查看上下文 · Esc 返回回答" : "点击打开 · 打开后可悬停查看类型、下钻"}</div>
     </div>
   );
 }
@@ -493,7 +496,7 @@ function EvidenceCodeBody({
   const sourceUrl = blobUrl(projectUrl, headSha, evidence.path, cited.start);
   const up = source ? expandRange(source, "up") : null;
   const down = source ? expandRange(source, "down") : null;
-  const reason = !source ? null : slice ? (source.at ? null : "未改动的行没有类型信息时不能按需查询（部署关闭了按需查询，或这个视图不是当前版本）") : !source.at ? "没有类型信息：按需查询不可用（部署关闭了按需查询，或这个视图不是当前版本）" : null;
+  const reason = !source || backend.question ? null : slice ? (source.at ? null : "未改动的行没有类型信息时不能按需查询（部署关闭了按需查询，或这个视图不是当前版本）") : !source.at ? "没有类型信息：按需查询不可用（部署关闭了按需查询，或这个视图不是当前版本）" : null;
 
   let code: ReactNode;
   if (read.state === "loading") {
@@ -570,13 +573,13 @@ function EvidenceCodeBody({
           <code>{citedPath(evidence)}</code>
           <CopyPathButton text={citedPath(evidence)} />
         </span>
-        <Verification evidence={evidence} />
-        {source ? <PlaceTag additions={citedAdditions(rows)} inDiff={inDiff} /> : null}
+        <Verification evidence={evidence} location={backend.question && !!source} />
+        {source ? <PlaceTag side={source.side} additions={citedAdditions(rows)} inDiff={inDiff} /> : null}
         <span className="rv-faint">
-          head <code>{headSha.slice(0, 7)}</code>
+          {source?.side === "old" ? "base" : "head"} <code>{headSha.slice(0, 7)}</code>
         </span>
       </div>
-      {evidence.verification === "unverified" ? (
+      {!backend.question && evidence.verification === "unverified" ? (
         <div className="rv-ev-unverified">
           <strong>未核实原因：</strong>
           {evidence.verificationNote ?? validationNote ?? "服务端未提供核实说明。"}
@@ -615,7 +618,7 @@ function EvidenceCodeBody({
       {lastChain ? null : lookup.card}
       <div className="rv-ev-foot">
         <span className="rv-ev-keys">
-          <kbd>Esc</kbd> 关闭{group.length > 1 ? (
+          <kbd>Esc</kbd> {backend.question ? "返回回答" : "关闭"}{group.length > 1 ? (
             <>
               {" · "}
               <kbd>←</kbd> <kbd>→</kbd> 切换证据
@@ -624,6 +627,7 @@ function EvidenceCodeBody({
           {reason ? <span className="rv-ev-reason"> · {reason}</span> : null}
         </span>
         <span className="rv-ev-spacer" />
+        {backend.question && <button className="rv-btn" type="button" onClick={close}>返回回答</button>}
         <button
           aria-disabled={!inDiff}
           className="rv-btn"
@@ -633,7 +637,7 @@ function EvidenceCodeBody({
             onOpenInDiff(evidence.path, cited.start);
           }}
           type="button"
-          {...tip(inDiff ? "关闭对话框，跳到 diff 里这几行" : "这份文件不在本 MR 的改动里")}
+          {...tip(inDiff ? "关闭对话框，跳到 diff 里这几行" : "引用行不在本 MR 的 diff 中")}
         >
           在 diff 中打开
         </button>

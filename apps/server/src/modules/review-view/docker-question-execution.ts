@@ -4,8 +4,9 @@ import { once } from "node:events";
 import { chmod, mkdir, realpath, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
-import { DockerPrivateEvidenceFailedError, localPrivateDockerEngineId, removePrivateDockerQuestionAttempt, runDockerPrivateEvidence } from "@ci-agent/runner/src/docker-private-evidence.ts";
+import { type DockerPrivateEvidenceIdentity, DockerPrivateEvidenceFailedError, localPrivateDockerEngineId, removePrivateDockerQuestionAttempt, runDockerPrivateEvidence } from "@ci-agent/runner/src/docker-private-evidence.ts";
 
+import { questionReads } from "./question-reads.ts";
 import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import type { DispatchDockerPrivateQuestion } from "../../ports/review-view-question.ts";
 import type { TaskStore } from "../../store.ts";
@@ -74,19 +75,28 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
           const claimed = await deps.store.getTask(scope.taskId);
           const question = await deps.questions.readClaimedDockerQuestion(scope);
           if (!claimed || !question) return "retained" as const;
+          const stillCurrent = async () => isDeepStrictEqual(await deps.questions.readClaimedDockerQuestion(scope), question);
           const evidence = await readAuthorizedPrivateQuestionEvidence(deps, {
             task: claimed, prompt: question, gitlabUserId: scope.gitlabUserId, selection: scope.selection, signal,
-            stillCurrent: async () => isDeepStrictEqual(await deps.questions.readClaimedDockerQuestion(scope), question),
+            stillCurrent,
           });
           if (evidence === undefined) return "retained" as const;
-          const relay = await createRelay?.(scope, deps.grants, signal, question.images);
+          const prompt = buildPrivateReviewQuestionPrompt(question, evidence);
+          let bound: DockerPrivateEvidenceIdentity | undefined;
+          const reads = questionReads(deps, scope, () => deps.store.getTask(scope.taskId),
+            async () => !!bound && deps.grants.hasClaim(scope, bound), question);
+          const relay = await createRelay?.(scope, deps.grants, signal, question.images, reads);
           if (!native && !relay) return "retained" as const;
           const socketPath = path.join(directory, "s");
           if (Buffer.byteLength(socketPath) > 107) return "retained" as const;
           const input: Parameters<typeof runDockerPrivateEvidence>[1] = {
-            taskId: scope.taskId, attemptId, prompt: buildPrivateReviewQuestionPrompt(question, evidence),
+            taskId: scope.taskId, attemptId, prompt,
             ...(native && question.images && { images: question.images }),
-            timeoutMs: 45_000, signal, claimContainer: identity => deps.receipts.claim(scope, identity),
+            timeoutMs: 120_000, signal, async claimContainer(identity) {
+              if (!await deps.receipts.claim(scope, identity)) return false;
+              bound = identity;
+              return true;
+            },
           };
           await mkdir(directory, { mode: 0o700 });
           const server = relay && createServer(relay.handle);
@@ -94,7 +104,7 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
             let result;
             if (native) {
               result = await native(directory, deps.imageId, input, identity => deps.grants.hasClaim(scope, identity),
-                (identity, bounded) => deps.grants.verifyClaim(scope, identity, bounded));
+                (identity, bounded) => deps.grants.verifyClaim(scope, identity, bounded), reads);
             } else if (server && relay) {
               const listening = once(server, "listening");
               server.listen(socketPath);

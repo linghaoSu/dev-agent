@@ -1,5 +1,6 @@
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
-import type { DiffFile } from "@ci-agent/shared";
+import { questionCitationTarget, questionCitations, type DiffFile } from "@ci-agent/shared";
+import { EvidenceCodeDialog, EvidenceHoverLayer, type EvidenceSourceBackend } from "./EvidenceCode.tsx";
 import { StickToBottom as Conversation, type StickToBottomContext } from "use-stick-to-bottom";
 import { MessagesSquare, PanelLeft, PanelRight, Paperclip, Sparkles, X } from "lucide-react";
 import { Attachment, AttachmentAction, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "../../components/ui/attachment.tsx";
@@ -12,7 +13,7 @@ import { Icon } from "./icons.tsx";
 import { filePath } from "./model.ts";
 import {
   cancelPrivateQuestion, matchesPrivateQuestion, pastePrivateImages, postPrivateQuestion, questionAccessLost,
-  questionAnchorLabel, questionAttempt, questionInProgress, readQuestionHistory, recoverQuestionSelections,
+  readQuestionSource, questionAnchorLabel, questionAttempt, questionInProgress, readQuestionHistory, recoverQuestionSelections,
   sameQuestionRevision, setQuestionVisibility, steerPrivateQuestion, type QuestionVisibility, type PrivateImage, type QuestionAttempt, type QuestionReference,
   type QuestionRevision, type QuestionSelection, type ReviewQuestion,
 } from "./private-questions.ts";
@@ -35,7 +36,9 @@ function questionStatus({ status, admissionFailed, failureReason }: PrivateRow, 
   return labels.FAILED;
 }
 
-export function PrivateReviewQuestions({ viewer, viewId, revision, archived, readOnly, open, denied, onAccessLost, onReload, items, onJump, onJumpFile, onRemove, onRestore, onSent, files, onOpen, onClose }: {
+export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, revision, archived, readOnly, open, denied, onAccessLost, onReload, items, onJump, onJumpFile, onRemove, onRestore, onSent, files, onOpen, onClose }: {
+  backend?: EvidenceSourceBackend;
+  projectUrl?: string;
   viewer?: string;
   viewId: string;
   revision: QuestionRevision | null;
@@ -46,7 +49,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
   onAccessLost: () => void;
   onReload: () => void;
   items: QuestionReference[];
-  onJump: (item: ChatTarget) => void;
+  onJump: (item: ChatTarget, fromAnswer?: boolean) => void;
   onJumpFile: (fileId: string) => void;
   onRemove: (index: number) => void;
   onRestore: (items: QuestionReference[]) => void;
@@ -92,7 +95,23 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
   const anchored = history.anchor ? matches.findIndex(row => row.id === history.anchor) : -1;
   const offset = anchored < 0 ? history.offset : anchored;
   const missingAnchor = Boolean(history.anchor && anchored < 0);
-  const page = missingAnchor ? [] : matches.slice(offset, offset + pageSize).reverse();
+  const page = useMemo(() => missingAnchor ? [] : matches.slice(offset, offset + pageSize).reverse(), [matches, missingAnchor, offset]);
+  const citations = useMemo(() => new Map(page.flatMap(row => row.answer ? questionCitations(row.id, row.answer) : [])
+    .map(item => [item.id, item])), [page]);
+  // History polling replaces the map. Keep the open source window and its expanded lines.
+  const currentCitations = useRef(citations);
+  currentCitations.current = citations;
+  const sources = useMemo<EvidenceSourceBackend | undefined>(() => backend && {
+    ...backend, question: true,
+    evidenceSource: (id, range) => readQuestionSource(viewId, currentCitations.current.get(id)!, viewer, range),
+  }, [backend, viewId, viewer]);
+  const [sourceId, setSourceId] = useState("");
+  const source = citations.get(sourceId);
+  const origin = useRef("");
+  const returnToAnswer = useRef("");
+  useEffect(() => {
+    if (!verified || !source) setSourceId("");
+  }, [verified, source]);
   const seeking = hasMore && (matches.length <= offset + pageSize || missingAnchor);
   const requested = useRef({ query: "", minimum: pageSize + 1, through: [] as string[] });
   useLayoutEffect(() => {
@@ -129,7 +148,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
       const file = files.get(item.fileId);
       const paths = file?.oldPath && file.newPath && file.oldPath !== file.newPath
         ? file.oldPath + " → " + file.newPath : item.label;
-      return paths + "\n引用本次提交中的文件变更，较长的差异会截取片段。";
+      return paths + "\n引用本次提交中的文件变更，Agent 可按需读取完整差异和相关文件。";
     }
     const side = item.anchor.side === "old" ? "旧" : "新";
     const columns = item.start ? " 第" + item.start + "列至末行第" + item.end + "列" : "";
@@ -264,6 +283,16 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
   useEffect(() => {
     if (open) {
       opened.current = true;
+      if (verified && returnToAnswer.current) {
+        const id = returnToAnswer.current;
+        returnToAnswer.current = "";
+        const frame = requestAnimationFrame(() => {
+          const link = panel.current?.querySelector<HTMLElement>(`[data-evidence-id="${CSS.escape(id)}"]`);
+          link?.focus({ preventScroll: true });
+          link?.scrollIntoView({ block: "center" });
+        });
+        return () => cancelAnimationFrame(frame);
+      }
       const target = panel.current?.querySelector<HTMLElement>("[aria-label='关闭智能问答']");
       (panel.current?.querySelector("textarea") ?? target)?.focus({ preventScroll: true });
     } else if (opened.current) {
@@ -427,6 +456,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
   );
 
   return (
+    <>
     <dialog open aria-label="智能问答" className="rv-question-dialog" ref={panel} data-left={left}
       onKeyDown={event => {
         if (event.key === "Escape" && !event.nativeEvent.isComposing) {
@@ -537,7 +567,12 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
                     {(question.status === "FAILED" || question.status === "CANCELLED") && <CopyPathButton text={question.question} label="复制问题" ariaLabel="复制问题" />}
                   </div>
                   {question.answer && <div className="rv-discussion-body">
-                    <Markdown privateAnswer>{question.answer}</Markdown>
+                    <Markdown privateAnswer privateLink={(href, label) => {
+                      const item = [...citations.values()].find(entry => entry.questionId === question.id && entry.href === href);
+                      if (!sources || !item) return label;
+                      return <button type="button" className="rv-claim" data-evidence-id={item.id} aria-haspopup="dialog"
+                        onClick={() => { origin.current = item.id; setSourceId(item.id); }}>{label}<Icon name="source" /></button>;
+                    }}>{question.answer}</Markdown>
                   </div>}
                   {!archived && !readOnly && !question.readOnly && (question.status === "FAILED" || question.status === "CANCELLED") && renderRecovery(question)}
                   {!archived && !readOnly && !question.readOnly && question.canFollowUp === true && question.status !== "FAILED" && question.id !== replyId && <button type="button" disabled={busy}
@@ -642,5 +677,24 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, archived, rea
           <span>不发布到 GitLab</span>
         </footer>
     </dialog>
+    {verified && sources && revision && <>
+      <EvidenceHoverLayer backend={sources} evidenceById={citations} viewId={viewId} />
+      {source && <EvidenceCodeDialog backend={sources} evidence={source} viewId={viewId}
+        headSha={source.side === "new" ? revision.headSha : revision.baseSha} projectUrl={projectUrl ?? ""}
+        discussions={undefined} validationNote={undefined} onNavigate={setSourceId}
+        group={[...citations.values()].filter(item => item.questionId === source.questionId).map(item => item.id)}
+        onClose={() => {
+          setSourceId("");
+          panel.current?.querySelector<HTMLElement>(`[data-evidence-id="${CSS.escape(origin.current)}"]`)?.focus({ preventScroll: true });
+        }}
+        onOpenInDiff={() => {
+          const target = questionCitationTarget(source, files.values());
+          if (!target) return;
+          returnToAnswer.current = origin.current;
+          setSourceId("");
+          onJump(target, true);
+        }} />}
+    </>}
+    </>
   );
 }

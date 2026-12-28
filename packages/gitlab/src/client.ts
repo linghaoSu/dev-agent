@@ -886,9 +886,9 @@ export class GitLabClient {
   }
 
   /** A repository file at `ref`, streamed as GitLab serves it (for binary files the console previews). */
-  async downloadProjectFileRaw(projectId: number | string, filePath: string, ref: string): Promise<GitLabUploadDownload> {
+  async downloadProjectFileRaw(projectId: number | string, filePath: string, ref: string, signal?: AbortSignal): Promise<GitLabUploadDownload> {
     const response = await this.request(
-      `/projects/${encodeURIComponent(String(projectId))}/repository/files/${encodeURIComponent(filePath)}/raw?ref=${encodeURIComponent(ref)}`,
+      `/projects/${encodeURIComponent(String(projectId))}/repository/files/${encodeURIComponent(filePath)}/raw?ref=${encodeURIComponent(ref)}`, { signal },
     );
     const contentLength = response.headers.get("content-length");
     return {
@@ -896,6 +896,18 @@ export class GitLabClient {
       contentType: response.headers.get("content-type") ?? "application/octet-stream",
       ...(contentLength ? { contentLength } : {}),
     };
+  }
+
+  async downloadMergeRequestRawDiff(projectId: number, iid: number, signal: AbortSignal) {
+    return (await this.request(`${mergeRequestPath(projectId, iid)}/raw_diffs`, { signal })).body;
+  }
+
+  /** Search results are locators only. Callers read the actual text at the requested commit. */
+  async searchReviewCode(projectId: number, ref: string, search: string, page: number, signal: AbortSignal) {
+    const params = new URLSearchParams({ scope: "blobs", search, ref, per_page: "10", page: String(page) });
+    const response = await this.request(`/projects/${projectId}/search?${params}`, { signal });
+    const hits = JSON.parse(await readBodyUpTo(response, 1024 * 1024)) as { path: string; startline?: number }[];
+    return hits.map(hit => ({ path: hit.path, start: hit.startline }));
   }
 
   async getProjectFileRaw(projectId: number | string, filePath: string, ref: string): Promise<string> {
@@ -945,12 +957,12 @@ export class GitLabClient {
   async listMergeRequestDiffs(
     projectId: number | string,
     mergeRequestIid: number,
-    options: { maxPages?: number } = {},
+    options: { maxPages?: number; signal?: AbortSignal } = {},
   ): Promise<{ items: GitLabMergeRequestDiff[]; truncated: boolean }> {
     return this.requestPagesUpTo<GitLabMergeRequestDiff>(
       `/projects/${encodeURIComponent(String(projectId))}/merge_requests/${mergeRequestIid}/diffs?per_page=100`,
       options.maxPages ?? 50,
-      "truncate",
+      "truncate", true, options.signal,
     );
   }
 

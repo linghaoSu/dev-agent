@@ -77,6 +77,11 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
   let discussionVersion = 0;
   const gitlab: Composition["gitlab"] = {
     asUser: () => ({
+      downloadProjectFileRaw: async (id: number, file: string, sha: string) => {
+        if (id !== project.id || file !== "unchanged.ts" || sha !== headSha) throw new Error("Wrong revision");
+        return { body: new Response("omitted before\nexport const symbol = 42;\nomitted after").body };
+      },
+      searchReviewCode: async () => [{ path: "unchanged.ts", startLine: 2 }],
       getProject: async () => ({ id: 7, path_with_namespace: project.pathWithNamespace }),
       getMergeRequest: async () => ({ id: 306, iid: 3, project_id: 7, source_project_id: 7, state: "opened",
         sha: headSha, source_branch: "feature", target_branch: "main",
@@ -109,9 +114,19 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       ? { OPENAI_API_KEY: "synthetic-key" }
       : { last_refresh: new Date().toISOString(), tokens: { access_token: "synthetic-owner", refresh_token: "synthetic-renew" } }),
     { mode: 0o600 });
-    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => browser ? browser.upstream(_init) : new Response("synthetic-wire", {
-      headers: { "content-type": method === "oauth" ? "text/event-stream" : "application/json" },
-    }));
+    let askForCode = mode === "docker-language" || mode === "substrate-language";
+    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => {
+      if (browser) return browser.upstream(_init);
+      if (askForCode) {
+        askForCode = false;
+        const text = JSON.stringify({ review_read: [
+          { tool: "list_changed_files" }, { tool: "read_diff", path: "other.ts", start: 3 },
+          { tool: "search_code", query: "symbol" }, { tool: "read_file", path: "unchanged.ts", start: 2, end: 2 },
+        ] });
+        return Response.json({ status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }] });
+      }
+      return new Response("synthetic-wire", { headers: { "content-type": method === "oauth" ? "text/event-stream" : "application/json" } });
+    });
     const issuer = "https://issuer.example.test";
     const signer = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const observed: number[] = [];
@@ -242,12 +257,18 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
           const taskId = tasks.at(-1)!;
           await worker.processTask(taskId);
           expect((await store.getTask(taskId))?.status).toBe("COMPLETED");
-          expect(fetch.mock.calls.length).toBe(tasks.length);
+          expect(fetch.mock.calls.length).toBe(tasks.length + 1);
           // Inspect precisely what the model received. Never include the
           // prompt, headers, or the private turn in a failure report.
           const body = JSON.parse(String(fetch.mock.calls.at(-1)![1]?.body));
           const prompt = String(body.input);
           expect(prompt.includes("other.ts")).toBe(true);
+          expect(prompt.includes("2: export const symbol = 42;")).toBe(tasks.length === 1);
+          if (tasks.length === 1) {
+            expect(prompt.includes("3: +unrelated")).toBe(true);
+            expect(prompt.includes('"matches":[{"path":"unchanged.ts"')).toBe(true);
+            expect(prompt.includes("omitted before") || prompt.includes("omitted after")).toBe(false);
+          }
           expect(discussionVersion).toBe(tasks.length);
           expect(prompt.includes("Discussion revision " + tasks.length)).toBe(true);
           expect(prompt.includes('"fileReferences"')).toBe(!replyToQuestionId);

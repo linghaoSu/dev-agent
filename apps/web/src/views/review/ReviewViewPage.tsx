@@ -40,7 +40,7 @@ import { HistoricalHoverLine, HoverCardLayer, HoverNoticeLine, NewDiagnosticsSec
 import { activeI18nLocale } from "./i18n.ts";
 import { I18nHoverCardLayer, I18nOverviewSection, useI18nCard } from "./I18nViews.tsx";
 import { Icon } from "./icons.tsx";
-import { returnOf } from "./jump-back.ts";
+import { rememberJump, returnOf } from "./jump-back.ts";
 import { JumpReturnBar, useJumpRestore } from "./MovePreview.tsx";
 import {
   adoptGroups,
@@ -977,17 +977,22 @@ function ReviewWorkspace({
     setPendingScroll(null);
   });
   const [reference, setReference] = useState<(ChatTarget & { scope: string }) | null>(null);
-  const revealReference = (target: ChatTarget) => {
+  const answerReturn = useRef<string | null>(null);
+  const revealReference = (target: ChatTarget, fromAnswer = false) => {
     const { hunkId, line, side } = target.anchor;
     if (!mainRef.current || !hunkId || !index.hunkById.has(hunkId)) return setToast("当前视图无法定位这段代码。");
     setReference({ fileId: target.fileId, anchor: target.anchor, start: target.start, end: target.end, scope: questionScope });
-    if (findChatCode(mainRef.current, target).length) return;
+    if (fromAnswer) {
+      answerReturn.current = positionScope + routerLocation.key;
+      rememberJump({ scrollTop: mainRef.current.scrollTop, card: null });
+      setQuestionDialog(current => current && { ...current, open: false });
+    } else if (findChatCode(mainRef.current, target).length) return;
     openAndScroll([hunkId, fileFoldKey(target.fileId)], null);
-    const next = new URLSearchParams(searchParams);
+    const next = new URLSearchParams(fromAnswer ? filesSearch(target.fileId) : searchParams);
     next.set("hunk", hunkId);
     next.set("side", side);
     next.set("line", String(line));
-    setSearchParams(next);
+    setSearchParams(next, fromAnswer ? { state: { rvBack: { label: "回答", scope: positionScope } } } : undefined);
   };
   useEffect(() => {
     const main = mainRef.current;
@@ -1178,6 +1183,11 @@ function ReviewWorkspace({
     const key = positionScope + routerLocation.key;
     if (restoredKey.current === key) return;
     restoredKey.current = key;
+    if (answerReturn.current === key) {
+      answerReturn.current = null;
+      setReference(null);
+      setQuestionDialog(current => current?.scope === questionScope && !current.denied ? { ...current, open: true } : current);
+    }
     if (!returnFile) return;
     if (omitted) lazy.need(returnFile);
     if (foldClosed(returnHunk ?? null, returnFile)) openFold(returnHunk ?? null, returnFile);
@@ -1433,6 +1443,7 @@ function ReviewWorkspace({
                 files={questionFiles} revision={questionVersion} add={addQuestions} />}
               <PrivateReviewQuestions
                 key={denied ? "denied-" + questionScope : questionScope} denied={denied} onAccessLost={forgetQuestions}
+                backend={backend} projectUrl={projectUrl}
                 viewer={data.currentUser?.username} onJump={revealReference} viewId={view.id} revision={questionSource}
                 archived={archivedQuestions} readOnly={readOnlyQuestions} onReload={onReload} open={privateDialog?.open ?? false}
                 onJumpFile={fileId => {

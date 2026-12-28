@@ -142,7 +142,9 @@ Choose fragments from the same review version. Each fragment belongs to one side
 
 If Substrate generated the review view, private questions require a verified private launcher for the same project. Each question uses your own bound Codex OAuth credential or API key. If this route is unavailable, the console cannot send your question through Docker or a public MR comment.
 
-Each question uses the current PR title, description, commits, public discussions, review summary and pinned diff across files. References identify the focus. If GitLab omits a file or the complete prompt exceeds 128 KiB, the agent receives an incomplete-context marker. Selected excerpts and nearby code take priority.
+Each question uses the current PR title, description, commits, public discussions, review summary and pinned diff across files. References identify the focus. Docker and Substrate can request changed paths, paged patches, repository searches and line ranges from HEAD or BASE, including files outside the diff. Each model request has a 128 KiB text budget. The agent can make up to six batches of four reads, with at most 200 lines per read. GitLab can omit large patches. Binary files and files over the review file size limit are unavailable.
+
+Hover over a code citation to preview the lines or open it to expand the surrounding code. Use ← and → to switch between citations in the answer. Esc returns to the answer. After opening a cited change in the diff, use **返回 回答** or browser Back. Source reads use the current viewer’s access to the pinned revision.
 
 On Docker and Substrate, the owner can stop pending or running work and follow up on a completed or stopped question. Follow-ups retain conversation history. Code selections, files and images apply to one turn only. Choose **新对话** to start a separate conversation.
 

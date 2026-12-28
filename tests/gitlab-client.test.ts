@@ -1012,6 +1012,21 @@ describe("GitLabClient MR diffs (review view V3)", () => {
     return new Response(JSON.stringify(body), { status: 200, headers: next ? { link: `<${next}>; rel="next"` } : {} });
   }
 
+  it("pins code search and raw diff reads to the authorized project", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(page([{ path: "lib/use.ts", startline: 7, data: "untrusted result text" }]))
+      .mockResolvedValueOnce(new Response("raw patch"));
+    const client = new GitLabClient({ baseUrl: "https://gitlab.example", token: "token" });
+    const signal = new AbortController().signal;
+    const sha = "b".repeat(40);
+    expect(await client.searchReviewCode(3, sha, "x&ref=main", 2, signal)).toEqual([{ path: "lib/use.ts", start: 7 }]);
+    const url = new URL(String(fetchSpy.mock.calls[0]![0]));
+    expect(url.pathname).toBe("/api/v4/projects/3/search");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ scope: "blobs", search: "x&ref=main", ref: sha, per_page: "10", page: "2" });
+    expect(await new Response(await client.downloadMergeRequestRawDiff(3, 2, signal)).text()).toBe("raw patch");
+    expect(String(fetchSpy.mock.calls[1]![0])).toBe("https://gitlab.example/api/v4/projects/3/merge_requests/2/raw_diffs");
+  });
+
   it("walks every page of /merge_requests/:iid/diffs", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(page([{ old_path: "a.pb.go", new_path: "a.pb.go", generated_file: true }], "https://gitlab.example/api/v4/projects/3536/merge_requests/86/diffs?per_page=100&page=2"))

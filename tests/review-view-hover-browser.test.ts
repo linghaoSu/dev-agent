@@ -161,6 +161,9 @@ if (location.pathname === "/reviews/signed-out") {
     pressKey(document.querySelector(".rv-def-peek"), "Escape");
     await wait(() => !document.querySelector(".rv-def-peek") && document.activeElement === anchor, "file peek failed to restore focus");
   }
+  // Headless Chromium has no pointing device. Exercise the desktop pointer path.
+  const media = window.matchMedia.bind(window);
+  window.matchMedia = query => media(query === "(hover: hover)" ? "all" : query);
   await render("private-selection", 14);
   const questionDialog = 'dialog[aria-label="智能问答"][open]';
   const openQuestions = () => [...document.querySelectorAll(".rv-main-inner .rv-chat-launcher")]
@@ -244,6 +247,44 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => dialog.querySelector('.rv-discussion-body p :is(strong,[data-streamdown="strong"])')?.textContent === "Summary", "private markdown did not render");
   if (dialog.querySelector(".rv-discussion-body :is(img,iframe,a)") || !dialog.querySelector('[aria-label="复制回答"]'))
     throw new Error("private answer exposed active content or lacks a copy button");
+  const citation = () => document.querySelector(questionDialog + ' .rv-claim[data-evidence-id="chat-private-answer-0"]');
+  await wait(citation, "answer citations missing");
+  const chat = () => document.querySelector(questionDialog);
+  const searchHistory = value => {
+    const input = chat().querySelector('input[type="search"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const detail = () => document.querySelector(".rv-ev-dialog[open]");
+  const captureChat = async name => {
+    if (!${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) return;
+    await document.fonts.ready;
+    if (!(await fetch("/private-dialog-" + name)).ok) throw new Error("Private dialog capture failed: " + name);
+  };
+  window.matchMedia = media;
+  citation().scrollIntoView({ block: "center", behavior: "instant" });
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  citation().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+  await wait(() => document.querySelector(".rv-ev-preview")?.textContent.includes("new line"), "citation hover preview missing");
+  await captureChat("preview");
+  citation().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+  citation().focus();
+  citation().click();
+  await wait(() => detail()?.textContent.includes("new line"), "changed source did not open");
+  detail().querySelector('[aria-label="下一条证据"]').click();
+  await wait(() => detail()?.textContent.includes("unchanged caller") && detail().textContent.includes("diff 外"), "unchanged source missing");
+  await captureChat("source");
+  detail().querySelector(".rv-ev-expand").click();
+  await wait(() => detail().textContent.includes("expanded context"), "source did not expand");
+  searchHistory("Synthetic answer");
+  await wait(() => !chat().querySelector('[data-status="FAILED"]'), "history did not refresh");
+  searchHistory("");
+  await wait(() => chat().querySelector('[data-status="FAILED"]'), "history did not restore");
+  if (!detail()?.textContent.includes("expanded context")) throw new Error("history refresh reset the open source");
+  pressKey(detail().querySelector(".rv-ev-frame"), "ArrowLeft");
+  await wait(() => detail()?.textContent.includes("new line"), "first source not restored");
+  detail().querySelector('[aria-label="关闭证据详情"]').click();
+  await wait(() => !detail() && document.activeElement === citation(), "code dialog did not return focus to the answer");
   const answerVisible = dialog.open;
   if (editor.value || dialog.querySelectorAll(".rv-chat-ref details").length !== 2 ||
       !dialog.querySelector(".rv-chat-ref:last-of-type pre")?.textContent.includes("w line") ||
@@ -300,11 +341,7 @@ if (location.pathname === "/reviews/signed-out") {
       throw new Error("Private question overflow: " + theme);
     }
     body.scrollTop = body.scrollHeight;
-    if (${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) {
-      await document.fonts.ready;
-      const captured = await fetch("/private-dialog-" + theme);
-      if (!captured.ok) throw new Error("Private dialog capture failed: " + theme);
-    }
+    await captureChat(theme);
   }
   if (savedTheme === undefined) delete page.dataset.theme;
   else page.dataset.theme = savedTheme;
@@ -361,6 +398,15 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => CSS.highlights?.has("rv-chat-reference"), "missing jump highlight");
   if ([...CSS.highlights.get("rv-chat-reference")].map(range => range.toString()).join("") !== "ew line")
     throw new Error("jump did not restore the exact selected text");
+  if (!citation()) openQuestions().click();
+  await wait(citation, "source disappeared before diff jump");
+  citation().click();
+  await wait(() => detail()?.textContent.includes("new line"), "code preview did not reopen");
+  [...detail().querySelectorAll("button")].find(button => button.textContent === "在 diff 中打开").click();
+  await wait(() => !document.querySelector(questionDialog) && location.search.includes("hunk=question-hunk") &&
+    document.querySelector(".rv-jump-back-button")?.textContent.includes("回答"), "no way back from answer diff");
+  document.querySelector(".rv-jump-back-button").click();
+  await wait(() => citation() && document.activeElement === citation(), "did not return to the answer link");
   root.render(<BrowserRouter><ReviewViewPage key="regenerate-source" id="regenerate-source" /></BrowserRouter>);
   const missingSource = () => document.querySelector(".rv-fatal-card");
   await wait(() => missingSource()?.textContent.includes("评审沙箱已不可用"), "source-loss reason did not render");
@@ -473,14 +519,8 @@ if (location.pathname === "/reviews/signed-out") {
     return Promise.resolve(Response.json({ canAskReview: true, questions: [...archive.slice(49),
       { ...prior[0], status: "RUNNING", answer: "Late result" }, prior[1]] }));
   };
-  const chat = () => document.querySelector(questionDialog);
   const historyButton = name => [...chat().querySelectorAll("button")].find(node => node.textContent.includes(name));
   const turnsShown = () => [...chat().querySelectorAll(".rv-chat-mine p")].map(node => node.textContent);
-  const searchHistory = value => {
-    const input = chat().querySelector('input[type="search"]');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  };
   window.dispatchEvent(new Event("online"));
   await wait(() => dropped && chat().textContent.includes("正在重试"), "a gap did not pause the conversation");
   if (turnsShown().length) throw new Error("incomplete resume exposed a partial history");
@@ -773,7 +813,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         return send({ start, end, totalLines: 6, lines: ["const a = 1;", "const b = 2;", ""].slice(start - 1, end) });
       }
     }
-    const theme = /^\/private-dialog-(light|dark)$/.exec(req.url ?? "")?.[1];
+    const theme = /^\/private-dialog-(light|dark|preview|source)$/.exec(req.url ?? "")?.[1];
     if (theme && process.env.CONSOLE_VISUAL_ARTIFACTS) {
       const origin = "http://127.0.0.1:" + req.socket.localPort;
       void captureConsoleVisual(profile, origin, "review", `private-question-desktop-${theme}.png`, undefined,
@@ -875,8 +915,26 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         .end(JSON.stringify({ id: "regenerate-source", status: "GENERATING", viewTaskId: "regenerated-view-task" }));
       return;
     }
-    if (req.url === "/api/review-views/private-selection") {
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(selectionView));
+    if (req.url?.startsWith("/api/review-views/private-selection")) {
+      const url = new URL(req.url, "http://localhost");
+      const send = (data: unknown) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+      if (url.pathname.endsWith("/private-selection")) return send(selectionView);
+      if (url.pathname.endsWith("/discussions")) return send({ currentUser: base.currentUser, discussions: [] });
+      if (url.pathname.endsWith("/drafts")) return send([]);
+      if (url.pathname.endsWith("/files/question-file")) return send({ hunks: renamed.hunks });
+    }
+    if (req.url?.startsWith("/api/review-views/private-selection/questions/private-answer/source?")) {
+      const params = new URL(req.url, "http://localhost").searchParams;
+      const changed = params.get("index") === "0";
+      const line = changed ? 12 : 2;
+      const start = changed ? line : Number(params.get("start") ?? 1);
+      const lines = changed ? ["new line"] : ["export function formatLabel(text: string) {", "  // unchanged caller",
+        "  return text.trim();", "}", "// expanded context"].slice(start - 1, Number(params.get("end") ?? 4));
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true, source: {
+        ...(changed ? { origin: "diff", fileId: renamed.fileId, path: renamed.newPath } : { origin: "repo", path: "lib/caller.ts" }),
+        side: "new", sha: position.headSha, declStart: line, declEnd: line, nameLine: line,
+        start, end: start + lines.length - 1, totalLines: changed ? line : 5, lines,
+      } }));
       return;
     }
     if (req.url === "/api/review-views/private-selection/questions") {
@@ -892,7 +950,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       }
       const first = submitted[0] && { ...submitted[0], ...(submitted[0].selections as Array<Record<string, unknown>>)[0] };
       const questions = first ? [
-        { ...first, id: "private-answer", status: "COMPLETED", canFollowUp: true, answer: "**Summary** · Synthetic answer for the old lines. ![remote](https://invalid.example/pixel.png) [external](https://invalid.example)" },
+        { ...first, id: "private-answer", status: "COMPLETED", canFollowUp: true, answer: "**Summary** · Synthetic answer for the old lines. [Change](#code/head/src/review-after.ts:12) [Caller](#code/head/lib/caller.ts:2) ![remote](https://invalid.example/pixel.png) [external](https://invalid.example)" },
         { ...first, id: "private-failure", status: "FAILED", admissionFailed: true, canFollowUp: true, attachmentCount: 1, question: "旧版本的回退条件是什么？", answer: null },
         { ...first, id: "timeout", status: "FAILED", failureReason: "timeout", question: "Explain both sides", answer: null },
         { ...first, id: "model-error", status: "FAILED", failureReason: "model_http", replyToQuestionId: "private-answer", question: "What about the new line?", answer: null },

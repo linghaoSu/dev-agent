@@ -111,8 +111,12 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
       if (!context) return reply.code(404).send();
       const { binding, current, signal } = context;
       if (binding.staged || binding.consumed) return reply.code(409).send();
-      const response = await access.responses(binding, context.body, current, () => "kind" in binding
-        ? turns!.consume(binding) : store.consume(binding), signal,
+      const response = await access.responses(binding, context.body, current, async () => {
+        if ("kind" in binding) return turns!.consume(binding);
+        const consumed = await store.consume(binding);
+        if (consumed) binding.consumed = true;
+        return consumed;
+      }, signal,
         reason => app.log.warn({ reason }, "Private evidence response unavailable"), context.record);
       return forward(reply, response, context);
     });

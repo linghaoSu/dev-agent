@@ -1,3 +1,4 @@
+import { reviewResponse, type NextQuestionPrompt } from "./question-reads.ts";
 import { questionMessage, type ReviewQuestionImage } from "../../review-question-images.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { addAbortListener } from "node:events";
@@ -105,7 +106,7 @@ export function createDockerQuestionResponsesRelay(options: {
   upstream: URL;
   upstreamAuthorization: string | ((signal: AbortSignal) => Promise<string | undefined>);
   fetchUpstream?: typeof fetch;
-  stateless?: { model: string; images?: ReviewQuestionImage[] };
+  stateless?: { model: string; images?: ReviewQuestionImage[]; reads?: NextQuestionPrompt };
 }) {
   const upstreamUrl = new URL(options.upstream);
   const upstreamAuthorization = options.upstreamAuthorization;
@@ -164,29 +165,42 @@ export function createDockerQuestionResponsesRelay(options: {
         return reject(response, 400);
       }
       if (!body) return reject(response, 400);
-      if (!await authorized() || signal.aborted) return reject(response, 401);
-      const authorization = typeof upstreamAuthorization === "string"
-        ? upstreamAuthorization : await upstreamAuthorization(signal);
-      if (!authorization || !validAuthorization(authorization) || signal.aborted) return reject(response, 401);
-      forwarding = new Promise<void>(resolve => { finishForwarding = resolve; });
-      modelHttpError = false;
-      const upstream = await fetchUpstream(upstreamUrl, {
-        method: "POST", redirect: "error", signal, body,
-        headers: {
-          "Content-Type": "application/json",
-          Accept: statelessModel === undefined ? "text/event-stream, application/json" : "application/json",
-          Authorization: authorization,
-        },
-      });
-      const contentType = upstream.headers.get("content-type")?.split(";", 1)[0];
-      const acceptedTypes = statelessModel === undefined ? ["text/event-stream", "application/json"] : ["application/json"];
-      if (!upstream.ok || !upstream.body || !acceptedTypes.includes(contentType ?? "")) {
-        modelHttpError = upstream.status >= 400 && !signal.aborted;
-        await upstream.body?.cancel();
-        return reject(response, 502);
+      for (;;) {
+        if (!await authorized() || signal.aborted) return reject(response, 401);
+        const authorization = typeof upstreamAuthorization === "string"
+          ? upstreamAuthorization : await upstreamAuthorization(signal);
+        if (!authorization || !validAuthorization(authorization) || signal.aborted) return reject(response, 401);
+        forwarding = new Promise<void>(resolve => { finishForwarding = resolve; });
+        modelHttpError = false;
+        const upstream: Response = await fetchUpstream(upstreamUrl, {
+          method: "POST", redirect: "error", signal, body,
+          headers: {
+            "Content-Type": "application/json",
+            Accept: statelessModel === undefined ? "text/event-stream, application/json" : "application/json",
+            Authorization: authorization,
+          },
+        });
+        const contentType = upstream.headers.get("content-type")?.split(";", 1)[0];
+        const acceptedTypes = statelessModel === undefined ? ["text/event-stream", "application/json"] : ["application/json"];
+        if (!upstream.ok || !upstream.body || !acceptedTypes.includes(contentType ?? "")) {
+          modelHttpError = upstream.status >= 400 && !signal.aborted;
+          await upstream.body?.cancel();
+          return reject(response, 502);
+        }
+        const reads = options.stateless?.reads;
+        const result = reads ? await reviewResponse(upstream.body, false, reads, signal) : { stream: upstream.body };
+        if ("prompt" in result && result.prompt) {
+          const images = options.stateless?.images;
+          const input = images?.length ? [questionMessage(result.prompt, images)] : result.prompt;
+          finishForwarding?.();
+          forwarding = undefined;
+          body = JSON.stringify({ model: statelessModel, input, store: false });
+          continue;
+        }
+        response.writeHead(200, { "Content-Type": contentType!, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        await pipeline(Readable.fromWeb(result.stream as NodeReadableStream<Uint8Array>), response, { signal });
+        return;
       }
-      response.writeHead(200, { "Content-Type": contentType!, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-      await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream<Uint8Array>), response, { signal });
     } catch {
       reject(response, 502);
     } finally {

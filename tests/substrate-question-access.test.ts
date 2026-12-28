@@ -61,6 +61,8 @@ async function fixture(method: "apikey" | "oauth", turns?: ReturnType<typeof cre
       getMergeRequest: async () => ({ id: 306, iid: 46, project_id: 1001, state: "opened", sha: headSha,
         diff_refs: { base_sha: baseSha, start_sha: startSha, head_sha: headSha } }),
       listMergeRequestDiffVersions: async () => [version], getMergeRequestDiffVersion: async () => version,
+      downloadMergeRequestRawDiff: async () => new Response("diff --git a/other.ts b/other.ts\n@@ -1 +1 @@\n-old\n+raw line\n" +
+        'diff --git "a/docs/\\346\\226\\207.md" "b/docs/\\346\\226\\207.md"\n@@ -1 +1 @@\n-old\n+quoted path\n').body,
     }),
     projectAccess: membership,
   };
@@ -139,6 +141,39 @@ it("binds Docker and Substrate to the same compact private follow-up without los
 });
 
 describe("private Substrate evidence-only Responses authority", () => {
+  it("reads past the initial prompt on OAuth without accepting an actor continuation", async () => {
+    const f = await fixture("oauth");
+    f.version.diffs[1]!.diff += "\n" + "+padding\n".repeat(22_000) + "+late implementation";
+    f.version.diffs.push({ old_path: "docs/文.md", new_path: "docs/文.md", diff: "" });
+    f.binding.inputSha256 = null;
+    const next = (await f.resolver.prompt(f.binding, f.current, f.controller.signal))!;
+    f.binding.inputSha256 = next.inputSha256;
+    expect(Buffer.byteLength(next.prompt)).toBeGreaterThan(100 * 1024);
+    expect(next.prompt.includes("late implementation")).toBe(false);
+    const text = JSON.stringify({ review_read: [{ tool: "read_diff", path: "other.ts", start: 22004 },
+      { tool: "read_diff", start: 4, end: 4 }, { tool: "read_diff", path: "docs/文.md", start: 4 }] });
+    f.fetch.mockResolvedValueOnce(new Response(responseStream(text, f.binding.model), { headers: { "content-type": "text/event-stream" } }));
+    const result = await f.send({ ...f.payload, input: next.prompt });
+    expect(await new Response(result?.stream).text()).toBe("synthetic output");
+    expect(f.consume).toHaveBeenCalledOnce();
+    const continuation = String(f.fetch.mock.calls[1]?.[1]?.body);
+    expect(Buffer.byteLength(JSON.parse(continuation).input[0].content[0].text)).toBeLessThanOrEqual(128 * 1024);
+    expect(continuation.includes("22004: +late implementation")).toBe(true);
+    expect(continuation.includes("4: +raw line")).toBe(true);
+    expect(continuation.includes("4: +quoted path")).toBe(true);
+  });
+
+  it("stops a read batch when the owner's project access expires", async () => {
+    const f = await fixture("oauth");
+    f.fetch.mockImplementationOnce(async () => {
+      f.membership.mockResolvedValue(10);
+      const text = JSON.stringify({ review_read: [{ tool: "list_changed_files" }] });
+      return new Response(responseStream(text, f.binding.model), { headers: { "content-type": "text/event-stream" } });
+    });
+    await expect(f.send()).rejects.toThrow("Review access revoked");
+    expect(f.fetch).toHaveBeenCalledOnce();
+  });
+
   it.each(["oauth", "apikey"] as const)("binds %s to the selection and complete PR snapshot at the frozen destination", async method => {
     const f = await fixture(method);
     const { prompt, inputSha256 } = f.input;
@@ -400,6 +435,17 @@ describe("generic private OAuth Responses are validated before the CLI sees any 
     await expect(f.send()).rejects.toThrow("private details");
     expect(f.refusal.mock.calls).toEqual([["transport"]]);
     expect(f.record).not.toHaveBeenCalled();
+  });
+
+  it("resolves a read from an output item when the terminal event omits output", async () => {
+    const f = await fixture("oauth");
+    const item = { type: "message", role: "assistant", content: [{ type: "output_text",
+      text: JSON.stringify({ review_read: [{ tool: "list_changed_files" }] }) }] };
+    f.fetch.mockResolvedValueOnce(new Response(frame("response.output_item.done", { item }) + "\n\n" +
+      frame("response.completed", { response: { id: "resp_bound" } }) + "\n\n"));
+    expect(await new Response((await f.send())?.stream).text()).toBe("synthetic output");
+    expect(f.fetch).toHaveBeenCalledTimes(2);
+    expect(f.consume).toHaveBeenCalledOnce();
   });
 
   it("accepts the v0.174 minimal completed stream and never promotes commentary", async () => {

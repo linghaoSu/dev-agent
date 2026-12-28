@@ -89,6 +89,19 @@ describe("AX MR /ask diff context", () => {
     await expect(loadReviewQuestionContext({ ...fixture(), selection })).rejects.toThrow("private question");
   });
 
+  it("falls back to paged GitLab diffs for oversized chat snapshots and rejects a concurrent push", async () => {
+    const input = fixture();
+    const result = reviewViewAskSelections(view, { headSha, baseSha, selections: [range] });
+    if (!result.ok) throw new Error(result.error);
+    const items = [{ old_path: "src/run.ts", new_path: "src/run.ts", diff: "@@ -1 +1 @@\n-old\n+new" }];
+    input.gitlab.getMergeRequestDiffVersion.mockRejectedValue(new GitLabResponseTooLargeError(8 * 1024 * 1024));
+    const gitlab = { ...input.gitlab, listMergeRequestDiffs: async () => ({ items, truncated: false }) };
+    const read = () => loadReviewQuestionContext({ ...input, gitlab, selection: result.selection, chat: {} });
+    expect(JSON.parse(await read())).toMatchObject({ selections: [{ text: "old" }], files: [{ diff: items[0]!.diff }] });
+    gitlab.getMergeRequest.mockResolvedValueOnce(mr).mockResolvedValueOnce({ ...mr, sha: "9".repeat(40) });
+    await expect(read()).rejects.toThrow("changed while preparing");
+  });
+
   it("revalidates the exact columns while retaining the rest of the pinned diff", async () => {
     const second = { ...range, anchor: { ...range.anchor, side: "new" as const }, startColumn: 2, endColumn: 3 };
     const input = { baseSha, headSha, selections: [range, second] };

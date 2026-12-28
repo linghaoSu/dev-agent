@@ -7,11 +7,13 @@ import { inspectIntegrationDescription } from "./gitlab-context.ts";
 import { parseUnifiedDiff } from "./gitlab-unified-diff.ts";
 
 export type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">
-  & Partial<Pick<GitLabClient, "listMergeRequestContextPages" | "listMergeRequestCommits">>;
+  & Partial<Pick<GitLabClient, "listMergeRequestContextPages" | "listMergeRequestCommits" | "listMergeRequestDiffs" |
+    "downloadProjectFileRaw" | "downloadMergeRequestRawDiff" | "searchReviewCode">>;
 interface ChatOptions {
   maxBytes?: number;
   integrationParamPrefixes?: string[];
   validateOnly?: boolean;
+  read?: (gitlab: GitLabAskReader, files: GitLabFileDiff[], incomplete: boolean, signal: AbortSignal) => Promise<void>;
   snapshot?: (read: () => Promise<ChatActivity>) => Promise<ChatActivity>;
 }
 
@@ -75,13 +77,20 @@ export async function loadReviewQuestionContext(input: {
   }
   const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
     baseSha: refs.base_sha, startSha: refs.start_sha };
-  const filesInVersion = response.omittedAll ? [] : response.detail.diffs!;
+  let filesInVersion = response.omittedAll ? [] : response.detail.diffs!;
+  let incomplete = response.omittedAll || response.detail.state === "overflow";
+  if (input.chat && incomplete && gitlab.listMergeRequestDiffs) {
+    const page = await gitlab.listMergeRequestDiffs(projectId, iid, { signal });
+    filesInVersion = page.items;
+    incomplete = page.truncated;
+  }
   let chat: string | undefined;
   if (input.chat && selection) {
     const focus = chatFocus(selection, filesInVersion, binding);
     const options = input.chat;
+    await options.read?.(gitlab, filesInVersion, incomplete, signal);
     chat = options.validateOnly ? "" : await chatEvidence(filesInVersion, selection, binding, focus, options,
-      response.omittedAll || response.detail.state === "overflow",
+      incomplete,
       () => chatActivity(gitlab, projectId, iid, mr, signal, options.integrationParamPrefixes));
   }
   const current = await gitlab.getMergeRequest(projectId, iid, signal);
@@ -224,8 +233,8 @@ async function chatEvidence(files: GitLabFileDiff[], selection: ReviewViewAskSel
   });
   const codeBytes = patches.reduce((sum, patch) => sum + patch.size, 0);
   // Snapshot only bounded, public activity. The pinned code and access checks stay live.
-  async function prepare() {
-    const activity = await read();
+  async function prepare(snapshot?: ChatActivity) {
+    const activity = snapshot ?? await read();
     const available = maxBytes - jsonBytes({ ...header, mergeRequest: { ...binding, ...activity.metadata } }) - 1;
     let extra = Math.max(available - codeBytes, Math.floor(available / 4));
     const description = clipText(activity.description, extra, 0);
@@ -241,7 +250,9 @@ async function chatEvidence(files: GitLabFileDiff[], selection: ReviewViewAskSel
     const commits = activity.commits.filter(include);
     return { metadata: activity.metadata, description, notes, commits, incomplete: omitted };
   }
-  const activity = await (options.snapshot ? options.snapshot(prepare) : prepare());
+  const saved = await (options.snapshot ? options.snapshot(prepare) : prepare());
+  // Refit the same public activity for a read continuation without picking up later edits.
+  const activity = options.read && options.snapshot ? await prepare(saved) : saved;
   const result = { mergeRequest: { ...binding, ...activity.metadata }, ...header,
     description: activity.description, commits: activity.commits, notes: activity.notes,
     incomplete: incomplete || activity.incomplete || patches.length !== files.length,

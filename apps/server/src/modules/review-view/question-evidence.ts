@@ -9,6 +9,7 @@ import type { PrivateReviewQuestionPromptInput, PrivateReviewQuestionTask, Revie
 
 export interface PrivateQuestionEvidenceAccess {
   integrationParamPrefixes?: string[];
+  blobMaxBytes?: number;
   activitySnapshot?: (taskId: string, gitlabUserId: number, read: () => Promise<ChatActivity>) => Promise<ChatActivity>;
   userAuth: Pick<GitLabUserAuth, "authenticateUserId">;
   gitlabForUser: (user: AuthenticatedGitLabUser) => GitLabAskReader;
@@ -38,6 +39,7 @@ export function createPrivateQuestionEvidenceReader(deps: PrivateQuestionEvidenc
 export async function readAuthorizedPrivateQuestionEvidence(deps: PrivateQuestionEvidenceAccess, input: {
   task: Task;
   prompt?: PrivateReviewQuestionPromptInput;
+  read?: NonNullable<Parameters<typeof loadReviewQuestionContext>[0]["chat"]>["read"];
   gitlabUserId: number;
   selection: ReviewViewAskSelection;
   stillCurrent: () => Promise<boolean>;
@@ -48,15 +50,17 @@ export async function readAuthorizedPrivateQuestionEvidence(deps: PrivateQuestio
   const level = await deps.projectAccess(user, input.task.project.id);
   if (level === "unavailable") throw new Error("Private question GitLab project access is unavailable");
   if (level < REPORTER_ACCESS) return;
+  const overhead = input.prompt ? Buffer.byteLength(buildPrivateReviewQuestionPrompt(input.prompt, "")) : 0;
+  const limit = 128 * 1024 - overhead;
   return loadReviewQuestionContext({
     task: input.task, gitlab: deps.gitlabForUser(user), selection: input.selection,
     signal: input.signal, stillCurrent: input.stillCurrent,
     chat: {
-      validateOnly: !input.prompt,
+      validateOnly: !input.prompt, read: input.read,
       integrationParamPrefixes: deps.integrationParamPrefixes,
       snapshot: deps.activitySnapshot && (read => deps.activitySnapshot!(input.task.id, input.gitlabUserId, read)),
-      // Both executors sign the entire prompt, including instructions, history and image digests.
-      maxBytes: 128 * 1024 - (input.prompt ? Buffer.byteLength(buildPrivateReviewQuestionPrompt(input.prompt, "")) : 0),
+      // Only continuations need room for reads. Keep the full signed input on the first request.
+      maxBytes: input.read ? Math.min(limit, Math.max(limit - 56 * 1024, 40 * 1024)) : limit,
     },
   });
 }
