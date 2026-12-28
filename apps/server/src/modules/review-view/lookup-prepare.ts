@@ -81,7 +81,7 @@ export function lookupPreparer(deps: LookupPrepareDeps): LookupDeps["prepare"] {
           const entry = await cache.peek(target.projectId, root);
           if (!entry) {
             release();
-            if (own.some((mine) => mine.dir === root.dir)) throw new LookupUnavailable("依赖尚未安装完成，暂不能查询");
+            if (own.some((mine) => mine.dir === root.dir)) throw new LookupUnavailable("当前工程缺少可用的依赖缓存，暂时无法按需查询");
             continue;
           }
           await linkNodeModules(entry, path.join(checkout, root.dir));

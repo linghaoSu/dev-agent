@@ -277,7 +277,7 @@ export async function postPrivateQuestion(viewId: string, input: QuestionReferen
   requestId: string, context?: { viewer?: string; visibility?: QuestionVisibility; replyToQuestionId?: string; revision: QuestionRevision; images?: PrivateImage[] }): Promise<string> {
   const items = Array.isArray(input) ? input : [input];
   const lines = items.filter((item): item is QuestionSelection => "anchor" in item);
-  const files = items.filter(item => !("anchor" in item));
+  const files = items.flatMap(item => "anchor" in item ? [] : [item]);
   const fileIds = files.filter(item => !item.hunkId).map(item => item.fileId);
   const hunks = files.flatMap(({ fileId, hunkId }) => hunkId ? [{ fileId, hunkId }] : []);
   const selection = lines[0];

@@ -201,12 +201,12 @@ describe("§18.8.19 LookupService", () => {
     const service = make({
       prepare: async () => {
         attempts += 1;
-        throw new LookupUnavailable("依赖尚未安装完成，暂不能查询");
+        throw new LookupUnavailable("当前工程缺少可用的依赖缓存，暂时无法按需查询");
       },
     });
     expect((await service.lookup(target(), "quickinfo", 1, 1)).status).toBe("pending");
     await settle();
-    expect(await service.lookup(target(), "quickinfo", 1, 1)).toEqual({ status: "unavailable", reason: "依赖尚未安装完成，暂不能查询" });
+    expect(await service.lookup(target(), "quickinfo", 1, 1)).toEqual({ status: "unavailable", reason: "当前工程缺少可用的依赖缓存，暂时无法按需查询" });
     await service.lookup(target(), "quickinfo", 1, 1);
     await settle();
     expect(attempts).toBe(2);

@@ -14,7 +14,7 @@ import {
   type ValidationReport,
 } from "@ci-agent/shared";
 
-import { ApiError, getReviewView, postReviewViewAction, regenerateReviewView, reportReviewViewOpened, startReviewView } from "../../api.ts";
+import { ApiError, getReviewView, postReviewViewAction, rebuildReviewViewTypes, regenerateReviewView, reportReviewViewOpened, startReviewView } from "../../api.ts";
 import { useTheme } from "../../hooks.ts";
 import { AdoptPanel } from "./AdoptPanel.tsx";
 import { ComparePage, PreviousSuggestions, VersionPicker, ViewTokens, useVersions } from "./CompareViews.tsx";
@@ -1125,7 +1125,7 @@ function ReviewWorkspace({
       unindexed,
       paneProps: hoverCard.paneProps,
       peekRowId: hoverCard.peek?.rowId ?? null,
-      ...(hoverFiles.active && diff.headSha === view.headSha && {
+      ...((hoverFiles.active || (!comparison && data.capabilities.rebuildTypes)) && diff.headSha === view.headSha && {
         openFileReferences: (anchor: HTMLElement) => hoverCard.peek?.anchor === anchor ? hoverCard.closePeek() : hoverCard.openPeek(anchor, [], "references"),
       }),
     },
@@ -1644,6 +1644,7 @@ function ReviewWorkspace({
         <HoverCardLayer
           key={positionScope}
           context={{ viewId: view.id, positionScope, componentDoc: backend.componentDoc, definition: symbolReads.definition,
+            ...(!comparison && data.capabilities.rebuildTypes && { rebuildTypes: () => rebuildReviewViewTypes(view.id, view.headSha, view.viewTaskId) }),
             references: symbolReads.references, referenceSource: symbolReads.referenceSource, ...(!comparison && { lookup: backend.lookup }),
             files: diff.files, index, page, depth, numbers, units: content.units, projectUrl, headSha: diff.headSha, baseSha: diff.baseSha, changeFiles }}
           controller={hoverCard}

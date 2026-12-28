@@ -152,7 +152,14 @@ if (location.pathname === "/reviews/signed-out") {
   const fileButton = document.querySelector('[data-tok="destination#file"]');
   const moduleToken = document.querySelector('[data-tok="origin#1"]');
   for (const anchor of [fileButton, moduleToken]) {
-    if (anchor === fileButton) anchor.click();
+    if (anchor === fileButton) {
+      anchor.click();
+      const rebuild = () => [...document.querySelectorAll(".rv-refs-message button")].find(button => button.textContent === "重建类型信息");
+      await wait(rebuild, "a missing file index must offer a rebuild");
+      if (document.querySelector(".rv-refs-message").textContent.includes("未找到引用")) throw new Error("missing index shown as empty");
+      rebuild().click();
+      await wait(() => document.querySelector(".rv-refs-pending"), "type rebuild did not start");
+    }
     else pressKey(anchor, "Enter", { altKey: true, shiftKey: true });
     await wait(() => document.querySelector(".rv-refs-preview .rv-def-peek-code")?.textContent.includes("./b") &&
       document.querySelector(".rv-refs-summary")?.textContent.includes("1 处"), "file reference preview missing");
@@ -754,7 +761,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
           text: !i ? row ? 'import "./b";' : "target();" : row === count - 1 ? "function target() {}" : "const item" + row + " = " + row + ";" })),
       }] };
   });
-  const navigationView = { ...withoutIndex, view: { ...base.view, id: "jump-navigation", mergeRequestIid: 17, status: "READY" },
+  const navigationView = { ...withoutIndex, capabilities: { ...base.capabilities, rebuildTypes: true }, view: { ...base.view, id: "jump-navigation", mergeRequestIid: 17, status: "READY" },
     diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: navFiles }, hover: { ...hover!, status: "ready", headSha: base.view.headSha,
       source: { ts: { tool: "TypeScript", version: "5.9" } }, indexedFileIds: ["origin"], unindexedFiles: [] } };
   const fileId = "fold-file";
@@ -799,17 +806,27 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
   let stops = 0;
   let retried: unknown;
   let regenerations = 0;
+  let typeRebuild: "missing" | "pending" | "ready" = "missing";
   const server = createServer((req, res) => {
     if (req.url?.startsWith("/api/review-views/jump-navigation")) {
       const url = new URL(req.url, "http://localhost");
       const send = (data: unknown) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(data));
       if (url.pathname.endsWith("/jump-navigation")) return send(navigationView);
+      if (req.method === "POST" && url.pathname.endsWith("/rebuild-types")) {
+        typeRebuild = "pending";
+        return send({ status: "pending" });
+      }
       if (url.pathname.endsWith("/files/origin")) return send({ hunks: navFiles[0]!.hunks,
         hover: { diagnostics: [], tokens: [{ line: 1, col: 1, len: 6, hover: "function target(): void",
           def: { fileId: "destination", path: "b.ts", line: 96 } },
           { line: 2, col: 9, len: 3, hover: 'module "b.ts"', def: { fileId: "destination", path: "b.ts", line: 1, module: true } }] } });
       const file = url.searchParams.get("fileId"), token = url.searchParams.get("token");
       if ((file === "origin" && token === "1") || (file === "destination" && token === "file")) {
+        if (url.pathname.endsWith("/references") && token === "file" && typeRebuild !== "ready") {
+          const status = typeRebuild === "pending" ? "pending" : "none";
+          if (status === "pending") typeRebuild = "ready";
+          return send({ status, files: [], total: 0, listed: 0, changed: 0 });
+        }
         if (url.pathname.endsWith("/references")) return send({ status: "ready", source: "precise", total: 1, listed: 1, changed: 1,
           files: [{ path: "a.ts", fileId: "origin", refs: [{ id: 0, where: "changed", line: 2, col: 9, len: 3 }] }] });
         const source = url.pathname.endsWith("/references/source");
@@ -1033,7 +1050,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     const observed = await Promise.race([
       receipt,
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No review hover browser receipt")), 28_000); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No review hover browser receipt")), 36_000); }),
     ]);
     console.log("Review hover browser receipt", observed);
     expect(observed).toEqual({ signedOutDesktop: true, signedOutMobile: true, absentQuiet: true, historical: true, waiting: true, unavailableWithoutReady: true,
@@ -1077,4 +1094,4 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
-}, 35_000);
+}, 45_000);

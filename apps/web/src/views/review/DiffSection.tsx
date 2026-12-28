@@ -1753,7 +1753,7 @@ function FileDiff({ file, unitHunks }: { file: DiffFile; unitHunks: DiffHunk[] |
           </code>
         </a>
         <CopyPathButton text={path} />
-        {env.hover.openFileReferences && !env.hover.unindexed.has(file.fileId) && reviewFileDefinition(file) && (
+        {env.hover.openFileReferences && reviewFileDefinition(file) && (
           <button type="button" className="rv-text-button" aria-label={`查看文件引用 ${path}`} aria-expanded={showingReferences}
             data-tok={`${file.fileId}#file`} onClick={event => env.hover.openFileReferences?.(event.currentTarget)}>
             查看文件引用

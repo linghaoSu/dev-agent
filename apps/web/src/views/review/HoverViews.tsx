@@ -785,6 +785,7 @@ export interface HoverCardContext {
   definition: (request: ReviewViewDefinitionRequest) => Promise<ReviewViewDefinitionSource>;
   /** §18.8.19 the lookup route (or the dev sample's); absent: the peek's code is not hoverable. */
   lookup?: LookupCaller;
+  rebuildTypes?: () => Promise<void>;
   /** §18.8.18 the references routes (or the dev sample's); absent: the peek has no「引用」tab. */
   references?: (request: ReviewViewDefinitionRequest, retry?: boolean) => Promise<ReviewViewReferences>;
   referenceSource?: (request: ReviewViewDefinitionRequest & { path: string; line: number }) => Promise<ReviewViewDefinitionSource>;
@@ -1287,8 +1288,8 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
       const key = referencesCacheKey(context.viewId, request);
       if (fresh || retry) referencesCache.forget(key);
       return referencesCache.get(key, () => references(request, retry)).then((answer) => {
-        // A pending answer is not kept: the next ask (the tab polling, another open) reads again.
-        if (answer.status === "pending") referencesCache.forget(key);
+        // Another reader can rebuild the index while this view stays open.
+        if (answer.status !== "ready" || answer.partial) referencesCache.forget(key);
         return answer;
       });
     },
@@ -1523,6 +1524,7 @@ export function HoverCardLayer({ controller, hover, context, scrollRoot }: { con
       ? {
           load: loadReferences,
           loadSource: loadReferenceSource,
+          ...(!lastChain && level.def?.module && defPeek.side === "new" && context.rebuildTypes && { rebuildTypes: context.rebuildTypes }),
           ...(peekToken && { here: { path: peekPath, line: peekToken.line } }),
           placeTarget: (path: string, place: ReviewViewReferencePlace) => {
             const fileId = defPeek.side === "old"

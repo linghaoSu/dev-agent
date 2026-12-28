@@ -496,6 +496,32 @@ describe("§18.8.3 hover index in the view and file responses", () => {
     return fixture;
   }
 
+  it("only a developer can rebuild the current type index, keeping the published review intact", async () => {
+    const { store, view, enqueued, review } = await readyWithDiff();
+    const url = `/api/review-views/${view.id}`;
+    const read = (level: number) => app!.inject({ method: "GET", url, headers: { "x-level": level } });
+    const rebuild = (level: number, headSha = HEAD, viewTaskId?: string) => app!.inject({
+      method: "POST", url: url + "/rebuild-types", headers: { "x-level": level }, payload: { headSha, viewTaskId },
+    });
+    expect((await read(20)).json().capabilities.rebuildTypes).toBeUndefined();
+    expect((await read(30)).json().capabilities.rebuildTypes).toBe(true);
+    expect((await rebuild(20)).statusCode).toBe(403);
+    expect((await rebuild(30, "stale")).statusCode).toBe(409);
+    expect((await rebuild(30, HEAD, "stale-task")).statusCode).toBe(409);
+    expect(enqueued).toHaveLength(0);
+    const before = await store.getReviewView(view.id);
+    expect((await rebuild(30)).statusCode).toBe(202);
+    expect((await rebuild(30)).statusCode).toBe(202);
+    expect(enqueued).toHaveLength(1);
+    expect(await store.getTask(enqueued[0]!)).toMatchObject({
+      trigger: "MR_REVIEW_VIEW_HOVER", headSha: HEAD, payload: { reviewViewHover: { viewId: view.id, reviewTaskId: review.id, handoff: "published" } },
+    });
+    expect((await read(30)).json().hover.status).toBe("pending");
+    expect(await store.getReviewView(view.id)).toEqual(before);
+    await store.updateReviewView(view.id, { status: "SUPERSEDED" });
+    expect((await rebuild(30)).statusCode).toBe(409);
+  });
+
   it("carries only the summary on the view, and the file's slice on /files/:fileId", async () => {
     const { store, view } = await readyWithDiff();
     await store.saveReviewViewHover(view.id, { status: "ready", summary, files: { f1: hoverFile } });

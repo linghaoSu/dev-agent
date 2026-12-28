@@ -106,7 +106,7 @@ export function createReviewViewModule(deps: ReviewViewModuleDeps): CapabilityMo
         botUsername: config.botUsername,
         blobMaxBytes: reviewViewConfig(config).blobMaxBytes,
         // review-view-design §18.8.14 the peek reads a dependency's whole file from the hover cache (the same path in this container).
-        ...(hover ? { hoverCacheRoot: ports.storage.dataRoot("cache") } : {}),
+        ...(hover ? { hoverConfig: hover, hoverCacheRoot: ports.storage.dataRoot("cache") } : {}),
         // review-view-design §18.8.18 references without a precise answer come from the head's code index.
         ...(codeIndexStore ? { codeIndexStore } : {}),
         // review-view-design §18.8.19 the peek's whole-file lookups.

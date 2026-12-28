@@ -28,7 +28,7 @@ import {
 import { outputFilterResultOf } from "../../../review-task-payload.ts";
 
 import { actorIdentityFromOAuth } from "../../../actor-identity.ts";
-import { DEFAULT_RETENTION_CONFIG, defaultReviewViewHoverConfig, effectiveReviewViewTtlDays, reviewViewConfig, type AppConfig } from "../../../config.ts";
+import { DEFAULT_RETENTION_CONFIG, effectiveReviewViewTtlDays, reviewViewConfig, reviewViewHoverConfig, type AppConfig } from "../../../config.ts";
 import type { CodeIndexStore } from "../../../services/code-index/code-index.ts";
 import { routeTableOf } from "../code-index-routes.ts";
 import { comparableView, rangeDiff, reviewViewVersions, structuralDiff } from "../compare.ts";
@@ -47,10 +47,9 @@ import { changedLinesOf, isComparableSha, isSha, reviewViewDiffKey } from "../co
 import { comparisonHoverFile } from "../comparison-hover.ts";
 import { ensureReviewViewDiffTask, type EnsureReviewViewDiffTaskInput } from "../diff-task.ts";
 import { carryViewerState, REVIEW_VIEW_LINEAGE_MAX_HOPS, type LineageLink } from "../lineage.ts";
-import { currentViewCheck, hoverBackfillCapMs, type CurrentViewStore } from "../hover.ts";
-import { presentHoverSummary } from "../hover-index.ts";
+import { currentViewCheck, type CurrentViewStore } from "../hover.ts";
 import { reviewViewHoverDiffRef, type ReviewViewHoverDiffStore } from "../hover-diff-store.ts";
-import { activeReviewViewHoverTask, hasActiveReviewViewHoverTask, reviewViewHoverTaskPayloadOf } from "../hover-task.ts";
+import { activeReviewViewHoverTask, ensureReviewViewHoverTask, readHoverSummary, reviewViewHoverTaskPayloadOf } from "../hover-task.ts";
 import { withReviewGroups } from "../normalize.ts";
 import { withReadabilityDefaults } from "../readability.ts";
 import {
@@ -84,7 +83,7 @@ type ViewRoutesStore = Pick<TaskQueueStore, "getTask">
   & CurrentViewStore
   & EnsureReviewViewDiffTaskInput["store"]
   & Parameters<typeof estimateReviewViewDuration>[0]
-  & Parameters<typeof hasActiveReviewViewHoverTask>[0];
+  & Parameters<typeof ensureReviewViewHoverTask>[0]["store"];
 
 /**
  * MR review view read API, per-file diff lines and regenerate
@@ -164,6 +163,7 @@ const START_BLOCK_ERROR: Record<ReviewViewStartBlock, string> = {
 
 export function registerReviewViewRoutes(fastify: FastifyInstance, deps: ReviewViewRoutesDeps): void {
   const { store, config, tasks } = deps;
+  const referencesEnabled = (reviewViewHoverConfig(config)?.referencesBudgetMs ?? 0) > 0;
 
   /**
    * §20.6: who started the latest generation and how long it may take, and for
@@ -251,19 +251,11 @@ export function registerReviewViewRoutes(fastify: FastifyInstance, deps: ReviewV
     // §18.8.3: only the summary rides on the view; file slices come with GET …/files/:fileId.
     // Only a current view gets it (§18.8.3: no historical one, nor one with a newer READY view),
     // whatever a row not yet cleaned up still holds.
-    const storedHover = view.diff && !(await currentViewCheck(store, view)) ? await store.getReviewViewHoverSummary(view.id) : undefined;
-    // §18.8.5: a pending row whose run was lost to a restart, or the pre-backfill wording, read as they now mean.
-    // A row with an active hover task behind it (queued for a slot, or running) is never read as lost.
-    const hoverTaskActive = storedHover?.status === "pending" && await hasActiveReviewViewHoverTask(store, view);
-    const hover = storedHover && hoverTaskActive
-      ? storedHover
-      : storedHover
-      ? presentHoverSummary(storedHover, {
-          now: new Date(),
-          capMs: hoverBackfillCapMs(config.reviewViewHover ?? defaultReviewViewHoverConfig("")),
-          closed: view.status === "CLOSED",
-        })
-      : undefined;
+    const current = view.diff && !(await currentViewCheck(store, view));
+    const hover = current ? await readHoverSummary(store, view, config.reviewViewHover) : undefined;
+    const isDeveloper = await deps.hasProjectAccess(request, view.projectId, DEVELOPER_ACCESS);
+    const rebuildTypes = isDeveloper && referencesEnabled && current && view.status === "READY" &&
+      lifecycleOpen && lifecycle.headSha === view.headSha && view.diff?.headSha === view.headSha;
     const privateQuestions = (view.status === "READY" || view.status === "SUPERSEDED") && lifecycleOpen && user &&
       await deps.privateQuestionsAvailable?.(request, view.id);
     const body: ReviewViewResponse = {
@@ -273,13 +265,13 @@ export function registerReviewViewRoutes(fastify: FastifyInstance, deps: ReviewV
         : null,
       capabilities: { ...reviewViewCapabilities(view.status, {
         lifecycleOpen,
-        isDeveloper: await deps.hasProjectAccess(request, view.projectId, DEVELOPER_ACCESS),
+        isDeveloper,
         hasWriteOAuth: Boolean(user && hasWriteScope(user)),
         isLoggedIn: Boolean(user),
         hasSuggestionItems: Boolean(content?.units.some((unit) => unit.suggestion.items.length > 0)),
         actionsAvailable: REVIEW_VIEW_ACTIONS_AVAILABLE,
         hasDiff: Boolean(view.diff),
-      }), ...(privateQuestions === "history" ? { privateQuestionHistory: true }
+      }), ...(rebuildTypes && { rebuildTypes: true }), ...(privateQuestions === "history" ? { privateQuestionHistory: true }
         : privateQuestions === "read" ? { reviewQuestionsReadOnly: true } : privateQuestions ? { privateQuestions: true } : {}) },
       ...(diff ? { diff: diff.diff, ...(diff.linesOmitted ? { diffLinesOmitted: true } : {}) } : {}),
       // §13.9: from the full snapshot, lines included, whatever the response omits.
@@ -710,6 +702,41 @@ export function registerReviewViewRoutes(fastify: FastifyInstance, deps: ReviewV
   /** The task an explanation copies its project, MR and agent from: the newer view's task, else its review. */
   const compareSourceTask = async (view: ReviewViewRecord) =>
     (view.viewTaskId ? await store.getTask(view.viewTaskId) : undefined) ?? await store.getTask(view.reviewTaskId);
+
+  fastify.post("/api/review-views/:id/rebuild-types", async (request, reply) => {
+    const view = await readableView(request, reply);
+    if (!view) return reply;
+    if (!(await deps.hasProjectAccess(request, view.projectId, DEVELOPER_ACCESS))) {
+      return reply.code(403).send({ error: "forbidden", message: "重建类型信息需要 Developer 及以上项目权限" });
+    }
+    const body = request.body as { headSha?: unknown; viewTaskId?: unknown } | undefined;
+    if (view.status !== "READY" || !view.diff || body?.headSha !== view.headSha ||
+      (body.viewTaskId ?? null) !== (view.viewTaskId ?? null) || await currentViewCheck(store, view, true)) {
+      return reply.code(409).send({ error: "not_current", message: "审查版本已变化，请刷新后重试" });
+    }
+    if (!referencesEnabled) return reply.code(409).send({ error: "disabled", message: "未启用类型信息或引用生成" });
+    const producer = view.viewTaskId ? await store.getTask(view.viewTaskId) : undefined;
+    const sourceTask = producer ?? await store.getTask(view.reviewTaskId);
+    if (!sourceTask || !reviewViewHoverDiffRef(view, sourceTask, producer?.id)) {
+      return reply.code(409).send({ error: "missing_source", message: "找不到当前版本的原始任务" });
+    }
+    const user = oauthUserFromRequest(request);
+    const actor = user ? actorIdentityFromOAuth(user, config.gitlabUrl) : undefined;
+    const result = await ensureReviewViewHoverTask({
+      store, tasks, view, diff: view.diff, sourceTask: actor ? { ...sourceTask, triggerActor: actor } : sourceTask,
+      nonce: `rebuild:${view.viewTaskId ?? view.reviewTaskId}`, handoff: "published",
+    });
+    if (!result) return reply.code(409).send({ error: "not_available", message: "当前版本没有可重建的类型信息" });
+    if (result.created) {
+      const taskId = result.task.id;
+      await deps.enqueueTask(taskId).catch(error => request.log.warn({ err: error, taskId }, "hover rebuild awaiting queue recovery"));
+      await store.createAuditEvent({
+        ...(actor ? { actor } : {}), action: "rerun", source: "console", result: "queued", taskId,
+        projectId: view.projectId, mergeRequestIid: view.mergeRequestIid, detail: `重建审查视图类型信息 ${view.id}`,
+      }).catch(() => undefined);
+    }
+    return reply.code(202).send({ status: "pending" });
+  });
 
   fastify.post("/api/review-views/:id/regenerate", async (request, reply) => {
     const found = await readableView(request, reply);

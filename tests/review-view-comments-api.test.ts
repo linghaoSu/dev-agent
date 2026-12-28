@@ -1851,6 +1851,7 @@ describe("GET /api/review-views/:id/references (§18.8.18)", () => {
       const { view } = await setupRefs({ lookup: service, native });
       const response = await inject("GET", url(view.id, "fileId=f1&token=file"), undefined, READER);
       expect(response.json()).toMatchObject(native ? { status: "none" } : { source: "ondemand", total: 1 });
+      if (!native) expect(asked[0]?.target.from).toBe("src/a.ts");
       expect(asked.map(a => [a.kind, a.target.file])).toEqual(native ? [] : [["fileReferences", { kind: "repo", path: "src/a.ts" }]]);
     });
 
