@@ -290,6 +290,10 @@ if (location.pathname === "/reviews/signed-out") {
   preview().querySelector(".rv-ev-cited code").click();
   if (detail() || !selection.toString().includes("new line")) throw new Error("copying the preview opened the dialog");
   selection.removeAllRanges();
+  if (${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) {
+    citation().dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
+    await wait(() => !preview(), "synthetic hover did not close before the mouse test");
+  }
   await captureChat("preview");
   if (!${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) {
     const foot = preview().querySelector(".rv-ev-preview-foot");
@@ -893,7 +897,10 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       const origin = "http://127.0.0.1:" + req.socket.localPort;
       void captureConsoleVisual(profile, origin, "review", `private-question-desktop-${theme}.png`, undefined,
         { width: 1440, height: 900, ...(theme === "preview" && {
-          hover: ".rv-ev-preview[data-question] .rv-ev-preview-foot", clickAfterCapture: true,
+          scrollTo: '[data-evidence-id="chat-private-answer-0"]',
+          hover: '[data-evidence-id="chat-private-answer-0"]',
+          clickAfterCapture: ".rv-ev-preview[data-question] .rv-ev-preview-foot",
+          check: 'document.querySelector(".rv-ev-preview[data-question] .rv-ev-preview-foot:hover") !== null',
         }) }).then(() => res.writeHead(204).end(), error => {
           console.error(error);
           res.writeHead(500).end();

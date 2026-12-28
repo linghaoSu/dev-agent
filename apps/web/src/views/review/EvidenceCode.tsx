@@ -292,6 +292,12 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById, onOpen }: {
       if (backend.question && event.target instanceof Node && boxRef.current?.contains(event.target)) return;
       hide();
     };
+    const scroll = (event: Event) => {
+      // A sticky chat is independent of scrolling code panes and other page controls.
+      const pane = event.target;
+      if (!backend.question || (pane instanceof Element && pane.closest(".rv-question-dialog") &&
+          (!targetRef.current || pane.contains(targetRef.current.anchor)))) hide();
+    };
     const keydown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape" && targetRef.current) {
         event.preventDefault();
@@ -305,7 +311,7 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById, onOpen }: {
     document.addEventListener("focusin", focusin);
     document.addEventListener("pointerdown", pointerdown);
     document.addEventListener("keydown", keydown, true);
-    document.addEventListener("scroll", hide, true);
+    document.addEventListener("scroll", scroll, true);
     return () => {
       hide();
       document.removeEventListener("pointerover", pointerover);
@@ -314,7 +320,7 @@ export function EvidenceHoverLayer({ backend, viewId, evidenceById, onOpen }: {
       document.removeEventListener("focusin", focusin);
       document.removeEventListener("pointerdown", pointerdown);
       document.removeEventListener("keydown", keydown, true);
-      document.removeEventListener("scroll", hide, true);
+      document.removeEventListener("scroll", scroll, true);
     };
   }, [backend.question]);
 

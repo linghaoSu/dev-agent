@@ -14,7 +14,7 @@ export const consoleVisualChromeArgs = root ? ["--remote-debugging-port=0"] : []
 export async function captureConsoleVisual(
   profile: string, fixtureOrigin: string, area: string, screenshotName: string,
   clip?: { x: number; y: number; width: number; height: number },
-  viewport?: { width: number; height: number; scrollTo?: string; hover?: string; clickAfterCapture?: boolean; check?: string },
+  viewport?: { width: number; height: number; scrollTo?: string; hover?: string; clickAfterCapture?: string; check?: string },
 ): Promise<void> {
   if (!root) return;
   if (!/^[a-z0-9-]+$/.test(area) || !/^[a-z0-9-]+\.png$/.test(screenshotName) ||
@@ -91,10 +91,32 @@ export async function captureConsoleVisual(
         if (message.id === 3 && viewport?.hover) {
           const point = message.result?.result?.value;
           if (!point || typeof point !== "object" || !("x" in point)) return reject(new Error("Console hover target was unavailable"));
-          if (viewport.clickAfterCapture) click = point;
           return send(4, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
         }
-        if (message.id === 4) return send(5, "Runtime.evaluate", {
+        if (message.id === 4 && viewport?.clickAfterCapture) return send(11, "Runtime.evaluate", {
+          expression: `new Promise(resolve => {
+            const start = performance.now();
+            const locate = () => {
+              const button = document.querySelector(${JSON.stringify(viewport.clickAfterCapture)});
+              if (button && getComputedStyle(button).visibility === "visible") {
+                const rect = button.getBoundingClientRect();
+                const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+                if (button.contains(document.elementFromPoint(x, y))) return resolve({ x, y });
+              }
+              if (performance.now() - start > 2500) return resolve(false);
+              requestAnimationFrame(locate);
+            };
+            locate();
+          })`,
+          awaitPromise: true, returnByValue: true,
+        });
+        if (message.id === 11) {
+          const point = message.result?.result?.value;
+          if (!point || typeof point !== "object" || !("x" in point)) return reject(failure("Hover did not reveal a clickable target"));
+          click = point;
+          return send(12, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+        }
+        if (message.id === 4 || message.id === 12) return send(5, "Runtime.evaluate", {
           expression: `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(${viewport?.check ?? "true"}))))`,
           awaitPromise: true, returnByValue: true,
         });
