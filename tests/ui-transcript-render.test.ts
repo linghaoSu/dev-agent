@@ -397,7 +397,8 @@ describe("task transcript rendering", () => {
     const source = readFileSync(new URL("../apps/web/src/components/ai-elements/markdown.tsx", import.meta.url), "utf8");
 
     expect(source).toContain("controls={{ code: false }}");
-    expect(source).toContain("components={COMPONENTS}");
+    expect(source).toContain("components={privateAnswer ? PRIVATE_COMPONENTS : COMPONENTS}");
+    expect(source).toContain("const PRIVATE_COMPONENTS = { ...COMPONENTS, a: PrivateAnchor }");
 
     const html = renderToStaticMarkup(createElement(MarkdownCode, {
       "data-block": "true",

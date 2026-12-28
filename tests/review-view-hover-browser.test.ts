@@ -235,15 +235,23 @@ if (location.pathname === "/reviews/signed-out") {
   const citation = () => document.querySelector(questionDialog + ' .rv-claim[data-evidence-id="chat-private-answer-0"]');
   await wait(citation, "answer citations missing");
   const detail = () => document.querySelector(".rv-ev-dialog[open]");
+  const captureChat = async name => {
+    if (!${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) return;
+    await document.fonts.ready;
+    if (!(await fetch("/private-dialog-" + name)).ok) throw new Error("Private dialog capture failed: " + name);
+  };
   if (matchMedia("(hover: hover)").matches) {
+    citation().scrollIntoView({ block: "center" });
     citation().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
     await wait(() => document.querySelector(".rv-ev-preview")?.textContent.includes("new line"), "citation hover preview missing");
+    await captureChat("preview");
   }
   citation().focus();
   citation().click();
   await wait(() => detail()?.textContent.includes("new line"), "changed source did not open");
   detail().querySelector('[aria-label="下一条证据"]').click();
   await wait(() => detail()?.textContent.includes("unchanged caller") && detail().textContent.includes("diff 外"), "unchanged source missing");
+  await captureChat("source");
   pressKey(detail().querySelector(".rv-ev-frame"), "ArrowLeft");
   await wait(() => detail()?.textContent.includes("new line"), "first source not restored");
   detail().querySelector('[aria-label="关闭证据详情"]').click();
@@ -304,11 +312,7 @@ if (location.pathname === "/reviews/signed-out") {
       throw new Error("Private question overflow: " + theme);
     }
     body.scrollTop = body.scrollHeight;
-    if (${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) {
-      await document.fonts.ready;
-      const captured = await fetch("/private-dialog-" + theme);
-      if (!captured.ok) throw new Error("Private dialog capture failed: " + theme);
-    }
+    await captureChat(theme);
   }
   if (savedTheme === undefined) delete page.dataset.theme;
   else page.dataset.theme = savedTheme;
@@ -776,7 +780,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         return send({ start, end, totalLines: 6, lines: ["const a = 1;", "const b = 2;", ""].slice(start - 1, end) });
       }
     }
-    const theme = /^\/private-dialog-(light|dark)$/.exec(req.url ?? "")?.[1];
+    const theme = /^\/private-dialog-(light|dark|preview|source)$/.exec(req.url ?? "")?.[1];
     if (theme && process.env.CONSOLE_VISUAL_ARTIFACTS) {
       const origin = "http://127.0.0.1:" + req.socket.localPort;
       void captureConsoleVisual(profile, origin, "review", `private-question-desktop-${theme}.png`, undefined,
@@ -878,17 +882,23 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         .end(JSON.stringify({ id: "regenerate-source", status: "GENERATING", viewTaskId: "regenerated-view-task" }));
       return;
     }
-    if (req.url === "/api/review-views/private-selection") {
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(selectionView));
-      return;
+    if (req.url?.startsWith("/api/review-views/private-selection")) {
+      const url = new URL(req.url, "http://localhost");
+      const send = (data: unknown) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+      if (url.pathname.endsWith("/private-selection")) return send(selectionView);
+      if (url.pathname.endsWith("/discussions")) return send({ currentUser: base.currentUser, discussions: [] });
+      if (url.pathname.endsWith("/drafts")) return send([]);
+      if (url.pathname.endsWith("/files/question-file")) return send({ hunks: renamed.hunks });
     }
     if (req.url?.startsWith("/api/review-views/private-selection/questions/private-answer/source?")) {
       const changed = req.url.endsWith("index=0");
       const line = changed ? 12 : 2;
+      const start = changed ? line : 1;
+      const lines = changed ? ["new line"] : ["export function formatLabel(text: string) {", "  // unchanged caller", "  return text.trim();", "}"];
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true, source: {
         ...(changed ? { origin: "diff", fileId: renamed.fileId, path: renamed.newPath } : { origin: "repo", path: "lib/caller.ts" }),
         side: "new", sha: position.headSha, declStart: line, declEnd: line, nameLine: line,
-        start: line, end: line, totalLines: line, lines: [changed ? "new line" : "unchanged caller"],
+        start, end: start + lines.length - 1, totalLines: start + lines.length - 1, lines,
       } }));
       return;
     }

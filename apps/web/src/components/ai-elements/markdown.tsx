@@ -132,8 +132,8 @@ function PrivateAnchor({ href, children }: ComponentProps<"a"> & { node?: unknow
   const render = useContext(PrivateLink);
   return <>{href && render ? render(href, children) : children}</>;
 }
+const PRIVATE_COMPONENTS = { ...COMPONENTS, a: PrivateAnchor };
 const PRIVATE_PROSE = {
-  components: { ...COMPONENTS, a: PrivateAnchor },
   skipHtml: true, unwrapDisallowed: true,
   allowedElements: ["a", "p", "strong", "em", "s", "del", "code", "pre", "ul", "ol", "li", "blockquote",
     "h1", "h2", "h3", "h4", "h5", "h6", "hr", "br", "table", "thead", "tbody", "tr", "th", "td"],
@@ -145,7 +145,7 @@ export function Markdown({ children, className, isStreaming = false, privateAnsw
       <Suspense fallback={<PlainText>{children}</PlainText>}>
         <PrivateLink.Provider value={privateLink}>
           <Streamdown
-            components={COMPONENTS}
+            components={privateAnswer ? PRIVATE_COMPONENTS : COMPONENTS}
             {...(privateAnswer ? PRIVATE_PROSE : {})}
             // Streamdown's code header/copy/download chrome is replaced wholesale
             // by CodeBlock's own copy button, so its controls must be off or both
