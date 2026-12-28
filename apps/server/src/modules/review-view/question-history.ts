@@ -11,10 +11,10 @@ const maxBytes = 16 * 1024;
 // Older turns could only use the viewer's own credential. Allow that exact
 // choice to continue after the gateway upgrade, without mixing project grants.
 export function sameQuestionProvider(previous: Prisma.Sql, current: Prisma.Sql) {
-  const unpinned = Prisma.sql`(${current} - 'credentialBindingId' - 'credentialOwnerGitlabUserId')`;
-  return Prisma.sql`(${previous} = ${current} OR (
-    ${current}->>'credentialOwnerGitlabUserId' = q."gitlabUserId"::text
-    AND ${previous} = CASE WHEN ${current}->>'gateway' = 'codex-native-oauth'
+  const unpinned = Prisma.sql`((${current}) - 'credentialBindingId' - 'credentialOwnerGitlabUserId')`;
+  return Prisma.sql`((${previous}) = (${current}) OR (
+    (${current})->>'credentialOwnerGitlabUserId' = q."gitlabUserId"::text
+    AND (${previous}) = CASE WHEN (${current})->>'gateway' = 'codex-native-oauth'
       THEN (${unpinned} - 'gateway') || '{"actual":"native"}'::jsonb
       ELSE ${unpinned} END
   ))`;
