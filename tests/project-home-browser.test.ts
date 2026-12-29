@@ -571,16 +571,27 @@ async function applyDates(from, to) {
 
 async function checkUsageSession(href) {
   const task = { id: "fixture-usage", agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
+    mergeRequest: { iid: 10, title: "Review table columns" },
     createdAt: since, updatedAt: since, project: { id: 123, pathWithNamespace: "sample/frontend/project-123" } };
+  const other = { ...task, id: "fixture-other", mergeRequest: { iid: 11, title: "Review table filters" } };
+  const groups = [task, other].map(latestTask => ({
+    key: "mr:123:" + latestTask.mergeRequest.iid, kind: "mr", ...latestTask.mergeRequest, project: task.project,
+    latestTask, taskCount: 1, expandable: false, lastActivityAt: since,
+  }));
   const originalFetch = window.fetch;
   const OriginalSocket = window.WebSocket;
   let opening, terminalRequests = 0;
   window.fetch = (input, options) => {
-    const path = new URL(input, location.origin).pathname;
+    const { pathname: path, searchParams } = new URL(input, location.origin);
+    if (path === "/api/task-groups" && searchParams.get("project") === "123")
+      return Promise.resolve(Response.json({ groups, statusCounts: { all: 2, completed: 2, running: 0, failed: 0, blocked: 0 } }));
+    if (path === "/api/tasks/fixture-other") return Promise.resolve(Response.json({
+      task: other, logs: [], auditEvents: [], skills: [], sessionTerminalOpen: true,
+    }));
     if (path === "/api/tasks/fixture-usage") return Promise.resolve(Response.json({
       task, logs: [], auditEvents: [], skills: [], sessionTerminalOpen: true, session: opening,
     }));
-    if (path.startsWith("/api/tasks/fixture-usage/session")) terminalRequests++;
+    if (path.startsWith("/api/tasks/") && path.includes("/session")) terminalRequests++;
     return originalFetch(input, options);
   };
   window.WebSocket = class extends OriginalSocket {
@@ -597,12 +608,28 @@ async function checkUsageSession(href) {
     ["c".repeat(16), "OPEN", "这次会话已结束或已被替换"],
   ]) {
     opening = { id: "retained-opening", sessionRef, status, gitlabUsername: "alice", expiresAt: "2099-01-01T00:00:00Z" };
-    browse(href);
+    if (sessionRef === usageSessionRef) browse(href);
+    else history.back();
     await waitFor(() => notice()?.includes(expected), "Usage link did not show " + expected);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (notice().includes("我的终端会话") !== (sessionRef === usageSessionRef)) throw new Error("Usage linked to a different opening");
     if (terminalRequests || document.querySelector(".webtty")) throw new Error("Inspecting usage started a terminal");
-    browse("/tasks");
+    if (status === "CLOSED") {
+      // The linked task can still use its terminal tab on request, without reopening the session.
+      document.querySelector("#task-detail-tab-terminal").click();
+      await waitFor(() => document.querySelector(".terminal-session-actions")?.textContent.includes("重新开启会话"),
+        "The usage link blocked a manual tab selection");
+      // Leave another task on its terminal tab before going back to the replaced session.
+      const otherRow = () => document.querySelector('[data-task-id="fixture-other"]');
+      await waitFor(otherRow, "Missing second task in the project queue");
+      otherRow().click();
+      await waitFor(() => document.querySelector(".detail-title h2")?.textContent === other.mergeRequest.title,
+        "The queue did not select the second task");
+      if (new URL(location.href).searchParams.has("session")) throw new Error("Session link followed a queue selection");
+      document.querySelector("#task-detail-tab-terminal").click();
+      await waitFor(() => document.querySelector(".terminal-session-actions button")?.textContent === "开启会话",
+        "The other task did not keep the manually selected terminal tab");
+    } else browse("/tasks");
     await waitFor(() => !notice(), "Leaving the task retained its session notice");
   }
   window.fetch = originalFetch;

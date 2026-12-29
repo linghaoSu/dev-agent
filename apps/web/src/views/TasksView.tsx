@@ -110,7 +110,9 @@ export function TasksView({
             setMobileDetail(true);
           }}
         />
+        {/* Returning to a usage link must not inherit another task's live terminal tab. */}
         <TaskDetail
+          key={sessionRef ? `${selectedId}:${sessionRef}` : undefined}
           sessionRef={sessionRef}
           recordingRequest={recording?.taskId === selectedId ? recording : undefined}
           onReturnToQueue={() => setMobileDetail(false)}
