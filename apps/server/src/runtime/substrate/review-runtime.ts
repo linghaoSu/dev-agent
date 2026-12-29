@@ -18,6 +18,7 @@ import {
 } from "./actor-capacity.ts";
 import { workerPoolReader, workerPoolSource } from "./worker-pool.ts";
 import { createNativeSessionComposition } from "./session-composition.ts";
+import { createSubstrateProjectTools } from "./project-tools.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
 import { hasSubstrateWorkerWaitMarker } from "../../runner-route.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
@@ -587,6 +588,15 @@ export async function loadSubstrateRuntime(input: {
       changeNoticeProject: review?.changeNotice ? review.project : undefined,
       interactive,
       planActors,
+      projectToolBackend(projectId: number) {
+        const route = [review, ...routes].find(row => row?.project.id === projectId);
+        if (!route || !interactive) return;
+        const { workerSelector, resources, images } = route;
+        const { rules } = reviewEgressSettings({ ...route, playwright: undefined }, input.gitlabBaseUrl, undefined,
+          route.scopedMrImplementation ? undefined : input.globalEgressAllowedHosts);
+        return createSubstrateProjectTools({ control, atespace, workerSelector, resources,
+          helperImage: images.codex, readEndpoint: interactive.readEndpoint, rules });
+      },
       dependencyGoScan,
       nativeViewDiff,
       nativeViewHover,

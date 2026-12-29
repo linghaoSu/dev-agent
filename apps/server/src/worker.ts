@@ -282,6 +282,7 @@ type PrivateQuestionRuntime = {
 };
 
 export interface WorkerPreparationDependencies {
+  projectToolRuntime?: import("./runtime/project-tool-runtime.ts").ProjectToolRuntime;
   ownDockerMrWorkspace?: ReturnType<typeof import("./runtime/docker/mr-workspace-fence.ts").createDockerMrWorkspaceFence>;
   ownDockerDisposableCredential?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerDisposableCredentialOwner>;
   privateQuestions?: PrivateQuestionRuntime;
@@ -348,6 +349,7 @@ export interface WorkerPreparationDependencies {
 }
 
 export interface CreateWorkerForQueueInput {
+  projectToolRuntime?: WorkerPreparationDependencies["projectToolRuntime"];
   substrateReview?: WorkerPreparationDependencies["substrateReview"];
   ownDockerMrWorkspace?: WorkerPreparationDependencies["ownDockerMrWorkspace"];
   ownDockerDisposableCredential?: WorkerPreparationDependencies["ownDockerDisposableCredential"];
@@ -440,6 +442,7 @@ export function createWorkerPreparationDependencies({
 }
 
 export function createWorkerForQueue({
+  projectToolRuntime,
   substrateReview,
   ownDockerMrWorkspace,
   ownDockerDisposableCredential,
@@ -489,6 +492,7 @@ export function createWorkerForQueue({
     refreshCredentialQuota,
   });
   if (substrateReview) preparation.substrateReview = substrateReview;
+  if (projectToolRuntime) preparation.projectToolRuntime = projectToolRuntime;
   preparation.ownDockerMrWorkspace = ownDockerMrWorkspace;
   if (receipts) preparation.retainedDockerReceipts = receipts;
   preparation.ownDockerDisposableCredential = ownDockerDisposableCredential;
@@ -572,7 +576,7 @@ export class Worker {
   ) {
     this.workspaceWaits = new WorkspaceWaits(workspaceBusyConfig(config));
     this.dockerTaskRuntime = createDockerTaskRuntime(runner, config, store, preparation.retainedDockerReceipts,
-      () => preparation.workspaceProvider);
+      () => preparation.workspaceProvider, preparation.projectToolRuntime);
   }
 
   /** Tasks waiting for a busy lease: backoff, log summaries, one status note per holder. */
@@ -1534,6 +1538,8 @@ export class Worker {
         ? ["Project instructions omitted for credential safety. Report any checks requiring unavailable credentials as unverified."]
         : [];
       if (visual.warning) warnings.push(visual.warning);
+      warnings.push(...await this.preparation.projectToolRuntime?.prepare(task, runOwner, "substrate", signal,
+        this.taskRedactionSecrets([...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction])) ?? []);
       const { prompt, composition, blockTexts } = buildPromptWithComposition(task, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, contextReuse, undefined, warnings, {
         ...(isAgyPatchTask(task, "plan") ? { agyPatchInstructions } : {}),
         promptLanguage, incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
@@ -2422,6 +2428,11 @@ export class Worker {
         const copilotResponses = providerInjection.copilotResponsesPath && state.issuedProxyToken
           ? { path: providerInjection.copilotResponsesPath, token: state.issuedProxyToken.token } : undefined;
         const { projectPrompt, promptLanguage } = await this.promptPreferences(executionTask);
+        const toolInstructions = await this.preparation.projectToolRuntime?.prepare(
+          executionTask, runOwner, "docker", runnerAbortController.signal,
+          this.taskRedactionSecrets([...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction]),
+          playwrightBrowser && usesDockerPlaywright(this.config, executionTask) ? "none" : this.config.runnerDockerNetwork,
+        ) ?? [];
         const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string): BatchExecutionOptions => {
           const env: Record<string, string> = {
             ...runnerEnvForTask(taskForRun, this.config, injection, Boolean(playwrightBrowser)),
@@ -2448,10 +2459,11 @@ export class Worker {
             runnerContextPreparation.contextReuse,
             env,
             browserReview ? [
+              ...toolInstructions,
               directIssue
                 ? "The project's HTTPS preview shows the deployed version. Record observations as deployed behavior only. Verify unpublished changes separately in the workspace. Never credit a preview observation as verification of those changes."
                 : "This MR matched a visual verification rule. Try a safe interaction on the approved preview for this change, check its result and capture a screenshot. If blocked, continue the review and report what remains unverified.",
-            ] : [],
+            ] : toolInstructions,
             {
               promptLanguage,
               ...(agyProposal ? { agyPatchInstructions } : {}),
@@ -3486,6 +3498,7 @@ export class Worker {
       activeRun = run;
       workspaceExecutionStarted = Boolean(state.releaseDockerMrWorkspace);
       const exitCode = await this.executeRun(state, admitted, run, runnerAbortController).finally(async () => {
+        await this.preparation.projectToolRuntime?.close(taskId, runOwner);
         if (!state.observedRun) return;
         // Losing a claim or a diagnostics write must not retry a successful
         // publication. Unknown evidence is rejected by strict acceptance.
@@ -5782,7 +5795,7 @@ export class Worker {
           credentialId: ensuredInjection.credentialId, taskId: task.id, runOwner, attemptId, engineId,
         })
         : undefined;
-      const closeCredential = await this.dockerTaskRuntime.prepareRetainedWorkspace(options, reserveCredential)
+      const closeCredential = await this.dockerTaskRuntime.prepareRetainedWorkspace(options, reserveCredential, task.project.id)
         .catch(error => { throw new ExecutionPreparationError("runner-start", error); });
       if (closeCredential) onRetainedCredential?.(closeCredential);
       containerEnsured = true;

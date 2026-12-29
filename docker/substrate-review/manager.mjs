@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { dirname } from "node:path";
@@ -569,8 +569,18 @@ try {
     environment = { revision, values: response.values };
     return environment;
   }
-  let result, testApis;
+  let result, testApis, closeProjectTools;
   try {
+    if (input.supportsProjectTools === true) {
+      const { serveProjectTools, projectToolLimit } = await import("./project-tool-socket.ts");
+      closeProjectTools = await serveProjectTools(output + "/project-tools.sock", (command, client) => {
+        const body = JSON.stringify({ targetSha: input.targetSha, nonce: randomUUID(), command });
+        return request(runPath + "/project-tools", {
+          method: "POST", body, signature: signManagerBody(key, input, "project-tools", body),
+          signal: AbortSignal.any([execution, client]), timeoutMs: 285_000, maxJsonBytes: projectToolLimit,
+        });
+      });
+    }
     const marker = process.argv[2] === "manager" ? 3 : 2;
     if (process.argv[marker] === "--review-test-apis") {
       const { startTestApis } = await import("./manager-test-api.mjs");
@@ -636,6 +646,7 @@ try {
     }
   } finally {
     testApis?.close();
+    closeProjectTools?.();
     activityReader?.stop();
     const previewDone = stopPreview?.().catch(() => undefined);
     await seal?.close();

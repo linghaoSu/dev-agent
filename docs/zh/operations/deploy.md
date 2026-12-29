@@ -160,6 +160,28 @@ Compose 主机按完整引用去重准备 Docker 镜像，重试时复用本机�
 - [浏览器预览](./browser-preview)
 - [接入外部 Substrate 控制面](./substrate-external)
 
+## 项目工具缓存与私有镜像 {#project-tools}
+
+每个项目的 Docker 派生镜像和 Substrate ROOTFS 快照分别计量。每个后端默认可用 20 GiB，闲置 14 天后回收，平台上限分别为 100 GiB 和 30 天。参数使用正整数，显式设置的默认值不能超过上限。请保留 Server 的 `GITLAB_USER_TOKEN_ENCRYPTION_KEY`，以便读取已保存的工具安装命令。
+
+将以下字段合并到私有 Compose 配置的 `server` 服务，修改后重新创建该服务。只用公开镜像时可省略凭证配置和目录挂载。
+
+```yaml
+services:
+  server:
+    environment:
+      CI_AGENT_PROJECT_TOOL_DEFAULT_MAX_BYTES: '21474836480'
+      CI_AGENT_PROJECT_TOOL_MAX_BYTES: '107374182400'
+      CI_AGENT_PROJECT_TOOL_DEFAULT_IDLE_DAYS: '14'
+      CI_AGENT_PROJECT_TOOL_MAX_IDLE_DAYS: '30'
+      CI_AGENT_PROJECT_TOOL_PULL_CREDENTIALS: >-
+        [{"id":"team-pull","projectId":42,"repositoryPrefix":"registry.example.invalid/team","dockerConfigDir":"/run/secrets/team-pull"}]
+    volumes:
+      - /etc/dev-agent/team-pull:/run/secrets/team-pull:ro
+```
+
+在挂载目录的 `config.json` 中为 `auths["registry.example.invalid"].auth` 配置仅有拉取权限的凭证。请将目录放在任务工作区之外，避免打入镜像。使用 Substrate 时还需单独为节点授予拉取权限。项目 42 的 Maintainer 可以为 `registry.example.invalid/team` 下的镜像绑定 `team-pull`。控制台只显示凭证 ID 和仓库前缀。
+
 ## 任务浏览器 {#task-browser}
 
 任务浏览器统一使用 Playwright。需要页面验证时，请[配置 Docker 浏览器策略](./browser-preview)或 Substrate 的 Playwright 模板。没有浏览器策略的项目仍可执行静态审查。Docker 浏览器的 HTTP 正向代理与模型出口代理、集群出口网关各自配置。

@@ -888,7 +888,7 @@ try {
       throw new Error("Project preferences opened more than the basic rows");
     const rail = document.querySelector('.scope-rail[aria-label="项目设置分区"]');
     const targets = [...rail.querySelectorAll("button")].map(item => item.getAttribute("aria-controls"));
-    if (targets.join() !== "defaults,credentials,review-settings,project-prompt,ignore-rules,profile-settings" ||
+    if (targets.join() !== "defaults,credentials,review-settings,project-prompt,tool-environments,ignore-rules,profile-settings" ||
         targets.some(id => !document.getElementById(id))) throw new Error("Project navigation does not match available sections");
     if (fromBookmark && !rail.querySelector('[aria-current="location"][aria-controls="ignore-rules"]'))
       throw new Error("Bookmark did not locate ignore rules");

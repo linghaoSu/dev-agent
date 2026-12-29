@@ -160,6 +160,28 @@ In **Compose release installation**, look for a successful `published-guide` job
 - [Browser preview](./browser-preview)
 - [Connect an external Substrate control plane](./substrate-external)
 
+## Project tool cache and private images {#project-tools}
+
+Each project gets separate quotas for Docker images and Substrate ROOTFS snapshots. Each backend defaults to 20 GiB and 14 idle days, with platform caps of 100 GiB and 30 days. Use positive integers. Explicit defaults must fit the caps. Keep the Server’s `GITLAB_USER_TOKEN_ENCRYPTION_KEY` stable so it can read saved installation recipes.
+
+Merge these entries into the `server` service in your private Compose configuration. Recreate the service after changing the settings. Omit the credential entry and mount for public images.
+
+```yaml
+services:
+  server:
+    environment:
+      CI_AGENT_PROJECT_TOOL_DEFAULT_MAX_BYTES: '21474836480'
+      CI_AGENT_PROJECT_TOOL_MAX_BYTES: '107374182400'
+      CI_AGENT_PROJECT_TOOL_DEFAULT_IDLE_DAYS: '14'
+      CI_AGENT_PROJECT_TOOL_MAX_IDLE_DAYS: '30'
+      CI_AGENT_PROJECT_TOOL_PULL_CREDENTIALS: >-
+        [{"id":"team-pull","projectId":42,"repositoryPrefix":"registry.example.invalid/team","dockerConfigDir":"/run/secrets/team-pull"}]
+    volumes:
+      - /etc/dev-agent/team-pull:/run/secrets/team-pull:ro
+```
+
+Provision `config.json` in the mounted directory with a pull-only credential in `auths["registry.example.invalid"].auth`. Keep the directory outside task workspaces and images. On Substrate, grant the nodes pull access separately. A Maintainer of project 42 can bind `team-pull` to images under `registry.example.invalid/team`. The console shows the ID and repository prefix only.
+
 ## Task browser {#task-browser}
 
 Task browsers use Playwright. For browser checks, [configure the Docker policy](./browser-preview) or a Playwright template on Substrate. Projects without a browser policy can still run static reviews. Configure the Docker browser HTTP proxy separately from model egress and the cluster gateway.

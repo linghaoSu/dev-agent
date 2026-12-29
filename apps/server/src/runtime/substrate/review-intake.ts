@@ -1,6 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
+import { projectToolLimit } from "../../../../../docker/substrate-review/project-tool-socket.ts";
+import type { ProjectToolRuntime } from "../project-tool-runtime.ts";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { createTaskRedactor } from "@ci-agent/shared";
 import type { GlabClientConfig } from "../../glab-proxy-grant.ts";
@@ -108,10 +110,11 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
 }
 
 export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
-  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording" | "browserSeal" | "taskEnvironment" | "mrWorkspace" | "recordActivity">>,
+  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording" | "browserSeal" | "taskEnvironment" | "mrWorkspace" | "recordActivity" | "projectToolBinding">>,
   verify: ReturnType<typeof substrateActorVerifier>, browserPreview?: NativePlaywrightPreview,
   readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = [],
-  glabConfigForRun?: (runId: string, actor: SubstrateActorIdentity) => Promise<GlabClientConfig | undefined>): void {
+  glabConfigForRun?: (runId: string, actor: SubstrateActorIdentity) => Promise<GlabClientConfig | undefined>,
+  tools?: Pick<ProjectToolRuntime, "enabled" | "run">): void {
   function cleanCommands(message: { activity?: { steps: { command?: string; output?: string }[] } }, token: string) {
     const redactor = createTaskRedactor({ secrets: [token, ...secrets] });
     for (const step of message.activity?.steps ?? []) {
@@ -139,7 +142,8 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!identity) return reply.code(401).send();
       const runId = substrateRunId.optional().safeParse(request.params.runId);
       if (!runId.success) return reply.code(404).send();
-      const input = await receipts.input(identity.actor, runId.data);
+      const input = tools ? await receipts.input(identity.actor, runId.data, (id, owner) => tools.enabled(id, owner, "substrate"))
+        : await receipts.input(identity.actor, runId.data);
       if (!input) return reply.code(404).send();
       const glab = glabConfigForRun ? await glabConfigForRun(input.runId, identity.actor).catch(() => undefined) : undefined;
       return reply.header("cache-control", "no-store").send({ ...input, ...(glab ? { glab } : {}), supportsFailureStage: true,
@@ -191,6 +195,24 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
         return reply.header("cache-control", "no-store").send(result);
       });
     const taskEnvironment = receipts.taskEnvironment?.bind(receipts);
+    const projectToolBinding = receipts.projectToolBinding?.bind(receipts);
+    if (tools && projectToolBinding) route.post<{ Params: { runId: string } }>(ROUTE + "/project-tools",
+      { bodyLimit: projectToolLimit + 512, logLevel: "silent" }, async (request, reply) => {
+        reply.header("cache-control", "no-store");
+        const identity = await authenticate(request.headers.authorization, reply);
+        if (!identity) return reply.code(401).send();
+        const id = substrateRunId.safeParse(request.params.runId);
+        const signature = request.headers["x-dev-agent-manager-signature"];
+        if (!id.success || typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
+        const binding = await projectToolBinding(id.data, identity.actor, { rawBody: request.body, signature });
+        if (!binding || reply.raw.destroyed) return reply.code(403).send();
+        const controller = new AbortController();
+        reply.raw.once("close", () => controller.abort());
+        const result = await tools.run(binding.taskId, binding.owner, "substrate", binding.command,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(280_000)]), binding.nonce);
+        if (!result || !await stillAuthenticated(identity, reply)()) return reply.code(403).send();
+        return reply.send(result);
+      });
     if (readEnvironment && taskEnvironment) route.post<{ Params: { runId: string } }>(ROUTE + "/task-env",
       { bodyLimit: 512, logLevel: "silent" }, async (request, reply) => {
         reply.header("cache-control", "no-store");
@@ -318,7 +340,8 @@ function jsonBody(body: unknown): unknown {
 export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: string,
   browserArtifactRoot: string | undefined, enablePreview: boolean, readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = [],
   previewReviews: readonly AdditionalReviewProject[] = [], testIp?: TestIpConfig,
-  glabConfigForRun?: (runId: string, actor: SubstrateActorIdentity) => Promise<GlabClientConfig | undefined>) {
+  glabConfigForRun?: (runId: string, actor: SubstrateActorIdentity) => Promise<GlabClientConfig | undefined>,
+  tools?: ProjectToolRuntime) {
   const receipts = new SubstrateReviewReceipts(db, browserArtifactRoot);
   const verify = substrateActorVerifier(issuer);
   const preview = enablePreview ? createNativePlaywrightPreview((runId, actor) =>
@@ -326,7 +349,7 @@ export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: 
   return {
     frames: preview?.source,
     register(app: FastifyInstance) {
-      registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets, glabConfigForRun);
+      registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets, glabConfigForRun, tools);
       if (testIp && enablePreview) registerTestIpIntake(app, db, verify, testIp, secrets);
     },
   };

@@ -8,4 +8,5 @@ COPY packages/shared/src/review-payload.ts packages/shared/src/review-model-fail
 COPY docker/substrate-review/manager-browser-seal.mjs ./
 USER 0:1000
 COPY docker/substrate-review/review-cache-gate.mjs /opt/review/review-cache-gate.mjs
+COPY docker/substrate-review/project-tool-socket.ts /opt/review/
 ENTRYPOINT ["node", "/opt/review/manager.mjs"]

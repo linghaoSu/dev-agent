@@ -33,7 +33,8 @@ export function ScopeSections({ scope, skills, subgroups, children }: {
     defaults: project ? (en ? "Run preferences" : "运行偏好") : (en ? "Defaults" : "默认行为"),
     credentials: en ? "Credentials" : "凭证",
     "review-settings": en ? "Review settings" : "评审设置",
-    ...(project ? { "project-prompt": en ? "Project prompt" : "全局 Prompt" } : {}),
+    ...(project ? { "project-prompt": en ? "Project prompt" : "全局 Prompt",
+      "tool-environments": en ? "Tool environments" : "工具环境" } : {}),
     "ignore-rules": en ? "Ignore rules" : "忽略规则",
     ...(skills ? { "skill-binding": en ? "Slot skills" : "槽位技能" } : {}),
     ...(project ? { "profile-settings": en ? "Profile settings" : "画像设置" } : {}),
@@ -43,10 +44,11 @@ export function ScopeSections({ scope, skills, subgroups, children }: {
   useEffect(() => {
     if (directory) {
       if (hash === "#project-connection") focusSettingsSection("project-connection");
-    } else if (hash === "#credentials" || hash === "#ignore-rules" || (skills && hash === "#skill-binding")) {
+    } else if (hash === "#credentials" || hash === "#ignore-rules" || (project && hash === "#tool-environments") ||
+        (skills && hash === "#skill-binding")) {
       focusSettingsSection(hash.slice(1));
     }
-  }, [directory, hash, key, skills]);
+  }, [directory, hash, key, project, skills]);
   return <div className="scope-layout">
     <nav className="scope-rail" aria-label={en
       ? (directory ? "Project management" : project ? "Project settings" : "Group settings")

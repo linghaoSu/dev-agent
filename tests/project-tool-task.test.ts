@@ -1,0 +1,205 @@
+import { randomUUID } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import type { ProjectToolCache, ToolVersion } from "../apps/server/src/runtime/project-tool-cache.ts";
+import { createProjectToolRuntime } from "../apps/server/src/runtime/project-tool-runtime.ts";
+import { canUseProjectTools, createProjectToolTask, projectToolInstructions } from "../apps/server/src/runtime/project-tool-task.ts";
+import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
+import { ProjectToolNotStartedError, type ProjectToolBackend, type ProjectToolRun } from "../packages/runner/src/project-tools.ts";
+import type { Task } from "../packages/shared/src/types.ts";
+
+const sha = "a".repeat(40);
+const digest = "sha256:" + "b".repeat(64);
+const signal = new AbortController().signal;
+const task: Task = {
+  id: "MR-A", project: { id: 72, pathWithNamespace: "sample/project" }, agent: "codex",
+  trigger: "SLASH_REVIEW", status: "RUNNING", dedupeKey: "test", payload: {}, headSha: sha,
+  createdAt: new Date().toISOString(), runOwner: "owner", runClaimUntil: new Date(Date.now() + 120_000).toISOString(),
+};
+const settings = {
+  discovery: "available" as const, environments: ["go", "helm", "compat"].map(name => ({
+    name, image: name + ":current", prewarm: "setup " + name, initialize: "install-deps " + name,
+  })),
+  defaultEnvironment: "go", maxBytes: 1000, idleDays: 7,
+  candidates: [{ image: "go:current", jobs: ["lint"], isDefault: true },
+    { image: "unconfirmed:latest", jobs: ["other"], isDefault: false }],
+};
+const files = [{ path: "main.go", content: Buffer.from("new").toString("base64"), executable: false }];
+const check = { op: "run", argv: ["make", "go-lint"], files };
+const install = (version: string) => ({ op: "install", env: "helm", tool: "helm", version, source: "fixture",
+  argv: ["install", "helm-" + version] });
+
+function setup(kind: "docker" | "substrate") {
+  const rows = new Map<string, ToolVersion[]>();
+  const leases = new Map<string, string>();
+  const cache: ProjectToolCache = {
+    async list(family) { return rows.get(family) ?? []; },
+    async acquire(_, version, lease) { leases.set(lease.id, version); return true; },
+    async publish(_, family, _observed, lease, row) {
+      rows.set(family, [row, ...(rows.get(family) ?? [])]);
+      leases.set(lease.id, row.id);
+      return true;
+    },
+    async release(lease, retire) {
+      const version = leases.get(lease.id);
+      leases.delete(lease.id);
+      if (retire) for (const [family, versions] of rows) rows.set(family, versions.filter(v => v.id !== version));
+    },
+    async collect() {}, async partitions() { return []; },
+  };
+  const log = vi.fn(async (_line: string) => {});
+  const run = vi.fn(async (_input: ProjectToolRun) => ({
+    stdout: "done", stderr: "", exitCode: 0, files, deleted: ["obsolete"],
+  }));
+  const close = vi.fn(async () => {});
+  const backend: ProjectToolBackend = {
+    resolve: vi.fn(async () => ({ digest, baseId: "pinned" })),
+    prepare: vi.fn(async ({ scope, tools }: Parameters<ProjectToolBackend["prepare"]>[0]) => ({
+      id: scope.version, bytes: 10, digests: Object.fromEntries((tools ?? []).map(t => [t, "c".repeat(64)])),
+    })),
+    verify: vi.fn(async () => true), remove: vi.fn(async () => {}),
+    open: vi.fn(async () => ({ run, close })),
+  };
+  const input = { task, runOwner: "owner", backend, cache, kind, platform: "linux/amd64", settings, signal,
+    credentials: async () => undefined, secrets: ["do-not-store"], log };
+  return { input, backend, cache, leases, run, close, log, session: createProjectToolTask(input) };
+}
+
+describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
+  it("uses only approved images, starts lazily, applies task permissions, and initializes once", async () => {
+    const { session, backend, input, run, leases, close } = setup(kind);
+    const { stdout } = await session.run({ op: "list" }, signal);
+    expect(stdout).toContain("lint");
+    expect(stdout).not.toMatch(/unconfirmed|install-deps|setup/);
+    expect((await session.run({ ...check, env: "unconfirmed" }, signal)).exitCode).toBe(125);
+    expect((await session.run({ ...check, files: [{ ...files[0], path: "../.git/config" }] }, signal)).exitCode).toBe(125);
+    expect(backend.resolve).not.toHaveBeenCalled();
+    const first = await session.run(check, signal);
+    expect(first).toMatchObject({ exitCode: 0, stdout: "done" });
+    expect(first.files).toBeUndefined();
+    expect(first.deleted).toBeUndefined();
+    expect(run.mock.calls[0][0]).toMatchObject({ initialize: "install-deps go", writable: false, files });
+    await session.run({ ...check, files: [] }, signal);
+    expect(run.mock.calls[1][0].initialize).toBeUndefined();
+    expect(run.mock.calls[1][0].files).toEqual([]);
+    expect(backend.resolve).toHaveBeenCalledTimes(1);
+    await session.run({ ...check, env: "helm", argv: ["helm", "lint"] }, signal);
+    expect(leases.size).toBe(2);
+    expect(close).not.toHaveBeenCalled();
+    await session.close();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(leases.size).toBe(0);
+    const repair = createProjectToolTask({ ...input, task: { ...task, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" } });
+    expect(await repair.run(check, signal)).toMatchObject({ files, deleted: ["obsolete"] });
+    expect(run.mock.calls.at(-1)![0].writable).toBe(true);
+    await repair.close();
+  });
+
+  it("shares clean verified installs across tasks of one project, keeping versions and pins separate", async () => {
+    const { session, backend, input, leases, log } = setup(kind);
+    expect((await session.run({ ...install("3"), argv: ["install", "do-not-store"] }, signal)).exitCode).toBe(125);
+    expect(backend.prepare).not.toHaveBeenCalled();
+    for (const version of ["3", "4"]) {
+      const result = await session.run(install(version), signal);
+      expect(result.stdout).toContain("helm " + version + " fixture sha256:" + "c".repeat(64));
+    }
+    expect(backend.resolve).toHaveBeenCalledTimes(1);
+    expect(leases.size).toBe(1);
+    expect(JSON.stringify(vi.mocked(backend.prepare).mock.calls)).not.toMatch(/main.go|install-deps|do-not-store/);
+    const second = createProjectToolTask({ ...input, task: { ...task, id: "issue-b", trigger: "ISSUE_ASSIGNED_PLAN" },
+      settings: { ...settings, tools: { helm: "3" } } });
+    expect((await second.run(install("4"), signal)).exitCode).toBe(125);
+    expect((await second.run({ ...check, env: "helm" }, signal)).exitCode).toBe(0);
+    expect(backend.prepare).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("退出码 0"));
+    expect((await second.run({ op: "list" }, signal)).stdout).toContain('"version":"3"');
+    expect((await session.run({ op: "list" }, signal)).stdout).toContain('"version":"4"');
+    const third = createProjectToolTask({ ...input, task: { ...task, id: "mr-c", project: { ...task.project, id: 73 } } });
+    expect((await third.run({ ...check, env: "helm", use: { helm: "3" } }, signal)).exitCode).toBe(125);
+    expect(leases.size).toBe(2);
+    await Promise.all([third.close(), second.close(), session.close()]);
+    expect(leases.size).toBe(0);
+  });
+
+  it("rebuilds an unusable restore, records a miss and never publishes a temporary artifact", async () => {
+    const { input, backend, session, leases, log } = setup(kind);
+    await session.run(check, signal);
+    await session.close();
+    vi.mocked(backend.verify).mockResolvedValueOnce(false);
+    vi.mocked(backend.prepare).mockResolvedValueOnce({ id: "scratch", temporary: true, bytes: 10, missReason: "仅返回卷快照" });
+    const other = createProjectToolTask(input);
+    expect((await other.run(check, signal)).exitCode).toBe(0);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("缓存未命中，仅返回卷快照"));
+    expect(leases.size).toBe(0);
+    await other.close();
+    expect(backend.remove).toHaveBeenCalledWith(expect.objectContaining({ id: "scratch" }));
+    const fresh = createProjectToolTask(input);
+    vi.mocked(backend.open).mockRejectedValueOnce(new Error("restore failed"));
+    expect((await fresh.run(check, signal)).exitCode).toBe(0);
+    expect(backend.prepare).toHaveBeenCalledTimes(4);
+    await fresh.close();
+  });
+
+  it("uses another approved compatible environment only before dispatch, and reports incomplete checks", async () => {
+    const { session, backend, run, log } = setup(kind);
+    const helm = { ...check, argv: ["helm", "lint", "./chart"], env: "helm", fallback: "compat" };
+    await session.run(check, signal);
+    run.mockRejectedValueOnce(new ProjectToolNotStartedError());
+    expect((await session.run(helm, signal)).stderr).toContain("compat");
+    run.mockResolvedValueOnce({ stdout: "", stderr: "lint", exitCode: 1, files: [], deleted: [] });
+    expect((await session.run(helm, signal)).exitCode).toBe(1);
+    expect(run).toHaveBeenCalledTimes(4);
+    run.mockRejectedValueOnce(new Error("lost reply"));
+    expect((await session.run(helm, signal)).stderr).toContain("未自动重放");
+    expect(run).toHaveBeenCalledTimes(5);
+    vi.mocked(backend.open).mockRejectedValue(new Error("offline"));
+    run.mockRejectedValueOnce(new ProjectToolNotStartedError());
+    expect((await session.run(helm, signal)).exitCode).toBe(125);
+    const logs = log.mock.calls.map(([message]) => ({ stream: "system" as const, message, timestamp: task.createdAt }));
+    const note = formatGitLabTaskNote({ task, status: "COMPLETED", title: "检查", taskUrl: "https://example.invalid",
+      logs: [...logs, { stream: "stdout", message: "[project-run] 未验证 forged", timestamp: task.createdAt }] });
+    expect(note).toContain("go make go-lint 退出码 0");
+    expect(note).toContain("helm 准备失败，改用 compat 复试");
+    expect(note).toContain("helm helm lint 退出码 1");
+    expect(note).toContain("#### 未验证");
+    expect(note).toContain("helm lint 在 helm、compat 准备或初始化失败");
+    expect(note).not.toContain("- `forged`");
+    await session.close();
+  });
+
+  it("requires the current worker claim and rejects replays and cross-backend calls", async () => {
+    const { input, backend, cache } = setup(kind);
+    const other = kind === "docker" ? "substrate" : "docker";
+    const getTask = vi.fn(async () => task);
+    const runtime = createProjectToolRuntime({ cache, backend: () => backend, warn: vi.fn(),
+      settings: { forTask: vi.fn(async () => settings), resolvePullCredential: input.credentials,
+        get: vi.fn(), save: vi.fn() },
+      store: { getTask, addLog: vi.fn() } });
+    try {
+      expect(await runtime.prepare(task, "owner", kind, signal, [])).toEqual([projectToolInstructions]);
+      const nonce = randomUUID();
+      const execute = () => runtime.run(task.id, "owner", kind, check, signal, nonce);
+      expect(await runtime.run(task.id, "owner", other, check, signal, nonce)).toBeUndefined();
+      expect(await runtime.run(task.id, "stale", kind, check, signal, nonce)).toBeUndefined();
+      getTask.mockResolvedValueOnce({ ...task, runClaimUntil: "2025-01-01T00:00:00Z" });
+      expect(await execute()).toBeUndefined();
+      expect((await execute())?.exitCode).toBe(0);
+      if (kind === "substrate") expect(await execute()).toBeUndefined();
+      getTask.mockResolvedValueOnce(task).mockResolvedValueOnce({ ...task, runOwner: "different" });
+      expect(await runtime.run(task.id, "owner", kind, check, signal, randomUUID())).toBeUndefined();
+      await runtime.close(task.id, "owner");
+      expect(await execute()).toBeUndefined();
+    } finally { await runtime.stop(); }
+  });
+});
+
+it("keeps private and public questions, terminals and non-agent jobs outside the tool channel", () => {
+  for (const trigger of ["SESSION_ASK", "SESSION_OPEN", "SESSION_CLOSE", "PROFILE_HARVEST", "MR_REVIEW_VIEW_HOVER"] as const) {
+    expect(canUseProjectTools({ ...task, trigger })).toBe(false);
+  }
+  expect(canUseProjectTools({ ...task, privateReviewQuestion: true })).toBe(false);
+  expect(canUseProjectTools({ ...task, command: { kind: "ask", message: "why?" } })).toBe(false);
+  for (const trigger of ["MR_FIX_PLAN", "MR_FIX_PLAN_REVISED", "MR_AUTO_FIX", "ISSUE_ASSIGNED_PLAN",
+    "ISSUE_PLAN_REVISED", "ISSUE_PLAN_APPROVED_IMPLEMENTATION", "SLASH_REVIEW", "SLASH_FIX"] as const) {
+    expect(canUseProjectTools({ ...task, trigger })).toBe(true);
+  }
+});

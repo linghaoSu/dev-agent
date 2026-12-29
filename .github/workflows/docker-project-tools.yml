@@ -1,0 +1,81 @@
+name: Verify Docker project tools
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/docker-project-tools.yml'
+      - 'fixtures/docker-project-tools/**'
+      - 'fixtures/project-tools/**'
+      - 'docker/server.Dockerfile'
+      - 'docker/substrate-codex-runner/go.mod'
+      - 'docker/substrate-codex-runner/internal/toolpath/**'
+      - 'docker/substrate-codex-runner/project-run/**'
+      - 'docker/substrate-codex-runner/project-tool-host/**'
+      - 'packages/runner/src/*project-tool*.ts'
+      - 'apps/server/src/runtime/project-tool*.ts'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-project-tools-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docker-project-tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Test the CLI and build the shared execution host offline
+        run: |
+          mkdir "$RUNNER_TEMP/tools"
+          docker run --rm --network none -w /src -e GOTOOLCHAIN=local -e CGO_ENABLED=0 \
+            --mount "type=bind,src=$PWD/docker/substrate-codex-runner,dst=/src,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/tools,dst=/out" golang:1.27-bookworm \
+            sh -ec 'go test ./project-run ./project-tool-host && go build -trimpath -o /out/project-tool-host ./project-tool-host'
+      - name: Stage two images and a private software source
+        run: |
+          docker run -d --name tool-registry -p 127.0.0.1::5000 registry:3
+          registry=$(docker port tool-registry 5000/tcp)
+          [[ "$registry" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          echo "FIXTURE_REGISTRY=$registry" >> "$GITHUB_ENV"
+          docker tag golang:1.27-bookworm "$registry/fixture/go:current"
+          docker push --platform linux/amd64 "$registry/fixture/go:current"
+          mkdir "$RUNNER_TEMP/helm" "$RUNNER_TEMP/feed"
+          install -m 755 "$(command -v helm)" "$RUNNER_TEMP/helm/helm"
+          docker build --network none --provenance=false -t "$registry/fixture/helm:current" -f - "$RUNNER_TEMP/helm" <<'DOCKERFILE'
+          FROM debian:bookworm-slim
+          COPY helm /usr/local/bin/helm
+          ENTRYPOINT ["/bin/false"]
+          DOCKERFILE
+          docker push "$registry/fixture/helm:current"
+          bash fixtures/project-tools/package.sh "$RUNNER_TEMP/feed/lint.deb"
+          docker network create --internal project-tool-isolated
+          docker run -d --name tool-feed --network project-tool-isolated --read-only --cap-drop ALL \
+            --mount "type=bind,src=$RUNNER_TEMP/feed,dst=/packages,readonly" busybox:1.37 httpd -f -p 8080 -h /packages
+      - name: Reproduce, correct, recheck and reuse offline
+        shell: bash
+        run: |
+          pnpm exec tsx fixtures/docker-project-tools/verify.mts "$FIXTURE_REGISTRY" "$RUNNER_TEMP/tools/project-tool-host" \
+            | tee "$RUNNER_TEMP/docker-project-tools.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: docker-project-tools
+          path: ${{ runner.temp }}/docker-project-tools.json
+          if-no-files-found: error
+      - if: always()
+        run: |
+          docker rm -f tool-feed tool-registry || true
+          docker network rm project-tool-isolated || true

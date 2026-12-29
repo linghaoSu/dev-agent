@@ -180,6 +180,7 @@ export type SubstrateGitCandidateReceipt = z.infer<typeof substrateGitCandidateR
 export type SubstrateReviewInput = z.infer<typeof reviewInput>;
 export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan" | "directActorId" | "directNoteId"> & {
   runId: string; actorUid: string; supportsReviewActivity?: true; supportsLiveReviewActivity?: true;
+  supportsProjectTools?: true;
   approvedPlan?: Pick<NonNullable<SubstrateReviewInput["approvedPlan"]>, "artifactId" | "planHash">;
 };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
@@ -627,16 +628,30 @@ export class SubstrateReviewReceipts {
     });
   }
 
-  async input(actor: SubstrateActorIdentity, runId?: string): Promise<SubstrateReviewDiscovery | undefined> {
-    const [row] = await this.db.$queryRaw<{ runId: string; input: SubstrateReviewInput; activity: boolean }[]>(Prisma.sql`
-      SELECT receipt."runId", receipt.input, ${activityScope} AS activity ${matchingReceipt(actor, runId)} AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
+  async input(actor: SubstrateActorIdentity, runId?: string, toolsEnabled?: (taskId: string, owner: string) => boolean): Promise<SubstrateReviewDiscovery | undefined> {
+    const [row] = await this.db.$queryRaw<{ runId: string; taskId: string; runOwner: string; input: SubstrateReviewInput; activity: boolean }[]>(Prisma.sql`
+      SELECT receipt."runId", receipt."taskId", task."runOwner", receipt.input, ${activityScope} AS activity ${matchingReceipt(actor, runId)} AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
     `);
     if (!row) return undefined;
     const { approvedPlan, directActorId: _actor, directNoteId: _note, ...input } = row.input;
     return { ...input, runId: row.runId, actorUid: actor.uid,
+      ...(toolsEnabled?.(row.taskId, row.runOwner) && { supportsProjectTools: true as const }),
       ...(row.activity ? { supportsReviewActivity: true as const, supportsLiveReviewActivity: true as const } : {}),
       ...(approvedPlan ? { approvedPlan: { artifactId: approvedPlan.artifactId, planHash: approvedPlan.planHash } } : {}) };
+  }
+
+  async projectToolBinding(runId: string, actor: SubstrateActorIdentity, proof: ManagerProof) {
+    const [row] = await this.db.$queryRaw<{ taskId: string; runOwner: string; managerKey: string; targetSha: string }[]>(Prisma.sql`
+      SELECT receipt."taskId", task."runOwner", receipt."managerKey", receipt."targetSha" ${matchingReceipt(actor, runId)}
+        AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND receipt."managerKey" IS NOT NULL AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL`);
+    if (!row || !verifyManagerProof(row.managerKey, runId, actor.uid, proof, "project-tools")) return;
+    const schema = z.object({ nonce: z.string().uuid(), targetSha: z.literal(row.targetSha), command: z.unknown() }).strict();
+    try {
+      const { nonce, command } = schema.parse(JSON.parse(proof.rawBody.toString("utf8")));
+      return { taskId: row.taskId, owner: row.runOwner, nonce, command };
+    } catch { return; }
   }
 
   async mrWorkspace(runId: string, actor: SubstrateActorIdentity, proof: ManagerProof, live: () => Promise<boolean>) {

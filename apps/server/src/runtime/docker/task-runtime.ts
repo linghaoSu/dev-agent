@@ -1,5 +1,8 @@
 import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, rmdir, writeFile } from "node:fs/promises";
+import { serveProjectTools } from "../../../../../docker/substrate-review/project-tool-socket.ts";
+import type { ProjectToolRuntime } from "../project-tool-runtime.ts";
 import { createConnection } from "node:net";
 import path from "node:path";
 import type { Task } from "@ci-agent/shared";
@@ -68,7 +71,7 @@ type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & Tas
     taskId: string, runOwner: string, signal: AbortSignal,
   ): Promise<ReviewExecutionReceiptResult | "unavailable" | "unconfirmed">;
   releaseTerminalReviewReceipt(taskId: string, originalOwner?: string): Promise<void>;
-  prepareRetainedWorkspace(options: PersistentContainerOptions, reserve?: ReserveRetainedCredential): Promise<(() => Promise<void>) | undefined>;
+  prepareRetainedWorkspace(options: PersistentContainerOptions, reserve?: ReserveRetainedCredential, projectId?: number): Promise<(() => Promise<void>) | undefined>;
   runningWorkspaceMounts(containerName: string): Promise<string[]>;
   stopRetainedWorkspace(containerName: string): Promise<void>;
   cancelLiveTask(taskId: string, reason: string): Promise<void>;
@@ -86,9 +89,16 @@ export function createDockerTaskRuntime(
   receipts?: RetainedReviewExecutionRecovery,
   workspaceProvider?: () => (Pick<WorkspaceProvider, "prepareIssue" | "prepareMergeRequest"> &
     Partial<Pick<WorkspaceProvider, "configureLocalGitIdentity" | "getWorkspaceChanges" | "discardIssueWorkspace">>) | undefined,
+  tools?: ProjectToolRuntime,
 ): DockerTaskRuntime {
   const proxyTokenFileSupport = new Map<string, boolean>();
-  return {
+  const destination = "/run/ci-agent-tools";
+  async function toolMount(identity: string) {
+    const source = path.join(config.workspaceRoot, ".tools-" + createHash("sha256").update(identity).digest("hex").slice(0, 20));
+    await mkdir(source, { recursive: true, mode: 0o711 });
+    return { source, destination, readOnly: true };
+  }
+  const runtime: DockerTaskRuntime = {
     inspectMrExecution: (identity, retire) => runner.inspectMrExecution?.(identity, retire) ?? Promise.resolve("unknown"),
     canRecoverRetainedReview: Boolean(receipts),
     async observeExecutionFailure({ task, error }) {
@@ -141,7 +151,11 @@ export function createDockerTaskRuntime(
     async releaseTerminalReviewReceipt(taskId, originalOwner) {
       await receipts?.releaseTerminal(taskId, originalOwner);
     },
-    async prepareRetainedWorkspace(options, reserve) {
+    async prepareRetainedWorkspace(options, reserve, projectId) {
+      if (tools && projectId && await tools.configured(projectId)) {
+        options = { ...options, volumeMounts: [...(options.volumeMounts ?? []), await toolMount(options.containerName)],
+          managedMountDestinations: [...(options.managedMountDestinations ?? []), destination] };
+      }
       if (reserve && runner.startRetainedCredentialContainer) {
         return runner.startRetainedCredentialContainer(options, reserve);
       }
@@ -249,4 +263,22 @@ export function createDockerTaskRuntime(
       }
     },
   };
+  if (!tools) return runtime;
+  return { ...runtime, async startTask(input) {
+    const { task, runOwner, options, retained } = input;
+    if (!tools.enabled(task.id, runOwner, "docker")) return runtime.startTask(input);
+    const mount = await toolMount(retained?.containerName ?? runOwner);
+    const name = randomBytes(16).toString("hex") + ".sock";
+    const close = await serveProjectTools(path.join(mount.source, name),
+      (body, signal) => tools.run(task.id, runOwner, "docker", body, signal));
+    try {
+      return await runtime.startTask({ ...input, options: {
+        ...options, env: { ...options.env, CI_AGENT_PROJECT_TOOL_SOCKET: destination + "/" + name },
+        ...(!retained && { volumeMounts: [...(options.volumeMounts ?? []), mount] }),
+      } });
+    } finally {
+      close();
+      if (!retained) await rmdir(mount.source).catch(() => undefined);
+    }
+  } };
 }
