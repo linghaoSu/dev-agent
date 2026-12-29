@@ -324,6 +324,7 @@ export function App() {
   }, [updateParams]);
   const queue = useTaskGroupQueue({
     enabled: Boolean(auth) && !(enteringTask && !linkedScope && !detailError),
+    autoSelectHead: Boolean(matchPath("/tasks", location.pathname)),
     filter,
     projectId,
     starred: starredOnly,
