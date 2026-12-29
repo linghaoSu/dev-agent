@@ -86,6 +86,13 @@ describe("§18.8 Go grammar: one-line structs never freeze the page", () => {
     }
   });
 
+  it("keeps a block comment across highlighting batches and resumes code after it", async () => {
+    const text = ["/*", ...Array(48).fill("var hidden int"), "*/", "var live int"].join("\n");
+    const lines = (await highlightSnippet(text, "go"))!;
+    expect(lines[48].some(span => span.kind === "comment")).toBe(true);
+    expect(kindsOf("var live int", lines[50])).toContainEqual(["var", "keyword"]);
+  });
+
   it("colours the gopls-style multi-line declaration the extractor now prints", async () => {
     const text = [
       "type CatalogProbeRequest struct {",

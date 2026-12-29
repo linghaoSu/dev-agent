@@ -1391,7 +1391,10 @@ function ReviewWorkspace({
     document.addEventListener("keydown", keydown);
     return () => document.removeEventListener("keydown", keydown);
   }, [narrow, fullscreen, hasToolbar, toggleSidebarMode, float, nextStep, previousStep, depth, setSearchParams, asideUnit, wideAside, asideState, setAsideState]);
-  useStickyHeaders(mainRef, `${fullscreen}|${location}|${hasToolbar}|${view.status}|${data.newer?.status}|${data.readOnly}|${asideMode}`);
+  // Selecting a file only scrolls the existing toolbar. Remeasuring here forces layout before the jump.
+  const stickyLocation = new URLSearchParams(searchParams);
+  stickyLocation.delete("file");
+  useStickyHeaders(mainRef, `${fullscreen}|${stickyLocation}|${hasToolbar}|${view.status}|${data.newer?.status}|${data.readOnly}|${asideMode}`);
   const workspaceClass = ["rv-workspace", floating ? "rv-sidebar-floating" : "", fullscreen ? "rv-fullscreen" : ""].filter(Boolean).join(" ");
 
   return (

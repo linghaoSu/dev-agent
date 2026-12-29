@@ -954,7 +954,7 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
     for (let i = 0; i < items.length; i += ROWS_PER_GROUP) {
       const batch = items.slice(i, i + ROWS_PER_GROUP);
       groups.push(
-        <RowGroup colSpan={colSpan} eager={eager} key={i}
+        <RowGroup colSpan={colSpan} eager={eager || (i === 0 && hunk === file.hunks[0])} key={i}
           text={() => batch.map(item => Array.isArray(item) ? item.map(row => row?.line.text).join(" ") : item.line.text).join("\n")}>
           {() => batch.map(render)}
         </RowGroup>,
@@ -1147,10 +1147,11 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
   );
 }
 
-const ROWS_PER_GROUP = 64;
+// Paint one desktop viewport with the file, without waiting for a second observer round trip.
+const ROWS_PER_GROUP = 48;
 
 function RowGroup({ colSpan, eager, text, children }: { colSpan: number; eager: boolean; text: () => string; children: () => ReactNode }) {
-  const { ref, near } = useNearViewport<HTMLTableSectionElement>(true);
+  const { ref, near } = useNearViewport<HTMLTableSectionElement>(!eager);
   return (
     <tbody ref={ref}>
       {near || eager ? children() : <tr><td colSpan={colSpan}><pre className="rv-row-text">{text()}</pre></td></tr>}
@@ -1639,23 +1640,27 @@ function useNearViewport<T extends HTMLElement>(enabled: boolean, eager = false)
   const { scrollRoot } = useDiffEnv();
   const ref = useRef<T>(null);
   const [near, setNear] = useState(eager);
+  if (eager && !near) setNear(true);
   useEffect(() => {
     const element = ref.current;
     if (!element || !enabled || near) return;
-    if (eager || typeof IntersectionObserver === "undefined") {
+    if (typeof IntersectionObserver === "undefined") {
       setNear(true);
       return;
     }
+    // A file jump leaves the previous file flush with the top edge. Mounting it moves the target.
+    const root = scrollRoot.current;
+    const margin = root && element.matches(".rv-diff-file") ? `-${stickyTop(root) + 1}px 0px 400px` : "400px 0px";
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) setNear(true);
       },
-      { root: scrollRoot.current, rootMargin: "400px 0px" },
+      { root, rootMargin: margin },
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [scrollRoot, enabled, eager, near]);
-  return { ref, near: near || eager };
+  }, [scrollRoot, enabled, near]);
+  return { ref, near };
 }
 
 /** §13.4: placeholder until the file nears the viewport, then loading, then the diff or「加载失败 · 重试」. */
