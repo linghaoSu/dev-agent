@@ -574,6 +574,11 @@ try {
     if (input.supportsProjectTools === true) {
       const { serveProjectTools, projectToolLimit } = await import("./project-tool-socket.ts");
       closeProjectTools = await serveProjectTools(output + "/project-tools.sock", (command, client) => {
+        // The Worker never receives this Actor's environment. Reject its values
+        // here before signing arguments that can become shared install recipes.
+        if (echoesEnvironment(command, environment, token, input.glab?.token)) {
+          return { stdout: "", stderr: "[project-run] 未验证，命令中包含受保护的值。\n", exitCode: 125 };
+        }
         const body = JSON.stringify({ targetSha: input.targetSha, nonce: randomUUID(), command });
         return request(runPath + "/project-tools", {
           method: "POST", body, signature: signManagerBody(key, input, "project-tools", body),
@@ -687,10 +692,10 @@ async function publishResult(runPath, key, input, result, cancellation, rebase, 
   await deliverManagerResult(runPath, key, input, result, cancellation);
 }
 
-function echoesEnvironment(value, environment) {
-  if (!environment) return false;
+function echoesEnvironment(value, environment, ...tokens) {
   // Match the shared redactor's 12-character boundary even after rotation.
-  const values = Object.values(environment.values).filter(item => typeof item === "string" && item.length >= 12);
+  const values = [...tokens, ...Object.values(environment?.values ?? {})].filter(item => typeof item === "string" && item.length >= 12);
+  if (!values.length) return false;
   const echoed = part => typeof part === "string" ? values.some(secret => part.includes(secret))
     : part && typeof part === "object" && Object.values(part).some(echoed);
   return echoed(value);

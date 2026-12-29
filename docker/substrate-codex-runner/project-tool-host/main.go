@@ -26,7 +26,6 @@ const (
 	maxOutput  = 512 << 10
 	maxCommand = 64 << 10
 	work       = "/work"
-	home       = "/.dev-agent-home"
 )
 
 var invalid = errors.New("invalid project tool request")

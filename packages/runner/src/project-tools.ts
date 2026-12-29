@@ -14,6 +14,8 @@ export interface ProjectToolScope {
   baseDigest: string;
   version: string;
   pullCredential?: ProjectToolPullCredential;
+  /** Register before start, then forget this identity only after confirmed removal. */
+  track?(name: string, uid: string): Promise<() => Promise<void>>;
 }
 
 export interface ProjectToolFile {
@@ -70,4 +72,5 @@ export interface ProjectToolBackend {
   verify(input: ProjectToolReference & { verify: string; tools?: string[]; digests?: Record<string, string> }): Promise<boolean>;
   open(input: ProjectToolReference): Promise<ProjectToolSession>;
   remove(input: ProjectToolReference): Promise<void>;
+  destroy?(resource: { name: string; uid: string; signal: AbortSignal }): Promise<void>;
 }

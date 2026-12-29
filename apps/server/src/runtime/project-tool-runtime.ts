@@ -34,12 +34,14 @@ export function createProjectToolRuntime(input: {
     }
   }
   let collecting: Promise<void> | undefined;
-  const timer = setInterval(() => {
+  function collect() {
     collecting ??= sweep().catch(input.warn).finally(() => { collecting = undefined; });
-  }, 15 * 60_000);
+  }
+  const timer = setInterval(collect, 15 * 60_000);
   timer.unref();
 
   return {
+    collect,
     async configured(projectId: number) {
       return settings.forTask(projectId).then(s => !!s.environments.length, () => false);
     },

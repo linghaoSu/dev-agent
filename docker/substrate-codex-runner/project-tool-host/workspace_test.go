@@ -82,6 +82,19 @@ func TestMRBAndIssueNeverWriteBack(t *testing.T) {
 	}
 }
 
+func TestInitializeDoesNotDeleteFilesOrOverrideFreshSource(t *testing.T) {
+	dir := testWorkspace(t)
+	first := invoke(t, dir, request{Files: []file{source("main.go", "tracked")}, Writable: true,
+		Initialize: "rm main.go; echo generated > go.sum", Argv: []string{"true"}})
+	if len(first.Files)+len(first.Deleted) != 0 {
+		t.Fatalf("initializer leaked into writeback: %#v", first)
+	}
+	next := invoke(t, dir, request{Files: []file{source("go.sum", "fresh")}, Writable: true, Argv: []string{"cat", "go.sum"}})
+	if next.Stdout != "fresh" || len(next.Files)+len(next.Deleted) != 0 {
+		t.Fatalf("fresh workspace did not supersede initializer: %#v", next)
+	}
+}
+
 func TestHostRejectsUnsafeSnapshotsAndReportsDispatch(t *testing.T) {
 	dir := testWorkspace(t)
 	for _, name := range []string{"../escape", "/absolute", "a/../b", "a\\b", "a/.Git/config", ".env.local", "vendor/secret", ".ci-agent/session"} {
@@ -168,5 +181,18 @@ func TestRootfsProofRotatesOnUpgradeAndIsConsumedBeforeWorkspace(t *testing.T) {
 	}
 	if _, err := controllerForClone().call(ctx, "warm", packet{Marker: parent, ParentMarker: child}); err == nil {
 		t.Fatal("a snapshot of a workspace Actor was accepted as an install source")
+	}
+}
+
+func TestHostRejectsReplacedSourceDirectoryWithoutPartialWriteback(t *testing.T) {
+	for _, replace := range []string{"printf replacement > src", "ln -s other src"} {
+		result, err := run(context.Background(), testWorkspace(t), request{
+			Files:    []file{source("other", "old"), source("src/main.go", "old")},
+			Argv:     []string{"/bin/sh", "-ec", "printf changed > other; rm -r src; " + replace},
+			Writable: true,
+		})
+		if err == nil || result.Started != nil || len(result.Files)+len(result.Deleted) != 0 {
+			t.Fatalf("directory replacement returned a partial or retryable result: %#v", result)
+		}
 	}
 }

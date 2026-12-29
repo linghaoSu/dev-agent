@@ -51,11 +51,27 @@ try {
   await assert.rejects(backend.resolve({ image, pullCredential, signal }), /pull failed/);
   allowed = true;
 
+  const live = new Map<string, string>();
+  const tracked: string[] = [];
   const scope = { image, baseDigest: base.digest, projectId: 101, taskId: "MR-A", environment: "go",
-    version: randomBytes(32).toString("hex"), writable: true, dockerNetwork: "none", pullCredential };
+    version: randomBytes(32).toString("hex"), writable: true, dockerNetwork: "none", pullCredential,
+    async track(name: string, uid: string) {
+      const status = await docker("container", "inspect", "-f", "{{.Name}} {{.State.Status}}", uid);
+      assert.equal(status.stdout.trim(), "/" + name + " created");
+      live.set(uid, name);
+      tracked.push(name.startsWith("project-tool-warm-") ? "warm" : "host");
+      return async () => {
+        assert.equal((await docker("ps", "-aq", "--filter", "id=" + uid)).stdout.trim(), "");
+        assert.ok(live.delete(uid));
+      };
+    },
+  };
   const blank = { baseId: base.baseId, scope, signal, script: "test -z \"$HTTP_PROXY\"", verify: "go version" };
   await assert.rejects(backend.prepare({ ...blank, scope: { ...scope, dockerNetwork: "host" } }), /network/);
+  await assert.rejects(backend.prepare({ ...blank, script: "exit 7" }));
   await assert.rejects(backend.prepare({ ...blank, verify: "exit 1" }));
+  assert.equal(live.size, 0);
+  tracked.length = 0;
   const candidate = await backend.prepare(blank);
   const ref = { id: candidate.id, scope, signal };
   const parent = { id: candidate.id, version: scope.version, bytes: candidate.bytes, fullScript: blank.script };
@@ -63,13 +79,27 @@ try {
   await assert.rejects(backend.prepare({ ...blank, parent: { ...parent, version: "0".repeat(64) } }), /ownership mismatch/);
   const session = await backend.open(ref);
   try {
+    assert.deepEqual(tracked, ["warm", "host", "host"]);
+    assert.equal(live.size, 1);
     await assert.rejects(backend.remove(ref), /in use/);
     await assert.rejects(session.run({ files: [], initialize: "exit 1", writable: true, argv: ["true"], signal }),
       ProjectToolNotStartedError);
   } finally {
     await session.close();
+  }
+  // Simulate a fresh worker reclaiming the task container after loss of the original worker.
+  const orphan = await backend.open(ref);
+  try {
+    assert.equal(live.size, 1);
+    const [[uid, name]] = live;
+    const recover = createDockerProjectTools(host).destroy!;
+    await recover({ name, uid, signal });
+    await recover({ name, uid, signal });
+  } finally {
+    await orphan.close();
     await backend.remove(ref);
   }
+  assert.equal(live.size, 0);
   const network = "project-tool-isolated";
   const installLint = [
     'test -z "$HTTP_PROXY"',

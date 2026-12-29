@@ -9,6 +9,9 @@ const ownerLabel = "io.dev-agent.project-tool.environment";
 const versionLabel = "io.dev-agent.project-tool.version";
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const toolTag = "ci-agent-project-tool:";
+const containerId = /^[0-9a-f]{64}$/;
+const containerName = /^project-tool-(?:warm-)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const missing = "(missing)";
 
 // Never inherit host registry, context or proxy settings. Docker injects configured
 // proxies into new containers even without an explicit --env argument.
@@ -21,7 +24,7 @@ function docker(args: string[], options: {
       signal: options.signal, timeout: 300_000, maxBuffer: 64 * 1024 * 1024,
     }, (error, stdout, stderr) => {
       if (!error) resolve(stdout.trim());
-      else if (options.allowMissing && /no such (?:image|container|object)/i.test(stderr)) resolve("");
+      else if (options.allowMissing && /no such (?:image|container|object)/i.test(stderr)) resolve(missing);
       else reject(new Error(`Docker project tool ${args[0]} failed`));
     });
     child.stdin?.on("error", () => {});
@@ -49,7 +52,7 @@ interface Image {
 
 async function inspect(reference: string, signal: AbortSignal, allowMissing = false): Promise<Image | undefined> {
   const raw = await docker(["image", "inspect", "--format", "{{json .}}", "--", reference], { signal, allowMissing });
-  if (!raw && allowMissing) return;
+  if (raw === missing && allowMissing) return;
   const image: Image = JSON.parse(raw);
   if (!digestPattern.test(image.Id) || !Number.isSafeInteger(image.Size) || image.Size < 0) {
     throw new Error("Invalid Docker tool image identity");
@@ -78,31 +81,53 @@ function isolation(network = "bridge", install = false) {
     "--cap-drop", "ALL", ...caps.flatMap(cap => ["--cap-add", cap])];
 }
 
-async function discard(container: string) {
-  await docker(["rm", "-fv", container], { allowMissing: true });
+async function destroy({ name, uid, signal }: { name: string; uid: string; signal: AbortSignal }) {
+  if (!containerId.test(uid) || !containerName.test(name)) throw new Error("Invalid Docker tool container identity");
+  const raw = await docker(["container", "inspect", "--format", "{{json .}}", "--", uid], { signal, allowMissing: true });
+  if (raw === missing) return;
+  const actual: { Id: string; Name: string } = JSON.parse(raw);
+  if (actual.Id !== uid || actual.Name !== "/" + name) throw new Error("Docker tool container ownership mismatch");
+  await docker(["rm", "-fv", "--", uid], { signal, allowMissing: true });
+}
+
+async function createContainer(name: string, args: string[], scope: ProjectToolScope, signal: AbortSignal) {
+  signal.throwIfAborted();
+  // Do not interrupt a --pull=never create between daemon acceptance and receiving its immutable ID.
+  const uid = await docker(["create", "--name", name, ...args]);
+  if (!containerId.test(uid)) throw new Error("Docker tool container identity unavailable");
+  let forget: (() => Promise<void>) | undefined;
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= destroy({ name, uid, signal: AbortSignal.timeout(30_000) }).then(() => forget?.());
+  try {
+    forget = await scope.track?.(name, uid);
+    signal.throwIfAborted();
+    return { uid, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 // A fresh host is copied into a stopped container. No bind mount, workspace,
 // control socket or task credential is ever present in the tool image.
-async function startHost(id: string, network: string | undefined, executable: string, signal: AbortSignal) {
+async function startHost({ id, scope, signal }: ProjectToolReference, executable: string, offline = false) {
   const name = "project-tool-" + randomUUID();
   const host = "/" + name;
-  const args = ["create", "--rm", "--name", name, ...isolation(network), "--entrypoint", host, id, "hold"];
+  const args = ["--rm", ...isolation(offline ? "none" : scope.dockerNetwork), "--entrypoint", host, id, "hold"];
+  const { uid, close } = await createContainer(name, args, scope, signal);
   try {
-    const container = await docker(args, { signal });
-    if (!/^[0-9a-f]{64}$/.test(container)) throw new Error("Docker tool container identity unavailable");
-    await docker(["cp", executable, container + ":" + host], { signal });
-    await docker(["start", container], { signal });
-    let closing: Promise<void> | undefined;
+    await docker(["cp", executable, uid + ":" + host], { signal });
+    await docker(["start", uid], { signal });
+    let closed = false;
     return {
       async exec(command: "run" | "verify", request: object, signal: AbortSignal) {
-        if (closing) throw new Error("Docker tool environment is closed");
-        return JSON.parse(await docker(["exec", "-i", container, host, command], { signal, input: JSON.stringify(request) }));
+        if (closed) throw new Error("Docker tool environment is closed");
+        return JSON.parse(await docker(["exec", "-i", uid, host, command], { signal, input: JSON.stringify(request) }));
       },
-      close: () => closing ??= discard(container),
+      close() { closed = true; return close(); },
     };
   } catch (error) {
-    await discard(name);
+    await close();
     throw error;
   }
 }
@@ -110,10 +135,10 @@ async function startHost(id: string, network: string | undefined, executable: st
 export function createDockerProjectTools(hostExecutable = "/usr/local/bin/project-tool-host"): ProjectToolBackend {
   const anonymousPins = new Set<string>();
 
-  async function verifyCold(id: string, verify: string, tools: string[] = [], signal: AbortSignal) {
-    const host = await startHost(id, "none", hostExecutable, signal);
+  async function verifyCold(ref: ProjectToolReference, verify: string, tools: string[] = []) {
+    const host = await startHost(ref, hostExecutable, true);
     try {
-      const { digests } = await host.exec("verify", { verify, tools }, signal) as { digests: Record<string, string> };
+      const { digests } = await host.exec("verify", { verify, tools }, ref.signal) as { digests: Record<string, string> };
       if (tools.some(tool => !/^[0-9a-f]{64}$/.test(digests?.[tool] ?? ""))) throw new Error("Unverified tool digest");
       return digests;
     } finally {
@@ -122,6 +147,7 @@ export function createDockerProjectTools(hostExecutable = "/usr/local/bin/projec
   }
 
   return {
+    destroy,
     async resolve({ image, pullCredential, signal }) {
       const pinned = image.split("@")[1];
       // A daemon hit alone is no proof that the project may read a private image.
@@ -155,19 +181,20 @@ export function createDockerProjectTools(hostExecutable = "/usr/local/bin/projec
       }
       const name = "project-tool-warm-" + randomUUID();
       const tag = toolTag + randomUUID();
-      const args = ["run", "-i", "--name", name, ...isolation(scope.dockerNetwork, true), "--entrypoint", "/bin/sh", base.Id, "-e", "-s"];
+      const args = ["-i", ...isolation(scope.dockerNetwork, true), "--entrypoint", "/bin/sh", base.Id, "-e", "-s"];
+      const warm = await createContainer(name, args, scope, signal);
       try {
         let id: string;
         try {
-          await docker(args, { signal, input: script || ":" });
+          await docker(["start", "-ia", warm.uid], { signal, input: script || ":" });
           signal.throwIfAborted();
           id = await docker(["commit", "--change", "LABEL " + ownerLabel + "=" + owner,
-            "--change", "LABEL " + versionLabel + "=" + scope.version, name, tag]);
+            "--change", "LABEL " + versionLabel + "=" + scope.version, warm.uid, tag]);
         } finally {
-          await discard(name);
+          await warm.close();
         }
         const artifact = await ownedImage({ id, scope, signal });
-        const digests = await verifyCold(id, verify, tools, signal);
+        const digests = await verifyCold({ id, scope, signal }, verify, tools);
         return { id, bytes: artifact!.Size, digests };
       } catch (error) {
         await docker(["image", "rm", "--no-prune", tag], { allowMissing: true });
@@ -177,7 +204,7 @@ export function createDockerProjectTools(hostExecutable = "/usr/local/bin/projec
     async verify(input) {
       try {
         await ownedImage(input);
-        const digests = await verifyCold(input.id, input.verify, input.tools, input.signal);
+        const digests = await verifyCold(input, input.verify, input.tools);
         return !input.digests || isDeepStrictEqual(input.digests, digests);
       } catch {
         input.signal.throwIfAborted();
@@ -186,7 +213,7 @@ export function createDockerProjectTools(hostExecutable = "/usr/local/bin/projec
     },
     async open(input) {
       await ownedImage(input);
-      const host = await startHost(input.id, input.scope.dockerNetwork, hostExecutable, input.signal);
+      const host = await startHost(input, hostExecutable);
       return {
         close: host.close,
         async run({ files, argv, initialize, writable, signal }) {

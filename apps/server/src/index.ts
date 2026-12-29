@@ -704,6 +704,7 @@ await startServer({
   },
   listen: async () => { await app.listen({ host: "0.0.0.0", port: config.port }); },
   afterListen: () => {
+    projectToolRuntime.collect();
     sessions.startExpirySweep(app.log);
     stopSessionExpirySweep = () => sessions.stopExpirySweep();
     // Replays webhooks parked after Serializable conflicts outlasted the retry

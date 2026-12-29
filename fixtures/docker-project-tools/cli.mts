@@ -42,6 +42,7 @@ export async function verifyProjectRun(backend: ProjectToolBackend, input: {
       assert.ok(!retire && leases.delete(lease.id));
     },
     async partitions() { return []; },
+    async track() { return async () => {}; },
     async collect() { assert.equal(leases.size, 0); },
   };
   const { image, pullCredential, signal } = input;

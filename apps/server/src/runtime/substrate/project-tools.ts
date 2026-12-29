@@ -1,11 +1,13 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { withProjectToolPullConfig } from "@ci-agent/runner/src/project-tool-registry.ts";
 import { ProjectToolNotStartedError, type ProjectToolBackend, type ProjectToolReference,
   type ProjectToolScope, type ProjectToolSession } from "@ci-agent/runner/src/project-tools.ts";
 import type { SubstrateActorTemplateSpec, SubstrateControlClient, SubstrateEgressRule,
   SubstrateMetadata, SubstrateRef, SubstrateTag } from "@ci-agent/runner/src/substrate/control.ts";
+import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
 import { imageRepository } from "../../project-tool-images.ts";
 import { projectToolChannel } from "./project-tool-channel.ts";
 import { buildActorResourceRequirements, ensureActorTemplate, reviewActorTemplateVersion,
@@ -115,18 +117,47 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
     return (await ensureActorTemplate(control, template, signal)).metadata;
   }
 
-  async function discardActor(identity: SubstrateMetadata) {
-    const signal = cleanup();
-    const actor = await control.getActor(identity, signal);
-    if (actor?.metadata.uid === identity.uid && !actor.metadata.deleteTime) await control.deleteActor(actor.metadata, signal);
+  async function destroy({ name, uid, signal }: { name: string; uid: string; signal: AbortSignal }) {
+    if (!name.startsWith("ci-tool-run-") || !uuid.test(name.slice("ci-tool-run-".length)) || !uuid.test(uid)) {
+      throw new Error("Invalid project tool Actor identity");
+    }
+    for (;;) {
+      signal.throwIfAborted();
+      const actor = await control.getActor({ atespace, name }, signal);
+      if (!actor) return;
+      if (actor.metadata.uid !== uid || actor.metadata.name !== name || actor.metadata.atespace !== atespace) {
+        throw new Error("Project tool Actor identity changed");
+      }
+      if (!actor.metadata.deleteTime) {
+        try {
+          const deleted = await control.deleteActor(actor.metadata, signal);
+          if (deleted.metadata.uid !== uid) throw new Error("Project tool Actor deletion not confirmed");
+          return;
+        } catch (error) {
+          // A concurrent sweep or native status update may win the UID/revision
+          // precondition. Re-read before retrying the same recorded identity.
+          if (!(error instanceof SubstrateControlError) || (error.code !== 5 && error.code !== 10)) throw error;
+        }
+      }
+      await delay(200, undefined, { signal });
+    }
   }
 
-  async function launch(template: SubstrateMetadata, signal: AbortSignal, offline: boolean, sourceTag?: SubstrateMetadata) {
+  async function launch(template: SubstrateMetadata, scope: ProjectToolScope, signal: AbortSignal, offline: boolean, sourceTag?: SubstrateMetadata) {
     const ref = { atespace, name: "ci-tool-run-" + randomUUID() };
     const actor = await control.createActor({ metadata: ref, actorTemplate: template, sourceTag }, signal);
     const metadata = actor.metadata;
+    if (metadata.atespace !== ref.atespace || metadata.name !== ref.name || !uuid.test(metadata.uid)) {
+      throw new Error("Project tool Actor creation not confirmed");
+    }
+    let untrack: (() => Promise<void>) | undefined;
+    async function discard() {
+      await destroy({ name: ref.name, uid: metadata.uid, signal: cleanup() });
+      await untrack?.();
+    }
     let channel: ReturnType<typeof projectToolChannel> | undefined;
     try {
+      untrack = await scope.track?.(ref.name, metadata.uid);
       const { actor: running } = await control.startActor(metadata, offline ? [] : rules, signal);
       if (running.status.state !== 2 || running.metadata.uid !== metadata.uid || running.actorTemplate.name !== template.name ||
           running.actorTemplate.atespace !== atespace || running.sourceTag?.name !== sourceTag?.name ||
@@ -136,11 +167,11 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
       let closing: Promise<void> | undefined;
       return { metadata, channel, close() {
         channel!.close();
-        return closing ??= discardActor(metadata);
+        return closing ??= discard();
       } };
     } catch (error) {
       channel?.close();
-      await discardActor(metadata);
+      await discard();
       throw error;
     }
   }
@@ -153,7 +184,7 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
     const template = knownTemplate ?? await templateFor(scope, signal);
     if (template.uid !== ref.templateUid) throw new Error("Project tool template changed");
     const source = assertTag(await control.getTag(ref, signal), ref, template.uid);
-    return { actor: await launch(template, signal, offline, source), proof: marker(source) };
+    return { actor: await launch(template, scope, signal, offline, source), proof: marker(source) };
   }
 
   async function coldVerify(ref: ProjectToolReference, verify: string, tools: string[]) {
@@ -181,6 +212,7 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
   }
 
   return {
+    destroy,
     async resolve({ image, pullCredential, signal }) {
       signal.throwIfAborted();
       // docker manifest talks directly to the registry. No Docker daemon,
@@ -229,7 +261,7 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
         }
       }
       const rebuilt = Boolean(parent && !producer);
-      const source = producer ?? await launch(template, signal, false);
+      const source = producer ?? await launch(template, scope, signal, false);
       let missReason = "ROOTFS 快照不可用，已在本次任务重新预热";
       let attemptedCopy = false;
       try {
@@ -259,7 +291,7 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
 
       // VOLUME and failed restores are never published. Rebuild in a fresh
       // private Actor and hold it only for the task that requested the tools.
-      const actor = await launch(template, signal, false);
+      const actor = await launch(template, scope, signal, false);
       try {
         const bytes = await actor.channel.warm(proof, fullScript, signal);
         const digests = await actor.channel.verify(proof, verify, tools, signal);

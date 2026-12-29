@@ -6,13 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/linghaoSu/dev-agent/substrate-codex-runner/internal/toolpath"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"sort"
 	"syscall"
+
+	"github.com/linghaoSu/dev-agent/substrate-codex-runner/internal/toolpath"
 )
 
 type file struct {
@@ -51,7 +52,7 @@ type workspace struct {
 	root *os.Root
 	// Tracked files use their content after initialization as the baseline.
 	tracked map[string]revision
-	// Preserve dependencies across invocations without exporting them.
+	// Preserve dependencies across invocations. A true value records a directory.
 	keep map[string]bool
 }
 
@@ -105,6 +106,13 @@ func (w *workspace) write(input file) error {
 	if input.Executable {
 		mode = 0755
 	}
+	// A fresh source file takes precedence over a previous initializer's
+	// generated file (for example a subsequently edited lock file).
+	if info, err := w.root.Lstat(input.Path); err == nil {
+		if !info.Mode().IsRegular() || w.root.Remove(input.Path) != nil {
+			return invalid
+		}
+	}
 	f, err := w.root.OpenFile(input.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, mode)
 	if err != nil {
 		return err
@@ -139,11 +147,17 @@ func (w *workspace) read(path string) ([]byte, revision, error) {
 }
 
 func (w *workspace) baseline(initialized bool) error {
+	original := w.tracked
+	if initialized {
+		// A file removed by the initializer is already absent at dispatch.
+		// Never report the removal as a change made by the user's command.
+		w.tracked = make(map[string]revision, len(original))
+	}
 	return fs.WalkDir(w.root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || path == "." {
 			return err
 		}
-		if _, ok := w.tracked[path]; ok {
+		if _, ok := original[path]; ok {
 			if initialized {
 				_, rev, err := w.read(path)
 				if err != nil {
@@ -153,7 +167,7 @@ func (w *workspace) baseline(initialized bool) error {
 			}
 			return nil
 		}
-		w.keep[path] = true
+		w.keep[path] = entry.IsDir()
 		if entry.IsDir() && (toolpath.IgnoredDirectory(entry.Name()) || !toolpath.Allowed(path)) {
 			return fs.SkipDir
 		}
@@ -184,7 +198,12 @@ func (w *workspace) collect(result *response, writable bool) error {
 			dirs = append(dirs, path)
 			return nil
 		}
-		if w.keep[path] {
+		if wasDirectory, kept := w.keep[path]; kept {
+			// A replaced parent would export only the tracked children's
+			// deletions. Reject the entire result before it leaves the host.
+			if wasDirectory {
+				return invalid
+			}
 			return nil
 		}
 		if writable && entry.Type().IsRegular() && toolpath.Allowed(path) {

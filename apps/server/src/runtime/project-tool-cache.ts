@@ -61,29 +61,52 @@ export function createProjectToolCache(db: PrismaClient, key: Buffer | undefined
     },
 
     async partitions() {
-      return db.projectToolVersion.findMany({ distinct: ["projectId", "backend"], select: { projectId: true, backend: true } });
+      return db.$queryRaw<ToolPartition[]>`SELECT "projectId", backend FROM "ProjectToolVersion"
+        UNION SELECT "projectId", backend FROM "ProjectToolResource"`;
+    },
+
+    async track(partition: ToolPartition, use: Pick<ToolLease, "taskId" | "runOwner">, versionId: string, name: string, uid: string) {
+      const resource = { ...partition, taskId: use.taskId, runOwner: use.runOwner, versionId, name, uid };
+      await db.projectToolResource.create({ data: resource });
+      return async () => { await db.projectToolResource.deleteMany({ where: resource }); };
     },
 
     async collect(partition: ToolPartition, limits: ToolBudget, backend: ProjectToolBackend, signal: AbortSignal) {
+      if (backend.destroy) {
+        const abandoned = await db.$queryRaw<{ name: string; uid: string }[]>`SELECT r.name, r.uid FROM "ProjectToolResource" r
+          WHERE r."projectId" = ${partition.projectId} AND r.backend = ${partition.backend}
+            AND NOT EXISTS (SELECT 1 FROM "Task" t WHERE t.id = r."taskId" AND t.status = 'RUNNING'
+              AND t."runOwner" = r."runOwner" AND t."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
+        for (const { name, uid } of abandoned) {
+          signal.throwIfAborted();
+          try {
+            await backend.destroy({ name, uid, signal });
+            await db.projectToolResource.deleteMany({ where: { ...partition, name, uid } });
+          } catch {
+            // Keep the exact identity for a later retry. It still protects its cached version.
+          }
+        }
+      }
       const victims = await locked(partition, async tx => {
         await tx.$executeRaw`DELETE FROM "ProjectToolLease" AS l USING "ProjectToolVersion" AS v
           WHERE l."versionId" = v.id AND v."projectId" = ${partition.projectId} AND v.backend = ${partition.backend}
           AND NOT EXISTS (SELECT 1 FROM "Task" t WHERE t.id = l."taskId" AND t.status = 'RUNNING'
             AND t."runOwner" = l."runOwner" AND t."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
+        const live = new Set((await tx.projectToolResource.findMany({ where: partition, select: { versionId: true } })).map(r => r.versionId));
         const rows = await tx.projectToolVersion.findMany({ where: partition, orderBy: { lastUsedAt: "asc" },
           select: { id: true, artifact: true, bytes: true, lastUsedAt: true, retired: true,
             environment: true, baseDigest: true, image: true, _count: { select: { leases: true } } } });
         let bytes = rows.reduce((sum, row) => sum + row.bytes, 0n);
         const expiration = Date.now() - limits.idleDays * 86_400_000;
         const remove = rows.filter(row => {
-          if (row._count.leases || (!row.retired && row.lastUsedAt.getTime() > expiration)) return false;
+          if (row._count.leases || live.has(row.id) || (!row.retired && row.lastUsedAt.getTime() > expiration)) return false;
           bytes -= row.bytes;
           return true;
         });
         const selected = new Set(remove.map(row => row.id));
         for (const row of rows) {
           if (bytes <= BigInt(limits.maxBytes)) break;
-          if (row._count.leases || selected.has(row.id)) continue;
+          if (row._count.leases || live.has(row.id) || selected.has(row.id)) continue;
           remove.push(row);
           bytes -= row.bytes;
         }

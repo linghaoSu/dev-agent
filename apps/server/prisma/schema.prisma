@@ -1851,3 +1851,17 @@ model ProjectToolLease {
 
   @@index([versionId])
 }
+
+/// Disposable containers and Actors can outlive a server crash or a failed remove.
+model ProjectToolResource {
+  uid       String
+  backend   String
+  name      String
+  projectId Int
+  versionId String
+  taskId    String
+  runOwner  String
+
+  @@id([backend, uid])
+  @@index([projectId, backend])
+}

@@ -100,6 +100,29 @@ integration.each(["docker", "substrate"] as const)("Project tool cache on %s", b
     await cache.release(lease("reassigned"));
   });
 
+  it("retries abandoned runtime cleanup by identity and protects its image until confirmed", async () => {
+    const owner = await running("crash");
+    const forget = await cache.track(partition, owner, "scratch", "scratch-instance", "scratch-uid");
+    expect(await cache.partitions()).toContainEqual(partition);
+    await forget();
+    await cache.publish(partition, "parent", [], owner, version("parent"));
+    await cache.track(partition, owner, "parent", "tool-instance", "active-uid");
+    await age("parent", 72);
+    const destroy = vi.fn<NonNullable<ProjectToolBackend["destroy"]>>().mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(undefined);
+    const sweep = () => cache.collect(partition, room, { ...backend, destroy }, signal);
+    await sweep();
+    expect(destroy).not.toHaveBeenCalled();
+    await db.task.update({ where: { id: owner.taskId }, data: { runOwner: "other" } });
+    await sweep();
+    expect(destroy).toHaveBeenCalledWith({ name: "tool-instance", uid: "active-uid", signal });
+    expect(remove).not.toHaveBeenCalled();
+    await sweep();
+    expect(destroy).toHaveBeenCalledTimes(2);
+    expect(remove).toHaveBeenCalledOnce();
+    expect(await cache.partitions()).toEqual([]);
+  });
+
   it("hides revoked versions immediately, waits for the last reader and retries failed deletion", async () => {
     const first = await running("first");
     const reader = await running("reader");

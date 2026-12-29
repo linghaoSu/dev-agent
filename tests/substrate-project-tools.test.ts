@@ -21,7 +21,7 @@ const files = [{ path: "main.go", content: Buffer.from("return 2").toString("bas
 const metadata = (ref: SubstrateRef) => ({ ...ref, uid: randomUUID(), version: "1" });
 const publicRules: SubstrateEgressRule[] = [{ tlsPassthrough: { hostnames: ["packages.example.invalid"] } }];
 
-function fixture(opts: { fidelity?: number; loseRoot?: boolean; failCheckpoint?: boolean; failRun?: boolean } = {}) {
+function fixture(opts: { fidelity?: number; loseRoot?: boolean; failCheckpoint?: boolean; failRun?: boolean; failDelete?: boolean } = {}) {
   const templates = new Map<string, SubstrateActorTemplate>();
   const actors = new Map<string, SubstrateActor>();
   const tags = new Map<string, SubstrateTag>();
@@ -78,6 +78,7 @@ function fixture(opts: { fidelity?: number; loseRoot?: boolean; failCheckpoint?:
       return tag;
     },
     async deleteActor(ref) {
+      if (opts.failDelete) throw new Error("native delete unavailable");
       const actor = actors.get(ref.name)!;
       expect(ref.uid).toBe(actor.metadata.uid);
       actors.delete(ref.name);
@@ -256,5 +257,59 @@ describe("Substrate project tool environments", () => {
     expect(actors.size).toBe(0);
     await task.close();
     await backend.remove({ id, scope, signal });
+  });
+
+  it("tracks each producer, offline verifier and task Actor before start and untracks after confirmed deletion", async () => {
+    const { backend, actors, launches } = fixture();
+    const released = vi.fn();
+    const track = vi.fn(async (name: string, uid: string) => {
+      expect(actors.get(name)?.metadata.uid).toBe(uid);
+      expect(launches.some(row => row.uid === uid)).toBe(false);
+      return async () => {
+        expect(actors.has(name)).toBe(false);
+        released(uid);
+      };
+    });
+    const tracked = { ...scope, track };
+    const { id } = await backend.prepare({ ...input, scope: tracked });
+    const ref = { id, scope: tracked, signal };
+    expect(await backend.verify({ ...ref, verify, tools, digests })).toBe(true);
+    const task = await backend.open(ref);
+    expect(track).toHaveBeenCalledTimes(4);
+    expect(released).toHaveBeenCalledTimes(3);
+    await task.close();
+    await task.close();
+    expect(released).toHaveBeenCalledTimes(4);
+    expect(actors.size).toBe(0);
+    await backend.remove(ref);
+  });
+
+  it("keeps failed cleanup recorded and limits crash recovery to the original tool Actor UID", async () => {
+    const options = { failDelete: false };
+    const { backend, actors } = fixture(options);
+    const { id } = await backend.prepare(input);
+    const untrack = vi.fn(async () => {});
+    const task = await backend.open({ id, scope: { ...scope, track: async () => untrack }, signal });
+    const [actor] = actors.values();
+    const resource = { name: actor.metadata.name, uid: actor.metadata.uid, signal };
+    options.failDelete = true;
+    await expect(task.close()).rejects.toThrow("native delete unavailable");
+    expect(untrack).not.toHaveBeenCalled();
+    options.failDelete = false;
+    await expect(backend.destroy!({ ...resource, uid: randomUUID() })).rejects.toThrow("identity changed");
+    await expect(backend.destroy!({ ...resource, name: "ci-review-" + randomUUID() })).rejects.toThrow("Invalid");
+    expect(actors.size).toBe(1);
+    await backend.destroy!(resource);
+    await backend.destroy!(resource);
+    expect(actors.size).toBe(0);
+    await backend.remove({ id, scope, signal });
+  });
+
+  it("discards an unrecorded Actor without ever starting it", async () => {
+    const { backend, actors, launches } = fixture();
+    const tracked = { ...scope, track: async () => { throw new Error("lease expired"); } };
+    await expect(backend.prepare({ ...input, scope: tracked })).rejects.toThrow("lease expired");
+    expect(actors.size).toBe(0);
+    expect(launches).toHaveLength(0);
   });
 });

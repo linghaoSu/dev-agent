@@ -44,7 +44,7 @@ function setup(kind: "docker" | "substrate") {
       leases.delete(lease.id);
       if (retire) for (const [family, versions] of rows) rows.set(family, versions.filter(v => v.id !== version));
     },
-    async collect() {}, async partitions() { return []; },
+    async collect() {}, async partitions() { return []; }, async track() { return async () => {}; },
   };
   const log = vi.fn(async (_line: string) => {});
   const run = vi.fn(async (_input: ProjectToolRun) => ({
@@ -108,6 +108,7 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     const second = createProjectToolTask({ ...input, task: { ...task, id: "issue-b", trigger: "ISSUE_ASSIGNED_PLAN" },
       settings: { ...settings, tools: { helm: "3" } } });
     expect((await second.run(install("4"), signal)).exitCode).toBe(125);
+    expect((await second.run({ ...check, env: "helm", use: { helm: "4" } }, signal)).stderr).toContain("指定版本 3");
     expect((await second.run({ ...check, env: "helm" }, signal)).exitCode).toBe(0);
     expect(backend.prepare).toHaveBeenCalledTimes(2);
     expect(log).toHaveBeenLastCalledWith(expect.stringContaining("退出码 0"));

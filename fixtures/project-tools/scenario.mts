@@ -11,7 +11,8 @@ const corrected = [go(2), chart("1.0.0"), manifest];
 const check = ["/bin/sh", "-ec", "test -f .cache/project-dependent; go tool compile -o /tmp/check.o main.go; golangci-lint run"];
 const helmLint = ["helm", "lint", "chart"];
 const initialize = "test ! -e .cache/project-dependent; mkdir -p .cache; touch .cache/project-dependent";
-const verify = 'test "$(golangci-lint version)" = 1.0; test "$(cat /etc/fixture-lint.conf)" = enabled';
+const firstLayer = 'test "$(cat /etc/fixture-go.conf)" = retained';
+const verify = firstLayer + '\ntest "$(golangci-lint version)" = 1.0; test "$(cat /etc/fixture-lint.conf)" = enabled';
 const tools = ["golangci-lint"];
 
 /** Exercise two tool environments on identical, entirely synthetic task snapshots. */
@@ -22,18 +23,23 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
   const signal = AbortSignal.timeout(360_000);
   const artifacts: ProjectToolReference[] = [];
   const evidence: object[] = [];
-  async function prepare(environment: string, image: string, script: string, probe: string, tools: string[] = []) {
+  async function prepare(environment: string, image: string, script: string, probe: string, tools: string[] = [],
+    previous?: ProjectToolReference & { bytes: number; fullScript: string }) {
     const { pullCredential } = input;
     const { baseId, digest } = await backend.resolve({ image, pullCredential, signal });
     const scope = { taskId: "MR-A", projectId: 101, environment, image, baseDigest: digest, dockerNetwork: input.network,
       version: randomBytes(32).toString("hex"), writable: true, pullCredential };
     const clean = "test ! -e /work/main.go; test ! -e /var/run/docker.sock; test -z \"$FIXTURE_SECRET\"";
-    const artifact = await backend.prepare({ baseId, scope, signal, script: clean + "\n" + script, verify: probe, tools });
+    const delta = clean + "\n" + script;
+    const fullScript = previous ? previous.fullScript + "\n" + delta : delta;
+    const parent = previous && { id: previous.id, version: previous.scope.version, bytes: previous.bytes, fullScript };
+    const artifact = await backend.prepare({ baseId, scope, signal, script: delta, verify: probe, tools, parent });
     const ref = { id: artifact.id, signal, scope };
     artifacts.push(ref);
     assert.ok(artifact.bytes > 0 && !artifact.temporary);
-    evidence.push({ environment, digest, bytes: artifact.bytes, installed: artifact.digests });
-    return { ...ref, digests: artifact.digests };
+    if (parent) assert.equal(artifact.missReason, undefined, "expected an incremental installation");
+    evidence.push({ environment, digest, bytes: artifact.bytes, installed: artifact.digests, incremental: !!parent });
+    return { ...ref, bytes: artifact.bytes, digests: artifact.digests, fullScript };
   }
   async function withTool(ref: ProjectToolReference, taskId: string, action: (session: ProjectToolSession) => Promise<void>) {
     const writable = taskId === "MR-A";
@@ -50,7 +56,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     }
   }
   try {
-    const first = await prepare("go", input.image, "go version", "go version");
+    const first = await prepare("go", input.image, "go version; echo retained > /etc/fixture-go.conf; chmod 644 /etc/fixture-go.conf", firstLayer);
     const helm = await prepare("helm", input.helmImage, "helm version --short", "helm version --short");
     const initial = { files: original, writable: true, signal };
     await withTool(first, "MR-A", async session => {
@@ -62,7 +68,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     await withTool(helm, "MR-A", async session => {
       assert.notEqual((await session.run({ ...initial, argv: helmLint })).exitCode, 0);
     });
-    const installed = await prepare("go", input.image, input.installLint, verify, tools);
+    const installed = await prepare("go", input.image, firstLayer + "\n" + input.installLint, verify, tools, first);
     assert.match(installed.digests?.["golangci-lint"] ?? "", /^[a-f0-9]{64}$/);
     await input.disconnect();
     await withTool(installed, "MR-A", async session => {
