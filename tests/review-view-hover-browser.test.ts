@@ -130,8 +130,18 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => document.querySelector(".rv-overlays .rv-hover-card"), "keyboard type card missing");
   const beforeJump = startToken().getBoundingClientRect().top;
   pressKey(startToken(), "Enter", { ctrlKey: true });
-  await wait(() => backBar()?.textContent.includes("a.ts:1") && destinationTable()?.textContent.includes("function target()") && scroller().scrollTop > 500,
+  const targetRow = () => document.getElementById("rv-row-destination-hunk-n96");
+  await wait(() => backBar()?.textContent.includes("a.ts:1") && targetRow() && scroller().scrollTop > 500,
     "keyboard jump did not reach a distant definition");
+  const landed = targetRow().getBoundingClientRect().top;
+  // Simulate a discussion expanding above the destination after the jump.
+  destinationTable().rows[0].style.height = "320px";
+  await wait(() => Math.abs(targetRow().getBoundingClientRect().top - landed) <= 2, "late layout shifted the linked line");
+  scroller().dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+  scroller().scrollTop -= 220;
+  destinationTable().rows[0].style.height = "";
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (Math.abs(targetRow().getBoundingClientRect().top - landed) <= 2) throw new Error("jump overrode user scrolling");
   pressKey(window, "ArrowLeft", { altKey: true });
   await wait(() => !backBar() && document.activeElement === startToken() &&
     Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2, "type jump did not restore its token");
@@ -841,12 +851,13 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
   };
   const position = { headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha };
   const navFiles = ["origin", "destination"].map((fileId, i): DiffFile => {
-    const count = 96;
+    const count = i ? 160 : 96;
     return { ...renamed, fileId, change: "added", oldPath: null, newPath: i ? "b.ts" : "a.ts",
       additions: count, deletions: 0, oldLineCount: 0, newLineCount: count, hunks: [{
         hunkId: fileId + "-hunk", oldStart: 0, oldLines: 0, newStart: 1, newLines: count, header: "",
         lines: Array.from({ length: count }, (_, row) => ({ kind: "add" as const, newLine: row + 1,
-          text: !i && row < 2 ? row ? 'import "./b";' : "target();" : i && row === count - 1 ? "function target() {}" : "const item" + row + " = " + row + ";" })),
+          text: !i && row === 0 ? "target();" : !i && row === 1 ? 'import "./b";' :
+            i && row === 95 ? "function target() {}" : "const item" + row + " = " + row + ";" })),
       }] };
   });
   const navigationView = { ...withoutIndex, capabilities: { ...base.capabilities, rebuildTypes: true }, view: { ...base.view, id: "jump-navigation", mergeRequestIid: 17, status: "READY" },

@@ -314,6 +314,7 @@ export function useRouteTarget({
       expandTrivia(targetHunk);
       return;
     }
+    let stopTracking: (() => void) | undefined;
     const frame = window.requestAnimationFrame(() => {
       const main = mainRef.current;
       if (!main) return;
@@ -329,10 +330,32 @@ export function useRouteTarget({
         main.scrollTo({ top: 0 });
         return;
       }
-      main.scrollTop += element.getBoundingClientRect().top - main.getBoundingClientRect().top - 16 - jumpOffset(main, element);
+      const target = element;
+      const align = () => {
+        main.scrollTop += target.getBoundingClientRect().top - main.getBoundingClientRect().top - 16 - jumpOffset(main, target);
+      };
+      align();
       if (targetLine) flashRow(element);
+      // Late discussions and line wrapping can push a linked row below the viewport.
+      const content = targetLine && target.closest(".rv-main-inner");
+      if (!content) return;
+      const input = new AbortController();
+      const observer = new ResizeObserver(() => {
+        if (main.contains(target)) align();
+      });
+      stopTracking = () => {
+        observer.disconnect();
+        input.abort();
+      };
+      observer.observe(content);
+      for (const event of ["wheel", "pointerdown", "keydown"]) {
+        window.addEventListener(event, stopTracking, { passive: true, capture: true, signal: input.signal });
+      }
     });
-    return () => window.cancelAnimationFrame(frame);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      stopTracking?.();
+    };
     // Only a new target, its lines arriving or its unfolding scroll again — not every lazy-state change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route.view, unitId, targetHunk, targetFile, targetLine, targetSide, targetStatus, folded, closed, targetKey]);
