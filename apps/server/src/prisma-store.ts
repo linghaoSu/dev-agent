@@ -825,7 +825,7 @@ export interface PrismaTaskStoreTransactionClient {
   task: PrismaTaskDelegate;
   agentLog: Pick<PrismaAgentLogDelegate, "create" | "deleteMany">;
   tokenUsageIngestState: PrismaTokenUsageIngestStateDelegate;
-  tokenUsageEvent: Pick<PrismaTokenUsageEventDelegate, "createMany">;
+  tokenUsageEvent: PrismaTokenUsageEventDelegate;
   skillSnapshot: Pick<PrismaSkillSnapshotDelegate, "deleteMany" | "createMany">;
   promptBlockSnapshot: PrismaPromptBlockSnapshotDelegate;
   gitLabContextSnapshot: Pick<PrismaGitLabContextSnapshotDelegate, "deleteMany">;

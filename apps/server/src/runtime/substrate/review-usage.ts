@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { REVIEW_VIEW_COMPARE_TOKEN_PHASE } from "@ci-agent/shared";
-import { substrateViewRoundRunId } from "./review-receipt.ts";
 
 const MAX_FRAME_LENGTH = 4 * 1024 * 1024;
 const terminalStatuses = new Set(["completed", "incomplete", "failed", "cancelled"]);
@@ -169,7 +168,9 @@ export async function writeReviewModelUsage(
   if (!task || task.agent !== "codex" || task.projectId !== binding.project.id ||
       task.projectPath !== binding.project.pathWithNamespace) return;
   const username = record(task.triggerActorJson)?.username;
-  const compare = task.trigger === "MR_REVIEW_VIEW" && binding.runId === substrateViewRoundRunId(task.id, "compare");
+  // The shared stream parser also runs in clients without a Prisma runtime.
+  const compare = task.trigger === "MR_REVIEW_VIEW" &&
+    binding.runId === (await import("./review-receipt.ts")).substrateViewRoundRunId(task.id, "compare");
   // TokenUsageEvent has a unique (logId, frameIndex); no raw provider response or new ledger is needed.
   const logId = "substrate-responses-" + createHash("sha256").update(JSON.stringify([task.id, usage.responseId])).digest("hex");
   await db.tokenUsageEvent.createMany({ skipDuplicates: true, data: {
