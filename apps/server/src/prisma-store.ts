@@ -1046,7 +1046,7 @@ export class PrismaTaskStore implements TaskStore {
     // An interrupted stream can identify the response before a replay supplies its usage.
     if (!count && receipt.result === "processed") {
       const where = { id: receipt.id, taskId: receipt.taskId, action: receipt.action, result: "usage_missing" };
-      const prior = await this.prisma.auditEvent.findFirst({ where, select: { detail: true } });
+      const [prior] = await this.prisma.auditEvent.findMany({ where, select: { detail: true } });
       if (!prior) return;
       await this.prisma.auditEvent.updateMany({
         where, data: { result: receipt.result, detail: completedModelRequestDetail(prior.detail, receipt.detail) },
