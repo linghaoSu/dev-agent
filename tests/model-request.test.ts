@@ -5,8 +5,54 @@ import { registerTokenUsageRoute } from "../apps/server/src/http/token-usage.ts"
 import { modelRequestEvidence, usageTaskRef, type ModelRequestReceipt } from "../apps/server/src/model-request.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
+import { responseStream } from "./helpers/codex-responses-fixture.mjs";
 
 describe("bound Codex Responses evidence", () => {
+  const request = '{ "input": "fixture", "stream": true }';
+  const terminal = responseStream("合成回答", "fixture-model", "generic");
+  it.each([
+    { label: "missing type", mime: "", total: 15 },
+    { label: "plain text", mime: "Text/Plain; charset=utf-8", total: 15 },
+    { label: "binary", mime: "application/octet-stream", total: 15 },
+    { label: "non-streaming JSON", mime: "application/json", payload: '{"stream":false}', total: 5,
+      wire: JSON.stringify({ id: "resp_json", status: "completed", usage: { input_tokens: 3, output_tokens: 2 } }) },
+    { label: "session", session: true },
+    { label: "non-streaming", payload: '{"stream":false}' },
+    { label: "non-boolean flag", payload: '{"stream":"true"}' },
+    { label: "malformed request", payload: '{"stream":true,' },
+    { label: "unfinished event", wire: terminal.trimEnd() },
+  ])("preserves raw Docker OAuth bytes and records only verifiable usage for $label",
+    async ({ mime = "text/plain", payload = request, wire = terminal, session, total }) => {
+      const app = Fastify();
+      const store = new InMemoryStore();
+      const credential = await store.createCredential({
+        agent: "codex", method: "oauth", label: "fixture", ownerGitlabUserId: 1, ownerUsername: "alice",
+      });
+      const token = { credentialId: credential.id, taskId: "fixture", sessionId: session ? "terminal" : undefined };
+      const fetcher = vi.fn<typeof fetch>(async () => new Response(Buffer.from(wire), {
+        headers: mime ? { "content-type": mime } : {},
+      }));
+      const receipts: ModelRequestReceipt[] = [];
+      await registerCodexApiKeyGateway(app, {
+        store, config: { credentialsRoot: "/unused" }, modelUpstream: { fetch: fetcher },
+        taskTokens: { resolve: async value => value === "fixture-token" ? token : undefined },
+        getNativeCodexOAuth: async () => ({ bearer: "synthetic-upstream" }),
+        recordModelRequest: async receipt => { receipts.push(receipt); },
+      });
+      try {
+        const result = await app.inject({
+          method: "POST", url: `/proxy/openai/${credential.id}/v1/responses`, payload,
+          headers: { authorization: "Bearer fixture-token", "content-type": "application/json", accept: "text/event-stream" },
+        });
+        expect(result.statusCode).toBe(200);
+        expect(result.rawPayload).toEqual(Buffer.from(wire));
+        expect(fetcher).toHaveBeenCalledOnce();
+        expect(fetcher.mock.calls[0]?.[1]?.body).toEqual(new Uint8Array(Buffer.from(payload)));
+        expect(receipts).toMatchObject([{ taskId: token.taskId, result: total === undefined ? "usage_missing" : "processed" }]);
+        expect(JSON.parse(receipts[0]!.detail)).toMatchObject({ gateway: "task_token", totalTokens: total ?? null });
+      } finally { await app.close(); }
+    });
+
   it.each(["docker", "docker-session", "substrate", "substrate-session"] as const)(
     "attributes only authenticated upstream evidence on %s and keeps retries separate", async lane => {
       const store = new InMemoryStore();

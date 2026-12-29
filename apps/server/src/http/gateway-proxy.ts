@@ -468,7 +468,7 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
   observeQuota?: QuotaObserver;
   recordModelRequest?(receipt: ModelRequestReceipt): Promise<void>;
 }): Promise<void> {
-  const authenticated = new WeakMap<FastifyRequest, CodexResponsesAuthorization & { taskId: string }>();
+  const authenticated = new WeakMap<FastifyRequest, CodexResponsesAuthorization & { taskId: string; session: boolean }>();
   const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
   await fastify.register(async (scope) => {
     registerRawBodyParser(scope);
@@ -517,16 +517,18 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
           // Do not disclose or log file contents, paths or credential metadata.
         }
         if (!bearer || !isActive) return reply.code(401).send({ error: "Invalid gateway credential" });
-        authenticated.set(request, { bearer, presented, nativeOAuth, isActive, taskId: bound.taskId });
+        authenticated.set(request, { bearer, presented, nativeOAuth, isActive, taskId: bound.taskId, session: bound.sessionId !== undefined });
       },
     }, async (request, reply) => {
       const entry = authenticated.get(request);
       if (!entry || !await entry.isActive().catch(() => false)) return reply.code(401).send({ error: "Invalid gateway credential" });
       const withQuota = observeHeaders(fetcher, request, deps.observeQuota, entry.nativeOAuth ? "codex" : "api");
+      const body = (request.body as Buffer | undefined) ?? Buffer.alloc(0);
       const upstream = observeCodexRequests(withQuota, fastify.log, {
         taskId: entry.taskId, gateway: "task_token", recordModelRequest: deps.recordModelRequest,
+        taskBody: entry.nativeOAuth && !entry.session ? body : undefined,
       });
-      return forwardCodexResponses(request, reply, upstream, entry, new Uint8Array((request.body as Buffer | undefined) ?? Buffer.alloc(0)));
+      return forwardCodexResponses(request, reply, upstream, entry, new Uint8Array(body));
     });
   });
 }
@@ -542,6 +544,11 @@ const nativeCodexResponses = "https://chatgpt.com/backend-api/codex/responses";
 
 type CodexAttempt = (url: string, init: RequestInit, redactor: SecretRedactor) => Promise<Response>;
 
+function taskRequestsStream(body: Buffer): boolean {
+  try { return JSON.parse(body.toString("utf8"))?.stream === true; }
+  catch { return false; }
+}
+
 /** Invoked inside the retry boundary so an upstream rejection and retry
  * remain separate attempts. Only the review binding owns a token ledger
  * writer. Other lanes already meter agent output independently. */
@@ -551,6 +558,7 @@ function observeCodexRequests(fetcher: GatewayFetcher, log: FastifyBaseLogger, s
   recordModelRequest?(receipt: ModelRequestReceipt): Promise<void>;
   recordUsage?(usage: ReviewModelUsage): Promise<void>;
   reviewStream?: boolean;
+  taskBody?: Buffer;
 }): CodexAttempt {
   const { recordModelRequest, recordUsage, taskId } = scope;
   const bound = taskId && recordModelRequest;
@@ -576,14 +584,16 @@ function observeCodexRequests(fetcher: GatewayFetcher, log: FastifyBaseLogger, s
       }
       return response;
     }
-    const review = scope.reviewStream !== undefined && url === nativeCodexResponses;
+    const native = url === nativeCodexResponses;
+    const review = scope.reviewStream !== undefined && native;
     const requestStream = scope.reviewStream === true;
     const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
-    // Only a bound native review may opt into inspecting generic media.
     const mediaKind = !contentType ? "missing" : contentType === "text/plain" ? "plain"
       : contentType === "application/octet-stream" ? "binary" : contentType === "text/event-stream" ? "sse"
         : contentType === "application/json" ? "json" : contentType === "text/html" ? "html" : "other";
-    const checkFrames = review && requestStream && ["missing", "binary", "plain"].includes(mediaKind);
+    // Keep the raw task request opaque unless a successful native response needs SSE detection.
+    const checkFrames = !!response.body && native && ["missing", "binary", "plain"].includes(mediaKind)
+      && (requestStream || (scope.taskBody !== undefined && taskRequestsStream(scope.taskBody)));
     const miss = (reason: ReviewUsageMiss | "unbound" | "empty_body" | "content_type") => {
       if (review) log.warn({ reason, mediaKind, requestStream }, "Native Codex review usage not observed");
     };

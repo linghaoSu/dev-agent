@@ -10,12 +10,15 @@ import { createCodexNativeOAuthCredentialDelivery } from "../apps/server/src/cre
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { registerSubstrateCodexGateway, SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from "../apps/server/src/http/gateway-proxy.ts";
 import { createProviderAssembly } from "../apps/server/src/http/provider-assembly.ts";
+import { modelRequestEvidence } from "../apps/server/src/model-request.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { reconcileRetainedDockerReportRetries } from "../apps/server/src/reconciliation.ts";
 import { createDockerCredentialProbeOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "../apps/server/src/runtime/docker/credential-reservation.ts";
 import { createDockerMrWorkspaceFence, lockDockerMrWorkspace, type DockerWriterStopped } from "../apps/server/src/runtime/docker/mr-workspace-fence.ts";
 import { authorizeSubstrateCodexModel } from "../apps/server/src/runtime/substrate/review-model-binding.ts";
+import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
+import { responseStream } from "./helpers/codex-responses-fixture.mjs";
 import { enforceLaunchGate } from "./helpers/enforce-fixture.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 
@@ -425,7 +428,7 @@ integration("Native credential ownership in PostgreSQL", () => {
     expect(await first.axCredentialReservation.count()).toBe(0);
   });
 
-  it("rotates one legacy OAuth binding through Docker, Substrate and rollback with independent grants", async () => {
+  it("rotates one legacy OAuth binding through Docker, Substrate and rollback with independent grants and usage receipts", async () => {
     const config = loadConfig({ CREDENTIALS_ROOT: root, PROVIDER_AUTH_DIR: path.join(root, "empty"), PROVIDER_PROXY_LEGACY_TOKEN: "off" });
     const store = new PrismaTaskStore(first);
     const project = { id: 17, pathWithNamespace: "example/project" };
@@ -444,7 +447,10 @@ integration("Native credential ownership in PostgreSQL", () => {
       access_token: access(generation), refresh_token: refresh(generation),
     });
     const exchange = vi.fn<typeof fetch>().mockResolvedValueOnce(rotated(1)).mockResolvedValueOnce(rotated(2));
-    const upstream = vi.fn<typeof fetch>(async () => Response.json({ status: "completed" }));
+    const model = "fixture-model";
+    // One provider response ID is deliberately reused within and across tasks.
+    const wire = responseStream("fixture-answer", model, "same_response");
+    const upstream = vi.fn<typeof fetch>(async () => new Response(wire, { headers: { "content-type": "text/plain; charset=utf-8" } }));
     const modelUpstream = { redactionSecrets: [], fetch: (url: string | URL | Request, init?: RequestInit) =>
       String(url) === "https://auth.openai.com/oauth/token" ? exchange(url, init) : upstream(url, init) };
     const tokens = createCodexNativeOAuthCredentialDelivery({ tokens: createProxyTaskTokenService(store), config });
@@ -452,7 +458,7 @@ integration("Native credential ownership in PostgreSQL", () => {
       mergeRequest: { iid, sourceBranch: "feature", targetBranch: "main" },
       payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: boundId } } });
     const actor = "synthetic.review.actor";
-    const model = "fixture-model";
+    const nativeTask = await task(2);
     let active = true;
     const lines: string[] = [];
     const app = Fastify({ logger: { stream: { write(line: string) { lines.push(line); } } } });
@@ -460,15 +466,20 @@ integration("Native credential ownership in PostgreSQL", () => {
       await createProviderAssembly({ fastify: app, config, store, credentialDelivery: tokens, modelUpstream,
         injectedCopilotAuth: undefined, nativeCodexRefreshDb: first });
       const replica = new PrismaTaskStore(second);
-      await registerSubstrateCodexGateway(app, { modelUpstream, authorize: authorizeSubstrateCodexModel({
-        project, store: replica, verify: async token => token === actor ? { atespace: "ci", name: "review", uid: "fixture" } : undefined,
-        receipts: { codexModelState: async () => active ? { runId: "run", taskId: "review-2", credentialId, model,
-          targetSha: "a".repeat(40), managerKey: "fixture", native: true, detached: false } : undefined },
-        getAuthorization: createNativeCodexModelAuthorization({ config, store: replica, db: second, fetcher: exchange }).withDiagnostics,
-      }) });
+      await registerSubstrateCodexGateway(app, {
+        modelUpstream, recordModelRequest: receipt => replica.recordModelRequest(receipt),
+        authorize: authorizeSubstrateCodexModel({
+          project, store: replica, verify: async token => token === actor ? { atespace: "ci", name: "review", uid: "fixture" } : undefined,
+          receipts: { codexModelState: async () => active ? { runId: "run", taskId: nativeTask.id, credentialId, model,
+            targetSha: "a".repeat(40), managerKey: "fixture", native: true, detached: false } : undefined },
+          getAuthorization: createNativeCodexModelAuthorization({ config, store: replica, db: second, fetcher: exchange }).withDiagnostics,
+          recordUsage: (bound, usage) => writeReviewModelUsage(second, { ...bound, project: bound.project ?? project }, usage),
+        }),
+      });
       const post = async (url: string, token: string) => {
         const result = await app.inject({ method: "POST", url, headers: { authorization: "Bearer " + token },
-          payload: { model, input: "fixture", store: false } });
+          payload: { model, input: "fixture", store: false, stream: true } });
+        if (result.statusCode === 200) expect(result.body).toBe(wire);
         lines.push(result.body);
         return result.statusCode;
       };
@@ -484,6 +495,7 @@ integration("Native credential ownership in PostgreSQL", () => {
       expect(await substrate(original.token)).toBe(401);
       expect(exchange).not.toHaveBeenCalled();
       expect(await docker(original.token)).toBe(200);
+      expect(await docker(original.token)).toBe(200);
       await tokens.revoke({ taskId: originalTask.id });
       expect(await docker(original.token)).toBe(401);
 
@@ -491,15 +503,31 @@ integration("Native credential ownership in PostgreSQL", () => {
       // The other replica must renew from Docker's rotated generation after an upstream refusal.
       upstream.mockResolvedValueOnce(new Response(null, { status: 401 }));
       expect(await substrate(actor)).toBe(200);
+      expect(await substrate(actor)).toBe(200);
       active = false;
       expect(await substrate(actor)).toBe(401);
       expect(await resolve()).toMatchObject(expected);
-      const rollback = await tokens.issue({ taskId: (await task(3)).id, credentialId });
+      const rollbackTask = await task(3);
+      const rollback = await tokens.issue({ taskId: rollbackTask.id, credentialId });
       expect(await docker(rollback.token)).toBe(200);
       expect(exchange.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).refresh_token))
         .toEqual([refresh(0), refresh(1)]);
-      expect(upstream.mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization")))
-        .toEqual([1, 1, 2, 2].map(n => "Bearer " + access(n)));
+      expect(upstream.mock.calls.map(([url, init]) => [String(url), new Headers(init?.headers).get("authorization")]))
+        .toEqual([1, 1, 1, 2, 2, 2].map(n => ["https://chatgpt.com/backend-api/codex/responses", "Bearer " + access(n)]));
+
+      const audits = await store.listAuditEvents({ projectId: project.id, actions: ["model_request"] });
+      expect(audits).toHaveLength(4);
+      for (const row of [originalTask, rollbackTask]) {
+        expect(modelRequestEvidence(row, audits)).toMatchObject([{ gateway: "task_token", outcome: "processed", totalTokens: 15 }]);
+      }
+      expect(modelRequestEvidence(nativeTask, audits)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ gateway: "substrate_actor", outcome: "rejected", totalTokens: null }),
+        expect.objectContaining({ gateway: "substrate_actor", outcome: "processed", totalTokens: 15 }),
+      ]));
+      // Docker accounts for its own agent output. Only the native review writes usage here.
+      expect(await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z")).toMatchObject([
+        { taskId: nativeTask.id, projectId: project.id, model, inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      ]);
       for (const secret of [access(1), access(2), refresh(0), refresh(1), refresh(2), actor, original.token, rollback.token, foreign.token]) {
         expect(lines.join("")).not.toContain(secret);
       }
