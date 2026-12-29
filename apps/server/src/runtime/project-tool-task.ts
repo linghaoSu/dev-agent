@@ -33,7 +33,7 @@ type Settings = Awaited<ReturnType<ProjectTools["forTask"]>>;
 type Command = z.infer<typeof request>;
 type Preparation = {
   ticket: string; command: Extract<Command, { op: "prepare" }>; stop: AbortController;
-  result: Promise<ProjectToolResult>; idle?: NodeJS.Timeout;
+  result: Promise<ProjectToolResult>; budget: AbortSignal; idle?: NodeJS.Timeout;
 };
 type Reply = ProjectToolResult & { ticket?: string; ready?: boolean };
 type Prepared = { version: ToolVersion; available: string[]; session: ProjectToolSession; initialized: boolean; close(): Promise<void> };
@@ -297,20 +297,27 @@ export function createProjectToolTask(input: Execution) {
 
   // End each signed request well inside its credential window. Only the
   // environment survives a wait, never a queued command or project snapshot.
-  async function waitForEnvironment(job: Preparation, signal: AbortSignal): Promise<Reply> {
+  async function waitForEnvironment(job: Preparation, client: AbortSignal): Promise<Reply> {
     clearTimeout(job.idle);
+    const signal = AbortSignal.any([client, job.budget]);
+    let wake!: () => void;
+    const poll = new Promise<undefined>(resolve => { wake = () => resolve(undefined); });
     const cancel = () => {
       job.stop.abort(signal.reason);
+      wake();
+      // A late open may still own a lease. Keep the job until cleanup can see it.
       void job.result.finally(() => { if (preparing === job) preparing = undefined; });
     };
     if (signal.aborted) cancel();
     else signal.addEventListener("abort", cancel, { once: true });
-    let timer: NodeJS.Timeout | undefined;
+    const timer = setTimeout(wake, 45_000);
     try {
-      const result = await Promise.race([job.result, new Promise<undefined>(resolve => {
-        timer = setTimeout(() => resolve(undefined), 45_000);
-      })]);
-      if (signal.aborted) return fail("环境准备已取消，命令未启动。");
+      const result = await Promise.race([job.result, poll]);
+      if (signal.aborted) {
+        // execute records the attempted environments once the backend settles.
+        const reason = signal.reason?.name === "TimeoutError" ? "超时" : "已取消";
+        return { stdout: "", stderr: "未验证 环境准备" + reason + "，命令未启动。\n", exitCode: 125 };
+      }
       if (!result) {
         job.idle = setTimeout(cancel, 30_000);
       } else {
@@ -343,7 +350,7 @@ export function createProjectToolTask(input: Execution) {
       const stop = new AbortController();
       const budget = AbortSignal.any([lifetime, stop.signal, AbortSignal.timeout(PROJECT_TOOL_PREPARE_TIMEOUT_MS)]);
       const result = execute(cmd, budget).catch(() => ({ stdout: "", stderr: "未验证 环境准备失败，命令未启动。\n", exitCode: 125 }));
-      preparing = { ticket: randomUUID(), command: cmd, result, stop };
+      preparing = { ticket: randomUUID(), command: cmd, result, stop, budget };
       return waitForEnvironment(preparing, signal);
     }
     if (cmd.op === "run" && cmd.ticket) {

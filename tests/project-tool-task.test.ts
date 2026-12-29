@@ -102,6 +102,46 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     expect(leases.size).toBe(0);
   });
 
+  it("ends the last wait at 600 seconds even when open ignores abort, then reclaims the late session", async () => {
+    const { session, backend, leases, run, close } = setup(kind);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(backend.open).mockImplementationOnce(async () => { await gate; return { run, close }; });
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementationOnce(ms => {
+      const deadline = new AbortController();
+      setTimeout(() => deadline.abort(new DOMException("fixture", "TimeoutError")), ms);
+      return deadline.signal;
+    });
+    try {
+      let pending = session.run({ op: "prepare", tool: "make" }, signal);
+      for (let i = 0; i < 13; i++) {
+        await vi.advanceTimersByTimeAsync(45_000);
+        const reply = await pending;
+        expect(reply.ready).toBe(false);
+        pending = session.run({ op: "wait", ticket: reply.ticket }, signal);
+      }
+      const returned = vi.fn();
+      void pending.then(returned);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(returned).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(returned).toHaveBeenCalledWith({ exitCode: 125, stdout: "", stderr: "未验证 环境准备超时，命令未启动。\n" });
+      expect(backend.open).toHaveBeenCalledTimes(1);
+      expect(leases.size).toBe(1);
+      expect(close).not.toHaveBeenCalled();
+    } finally {
+      const closing = session.close();
+      release();
+      await closing;
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
+    expect(run).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(leases.size).toBe(0);
+  });
+
   it.each(["cancel", "disconnect", "timeout"])("does not dispatch after a preparation %s", async cause => {
     const { session, backend, run, leases, log } = setup(kind);
     const client = new AbortController();
