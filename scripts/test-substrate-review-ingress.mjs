@@ -13,6 +13,9 @@ const gitCandidate = run + "/git-candidate";
 const gitCandidateBodyLimit = Math.ceil(8 * 1024 * 1024 * 4 / 3) + 2048;
 const mrWorkspace = run + "/mr-workspace";
 const mrWorkspaceLimit = 13 * 1024 * 1024;
+const projectTools = run + "/project-tools";
+const projectToolsLimit = 48 * 1024 * 1024 + 512;
+const toolResult = { exitCode: 0, stdout: "fixture-node\n", stderr: "" };
 const browserArtifacts = run + "/browser-artifacts";
 const testRequest = run + "/test-request";
 const recording = run + "/browser-recording";
@@ -44,6 +47,10 @@ const upstream = createServer((request, response) => {
     const { url, method, headers } = request;
     received.push({ url, method, authorization: headers.authorization, bodyBytes });
     if (headers.authorization !== authorization) return response.writeHead(401).end();
+    if (url === projectTools) {
+      if (headers["x-dev-agent-manager-signature"] !== "synthetic-signature") return response.writeHead(403).end();
+      return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(toolResult));
+    }
     if (url === mrWorkspace || url === testRequest || url === gitCandidate || url === browserArtifacts || url === recording) {
       return response.writeHead(headers["x-dev-agent-manager-signature"] === "synthetic-signature" ? 204 : 403).end();
     }
@@ -145,6 +152,15 @@ http {
   assert.deepEqual(received.at(-1), { url: mrWorkspace, method: "POST", authorization, bodyBytes: mrWorkspaceLimit });
   assert.equal((await call(mrWorkspace, { method: "POST", headers })).status, 403);
   assert.equal((await call(mrWorkspace, { method: "POST" })).status, 401);
+  const list = JSON.stringify({ targetSha: "a".repeat(40), nonce: "a84f19ef-329b-4b48-82c8-130aabfdb028", command: { op: "list" } });
+  const tools = await call(projectTools, { method: "POST", headers: browserHeaders, body: list });
+  assert.equal(tools.status, 200);
+  assert.deepEqual(await tools.json(), toolResult);
+  assert.deepEqual(received.at(-1), { url: projectTools, method: "POST", authorization, bodyBytes: Buffer.byteLength(list) });
+  assert.equal((await call(projectTools, { method: "POST", headers: browserHeaders, body: Buffer.alloc(projectToolsLimit) })).status, 200);
+  assert.equal(received.at(-1)?.bodyBytes, projectToolsLimit);
+  assert.equal((await call(projectTools, { method: "POST", headers })).status, 403);
+  assert.equal((await call(projectTools, { method: "POST" })).status, 401);
   assert.equal((await call(testRequest, { method: "POST", headers: browserHeaders, body: Buffer.alloc(768 * 1024) })).status, 204);
   assert.deepEqual(received.at(-1), { url: testRequest, method: "POST", authorization, bodyBytes: 768 * 1024 });
   assert.equal((await call(testRequest, { method: "POST", headers })).status, 403);
@@ -161,6 +177,9 @@ http {
   assert.equal((await call(recording, { method: "PUT", headers })).status, 403);
   assert.equal((await call(recording, { method: "PUT" })).status, 401);
   const calls = received.length;
+  assert.equal((await call(projectTools, { method: "POST", headers: browserHeaders, body: Buffer.alloc(projectToolsLimit + 1) })).status, 413);
+  assert.equal((await call(projectTools, { headers: browserHeaders })).status, 404);
+  assert.equal((await call(projectTools + "/alias", { method: "POST", headers: browserHeaders })).status, 404);
   assert.equal((await call(mrWorkspace, { method: "POST", headers: browserHeaders, body: Buffer.alloc(mrWorkspaceLimit + 1) })).status, 413);
   assert.equal((await call(mrWorkspace, { headers: browserHeaders })).status, 404);
   assert.equal((await call(mrWorkspace + "/alias", { method: "POST", headers: browserHeaders })).status, 404);
