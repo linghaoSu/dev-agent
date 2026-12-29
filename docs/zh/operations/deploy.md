@@ -239,6 +239,12 @@ bash scripts/build-server-with-plannotator.sh "$base" "$derived" &&
 
 使用自己的镜像仓库和正常认证方式，把核验过的派生 digest 填入 `SERVER_IMAGE`。派生构建会下载固定的上游 Bun 发行版、Plannotator 源码和 npm 依赖。公共服务端基础镜像不包含 Bun 或 Plannotator。
 
+### 启用待审批计划的私下问答
+
+服务端和编辑器要使用配套版本。Docker 派生镜像和 Substrate Plannotator Actor 使用相同的 [Ask AI](https://docs.plannotator.ai/open-source/workflows/ask-ai) 侧栏。旧版编辑器不会显示问答入口。请启用 GitLab OAuth，为项目配置可用的 Codex 凭证，并用项目 Developer 身份[验证选段提问和刷新续问](../guide/console.md#在-plannotator-里问一问)。
+
+每个服务进程在内存中最多保留 128 份独立的编辑记录。多副本部署需将同一用户对同一计划的请求路由到同一进程。问答和未提交的批注草稿会随闲置过期、容量淘汰或进程重启而清空。
+
 ### 在一次性环境验证批注
 
 用已授权的一次性项目、临时数据库和上述派生 digest，记录基础与派生镜像摘要。运行时 smoke 会在断网环境启动真实 Plannotator。浏览器和任务生命周期验收再使用两个不同的待审批计划：
