@@ -250,8 +250,12 @@ export function createProjectToolTask(input: Execution) {
     for (const env of [selected, alternate]) {
       if (!env) continue;
       attempted.push(env.name);
-      const ready = await obtain(env, signal, cmd.use).catch(() => undefined);
-      if (ready) {
+      const ready = signal.aborted ? undefined : await obtain(env, signal, cmd.use).catch(() => undefined);
+      // Only report a fallback once we have actually tried preparing it.
+      if (env === alternate && selected && !signal.aborted) {
+        await log(selected.name + " 准备失败，改用 " + env.name + " 复试。");
+      }
+      if (ready && !signal.aborted) {
         try {
           const result = await ready.session.run({ files: cmd.files, argv: cmd.argv,
             initialize: ready.initialized ? undefined : env.initialize, writable, signal });
@@ -266,8 +270,11 @@ export function createProjectToolTask(input: Execution) {
           if (!(error instanceof ProjectToolNotStartedError)) return fail(env.name + " " + label + " 执行状态未知，未自动重放。");
         }
       }
-      await log(env.name + " 准备失败" + (env === selected && alternate ? "，改用 " + alternate.name + " 复试。" : "。"));
-      if (signal.aborted) break;
+      if (signal.aborted) {
+        const reason = signal.reason?.name === "TimeoutError" ? "超时" : "已取消";
+        return fail(env.name + " " + label + " 环境准备" + reason + "，命令未启动。");
+      }
+      if (env !== selected || !alternate) await log(env.name + " 准备失败。");
     }
     return fail(label + (attempted.length ? " 在 " + attempted.join("、") + " 准备或初始化失败。" : " 没有可用的已确认兼容环境。"));
   }
