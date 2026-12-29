@@ -308,7 +308,7 @@ export function createProjectToolTask(input: Execution) {
     let timer: NodeJS.Timeout | undefined;
     try {
       const result = await Promise.race([job.result, new Promise<undefined>(resolve => {
-        timer = setTimeout(resolve, 45_000);
+        timer = setTimeout(() => resolve(undefined), 45_000);
       })]);
       if (signal.aborted) return fail("环境准备已取消，命令未启动。");
       if (!result) {
@@ -357,7 +357,7 @@ export function createProjectToolTask(input: Execution) {
   }
 
   return {
-    async run(raw: unknown, signal: AbortSignal) {
+    async run(raw: unknown, signal: AbortSignal): Promise<Reply> {
       if (executing || lifetime.aborted) return fail("环境正在使用或任务已结束。");
       executing = dispatch(raw, AbortSignal.any([lifetime, signal]));
       try { return await executing; } finally { executing = undefined; }
