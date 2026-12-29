@@ -44,7 +44,7 @@ export const SYNTAX_MAX_LINES = 3_000;
 export const SYNTAX_MAX_LINE_CHARS = 2_000;
 /** A hover or preview snippet longer than this renders plain. */
 export const SYNTAX_MAX_SNIPPET_CHARS = 20_000;
-const CHUNK_LINES = 400;
+const CHUNK_LINES = 16;
 
 // ---------------------------------------------------------------------------
 // Language
@@ -245,7 +245,9 @@ export function highlightFile(key: string, path: string, hunks: readonly DiffHun
   const pending =
     !lang || fileLineCount(hunks) > SYNTAX_MAX_LINES
       ? Promise.resolve(null)
-      : loadGrammar(lang)
+      // A cached grammar would otherwise tokenize the first chunk in the click handler's microtasks.
+      : macrotask()
+          .then(() => loadGrammar(lang))
           .then(withTheme)
           .then(async (highlighter) => {
             const texts = sideTexts(hunks);

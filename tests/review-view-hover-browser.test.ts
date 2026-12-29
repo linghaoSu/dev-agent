@@ -145,7 +145,7 @@ if (location.pathname === "/reviews/signed-out") {
   pressKey(window, "ArrowLeft", { altKey: true });
   await wait(() => !backBar() && document.activeElement === startToken() &&
     Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2, "type jump did not restore its token");
-  if (!destinationTable()) throw new Error("visited file lost its table on return");
+  if (!targetRow()) throw new Error("visited definition lost its row on return");
   if (JSON.stringify(history.state).includes("target();")) throw new Error("source persisted in history");
   pressKey(startToken(), "ArrowRight", { altKey: true });
   await wait(() => backBar() && scroller().scrollTop > 500, "Alt+Right was treated as a token arrow");
@@ -163,6 +163,9 @@ if (location.pathname === "/reviews/signed-out") {
   if (!fileLink) throw new Error("file navigation missing");
   fileLink.click();
   await wait(() => location.search.includes("file=destination") && scroller().scrollTop > beforeScroll + 50, "file link did not navigate");
+  const middleTable = () => document.querySelector("#rv-file-middle .rv-diff-table");
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (middleTable()) throw new Error("file jump mounted the skipped file behind the sticky header");
   history.back();
   await wait(() => history.state?.usr?.rvReturn?.anchor?.id === "origin-note" &&
     Math.abs(thread().getBoundingClientRect().top - beforeThread) <= 2, "discussion was not restored on return");
@@ -185,6 +188,8 @@ if (location.pathname === "/reviews/signed-out") {
     pressKey(document.querySelector(".rv-def-peek"), "Escape");
     await wait(() => !document.querySelector(".rv-def-peek") && document.activeElement === anchor, "file peek failed to restore focus");
   }
+  document.getElementById("rv-file-middle").scrollIntoView({ block: "start", behavior: "instant" });
+  await wait(middleTable, "the skipped file did not mount when scrolled into view");
   // Headless Chromium has no pointing device. Exercise the desktop pointer path.
   const media = window.matchMedia.bind(window);
   window.matchMedia = query => media(query === "(hover: hover)" ? "all" : query);
@@ -850,14 +855,14 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: [renamed] },
   };
   const position = { headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha };
-  const navFiles = ["origin", "destination"].map((fileId, i): DiffFile => {
+  const navFiles = ([["origin", "a.ts"], ["middle", "aa.ts"], ["destination", "b.ts"]] as const).map(([fileId, newPath], i): DiffFile => {
     const count = i ? 160 : 96;
-    return { ...renamed, fileId, change: "added", oldPath: null, newPath: i ? "b.ts" : "a.ts",
+    return { ...renamed, fileId, change: "added", oldPath: null, newPath,
       additions: count, deletions: 0, oldLineCount: 0, newLineCount: count, hunks: [{
         hunkId: fileId + "-hunk", oldStart: 0, oldLines: 0, newStart: 1, newLines: count, header: "",
         lines: Array.from({ length: count }, (_, row) => ({ kind: "add" as const, newLine: row + 1,
           text: !i && row === 0 ? "target();" : !i && row === 1 ? 'import "./b";' :
-            i && row === 95 ? "function target() {}" : "const item" + row + " = " + row + ";" })),
+            fileId === "destination" && row === 95 ? "function target() {}" : "const item" + row + " = " + row + ";" })),
       }] };
   });
   const navigationView = { ...withoutIndex, capabilities: { ...base.capabilities, rebuildTypes: true }, view: { ...base.view, id: "jump-navigation", mergeRequestIid: 17, status: "READY" },

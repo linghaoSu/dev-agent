@@ -395,7 +395,10 @@ export function FileTree({ diff, viewed, selectedFileId, fileHref = filesSearch 
   const hoverProps = (node: FileTreeNode) => ({
     onMouseEnter: (event: MouseEvent<HTMLElement>) => show(node, event.currentTarget, FILE_TREE_HOVER_DELAY_MS),
     onMouseLeave: hide,
-    onFocus: (event: FocusEvent<HTMLElement>) => show(node, event.currentTarget, 0),
+    onFocus: (event: FocusEvent<HTMLElement>) => {
+      if (event.currentTarget.matches(":focus-visible")) show(node, event.currentTarget, 0);
+      else hide();
+    },
     onBlur: hide,
   });
   const render = (node: FileTreeNode) =>
