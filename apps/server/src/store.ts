@@ -1,4 +1,5 @@
 import { exhausted } from "./credential-quota.ts";
+import { completedModelRequestDetail } from "./model-request.ts";
 import { projectCapacityDelay, type ProjectCapacity } from "./project-capacity.ts";
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import type { VisualRules } from "./review-visual-verification.ts";
@@ -3220,7 +3221,10 @@ export class InMemoryStore implements TaskStore {
     const prior = this.auditEvents.get(receipt.id);
     if (prior && (prior.taskId !== receipt.taskId || prior.action !== receipt.action ||
       prior.result !== "usage_missing" || receipt.result !== "processed")) return;
-    this.auditEvents.set(receipt.id, { ...receipt, projectId: task.project.id, createdAt: prior?.createdAt ?? new Date().toISOString() });
+    this.auditEvents.set(receipt.id, {
+      ...receipt, projectId: task.project.id, createdAt: prior?.createdAt ?? new Date().toISOString(),
+      detail: prior ? completedModelRequestDetail(prior.detail, receipt.detail) : receipt.detail,
+    });
   }
 
   async listAuditEvents(filter: AuditEventFilter): Promise<AuditEvent[]> {

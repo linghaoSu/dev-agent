@@ -36,6 +36,17 @@ export function modelRequestReceipt(
   };
 }
 
+/** Only usage_missing → processed. Replaying a response fills in its token
+ * count, but cannot supply dispatch observations from the interrupted call. */
+export function completedModelRequestDetail(previous: string | null | undefined, incoming: string): string {
+  const prior = JSON.parse(previous ?? "{}")?.dispatchRef;
+  if (prior === null) return incoming;
+  const detail = JSON.parse(incoming);
+  if (prior === undefined || detail.dispatchRef === undefined) delete detail.dispatchRef;
+  else detail.dispatchRef = detail.dispatchRef === null ? prior : [prior, detail.dispatchRef];
+  return JSON.stringify(detail);
+}
+
 export function usageTaskRef(task: Pick<Task, "id" | "project">) {
   return createHash("sha256").update(JSON.stringify(["usage", task.project.id, task.id])).digest("hex");
 }
@@ -72,7 +83,9 @@ export function modelRequestSummary(task: Task, events: AuditEvent[]) {
         (event.result === "processed" && (!Number.isSafeInteger(detail.totalTokens) || detail.totalTokens < 0))) return [];
     // null means an ordinary measured dispatch. Older receipts lack the field.
     if (typeof detail.dispatchRef === "string") expected.add(detail.dispatchRef);
-    else if (detail.dispatchRef !== null) legacy = true;
+    else if (Array.isArray(detail.dispatchRef)) {
+      for (const ref of detail.dispatchRef) expected.add(ref);
+    } else if (detail.dispatchRef !== null) legacy = true;
     const retryAt: unknown = detail.rateLimitRetryAt;
     const validTime = typeof retryAt === "string" && Number.isFinite(Date.parse(retryAt))
       && new Date(retryAt).toISOString() === retryAt;
