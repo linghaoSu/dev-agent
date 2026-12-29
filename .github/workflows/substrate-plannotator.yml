@@ -36,7 +36,9 @@ jobs:
       - &editor-image
         name: Build the editor from this checkout
         run: |
-          git rev-parse HEAD
+          checkout=$(git rev-parse HEAD)
+          echo "Editor source $checkout"
+          test "$checkout" = "$GITHUB_SHA"
           docker build --platform linux/amd64 --target substrate-plannotator --build-arg SERVER_BASE_IMAGE=scratch \
             -f docker/server-with-plannotator.Dockerfile -t ci-agent-plannotator:check .
       - name: Exercise isolated Plannotator on its production recipe
@@ -131,9 +133,11 @@ jobs:
         env: *database
         run: bash fixtures/substrate-plannotator/exercise.sh
       - name: Remove the temporary identity, Kind cluster and registry
-        if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
+        if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure' || steps.cluster.outcome == 'cancelled')
+        timeout-minutes: 4
         working-directory: substrate
         run: |
+          trap 'rm -f "$KUBECONFIG"' EXIT
           rm -rf "$RUNNER_TEMP/tool-identity"
           hack/delete-kind-cluster.sh
           test -z "$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$KIND_CLUSTER_NAME")"
