@@ -170,23 +170,18 @@ export function useStickyHeaders(mainRef: RefObject<HTMLElement>, deps: unknown)
       frame = 0;
       const top = main.getBoundingClientRect().top + stickyTop(main);
       const headers = [...main.querySelectorAll<HTMLElement>(".rv-diff-file > .rv-file-header")];
-      let stripHeader: HTMLElement | null = null;
-      for (const header of headers) {
+      const stuck = headers.find(header => {
         const section = header.parentElement!.getBoundingClientRect();
-        const stuck = section.top < top - 0.5 && section.bottom > top + header.offsetHeight;
-        if (stuck) header.dataset.stuck = "";
-        else delete header.dataset.stuck;
-        if (stuck && !stripHeader) stripHeader = header;
+        return section.top < top - 0.5 && section.bottom > top && section.bottom > top + header.offsetHeight;
+      });
+      // §18.14.4: the collapsed unit sidebar shows once — on the stuck header, else the first one.
+      const fileHeader = stuck ?? headers[0];
+      for (const header of headers) {
+        header.toggleAttribute("data-stuck", header === stuck);
+        header.toggleAttribute("data-strip", header === fileHeader);
       }
       // Hunk headings stick right under their file's header: the stuck one's height (it may wrap less once stuck).
-      const fileHeader = stripHeader ?? headers[0];
       if (fileHeader) main.style.setProperty("--rv-file-header-h", `${fileHeader.offsetHeight}px`);
-      // §18.14.4: the collapsed unit sidebar shows once — on the stuck header, else the first one.
-      stripHeader ??= headers[0] ?? null;
-      for (const header of headers) {
-        if (header === stripHeader) header.dataset.strip = "";
-        else delete header.dataset.strip;
-      }
     };
     const scroll = () => {
       if (!frame) frame = window.requestAnimationFrame(markStuck);

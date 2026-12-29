@@ -12,7 +12,7 @@
  *   - the overview's「本次新增 N 个编译问题」.
  */
 
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { reviewFileDefinition } from "@ci-agent/shared";
@@ -385,7 +385,8 @@ export interface PaneProps {
 }
 
 export interface HoverCardController {
-  active: ActiveToken | null;
+  token: ReturnType<typeof createActiveToken>;
+  probeFile: string | null;
   /** Spread on every hunk's code pane (event delegation for its tokens). */
   paneProps: PaneProps;
   close: (restoreFocus?: boolean) => void;
@@ -428,11 +429,29 @@ function focusables(root: HTMLElement | null): HTMLElement[] {
   return root ? [...root.querySelectorAll<HTMLElement>("button:not([hidden]),a[href],[tabindex='0']")] : [];
 }
 
+// Only the card needs every token change. The workspace subscribes to pending file probes alone.
+function createActiveToken() {
+  let active: ActiveToken | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    getActive: () => active,
+    getProbeFile: () => active?.probe?.fileId ?? null,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    setActive(next: ActiveToken | null) {
+      active = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 /** Hover / click / keyboard handling for the type card, by delegation from each code pane. */
-export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardController {
-  const [active, setActive] = useState<ActiveToken | null>(null);
-  const activeRef = useRef<ActiveToken | null>(null);
-  activeRef.current = active;
+export function useHoverCard(): HoverCardController {
+  const [token] = useState(createActiveToken);
+  const { getActive, setActive, subscribe, getProbeFile } = token;
+  const probeFile = useSyncExternalStore(subscribe, getProbeFile, getProbeFile);
   const openTimer = useRef<number>();
   const closeTimer = useRef<number>();
   const cardRef = useRef<HTMLElement>(null);
@@ -453,21 +472,19 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
     if (!address) return;
     window.clearTimeout(openTimer.current);
     window.clearTimeout(closeTimer.current);
-    const previous = activeRef.current;
+    const previous = getActive();
     if (previous && previous.anchor !== anchor) previous.anchor.setAttribute("aria-expanded", "false");
     anchor.setAttribute("aria-expanded", "true");
     const next = { anchor, ...address, hunkId: anchor.closest<HTMLElement>("[data-hunk]")?.dataset.hunk ?? null, pinned };
-    activeRef.current = next;
     setActive(next);
-  }, []);
+  }, [getActive, setActive]);
 
   const close = useCallback((restoreFocus = false) => {
     window.clearTimeout(openTimer.current);
     window.clearTimeout(closeTimer.current);
-    const previous = activeRef.current;
+    const previous = getActive();
     if (!previous) return;
     previous.anchor.setAttribute("aria-expanded", "false");
-    activeRef.current = null;
     setActive(null);
     if (restoreFocus && previous.anchor.isConnected) {
       restoring.current = true;
@@ -477,18 +494,17 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
         restoring.current = false;
       }
     }
-  }, []);
+  }, [getActive, setActive]);
 
-  const moveTo = useCallback((anchor: HTMLElement) => open(anchor, Boolean(activeRef.current?.pinned)), [open]);
+  const moveTo = useCallback((anchor: HTMLElement) => open(anchor, Boolean(getActive()?.pinned)), [getActive, open]);
 
   const pin = useCallback(() => {
-    const current = activeRef.current;
+    const current = getActive();
     if (!current || current.pinned) return;
     window.clearTimeout(closeTimer.current);
     const next = { ...current, pinned: true };
-    activeRef.current = next;
     setActive(next);
-  }, []);
+  }, [getActive, setActive]);
 
   const openPeek = useCallback(
     (anchor: HTMLElement, trail: string[] = [], tab: PeekTab = "definition") => {
@@ -529,10 +545,10 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
   }, []);
 
   const scheduleClose = useCallback(() => {
-    if (activeRef.current?.pinned) return;
+    if (getActive()?.pinned) return;
     window.clearTimeout(closeTimer.current);
     closeTimer.current = window.setTimeout(() => close(), CLOSE_DELAY_MS);
-  }, [close]);
+  }, [close, getActive]);
 
   const paneProps = useMemo<PaneProps>(
     () => ({
@@ -540,7 +556,7 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
         const token = tokenOf(event.target);
         if (!token || token.contains(event.relatedTarget as Node | null)) return;
         window.clearTimeout(closeTimer.current);
-        if (activeRef.current?.pinned) return;
+        if (getActive()?.pinned) return;
         window.clearTimeout(openTimer.current);
         openTimer.current = window.setTimeout(() => open(token, false), OPEN_DELAY_MS);
       },
@@ -566,13 +582,13 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
           jumpRef.current?.(token);
           return;
         }
-        const current = activeRef.current;
+        const current = getActive();
         open(token, current?.anchor === token ? !current.pinned : true);
       },
       onFocus: (event) => {
         const token = event.target instanceof HTMLElement && event.target.matches(".rv-tok") ? event.target : null;
         if (!token || restoring.current) return;
-        const current = activeRef.current;
+        const current = getActive();
         if (current?.anchor === token) return;
         open(token, false);
       },
@@ -611,11 +627,11 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
         }
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          const current = activeRef.current;
+          const current = getActive();
           open(target, current?.anchor === target ? !current.pinned : true);
           return;
         }
-        if (event.key === "Tab" && !event.shiftKey && activeRef.current?.anchor === target) {
+        if (event.key === "Tab" && !event.shiftKey && getActive()?.anchor === target) {
           const first = focusables(cardRef.current)[0];
           if (first) {
             event.preventDefault();
@@ -624,59 +640,8 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
         }
       },
     }),
-    [open, openPeek, scheduleClose],
+    [getActive, open, openPeek, scheduleClose],
   );
-
-  // Esc closes from anywhere; a press outside the token and the card closes; focus leaving both closes an unpinned card.
-  useEffect(() => {
-    if (!active) return;
-    const keydown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      if (escapeRef.current?.()) return;
-      close(true);
-    };
-    const pointerdown = (event: globalThis.PointerEvent) => {
-      const target = event.target instanceof Element ? event.target : null;
-      if (!target?.closest(`${ANCHOR},${TYPE_CARD}`)) close();
-    };
-    const focusin = (event: globalThis.FocusEvent) => {
-      const target = event.target instanceof Element ? event.target : null;
-      if (activeRef.current?.pinned || target?.closest(`${ANCHOR},${TYPE_CARD}`)) return;
-      close();
-    };
-    document.addEventListener("keydown", keydown);
-    document.addEventListener("pointerdown", pointerdown);
-    document.addEventListener("focusin", focusin);
-    return () => {
-      document.removeEventListener("keydown", keydown);
-      document.removeEventListener("pointerdown", pointerdown);
-      document.removeEventListener("focusin", focusin);
-    };
-  }, [active, close]);
-
-  // A card whose token scrolled out of sight (the main area, a code pane scrolled sideways, any scrolling
-  // ancestor), or left the page (folded, navigated), closes.
-  useEffect(() => {
-    if (!active) return;
-    const main = scrollRoot.current;
-    const check = () => {
-      const anchor = activeRef.current?.anchor;
-      if (!anchor) return;
-      if (!anchor.isConnected) {
-        close();
-        return;
-      }
-      const box = anchor.getBoundingClientRect();
-      const area = main?.getBoundingClientRect();
-      if ((area && (box.bottom < area.top || box.top > area.bottom)) || !inSight(box, clippingBoxes(anchor.parentElement), { width: window.innerWidth, height: window.innerHeight })) close();
-    };
-    const timer = window.setInterval(check, 500);
-    const stop = onAnchorMove(check, () => cardRef.current);
-    return () => {
-      window.clearInterval(timer);
-      stop();
-    };
-  }, [active, close, scrollRoot, cardRef]);
 
   // §18.8.14 the peek closes with its row (folded, another unit, another page); Esc closes it when no card is open.
   useEffect(() => {
@@ -685,7 +650,7 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
       if (!peekStateRef.current?.anchor.isConnected) setPeek(null);
     }, 500);
     const keydown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || activeRef.current || event.defaultPrevented) return;
+      if (event.key !== "Escape" || getActive() || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest("input,textarea,[contenteditable=true],[role=dialog]")) return;
       closePeek(Boolean(target?.closest(".rv-def-peek")));
@@ -695,12 +660,13 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
       window.clearInterval(timer);
       document.removeEventListener("keydown", keydown);
     };
-  }, [peek, closePeek]);
+  }, [peek, closePeek, getActive]);
 
   useEffect(() => () => clearTimers(), []);
 
   return {
-    active,
+    token,
+    probeFile,
     paneProps,
     close,
     moveTo,
@@ -722,6 +688,64 @@ export function useHoverCard(scrollRoot: RefObject<HTMLElement>): HoverCardContr
       if (!tokenOf(event.relatedTarget)) scheduleClose();
     },
   };
+}
+
+function useActiveToken(controller: HoverCardController, scrollRoot: RefObject<HTMLElement>) {
+  const { token: { subscribe, getActive }, cardRef, close, escapeRef } = controller;
+  const active = useSyncExternalStore(subscribe, getActive, getActive);
+
+  // Esc closes from anywhere; a press outside the token and the card closes; focus leaving both closes an unpinned card.
+  useEffect(() => {
+    if (!active) return;
+    const keydown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (escapeRef.current?.()) return;
+      close(true);
+    };
+    const pointerdown = (event: globalThis.PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target?.closest(`${ANCHOR},${TYPE_CARD}`)) close();
+    };
+    const focusin = (event: globalThis.FocusEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (getActive()?.pinned || target?.closest(`${ANCHOR},${TYPE_CARD}`)) return;
+      close();
+    };
+    document.addEventListener("keydown", keydown);
+    document.addEventListener("pointerdown", pointerdown);
+    document.addEventListener("focusin", focusin);
+    return () => {
+      document.removeEventListener("keydown", keydown);
+      document.removeEventListener("pointerdown", pointerdown);
+      document.removeEventListener("focusin", focusin);
+    };
+  }, [active, close, escapeRef, getActive]);
+
+  // A card whose token scrolled out of sight (the main area, a code pane scrolled sideways, any scrolling
+  // ancestor), or left the page (folded, navigated), closes.
+  useEffect(() => {
+    if (!active) return;
+    const main = scrollRoot.current;
+    const check = () => {
+      const anchor = getActive()?.anchor;
+      if (!anchor) return;
+      if (!anchor.isConnected) {
+        close();
+        return;
+      }
+      const box = anchor.getBoundingClientRect();
+      const area = main?.getBoundingClientRect();
+      if ((area && (box.bottom < area.top || box.top > area.bottom)) || !inSight(box, clippingBoxes(anchor.parentElement), { width: window.innerWidth, height: window.innerHeight })) close();
+    };
+    const timer = window.setInterval(check, 500);
+    const stop = onAnchorMove(check, () => cardRef.current);
+    return () => {
+      window.clearInterval(timer);
+      stop();
+    };
+  }, [active, close, scrollRoot, cardRef, getActive]);
+
+  return active;
 }
 
 /**
@@ -1052,7 +1076,8 @@ function PeekCard({ peek, symbol, peekRef, onPointerEnter, onPointerLeave, chang
  * 「←」 and a breadcrumb back up.
  */
 export function HoverCardLayer({ controller, hover, context, scrollRoot }: { controller: HoverCardController; hover: HoverFiles; context: HoverCardContext; scrollRoot: RefObject<HTMLElement> }) {
-  const { active, cardRef, close, moveTo, pin, escapeRef, peek: defPeek, openPeek, setPeekTab, pushChain, popChain, closePeek, jumpRef } = controller;
+  const { cardRef, close, moveTo, pin, escapeRef, peek: defPeek, openPeek, setPeekTab, pushChain, popChain, closePeek, jumpRef } = controller;
+  const active = useActiveToken(controller, scrollRoot);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const location = useLocation();

@@ -10399,6 +10399,7 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view *{box-sizing:border-box}
 .review-view{display:flex;flex-direction:column;height:100%;margin:0;background:var(--bg);color:var(--text);font-family:var(--font-body);font-size:14px;line-height:1.7}
 .review-view{font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+.review-view.rv-overlays{display:contents}
 .review-view button,.review-view input,.review-view textarea,.review-view select{font:inherit}
 .review-view button,.review-view a,.review-view input,.review-view textarea,.review-view summary{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .review-view button,.review-view a,.review-view summary{transition:background 150ms,color 150ms,border-color 150ms}
@@ -10719,6 +10720,8 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view .rv-context-fold>p{font-size:11px;padding:9px 14px;color:var(--text-muted)}
 .review-view .rv-hunk-heading{font:10px/1.7 var(--mono);padding:4px 14px;background:var(--surface-2);color:var(--text-faint);border-bottom:1px solid var(--border);overflow-wrap:anywhere}
 .review-view .rv-diff-scroll{overflow:auto;scrollbar-width:thin;scrollbar-color:var(--sb-thumb) transparent}
+.review-view .rv-file-text{margin:0;padding:40px 14px 8px;overflow:hidden;font:11px/24px var(--mono);color:var(--text-muted)}
+.review-view .rv-row-text{width:0;min-width:100%;margin:0;overflow:hidden;font:inherit;color:var(--text-muted)}
 .review-view .rv-diff-table{border-collapse:collapse;width:100%;font:11px/24px var(--mono);tab-size:2;text-align:left;table-layout:auto}
 .review-view .rv-diff-table td{padding:0;vertical-align:top;min-height:24px}
 .review-view .rv-diff-table .rv-number{color:var(--text-muted);width:32px;min-width:32px;text-align:right;padding-right:9px;user-select:none;font-size:10px}

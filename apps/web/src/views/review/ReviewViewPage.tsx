@@ -92,7 +92,7 @@ import { flashRow, keyLineMarks } from "./keylines.ts";
 import { firstHunkOf, hunkAtLine, layoutOf, layoutSearch, orderedFiles, roleOf, sideNoteHunks, unitNumbers } from "./readability.ts";
 import { ReviewSidebar, StateSidebar } from "./ReviewSidebar.tsx";
 import { indexProfileFiltered } from "./profile-filtered.ts";
-import { TooltipLayer, tip } from "./Tooltip.tsx";
+import { ReviewOverlay, ReviewOverlayHost, TooltipLayer, tip } from "./Tooltip.tsx";
 import {
   ASIDE_QUERY,
   NARROW_QUERY,
@@ -162,6 +162,7 @@ function errorMessage(error: unknown): string {
 /** `/reviews/:id`, or with `compare` the §15.3.4 comparison page `/reviews/:id/compare?from=`. */
 export function ReviewViewPage({ id, compare = false }: { id: string; compare?: boolean }) {
   const [theme, toggleTheme] = useTheme();
+  const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
   const navigate = useNavigate();
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
@@ -343,19 +344,23 @@ export function ReviewViewPage({ id, compare = false }: { id: string; compare?: 
   }
 
   return (
-    <div className="review-view">
-      <a className="rv-skip" href="#rv-main">
-        跳到审查内容
-      </a>
-      <Header data={data} headerRef={headerRef} hideRepository={load.kind === "not_found"} onToggleTheme={toggleTheme} theme={theme} />
-      {body}
-      <TooltipLayer />
-      {toast ? (
-        <div aria-live="polite" className="rv-toast" role="status">
-          {toast}
-        </div>
-      ) : null}
-    </div>
+    <ReviewOverlayHost.Provider value={overlayHost}>
+      <div className="review-view">
+        <a className="rv-skip" href="#rv-main">
+          跳到审查内容
+        </a>
+        <Header data={data} headerRef={headerRef} hideRepository={load.kind === "not_found"} onToggleTheme={toggleTheme} theme={theme} />
+        {body}
+        {toast ? (
+          <div aria-live="polite" className="rv-toast" role="status">
+            {toast}
+          </div>
+        ) : null}
+      </div>
+      <div className="review-view rv-overlays" ref={setOverlayHost}>
+        <TooltipLayer />
+      </div>
+    </ReviewOverlayHost.Provider>
   );
 }
 
@@ -768,12 +773,12 @@ function ReviewWorkspace({
   // §19.3.5: in a comparison the index is read through its file ids.
   const comparisonHover = useMemo(() => (compared ? comparisonHoverSummary(appliedHover, compared.diff, fullDiff) : appliedHover), [compared, appliedHover, fullDiff]);
   const hoverFiles = useHoverFiles(fetcher, comparisonHover);
-  const hoverCard = useHoverCard(mainRef);
+  const hoverCard = useHoverCard();
   // §18.8.4 a loading card is open: the reader is waiting for types. A final index held back is applied as if
   // they had pressed「刷新」. While the index is pending, the hovered file is read at once (a server writing
   // per file may have its slice already), then the file and the view again with backoff while the card is open.
-  const probing = Boolean(hoverCard.active?.probe);
-  const probeFile = hoverCard.active?.probe?.fileId ?? null;
+  const { probeFile } = hoverCard;
+  const probing = probeFile !== null;
   useEffect(() => {
     if (!probing) return;
     const next = probeApplies(heldHover, latestHover);
@@ -1034,8 +1039,15 @@ function ReviewWorkspace({
   const collapsePage = () => setFold((current) => collapseViewed(current, foldScope, viewed));
   const truncated = truncatedNote(scopeFiles.map(({ file }) => file));
 
+  const routerLocation = useLocation();
+  const positionScope = JSON.stringify([data.currentUser?.username, view.projectId, view.id, view.viewTaskId,
+    diff.baseSha, diff.headSha, diff.startSha]);
+  const jumpReturn = returnOf(routerLocation.state, positionScope);
+  const returnHunk = jumpReturn?.anchor?.hunkId;
   const diffEnv: DiffEnv = {
     page,
+    targetHunkId: returnHunk ?? (route.view === "files" ? route.hunkId : null),
+    locatingNote: pendingScroll !== null,
     content,
     generating,
     index,
@@ -1166,13 +1178,8 @@ function ReviewWorkspace({
 
   const shownUnitId = unit?.unitId ?? placeholder?.unit.unitId;
   // §13.11 back from a jump: this entry remembers where the reader was.
-  const routerLocation = useLocation();
-  const positionScope = JSON.stringify([data.currentUser?.username, view.projectId, view.id, view.viewTaskId,
-    diff.baseSha, diff.headSha, diff.startSha]);
-  const jumpReturn = returnOf(routerLocation.state, positionScope);
   const targetFileId = useRouteTarget({ mainRef, index, route, searchParams, unitId: shownUnitId, omitted, lazy, linedHunk: lines.linedHunk, expandedTrivia, expandTrivia, foldClosed, openFold, holdScroll: jumpReturn !== null });
   const returnFile = jumpReturn?.anchor?.fileId;
-  const returnHunk = jumpReturn?.anchor?.hunkId;
   const returnKind = jumpReturn?.anchor?.kind;
   const needHover = hoverFiles.need;
   useEffect(() => {
@@ -1634,23 +1641,25 @@ function ReviewWorkspace({
                   ) : comparison && compareLoad.load.kind === "failed" ? (
                     <ComparisonFailed error={compareLoad.load.error} onRetry={compareLoad.retry} />
                   ) : (
-                    <FilesDiff files={filesInGitLabOrder} toolbar={toolbar} />
+                    <FilesDiff files={filesInGitLabOrder} targetFileId={returnFile ?? targetFileId} toolbar={toolbar} />
                   )}
                 </>
               )}
             </DiffProvider>)}
           </div>
         </main>
-        <HoverCardLayer
-          key={positionScope}
-          context={{ viewId: view.id, positionScope, componentDoc: backend.componentDoc, definition: symbolReads.definition,
-            ...(!comparison && data.capabilities.rebuildTypes && { rebuildTypes: () => rebuildReviewViewTypes(view.id, view.headSha, view.viewTaskId) }),
-            references: symbolReads.references, referenceSource: symbolReads.referenceSource, ...(!comparison && { lookup: backend.lookup }),
-            files: diff.files, index, page, depth, numbers, units: content.units, projectUrl, headSha: diff.headSha, baseSha: diff.baseSha, changeFiles }}
-          controller={hoverCard}
-          hover={hoverFiles}
-          scrollRoot={mainRef}
-        />
+        <ReviewOverlay>
+          <HoverCardLayer
+            key={positionScope}
+            context={{ viewId: view.id, positionScope, componentDoc: backend.componentDoc, definition: symbolReads.definition,
+              ...(!comparison && data.capabilities.rebuildTypes && { rebuildTypes: () => rebuildReviewViewTypes(view.id, view.headSha, view.viewTaskId) }),
+              references: symbolReads.references, referenceSource: symbolReads.referenceSource, ...(!comparison && { lookup: backend.lookup }),
+              files: diff.files, index, page, depth, numbers, units: content.units, projectUrl, headSha: diff.headSha, baseSha: diff.baseSha, changeFiles }}
+            controller={hoverCard}
+            hover={hoverFiles}
+            scrollRoot={mainRef}
+          />
+        </ReviewOverlay>
         <I18nHoverCardLayer
           controller={i18nCard}
           headSha={compared ? compared.toSha : view.headSha}
@@ -1743,7 +1752,15 @@ function ReviewWorkspace({
  */
 function SidebarResizer({ width, onResize, shellRef }: { width: number | null; onResize: (width: number | null, persist: boolean) => void; shellRef: RefObject<HTMLDivElement> }) {
   const drag = useRef<{ start: number; x: number } | null>(null);
-  const measured = () => width ?? shellRef.current?.querySelector<HTMLElement>(".rv-sidebar")?.getBoundingClientRect().width ?? 278;
+  const [defaultWidth, setDefaultWidth] = useState(278);
+  useLayoutEffect(() => {
+    const sidebar = shellRef.current?.querySelector<HTMLElement>(".rv-sidebar");
+    if (!sidebar || width !== null) return;
+    const observer = new ResizeObserver(() => setDefaultWidth(sidebar.offsetWidth));
+    observer.observe(sidebar);
+    return () => observer.disconnect();
+  }, [shellRef, width]);
+  const measured = width ?? defaultWidth;
   const end = (event: ReactPointerEvent<HTMLDivElement>) => {
     const started = drag.current;
     if (!started) return;
@@ -1757,13 +1774,13 @@ function SidebarResizer({ width, onResize, shellRef }: { width: number | null; o
       aria-orientation="vertical"
       aria-valuemax={SIDEBAR_WIDTH_RANGE.max}
       aria-valuemin={SIDEBAR_WIDTH_RANGE.min}
-      aria-valuenow={Math.round(measured())}
+      aria-valuenow={Math.round(measured)}
       className="rv-sidebar-resize"
       onDoubleClick={() => onResize(null, true)}
       onKeyDown={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
         event.preventDefault();
-        onResize(resizedSidebarWidth(measured(), event.key === "ArrowLeft" ? -16 : 16), true);
+        onResize(resizedSidebarWidth(measured, event.key === "ArrowLeft" ? -16 : 16), true);
       }}
       onLostPointerCapture={end}
       onPointerDown={(event) => {
@@ -1771,7 +1788,7 @@ function SidebarResizer({ width, onResize, shellRef }: { width: number | null; o
         event.preventDefault();
         event.currentTarget.setPointerCapture(event.pointerId);
         event.currentTarget.classList.add("rv-dragging");
-        drag.current = { start: measured(), x: event.clientX };
+        drag.current = { start: measured, x: event.clientX };
       }}
       onPointerMove={(event) => {
         const started = drag.current;

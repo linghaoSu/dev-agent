@@ -5,8 +5,16 @@
  * the text 150 ms after the pointer reaches it, at once on keyboard focus,
  * and hides it on leave, blur, scroll or Esc.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+
+// Inserting a card inside the workspace invalidates styles across thousands of diff cells.
+export const ReviewOverlayHost = createContext<HTMLElement | null>(null);
+
+export function ReviewOverlay({ children }: { children: ReactNode }) {
+  const host = useContext(ReviewOverlayHost);
+  return host ? createPortal(children, host) : children;
+}
 
 export const TIP_DELAY_MS = 150;
 const TIP_ID = "rv-tooltip";

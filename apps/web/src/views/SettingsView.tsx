@@ -67,7 +67,7 @@ export function RunnerSection({
           const file = image.slice(image.lastIndexOf("/") + 1);
           const open = runner.id === selected;
           return <Fragment key={runner.id}>
-            <tr>
+            <tr data-expanded={open}>
               <th scope="row">
                 {runner.displayName} {runner.isDefault && <span className="runtime-badge">默认</span>}
                 <small>{runner.isDefault && (source === "console" ? "控制台覆盖 · " : source === "deployment" ? "部署默认 · " : "来源未上报 · ")}
