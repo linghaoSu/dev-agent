@@ -5,7 +5,7 @@ image=${1:?Specify the built Web image}
 network=web-proxy-$$
 dir=$(mktemp -d)
 cleanup() {
-  docker rm -f "$network-web" "$network-server" "$network-vacant" >/dev/null 2>&1 || true
+  docker rm -f "$network-web" "$network-server" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   rm -rf "$dir"
 }
@@ -34,7 +34,7 @@ request() {
 }
 
 verify_proxy() {
-  local ip=$1 path url deadline=$((SECONDS + 25))
+  local ip=$1 path url deadline=$((SECONDS + 15))
   for path in '/api/groups/org%2Fteam/review-view?probe=1' '/web/plannotator/fixture/api/plan?probe=2'; do
     url="$base$path"
     # Allow initial DNS resolution and expiry of the old address after replacement.
@@ -56,10 +56,8 @@ start_server 192.0.2.10
 docker run -d --pull never --name "$network-web" --network "$network" --ip 192.0.2.30 "$image" >/dev/null
 verify_proxy 192.0.2.10
 docker rm -f "$network-server" >/dev/null
-# Leave no listener on the old IP. A stale connection gets a prompt refusal
-# instead of waiting for the bridge's neighbor cache to expire.
-docker run -d --pull never --name "$network-vacant" --network "$network" --ip 192.0.2.10 \
-  --entrypoint /bin/sleep "$image" 90 >/dev/null
+# Keep the name absent across a DNS refresh, as during a Compose replacement.
+sleep 4
 # The SPA index must not make a stopped API look healthy.
 status=$(request -S --max-time 10 -o /dev/null -w '%{http_code}' "$base/healthz")
 echo "Web health with no upstream: $status"
