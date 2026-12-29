@@ -37,6 +37,7 @@ async function launch(markdown) {
   child = spawn("/usr/local/bin/plannotator", ["annotate", file, "--gate", "--json", "--no-jina"], {
     cwd: directory, stdio: "ignore", env: {
       HOME: directory, PATH: "/usr/local/bin:/usr/bin:/bin", PLANNOTATOR_HOME: "/opt/plannotator",
+      PLANNOTATOR_AI: "disabled",
       PLANNOTATOR_PORT: "18473", PLANNOTATOR_REMOTE: "0", PLANNOTATOR_SHARE: "disabled", PLANNOTATOR_BROWSER: "none",
     },
   });

@@ -11,13 +11,15 @@ import { createSubstrateQuestionDispatch } from "./substrate-question-dispatch.t
 import { registerPrivateQuestionIntake } from "./substrate-question-intake.ts";
 import { postgresSubstrateQuestions } from "./substrate-question-postgres.ts";
 import { reviewViewConfig, type AppConfig } from "../../config.ts";
-import { resolveCredential, type CredentialResolverGitLab } from "../../credential-resolver.ts";
+import type { CredentialResolverGitLab } from "../../credential-resolver.ts";
 import type { GitLabUserAuth } from "../../http/gitlab-user-auth.ts";
 import type { ModelUpstream } from "../../outbound-http.ts";
 import type { GitLabAccessPort } from "../../ports/gitlab-access.ts";
 import { runnerImageForAgent } from "../../runner-options.ts";
 import type { TaskStore } from "../../store.ts";
 import { postgresReviewViewQuestions } from "./ask-store-postgres.ts";
+import { createPlanQuestion } from "./plan-question.ts";
+import { resolveQuestionCredential } from "./question-api-key.ts";
 import { createDockerPrivateQuestionExecution } from "./docker-question-execution.ts";
 import { createDockerPrivateQuestionProvider } from "./docker-question-provider.ts";
 import { createDockerQuestionResponsesGrants } from "./docker-question-responses.ts";
@@ -49,16 +51,14 @@ export async function composePrivateReviewQuestions(input: {
   const getAuthorization = createNativeCodexModelAuthorization({
     config: docker.config, db: input.db, store: docker.store, fetcher: docker.modelUpstream.fetch,
   });
+  const planQuestion = createPlanQuestion({ ...access, ...docker, getAuthorization });
   let dispatchDocker: ReturnType<typeof createDockerPrivateQuestionExecution> | undefined;
   let dockerAdmission;
   const projectAdmission = {
     allowNativeOAuth: true,
     preferences: docker.store,
     resolveProjectCredential: (_scope: { gitlabUserId: number }, route: Parameters<typeof privateTasks.createDocker>[5]) =>
-      resolveCredential({ agent: "codex", projectId: route.project.id, projectPath: route.project.pathWithNamespace,
-        requireLiveAccess: true, gitlab: docker.credentialGitLab, agentAuthManagerUsers: docker.config.agentAuthManagerUsers,
-        store: docker.store,
-      }),
+      resolveQuestionCredential(docker, route.project),
   };
   if (docker.config.runnerBackend === "docker") {
     const imageId = await inspectPrivateDockerQuestionImage(runnerImageForAgent(docker.config, "codex"));
@@ -82,8 +82,8 @@ export async function composePrivateReviewQuestions(input: {
   const native = input.substrate;
   const readProducer = (id: string) => docker.store.getTask(id);
   if (!native) {
-    if (!dispatchDocker || !dockerAdmission) return { questions };
-    return { questions, worker: { dispatchDocker }, docker: dockerAdmission, native: { readProducer } };
+    if (!dispatchDocker || !dockerAdmission) return { questions, planQuestion };
+    return { questions, planQuestion, worker: { dispatchDocker }, docker: dockerAdmission, native: { readProducer } };
   }
   const store = postgresSubstrateQuestions(input.db, native.project, imageKey);
   const intake = {
@@ -93,7 +93,7 @@ export async function composePrivateReviewQuestions(input: {
     access: createSubstrateQuestionAccess({ ...access, ...docker, getAuthorization }),
   };
   return {
-    questions, docker: dockerAdmission,
+    questions, planQuestion, docker: dockerAdmission,
     native: { readProducer, deployment: {
       project: native.project, direct: store.direct, cancel, admission: { ...projectAdmission, create: store.create },
     } },

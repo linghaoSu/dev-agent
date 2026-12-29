@@ -300,6 +300,24 @@ verified derived digest. The derived build downloads the pinned upstream Bun
 release, Plannotator source, and npm dependencies. The public server base
 contains neither Bun nor Plannotator.
 
+### Ask about a pending plan
+
+Deploy the matching editor image with the server. The Docker editor and the
+Substrate Plannotator Actor use the same pinned [Ask AI](https://docs.plannotator.ai/open-source/workflows/ask-ai)
+panel. With GitLab OAuth and a usable project Codex credential, a Developer can
+open **问一问** for the whole Issue or MR plan, or select text, open **Comment**,
+type a question and choose **问一问**. Only **Send Feedback** requests a revision.
+The server reads the current plan directly. It never sends the question to a
+local agent CLI, runs tools, posts to GitLab or enqueues an implementation.
+
+Reloading restores completed turns for the signed-in viewer and plan version
+without another model request. Restore saved annotations separately with
+**Restore**. Starting a new chat leaves those annotations intact. Each server
+process keeps up to 128 private editor records in memory, with up to eight
+recent exchanges per chat. Records expire after 30 idle minutes, on eviction
+or on server restart. Route the same editor to the same process for continuity.
+Treat unsent drafts as temporary.
+
 ### Verify annotations in a disposable deployment
 
 Use one authorized test project, a disposable database, and the derived digest

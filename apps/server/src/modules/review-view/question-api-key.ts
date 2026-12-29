@@ -1,12 +1,16 @@
 import type { GitLabClient } from "@ci-agent/gitlab";
+import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
+import type { ProjectRef } from "@ci-agent/shared";
 
+import type { NativeCodexModelAuthorization } from "../../agents/codex/native-oauth-gateway.ts";
 import type { AppConfig } from "../../config.ts";
 import { credentialServerDir } from "../../credential-dirs.ts";
-import { resolveCredential, type CredentialResolverGitLab, type CredentialResolverStore } from "../../credential-resolver.ts";
+import { resolveCredential, type CredentialResolution, type CredentialResolverGitLab, type CredentialResolverStore } from "../../credential-resolver.ts";
 import { readNativeCodexApiKey } from "../../credential-storage.ts";
 import { hasReadScope } from "../../http/gitlab-user-auth.ts";
 import type { DockerPrivateQuestionLaunch } from "../../ports/review-view-question.ts";
-import type { AgentCredentialStore } from "../../store.ts";
+import { groupPathFromProjectPath, resolveRunPreference, type PreferenceResolverStore } from "../../preference-resolver.ts";
+import type { AgentCredentialRecord, AgentCredentialStore } from "../../store.ts";
 import type { PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
 
 export interface PrivateQuestionApiKeyDeps {
@@ -16,6 +20,32 @@ export interface PrivateQuestionApiKeyDeps {
   config: Pick<AppConfig, "credentialsRoot" | "agentAuthManagerUsers">;
   store: Pick<AgentCredentialStore, "getCredential"> & CredentialResolverStore;
   credentialGitLab: CredentialResolverGitLab;
+  getAuthorization?(credential: AgentCredentialRecord): Promise<NativeCodexModelAuthorization | undefined>;
+}
+
+export function resolveQuestionCredential(deps: Pick<PrivateQuestionApiKeyDeps, "store" | "config" | "credentialGitLab">, project: ProjectRef) {
+  return resolveCredential({ agent: "codex", projectId: project.id, projectPath: project.pathWithNamespace,
+    requireLiveAccess: true, gitlab: deps.credentialGitLab, agentAuthManagerUsers: deps.config.agentAuthManagerUsers,
+    store: deps.store,
+  });
+}
+
+export async function privateQuestionProvider(chosen: CredentialResolution, store: PreferenceResolverStore,
+  project: ProjectRef, allowNativeOAuth: boolean | undefined) {
+  if (!chosen.ok) return;
+  const credential = {
+    credentialId: chosen.credentialId, credentialBindingId: chosen.bindingId,
+    credentialOwnerGitlabUserId: chosen.ownerGitlabUserId,
+  };
+  if (allowNativeOAuth && chosen.method === "oauth") {
+    return { model: CODEX_EVIDENCE_MODEL, ...credential, oauth: true as const };
+  }
+  if (chosen.method !== "apikey") return;
+  const { model } = await resolveRunPreference({
+    store, explicit: { agent: "codex" },
+    scope: { projectId: String(project.id), groupPath: groupPathFromProjectPath(project.pathWithNamespace) },
+  });
+  if (model && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model)) return { model, ...credential, oauth: false as const };
 }
 
 /** Validate the viewer and the credential's original binding at the model request boundary. */
@@ -61,5 +91,15 @@ export function createPrivateQuestionApiKeyAccess(deps: PrivateQuestionApiKeyDep
     }
   }
 
-  return { authenticate, authorize, ownerCredential };
+  async function upstreamAuthorization(binding: Parameters<typeof ownerCredential>[0] & { model: string; oauth?: boolean },
+    signal?: AbortSignal) {
+    if (!binding.oauth) return authorize(binding, signal);
+    if (binding.model !== CODEX_EVIDENCE_MODEL || !deps.getAuthorization) return;
+    const credential = await ownerCredential(binding, signal, "oauth");
+    const auth = credential && await deps.getAuthorization(credential);
+    const renewed = auth && await ownerCredential(binding, signal, "oauth");
+    if (renewed && renewed.storageDir === credential?.storageDir) return auth;
+  }
+
+  return { authenticate, authorize, ownerCredential, upstreamAuthorization };
 }
