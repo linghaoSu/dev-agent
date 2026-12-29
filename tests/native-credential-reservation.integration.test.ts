@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import Fastify from "fastify";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,7 +18,9 @@ import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token
 import { reconcileRetainedDockerReportRetries } from "../apps/server/src/reconciliation.ts";
 import { createDockerCredentialProbeOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "../apps/server/src/runtime/docker/credential-reservation.ts";
 import { createDockerMrWorkspaceFence, lockDockerMrWorkspace, type DockerWriterStopped } from "../apps/server/src/runtime/docker/mr-workspace-fence.ts";
+import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { authorizeSubstrateCodexModel } from "../apps/server/src/runtime/substrate/review-model-binding.ts";
+import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
 import { responseStream } from "./helpers/codex-responses-fixture.mjs";
 import { credentialsApp } from "./helpers/credentials-api.ts";
@@ -552,6 +554,9 @@ integration("Native credential ownership in PostgreSQL", () => {
       const credential = { credentialId, label, ownerUsername: "alice", source: "project" } as const;
       const model = "fixture-model";
       const native = backend === "substrate";
+      const receipts = new SubstrateReviewReceipts(first);
+      const runs = new PrismaActorRunStore(first);
+      const reviewActor = (uid: string) => ({ atespace: "ci", name: "review-" + uid, uid });
       const tokens = createProxyTaskTokenService(store);
       const authorization = { bearer: "synthetic-upstream" };
       const common = {
@@ -560,11 +565,9 @@ integration("Native credential ownership in PostgreSQL", () => {
       };
       if (native) {
         await registerSubstrateCodexGateway(gateway, { ...common, authorize: authorizeSubstrateCodexModel({
-          project, store, verify: async token => ({ atespace: "ci", name: "review", uid: token }),
-          receipts: { codexModelState: async ({ uid }) => ({ runId: uid, taskId: uid, credentialId, model,
-            targetSha: "a".repeat(40), managerKey: "fixture", native: true, detached: false }) },
+          project, store, receipts, verify: async token => reviewActor(token),
           getAuthorization: async () => authorization,
-          recordUsage: (binding, usage) => writeReviewModelUsage(first, { ...binding, project }, usage),
+          recordUsage: (binding, usage) => writeReviewModelUsage(first, { ...binding, project: binding.project ?? project }, usage),
         }) });
       } else {
         await registerCodexApiKeyGateway(gateway, { ...common, store, config: { credentialsRoot: root },
@@ -573,21 +576,52 @@ integration("Native credential ownership in PostgreSQL", () => {
       const shanghaiDay = () => new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
       const from = shanghaiDay();
       const triggerActor = { gitlabUserId: 8, username: "bob" };
+      const headSha = "a".repeat(40), planHash = "c".repeat(64), generation = 1;
       const expected = [];
       for (const approvalActor of [undefined, { gitlabUserId: 9, username: "carol" }]) {
         const actor = approvalActor ?? triggerActor;
         await owner.signInAs({ id: actor.gitlabUserId, username: actor.username });
+        const mergeRequest = { iid: actor.gitlabUserId, sourceBranch: "feature", targetBranch: "main" };
+        const review = { agent: "codex" as const, project, mergeRequest, headSha, generation, triggerActor };
+        let approvedPlan: { artifactId: string; planHash: string; approvalNoteId: string } | undefined;
+        if (approvalActor) {
+          const prior = await store.createTask({ ...review, trigger: "MR_FIX_PLAN", payload: {} });
+          const plan = await store.createMergeRequestPlanArtifact({ taskId: prior.id, projectId: project.id,
+            mergeRequestIid: mergeRequest.iid, sourceBranch: mergeRequest.sourceBranch, targetBranch: mergeRequest.targetBranch,
+            headSha, generation, planHash, sourcePath: "/synthetic/plan.md", sourceTokenHash: "fixture",
+            publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/annotation" });
+          await store.updateTask(prior.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+          approvedPlan = { artifactId: plan.id, planHash, approvalNoteId: "42" };
+        }
         const task = await store.createTask({
-          trigger: approvalActor ? "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" : "SLASH_REVIEW",
-          agent: "codex", project, triggerActor, approvalActor,
-          mergeRequest: { iid: actor.gitlabUserId, sourceBranch: "feature", targetBranch: "main" },
-          payload: mergeProviderResolvedPayload(native ? { runnerSubstrateReview: true } : {},
+          ...review, approvalActor, trigger: approvalActor ? "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" : "SLASH_REVIEW",
+          payload: mergeProviderResolvedPayload({ ...(native && { runnerSubstrateReview: true }), ...(approvedPlan && { approvedPlan }) },
             { provider: "custom", gateway: "codex-native-oauth" }, { model, credential }),
         });
+        if (approvedPlan && approvalActor) {
+          const result = await store.approveMergeRequestPlanArtifact({ artifactId: approvedPlan.artifactId,
+            approvalNoteId: approvedPlan.approvalNoteId, implementationTaskId: task.id, approvalActor, approvedByUsername: actor.username });
+          expect(result.status).toBe("approved");
+        }
+        await store.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
+        const token = native ? randomUUID() : (await tokens.issue({ taskId: task.id, credentialId })).token;
+        if (native) {
+          const identity = reviewActor(token);
+          expect(await receipts.stageInput(task.id, "owner", task.id, {
+            targetSha: headSha, baseSha: headSha, targetBranch: mergeRequest.targetBranch, prompt: "Fixture review",
+            repositoryUrl: "https://git.example.test/example/project.git",
+            ...(approvedPlan && { outputKind: "approved-mr-implementation" as const, sourceBranch: mergeRequest.sourceBranch,
+              approvedPlan: { ...approvedPlan, approverUserId: actor.gitlabUserId } }),
+          })).toBe(true);
+          await runs.reserve({ actor: identity, runId: task.id, taskId: task.id, targetSha: headSha, planHash,
+            templateVersion: "test", actorTemplate: { atespace: "ci", name: "review-template" } });
+          expect(await runs.compareAndSet(task.id, 0, { state: "running", actorUid: identity.uid })).toBeDefined();
+          const { publicKey } = generateKeyPairSync("ed25519");
+          expect(await receipts.bindManagerKey(task.id, identity, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+        }
         const used = credentialAuditToStoreInput(credentialUsedAuditRecord({ task, agent: "codex", credential }));
         await store.createAuditEvent(used);
         await store.createAuditEvent(used);
-        const token = native ? task.id : (await tokens.issue({ taskId: task.id, credentialId })).token;
         const url = native ? SUBSTRATE_CODEX_GATEWAY_BASE_PATH + "/responses" : "/proxy/openai/" + credentialId + "/v1/responses";
         const response = await gateway.inject({ method: "POST", url, headers: { authorization: "Bearer " + token },
           payload: { model, input: "fixture", store: false, stream: true } });

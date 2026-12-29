@@ -904,7 +904,7 @@ export async function fetchMyCredentials(): Promise<CredentialView[]> {
 }
 
 export async function fetchCredentialUsage(id: string, dates?: { from: string; to: string }, signal?: AbortSignal): Promise<CredentialUsageReport> {
-  const query = dates ? `?${new URLSearchParams(dates)}` : "";
+  const query = dates ? `?from=${encodeURIComponent(dates.from)}&to=${encodeURIComponent(dates.to)}` : "";
   const response = await fetch(`/api/credentials/${encodeURIComponent(id)}/usage${query}`, { credentials: "same-origin", signal });
   if (!response.ok) throw await codedError(response, "加载用量明细失败");
   return response.json();

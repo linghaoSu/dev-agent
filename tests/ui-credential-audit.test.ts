@@ -111,11 +111,11 @@ describe("credential usage", () => {
       taskPath,
       report: {
         from: "2026-01-01", to: "2026-01-01", totalTokens: 1254, unallocatedTaskCount: 1,
-        tasks: [row, { ...row, actorUsername: "bob", totalTokens: 14 },
+        tasks: [row, { ...row, actorUsername: null, actorGitlabUserId: 9, totalTokens: 14 },
           { ...row, taskId: "retired", retained: false, actorUsername: null, totalTokens: 6 }],
       },
     }));
-    for (const text of ["2 个任务", "@alice", "@bob", "1,234", "1,254", "!42 Filtering", "未知使用人",
+    for (const text of ["2 个任务", "@alice", "GitLab ID 9", "1,234", "1,254", "!42 Filtering", "未知使用人",
       "任务详情已清理", "用量无法分摊", 'href="/tasks?task=task%209"', 'target="_blank"']) {
       expect(html).toContain(text);
     }

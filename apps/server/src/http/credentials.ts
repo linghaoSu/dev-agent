@@ -579,7 +579,7 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
         to = dayKey(now);
       }
       const range = parseShanghaiUsageRange(from, to);
-      if (!from || !to || !range) return reply.code(400).send({ error: "invalid date range" });
+      if (!from || !to || !range) return reply.code(400).send({ error: "请选择有效日期，开始日期不能晚于结束日期。" });
       reply.header("Cache-Control", "private, no-store");
       return credentialUsage(deps, request, gate.credential.id, { from, to, ...range });
     }));

@@ -9207,10 +9207,11 @@ a.actor-badge:hover .actor-name {
 .cred-usage-heading b { font-size: 17px; }
 .cred-usage small { color: var(--text-muted); font-size: 12px; }
 .cred-usage-people { max-height: 190px; overflow-y: auto; }
+.cred-usage .cred-note { margin-top: 12px; }
 
 .cred-usage-people button {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) 5fr auto minmax(100px, auto);
+  grid-template-columns: minmax(0, 3fr) 5fr 76px minmax(100px, auto);
   align-items: center;
   gap: 12px;
   width: 100%;

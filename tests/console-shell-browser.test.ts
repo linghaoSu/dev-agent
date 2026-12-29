@@ -90,6 +90,7 @@ window.fetch = (input, options) => {
   if (pathname === "/api/credentials/healthy/usage") {
     const from = url.searchParams.get("from") ?? "2026-11-21";
     const to = url.searchParams.get("to") ?? "2026-12-20";
+    if (from > to) return Promise.resolve(Response.json({ error: "日期范围无效" }, { status: 400 }));
     const tasks = from === "2026-12-27" && to === "2026-12-28" ? credentialUsage.tasks.filter(task => task.reference === "!42") : [];
     return Promise.resolve(Response.json({ from, to, tasks, totalTokens: tasks[0]?.totalTokens ?? 0, unallocatedTaskCount: 0 }));
   }
@@ -376,6 +377,9 @@ try {
       await waitFor(() => usage()?.querySelector(".empty-hint")?.textContent.includes("暂无可归属到这条凭证的任务用量"),
         "Personal credential did not show empty usage");
       usage().querySelector('input[name="from"]').value = "2026-12-27";
+      usage().querySelector('button[type="submit"]').click();
+      await waitFor(() => usage()?.querySelector('[role="alert"]')?.textContent.includes("日期范围无效"),
+        "Personal credential did not show the failed query");
       usage().querySelector('input[name="to"]').value = "2026-12-28";
       usage().querySelector('button[type="submit"]').click();
       await waitFor(() => usage()?.querySelector('[data-testid="cred-usage-tasks"] a')?.textContent.includes("!42"),

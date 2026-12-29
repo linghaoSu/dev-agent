@@ -57,12 +57,12 @@ export async function credentialUsage(
       if (use.actors.size === 1) actorId = [...use.actors][0];
     }
     const actorUsername = actorId === undefined ? null : names.get(actorId) ?? null;
-    const key = `${event.taskId}\0${actorUsername ?? ""}`;
+    const key = `${event.taskId}\0${actorId ?? ""}`;
     const row = rows.get(key) ?? {
       taskId: event.taskId, projectPath: event.projectPath, retained: Boolean(task),
       reference: task?.mergeRequest ? `!${task.mergeRequest.iid}` : task?.issue ? `#${task.issue.iid}` : undefined,
       title: task?.mergeRequest?.title ?? task?.issue?.title,
-      actorUsername, lastUsedAt: event.timestamp, totalTokens: 0,
+      actorUsername, actorGitlabUserId: actorId, lastUsedAt: event.timestamp, totalTokens: 0,
     };
     row.totalTokens += event.totalTokens;
     totalTokens += event.totalTokens;

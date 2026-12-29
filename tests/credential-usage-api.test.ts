@@ -121,7 +121,7 @@ describe("GET /api/credentials/:id/usage", () => {
       const response = await ctx.read("", manager);
       expect(response.statusCode).toBe(200);
       expect(response.json()).toMatchObject({
-        totalTokens: 23, tasks: [{ taskId: task.id, actorUsername: null, totalTokens: 23 }],
+        totalTokens: 23, tasks: [{ taskId: task.id, actorUsername: null, actorGitlabUserId: 9, totalTokens: 23 }],
       });
       expect((await ctx.read("", member)).statusCode).toBe(404);
       expect((await ctx.read("", ctx.headers.cookie, "does-not-exist")).statusCode).toBe(404);

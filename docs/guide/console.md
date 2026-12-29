@@ -291,7 +291,7 @@ In **我的凭证** (My credentials), select **使用历史** (Usage history) fo
 
 The default range covers the last 30 calendar days including today in Shanghai time. To change it, choose both dates and select **查询**. Both dates count. Select a user to filter the tasks and see each task’s token usage. A task link opens its details in a new tab. Recorded usage can remain visible after task details expire.
 
-Tasks that ran after approval count toward the approver. Other tasks count toward the person who triggered them. The list shows current GitLab usernames or **未知使用人** (Unknown user) when no account matches. Totals include only usage recorded for this credential in projects you can view. Missing historical records can leave gaps. If an older task used multiple credentials and its usage cannot be split, the view counts that task separately and excludes its tokens from the total. Check the provider’s invoice for actual charges.
+Tasks that ran after approval count toward the approver. Other tasks count toward the person who triggered them. The list shows the current GitLab username, the GitLab user ID if no username matches, or **未知使用人** (Unknown user) if the ID is missing. Totals include only usage recorded for this credential in projects you can view. Missing historical records can leave gaps. If an older task used multiple credentials and its usage cannot be split, the view counts that task separately and excludes its tokens from the total. Check the provider’s invoice for actual charges.
 
 ### Project settings
 

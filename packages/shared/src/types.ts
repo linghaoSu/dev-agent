@@ -278,6 +278,7 @@ export interface CredentialUsageReport {
     reference?: string;
     title?: string;
     actorUsername: string | null;
+    actorGitlabUserId?: number;
     retained: boolean;
     lastUsedAt: string;
     totalTokens: number;
