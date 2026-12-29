@@ -358,7 +358,7 @@ export class ProfileOutputFilterService {
     const texts = candidates.map(({ comment }) => findingEmbeddingText(comment, input.diffSnippet?.(comment.location?.path, comment.location?.line)));
     const credential = await resolveEmbeddingCredential(this.deps, projectId, settings);
     const embedded = await modelCredentialsOf(this.deps.ports()).embed(credential, model, texts);
-    await recordEmbeddingUsage(this.deps.store, task.id, { model, promptTokens: embedded.promptTokens }).catch(() => undefined);
+    await recordEmbeddingUsage(this.deps.store, task.id, { model, promptTokens: embedded.promptTokens, credentialId: credential.credentialId }).catch(() => undefined);
 
     const hits: Array<{ index: number; comment: ReviewComment; match: ProfileEmbeddingMatch }> = [];
     for (const [position, { comment, index }] of candidates.entries()) {
@@ -453,7 +453,7 @@ export class ProfileOutputFilterService {
       if (todo.length > 0) {
         const credential: EmbeddingCredential = await resolveEmbeddingCredential(this.deps, projectId, settings);
         const embedded = await modelCredentialsOf(this.deps.ports()).embed(credential, model, todo.map((item) => item.text));
-        await recordEmbeddingUsage(this.deps.store, taskId, { model, promptTokens: embedded.promptTokens }).catch(() => undefined);
+        await recordEmbeddingUsage(this.deps.store, taskId, { model, promptTokens: embedded.promptTokens, credentialId: credential.credentialId }).catch(() => undefined);
         for (const [position, item] of todo.entries()) {
           await this.embeddings.upsert({ projectId, ...item, model, embedding: embedded.vectors[position]! });
           added += 1;

@@ -20,7 +20,7 @@ export function authorizeSubstrateCodexModel(input: {
   verify: ReturnType<typeof substrateActorVerifier>;
   receipts: Pick<SubstrateReviewReceipts, "codexModelState">;
   store: Pick<AgentCredentialStore, "getCredential">;
-  recordUsage?(binding: Pick<CodexModelState, "taskId" | "runId" | "model" | "project">, usage: ReviewModelUsage): Promise<void>;
+  recordUsage?(binding: Pick<CodexModelState, "taskId" | "runId" | "model" | "project" | "credentialId">, usage: ReviewModelUsage): Promise<void>;
   getAuthorization(credential: AgentCredentialRecord, denied?: (reason: OAuthDenial) => void): Promise<NativeCodexModelAuthorization | undefined>;
 }) {
   let waiting = 0;
@@ -77,7 +77,8 @@ export function authorizeSubstrateCodexModel(input: {
     const { recordUsage } = input;
     return { authorization, taskId: binding.taskId, credentialId: binding.credentialId, model: binding.model, isActive,
       ...(recordUsage ? { recordUsage: (usage: ReviewModelUsage) => recordUsage({
-        taskId: binding.taskId, runId: binding.runId, model: binding.model, ...(binding.project && { project: binding.project }),
+        taskId: binding.taskId, runId: binding.runId, model: binding.model, credentialId: binding.credentialId,
+        ...(binding.project && { project: binding.project }),
       }, usage) } : {}),
     };
   };

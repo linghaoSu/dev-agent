@@ -724,7 +724,7 @@ function countRows(rows: Map<string, number>): OperationsCountRow[] {
     .sort((left, right) => right.count - left.count || left.key.localeCompare(right.key));
 }
 
-function dayKey(timestamp: Date): string {
+export function dayKey(timestamp: Date): string {
   return dateFormatter.format(timestamp);
 }
 

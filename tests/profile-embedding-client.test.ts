@@ -204,9 +204,12 @@ describe("recordEmbeddingUsage", () => {
       agent: "codex",
       payload: {},
     });
-    await recordEmbeddingUsage(store, task.id, { model: "text-embedding-3-small", promptTokens: 321 });
+    await recordEmbeddingUsage(store, task.id, { model: "text-embedding-3-small", promptTokens: 321, credentialId: "embedding-credential" });
     const events = (await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z")).filter((event) => event.taskId === task.id);
     expect(events).toEqual([expect.objectContaining({ phase: PROFILE_EMBEDDING_TOKEN_PHASE, model: "text-embedding-3-small", inputTokens: 321, totalTokens: 321 })]);
+    const scoped = await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z", { credentialId: "embedding-credential" });
+    expect(scoped).toMatchObject([{ taskId: task.id, totalTokens: 321 }]);
+    expect((await store.getLogs(task.id)).map(log => log.message).join("")).not.toContain("embedding-credential");
     // The phase is reset after the frame.
     expect((await store.getLogs(task.id)).at(-1)?.message).toBe("[token-phase] -");
   });

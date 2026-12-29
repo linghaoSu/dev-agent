@@ -159,15 +159,16 @@ export function observeReviewModelUsage<T extends Uint8Array>(
 
 export async function writeReviewModelUsage(
   db: Pick<PrismaClient, "task" | "tokenUsageEvent">,
-  binding: { taskId: string; runId: string; model: string; project: { id: number; pathWithNamespace: string } },
+  binding: { taskId: string; runId: string; model: string; credentialId?: string; project: { id: number; pathWithNamespace: string } },
   usage: ReviewModelUsage,
 ): Promise<void> {
   const task = await db.task.findUnique({ where: { id: binding.taskId }, select: {
-    id: true, projectId: true, projectPath: true, agent: true, trigger: true, triggerActorJson: true,
+    id: true, projectId: true, projectPath: true, agent: true, trigger: true, triggerActorJson: true, approvalActorJson: true,
   } });
   if (!task || task.agent !== "codex" || task.projectId !== binding.project.id ||
       task.projectPath !== binding.project.pathWithNamespace) return;
   const username = record(task.triggerActorJson)?.username;
+  const usageActorGitlabUserId = record(task.approvalActorJson ?? task.triggerActorJson)?.gitlabUserId;
   // The shared stream parser also runs in clients without a Prisma runtime.
   const compare = task.trigger === "MR_REVIEW_VIEW" &&
     binding.runId === (await import("./review-receipt.ts")).substrateViewRoundRunId(task.id, "compare");
@@ -176,6 +177,10 @@ export async function writeReviewModelUsage(
   await db.tokenUsageEvent.createMany({ skipDuplicates: true, data: {
     logId, frameIndex: 0, taskId: task.id, projectId: task.projectId, projectPath: task.projectPath, agent: task.agent,
     source: binding.runId, ...(compare && { phase: REVIEW_VIEW_COMPARE_TOKEN_PHASE }),
+    ...(binding.credentialId && {
+      credentialId: binding.credentialId,
+      usageActorGitlabUserId: typeof usageActorGitlabUserId === "number" ? usageActorGitlabUserId : undefined,
+    }),
     ...(typeof username === "string" ? { triggerActorUsername: username } : {}),
     model: usage.model ?? binding.model, timestamp: new Date(),
     inputTokens: BigInt(usage.inputTokens), outputTokens: BigInt(usage.outputTokens),

@@ -735,6 +735,7 @@ describe("POST /api/credentials", () => {
         store,
         config,
         userAuth: { enabled: true },
+        filterByProjectAccess: async (_request, items) => items,
         writeMaterial: async () => { throw new Error("disk full"); },
       },
     );

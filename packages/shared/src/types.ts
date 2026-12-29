@@ -267,6 +267,24 @@ export type ProviderDegradedReason =
  */
 export type TaskAuthCredentialSource = "explicit" | "project" | "group" | "system";
 
+export interface CredentialUsageReport {
+  from: string;
+  to: string;
+  totalTokens: number;
+  unallocatedTaskCount: number;
+  tasks: {
+    taskId: string;
+    projectPath: string;
+    reference?: string;
+    title?: string;
+    actorUsername: string | null;
+    actorGitlabUserId?: number;
+    retained: boolean;
+    lastUsedAt: string;
+    totalTokens: number;
+  }[];
+}
+
 export const PROMPT_LANGUAGES = ["zh-CN", "en", "none"] as const;
 export type PromptLanguage = typeof PROMPT_LANGUAGES[number];
 

@@ -70,12 +70,13 @@ describe("Substrate's server-held review model binding", () => {
     const authorized = await authorize(token);
     expect(authorized?.recordUsage).toBeDefined();
     expect(authorized?.taskId).toBe(original.taskId);
-    update({ ...original, taskId: "other-task" });
+    update({ ...original, taskId: "other-task", credentialId: "other-credential" });
     expect(await authorized?.isActive()).toBe(false);
     const usage = { responseId: "resp_fixture", inputTokens: 19, outputTokens: 4, cachedInputTokens: 2, totalTokens: 23 };
     await authorized?.recordUsage?.(usage);
     expect(recordUsage).toHaveBeenCalledOnce();
-    expect(recordUsage).toHaveBeenCalledWith({ taskId: original.taskId, runId: original.runId, model: original.model }, usage);
+    expect(recordUsage).toHaveBeenCalledWith({ taskId: original.taskId, runId: original.runId,
+      model: original.model, credentialId: original.credentialId }, usage);
   });
 
   it("keeps usage on the original project and revokes access when the scope changes", async () => {
@@ -86,7 +87,8 @@ describe("Substrate's server-held review model binding", () => {
     expect(await authorized?.isActive()).toBe(false);
     const usage = { responseId: "resp_fixture", inputTokens: 19, outputTokens: 4, cachedInputTokens: 2, totalTokens: 23 };
     await authorized?.recordUsage?.(usage);
-    expect(recordUsage).toHaveBeenCalledWith({ taskId: original.taskId, runId: original.runId, model: original.model, project }, usage);
+    expect(recordUsage).toHaveBeenCalledWith({ taskId: original.taskId, runId: original.runId,
+      model: original.model, credentialId: original.credentialId, project }, usage);
   });
 
   it("rechecks the Actor after getting the upstream authorization", async () => {

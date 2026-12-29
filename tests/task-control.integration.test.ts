@@ -885,6 +885,9 @@ integration("TaskControl PostgreSQL ownership and completion fences", () => {
     expect(await one.getControlledUsageTotals(f.task.id)).toMatchObject({ AUTO: { totalTokens: 130 }, HUMAN: { totalTokens: 40 }, finalAuto: { totals: { totalTokens: 30 } } });
     const events = await first.tokenUsageEvent.findMany({ where: { taskId: f.task.id }, orderBy: { createdAt: "asc" } });
     expect(events.map(event => [event.controlMode, event.totalTokens])).toEqual([["AUTO", 100n], ["HUMAN", 40n], ["AUTO", 30n]]);
+    for (const event of events) {
+      expect(event).toMatchObject({ credentialId: f.launch.credentialId, usageActorGitlabUserId: f.launch.userId });
+    }
     expect((await one.get(f.task.id))!.native).toEqual(f.native);
     expect(await first.agentLog.count({ where: { taskId: f.task.id, stream: "stdout" } })).toBe(3);
     expect(await one.getControlledReportLogs(selection)).toEqual(logs);

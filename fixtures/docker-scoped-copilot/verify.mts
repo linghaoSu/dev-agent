@@ -31,6 +31,7 @@ import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import type { CredentialUsageReport } from "../../packages/shared/src/types.ts";
 import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
 import { startIssueGitLab } from "../docker-issue-plan/gitlab.mts";
 import { verifyStockTerminal } from "./stock-terminal.mts";
@@ -524,6 +525,21 @@ async function verify() {
       const token = await db.proxyTaskToken.findFirst({ where: { taskId, credentialId: scoped.id }, select: { revokedAt: true } });
       assert(token?.revokedAt, "Finishing the stock Codex task must revoke its scoped token");
       assert.equal(terminalStarts, 0);
+      const ledger = await db.tokenUsageEvent.aggregate({
+        where: { taskId, credentialId: scoped.id, usageActorGitlabUserId: actor.gitlabUserId }, _sum: { totalTokens: true },
+      });
+      const total = Number(ledger._sum.totalTokens);
+      assert(total > 0, "Stock Codex must write usage for the bound credential and review actor");
+      const response = await get(`/api/credentials/${scoped.id}/usage`, { headers });
+      assert.equal(response.status, 200);
+      const usage = await response.json() as CredentialUsageReport;
+      assert.equal(usage.unallocatedTaskCount, 0);
+      assert.equal(usage.totalTokens, total);
+      assert.equal(usage.tasks.length, 1);
+      const [row] = usage.tasks;
+      assert(row?.retained && row.taskId === taskId && row.projectPath === boundProject.pathWithNamespace &&
+        row.actorUsername === actor.username && row.totalTokens === total, "Credential owner saw different review usage");
+      console.log(`Docker credential usage matched PostgreSQL: one actor, one task, ${total} tokens.`);
       console.log("Stock Codex completed an ordinary Docker review with its bound Responses model and revoked its scoped token on exit.");
     } else {
       console.log("Stock Claude completed an ordinary Docker review through scoped Copilot with legacy auth disabled.");

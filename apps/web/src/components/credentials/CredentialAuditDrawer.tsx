@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 
 import { fetchCredentialAudit, type AuditEvent, type CredentialAuditPage } from "../../api.ts";
 import { AuditTimeline } from "../AuditTimeline.tsx";
+import { CredentialUsagePanel } from "./CredentialUsagePanel.tsx";
 
 /**
  * A `credential_denied` with reason `no_binding` carries no credentialId — the
@@ -126,6 +127,7 @@ export function CredentialAuditDrawer({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const navigate = useNavigate();
+  const [audit, setAudit] = useState(false);
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [state, setState] = useState<CredentialAuditState>("loading");
   const [error, setError] = useState<string | null>(null);
@@ -141,6 +143,7 @@ export function CredentialAuditDrawer({
   }, []);
 
   useEffect(() => {
+    if (!audit || page) return;
     let cancelled = false;
     void fetchCredentialAudit(credentialId, { limit: AUDIT_PAGE_SIZE })
       .then((result) => {
@@ -157,7 +160,7 @@ export function CredentialAuditDrawer({
         setState("error");
       });
     return () => { cancelled = true; };
-  }, [credentialId, onUnauthorized]);
+  }, [audit, credentialId, onUnauthorized, page]);
 
   const loadMore = useCallback(async () => {
     const options = page ? nextPageOptions(page) : undefined;
@@ -186,7 +189,14 @@ export function CredentialAuditDrawer({
   return (
     <dialog className="cred-audit-drawer" data-testid="cred-audit-drawer" onCancel={onClose} ref={dialogRef}>
       <h4>凭证「{label}」的使用历史</h4>
-      <CredentialAuditPanel
+      <div className="segmented" role="group" aria-label="使用历史视图">
+        <button type="button" data-testid="cred-usage-tab" className={!audit ? "selected" : ""} aria-pressed={!audit} onClick={() => setAudit(false)}>用量明细</button>
+        <button type="button" data-testid="cred-audit-tab" className={audit ? "selected" : ""} aria-pressed={audit} onClick={() => setAudit(true)}>操作记录</button>
+      </div>
+      <div hidden={audit}>
+        <CredentialUsagePanel key={credentialId} credentialId={credentialId} onUnauthorized={onUnauthorized} taskPath={taskPath} />
+      </div>
+      {audit && <CredentialAuditPanel
         bindingCount={bindingCount}
         error={error}
         events={events}
@@ -195,7 +205,7 @@ export function CredentialAuditDrawer({
         onLoadMore={() => void loadMore()}
         onSelectTask={selectTask}
         state={state}
-      />
+      />}
       <div className="auth-confirm-foot">
         <button className="btn" onClick={onClose} type="button">关闭</button>
       </div>

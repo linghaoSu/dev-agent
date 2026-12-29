@@ -305,6 +305,8 @@ import {
   hasAxRuntimeState,
   hasRecoverableReportState,
   hasTerminalStatusNoteRecoveryState,
+  taskUsageAttribution,
+  type TokenUsageCredential,
 } from "./store.ts";
 import { assertTaskControlledRetired, hasTaskControlledRetentionState, type TaskControlledRetentionRow } from "./task-controlled-retention.ts";
 import {
@@ -2242,7 +2244,7 @@ export class PrismaTaskStore implements TaskStore {
     return row ? contextClearMarkerFromRow(row) : undefined;
   }
 
-  async addLog(taskId: string, stream: AgentLog["stream"], message: string): Promise<AgentLog> {
+  async addLog(taskId: string, stream: AgentLog["stream"], message: string, usage?: TokenUsageCredential): Promise<AgentLog> {
     return this.withSerializableRetry(() =>
       this.prisma.$transaction(async (tx) => {
         const task = await tx.task.findUnique({ where: { id: taskId } });
@@ -2250,7 +2252,7 @@ export class PrismaTaskStore implements TaskStore {
           throw new Error(`Task not found: ${taskId}`);
         }
         const row = await tx.agentLog.create({ data: { taskId, stream, message } });
-        await ingestPrismaTokenUsage(tx, task, [row]);
+        await ingestPrismaTokenUsage(tx, task, [row], usage);
         return logFromRow(row);
       }, { isolationLevel: "Serializable" }),
     );
@@ -2313,14 +2315,30 @@ export class PrismaTaskStore implements TaskStore {
   }
 
   async listTokenUsageEvents(startAt: string, endAt: string, filter: TokenUsageEventFilter = {}): Promise<TokenUsageEvent[]> {
+    const start = new Date(startAt), end = new Date(endAt);
+    if (filter.credentialId !== undefined) {
+      // Scope by ledger time. A task may have launched on an earlier day, and several
+      // launches for the same credential must still match each usage event only once.
+      const rows = await this.prisma.$queryRaw<PrismaTokenUsageEventRow[]>(Prisma.sql`
+        SELECT e.* FROM "TokenUsageEvent" e
+        WHERE e."timestamp" BETWEEN ${start} AND ${end}
+          ${filter.projectId === undefined ? Prisma.empty : Prisma.sql`AND e."projectId" = ${filter.projectId}`}
+          AND (e."credentialId" = ${filter.credentialId} OR (e."credentialId" IS NULL AND EXISTS (
+            SELECT 1 FROM "AuditEvent" a
+            WHERE a."taskId" = e."taskId" AND a."projectId" = e."projectId"
+              AND a.action = 'credential_used' AND a."credentialId" = ${filter.credentialId}
+          )))
+        ORDER BY e."timestamp", e.id`);
+      return rows.map(row => tokenUsageEventFromRow(row, true));
+    }
     const rows = await this.prisma.tokenUsageEvent.findMany({
       where: {
-        timestamp: { gte: new Date(startAt), lte: new Date(endAt) },
+        timestamp: { gte: start, lte: end },
         ...(filter.projectId !== undefined ? { projectId: filter.projectId } : {}),
       },
       orderBy: [{ timestamp: "asc" }, { id: "asc" }],
     });
-    return rows.map(tokenUsageEventFromRow);
+    return rows.map(row => tokenUsageEventFromRow(row, false));
   }
 
   async listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>> {
@@ -2357,7 +2375,7 @@ export class PrismaTaskStore implements TaskStore {
       }
       inserted += await this.withSerializableRetry(() =>
         this.prisma.$transaction(
-          (tx) => ingestPrismaTokenUsage(tx, task, logs),
+          (tx) => ingestPrismaTokenUsage(tx, task, logs, "backfill"),
           { isolationLevel: "Serializable" },
         ),
       );
@@ -6911,6 +6929,7 @@ async function ingestPrismaTokenUsage(
   tx: PrismaTaskStoreTransactionClient,
   task: PrismaTaskRow,
   logs: PrismaAgentLogRow[],
+  usage?: TokenUsageCredential | "backfill",
 ): Promise<number> {
   // Usage events outlive Task retention, so visibility must be enforced before insertion.
   if (task.privateReviewQuestion) return 0;
@@ -6931,6 +6950,8 @@ async function ingestPrismaTokenUsage(
   }
 
   const events: Prisma.TokenUsageEventCreateManyInput[] = [];
+  const triggerActor = actorFromJson(task.triggerActorJson);
+  const usageActor = actorFromJson(task.approvalActorJson) ?? triggerActor;
   for (const row of logs) {
     const result = ingestAgentTokenUsageLog(logFromRow(row), state);
     state = result.state;
@@ -6943,7 +6964,8 @@ async function ingestPrismaTokenUsage(
       source: increment.source,
       model: increment.model,
       agent: agentFromRow(task),
-      triggerActorUsername: actorFromJson(task.triggerActorJson)?.username,
+      triggerActorUsername: triggerActor?.username,
+      ...taskUsageAttribution(task.payloadJson, usageActor, increment.phase, usage),
       phase: increment.phase ?? null,
       timestamp: new Date(increment.timestamp),
       inputTokens: BigInt(increment.inputTokens),
@@ -6987,7 +7009,7 @@ async function ingestPrismaTokenUsage(
   return created.count;
 }
 
-function tokenUsageEventFromRow(row: PrismaTokenUsageEventRow): TokenUsageEvent {
+function tokenUsageEventFromRow(row: PrismaTokenUsageEventRow, includeAttribution: boolean): TokenUsageEvent {
   return {
     id: row.id,
     logId: row.logId,
@@ -6999,6 +7021,10 @@ function tokenUsageEventFromRow(row: PrismaTokenUsageEventRow): TokenUsageEvent 
     model: optional(row.model),
     agent: optional(row.agent),
     triggerActorUsername: optional(row.triggerActorUsername),
+    ...(includeAttribution && row.credentialId && {
+      credentialId: row.credentialId,
+      usageActorGitlabUserId: row.usageActorGitlabUserId ?? undefined,
+    }),
     ...(row.phase !== null && row.phase !== undefined ? { phase: row.phase } : {}),
     timestamp: toIso(row.timestamp),
     inputTokens: Number(row.inputTokens),

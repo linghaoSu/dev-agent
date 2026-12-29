@@ -87,6 +87,13 @@ window.fetch = (input, options) => {
   if (lifecycle && pathname === "/api/task-groups" && url.searchParams.get("scope") === "starred") {
     return starredQueuePending.then(() => Response.json(responses[pathname]));
   }
+  if (pathname === "/api/credentials/healthy/usage") {
+    const from = url.searchParams.get("from") ?? "2026-11-21";
+    const to = url.searchParams.get("to") ?? "2026-12-20";
+    if (from > to) return Promise.resolve(Response.json({ error: "日期范围无效" }, { status: 400 }));
+    const tasks = from === "2026-12-27" && to === "2026-12-28" ? credentialUsage.tasks.filter(task => task.reference === "!42") : [];
+    return Promise.resolve(Response.json({ from, to, tasks, totalTokens: tasks[0]?.totalTokens ?? 0, unallocatedTaskCount: 0 }));
+  }
   if (pathname === "/api/credentials/stopped/interactive-login") {
     if (options?.method !== "POST") return Promise.resolve(Response.json({}));
     interactiveStarts += 1;
@@ -365,6 +372,20 @@ try {
       document.querySelector('button[aria-label="切换到浅色主题"]').click();
       await waitFor(() => document.documentElement.dataset.theme === "light", "Light credentials theme did not apply");
       await capture("credentials-narrow-light");
+      document.querySelector('[data-testid="cred-audit-healthy"]').click();
+      const usage = () => document.querySelector('[data-testid="cred-usage-panel"]');
+      await waitFor(() => usage()?.querySelector(".empty-hint")?.textContent.includes("暂无可归属到这条凭证的任务用量"),
+        "Personal credential did not show empty usage");
+      usage().querySelector('input[name="from"]').value = "2026-12-27";
+      usage().querySelector('button[type="submit"]').click();
+      await waitFor(() => usage()?.querySelector('[role="alert"]')?.textContent.includes("日期范围无效"),
+        "Personal credential did not show the failed query");
+      usage().querySelector('input[name="to"]').value = "2026-12-28";
+      usage().querySelector('button[type="submit"]').click();
+      await waitFor(() => usage()?.querySelector('[data-testid="cred-usage-tasks"] a')?.textContent.includes("!42"),
+        "Personal credential did not query the selected dates");
+      document.querySelector(".cred-audit-drawer .auth-confirm-foot button").click();
+      await waitFor(() => !usage(), "Personal credential history stayed open");
     }
   }
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
@@ -477,7 +498,15 @@ it.skipIf(!chrome).each([
               if (list.scrollWidth>list.clientWidth+1) return "Credentials table overflow";
               for (const actions of section.querySelectorAll(".admin-creds-acts, .auth-confirm-foot")) {
                 const a=rect(actions.firstElementChild), b=rect(actions.lastElementChild);
-                if (b.left-a.right<8 || rect(actions.parentElement).right-b.right<12) return "Credential actions too close";
+                if ((actions.childElementCount>1 && b.left-a.right<8) || rect(actions.parentElement).right-b.right<12)
+                  return "Credential actions too close";
+              }
+              if (${frame === "registry-usage-light"}) {
+                const drawer=section.querySelector(".cred-audit-drawer[open]");
+                const tasks=drawer?.querySelector('[data-testid="cred-usage-tasks"]');
+                if (!tasks || !rect(tasks).width || rect(drawer).top<0 || rect(drawer).bottom>innerHeight+1 ||
+                    drawer.scrollWidth>drawer.clientWidth+1 || rect(tasks).right>rect(drawer).right+1)
+                  return "Credential usage dialog or task table outside viewport";
               }
             }
             return {measurements:{width:innerWidth,height:innerHeight,sectionLeft:box.left,sectionWidth:box.width,headingTop:heading.top}};
