@@ -92,6 +92,7 @@ td.detail{padding:13px 18px 14px;background:var(--hover);font-size:12px}
 <div class="prototype">
   <label>原型选项<select id="scene" aria-label="合成场景">
     <option value="substrate">Substrate · 本人会话</option>
+    <option value="replaced">打开详情时会话已更换</option>
     <option value="docker">Docker · 项目授权</option>
     <option value="missing">无留存回执</option>
     <option value="revoked">权限已撤回</option>
@@ -140,6 +141,7 @@ td.detail{padding:13px 18px 14px;background:var(--hover);font-size:12px}
       <button type="button" class="link" id="back-to-usage">‹ 返回项目用量</button>
       <h1 id="task-title"></h1>
       <p class="subtle">任务概览 · 仅预览已确认的执行信息</p>
+      <p id="session-result" class="facts" role="status" hidden></p>
       <article><div class="row"><h2>模型请求回执</h2></div><section id="task-receipts" class="detail"></section></article>
     </div>
   </main>
@@ -166,6 +168,7 @@ const format = n => n == null ? "未知" : n.toLocaleString("zh-CN")
 let selected = "alpha"
 let filtered = ""
 let inTask = false
+let showSession = false
 
 function setTheme(value) {
   page.dataset.theme = value === "light" ? "light" : "dark"
@@ -179,15 +182,17 @@ function receiptPanel() {
   const docker = current === "docker"
   const records = selected === "alpha" ? receipts : selected === "beta" ? [["processed",528,72920]] : [["usage_missing",218,null]]
   const open = inTask ? "" : '<button id="open-task" type="button" class="link">打开任务详情</button>'
-  const session = !missing && !docker && selected === "alpha" ? '<span>我的终端会话 <strong>已关闭</strong> · 可在任务详情的终端查看</span>' : ""
+  const session = !missing && !docker && selected === "alpha" && !(inTask && current === "replaced")
+    ? '<span>我的终端会话 <strong>已关闭</strong></span>' + (inTask ? "" : '<button class="link" id="open-session" type="button">查看我的会话</button>') : ""
+  const observed = !missing && selected !== "gamma"
   const count = missing ? "未记录" : records.length
   const unknown = missing ? "未记录" : records.filter(([name]) => name === "usage_missing").length
   const source = missing ? "未记录" : docker ? "项目" : "群组"
   const backend = missing ? "未确认" : docker ? "Docker" : "Substrate"
   const head = '<div class="facts">'+open+'<span>已完成 · '+backend+'</span><span>启动授权来源 <strong>'+source+'</strong></span>'+session+'</div>'+
-    '<p class="subtle">仅列出该任务留存的 Codex Responses 网关回执，含终端请求，跨全部日期。回执用量不重复计入汇总。</p>'+
-    '<div class="counts"><span>请求回执 <strong>'+count+'</strong></span><span>重复请求 <strong>次数未记录</strong> · 同一响应只计一次</span>'+
-    '<span>过期授权 <strong>未单独记录</strong></span><span>用量未知 <strong>'+unknown+'</strong></span></div>'
+    '<p class="subtle">含该任务所有日期的 Codex Responses 网关回执和终端请求。同一响应只计一次。重试只统计网关向上游重发同一请求的次数。</p>'+
+    '<div class="counts"><span>请求回执 <strong>'+count+'</strong></span><span>重试 <strong>'+(observed ? selected === "alpha" ? 2 : 0 : "未记录")+'</strong></span>'+
+    '<span>派发前授权到期 <strong>'+(observed ? selected === "alpha" ? 1 : 0 : "未记录")+'</strong></span><span>用量未知 <strong>'+unknown+'</strong></span></div>'
   if (missing) return head
   const options = Object.entries(labels).map(([key,label]) =>
     '<option value="'+key+'" '+(filtered === key ? 'selected' : '')+'>'+label+'</option>').join("")
@@ -211,6 +216,8 @@ function render() {
   if (inTask) {
     const task = taskRows.find(row => row.key === selected)
     q("#task-title").textContent = task.id+" · "+task.title
+    q("#session-result").hidden = !showSession
+    q("#session-result").textContent = scene.value === "replaced" ? "这次会话已结束或已被替换" : "我的终端会话　已关闭"
     q("#task-receipts").innerHTML = receiptPanel()
     return
   }
@@ -251,10 +258,11 @@ document.addEventListener("click",event => {
     filtered = ""
     render()
     q('[data-task="'+key+'"]').focus({preventScroll:true})
-  } else if (button.id === "open-task" || button.id === "back-to-usage") {
-    inTask = button.id === "open-task"
+  } else if (["open-task", "open-session", "back-to-usage"].includes(button.id)) {
+    inTask = button.id !== "back-to-usage"
+    if (inTask) showSession = button.id === "open-session"
     render()
-    q(inTask ? "#back-to-usage" : "#open-task").focus({preventScroll:true})
+    q(inTask ? "#back-to-usage" : showSession ? "#open-session" : "#open-task").focus({preventScroll:true})
   }
 })
 q("#export").onclick = () => {
