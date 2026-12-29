@@ -1,16 +1,21 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  agentTokenUsageBaseline,
+  CODEX_USAGE_V2_LOG,
   codexForkFrame,
   codexForkFrameForOutput,
+  codexUsageBaselineLog,
   createAgentTokenUsageParserState,
   ingestAgentTokenUsageLog,
+  isCodexUsageLog,
   latestTranscriptItem,
   parseAgentTokenUsage,
   parseAgentTranscript,
   parseAgentTurns,
   parseObservedModels,
   splitStdout,
+  tokenUsagePhaseLog,
   transcriptItemGist,
 } from "../packages/shared/src/agent-transcript.ts";
 import type { AgentLog, LogStream } from "../packages/shared/src/index.ts";
@@ -1789,6 +1794,110 @@ describe("runner noise handling", () => {
     ])).toEqual([
       expect.objectContaining({ kind: "tool", tool: "bash", command: "git status", output: "clean" }),
     ]);
+  });
+});
+
+describe("versioned Codex usage", () => {
+  const version = log("system", CODEX_USAGE_V2_LOG, 0);
+  const start = { inputTokens: 100, outputTokens: 30, cachedInputTokens: 70, reasoningOutputTokens: 10, totalTokens: 130 };
+  const marker = log("system", codexUsageBaselineLog("thread-a", start), 1);
+  const frame = (source: string, input: number, output: number, cached: number, reasoning: number, total?: unknown) =>
+    log("stdout", JSON.stringify({ type: "turn.completed", thread_id: source, usage: {
+      input_tokens: input, output_tokens: output, cached_input_tokens: cached,
+      reasoning_output_tokens: reasoning, total_tokens: total,
+    } }), 3);
+
+  it("counts cached input and reasoning once while retaining their details, including per-turn deltas", () => {
+    const first = frame("thread-a", 100, 30, 70, 10);
+    const second = frame("thread-a", 120, 40, 75, 13, 160);
+    const summary = parseAgentTokenUsage([version, first, second, second]);
+    expect(summary.samples).toHaveLength(2);
+    expect(summary.samples[0]).toMatchObject(start);
+    expect(summary.samples[1]).toMatchObject({ inputTokens: 20, outputTokens: 10, cachedInputTokens: 5,
+      reasoningOutputTokens: 3, totalTokens: 30 });
+    expect(summary.total).toMatchObject({ totalTokens: 160, cachedInputTokens: 75, reasoningOutputTokens: 13 });
+    expect(parseAgentTokenUsage([first]).total.totalTokens).toBe(140);
+    expect(agentTokenUsageBaseline([version, first]).codexUsageV2).toBeUndefined();
+  });
+
+  it("prefers an explicit count including zero, and preserves the independent-cache and other runner conventions", () => {
+    const count = (value: unknown) => parseAgentTokenUsage([version, frame("thread-a", 40, 10, 12, 3, value)]).total.totalTokens;
+    expect(count("51")).toBe(51);
+    expect(count(0)).toBe(0);
+    expect(count(-1)).toBe(50);
+    expect(count(8.5)).toBe(50);
+    const other = parseAgentTokenUsage([version,
+      log("stdout", JSON.stringify({ type: "result", usage: {
+        input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 30, cache_creation_input_tokens: 4,
+      } }), 1),
+      log("stdout", JSON.stringify({ type: "step_finish", part: { type: "step-finish", tokens: {
+        input: 7, output: 3, reasoning: 2, cache: { read: 20, write: 4 },
+      } } }), 2),
+      log("stdout", JSON.stringify({ type: "other", usage: { input_tokens: 7, output_tokens: 3, reasoning: 2 } }), 3),
+    ]);
+    expect(other.samples.map(sample => sample.totalTokens)).toEqual([49, 36, 12]);
+  });
+
+  it("uses the measured start once, even after replay, and gives the browser the same delta without exposing hidden threads", () => {
+    const prior = [frame("thread-a", 70, 30, 60, 8)];
+    const first = log("stdout", JSON.stringify({ type: "thread.started", thread_id: "thread-a", model: "fixture" }), 2);
+    const turn = log("stdout", '{"type":"turn.started"}\n{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}', 3);
+    const end = frame("thread-a", 120, 40, 75, 13);
+    const current = [version, marker, first, turn, end, marker, end];
+    const visible = current.filter(row => !isCodexUsageLog(row));
+    const baseline = agentTokenUsageBaseline(prior, current, visible);
+    const summary = parseAgentTokenUsage(current, { baselineLogs: prior });
+    expect(summary.samples).toHaveLength(1);
+    expect(summary.samples[0]).toMatchObject({ model: "fixture", totalTokens: 30, reasoningOutputTokens: 3 });
+    expect(parseAgentTokenUsage(visible, { baseline })).toEqual(summary);
+    expect(parseAgentTurns(visible, { baseline })[0]?.usage).toEqual(summary.total);
+    expect(parseAgentTranscript(current)).toEqual(parseAgentTranscript(visible));
+    expect(agentTokenUsageBaseline(prior, current, [])).toEqual({ previousBySource: [], modelBySource: [], codexUsageV2: true });
+    expect(parseAgentTokenUsage(current).total).toEqual(summary.total);
+  });
+
+  it("isolates the current thread and does not disturb split output, model or phase", () => {
+    const baseline = agentTokenUsageBaseline([frame("thread-b", 10, 5, 3, 1, 15)]);
+    const initial = createAgentTokenUsageParserState(baseline.previousBySource, [{ source: "thread-a", model: "fixture" }]);
+    const split = frame("thread-a", 120, 40, 75, 13).message;
+    let state = ingestAgentTokenUsageLog(log("system", tokenUsagePhaseLog("compare"), 0), initial).state;
+    state = ingestAgentTokenUsageLog(log("stdout", split.slice(0, 22), 1), state).state;
+    state = ingestAgentTokenUsageLog(marker, state).state;
+    const result = ingestAgentTokenUsageLog(log("stdout", split.slice(22), 2), state);
+    expect(result.increments[0]).toMatchObject({ phase: "compare", model: "fixture", totalTokens: 30 });
+    const next = ingestAgentTokenUsageLog(frame("thread-b", 20, 6, 3, 1), result.state);
+    expect(next.increments[0]?.totalTokens).toBe(11);
+    expect(ingestAgentTokenUsageLog(frame("fresh", 120, 40, 75, 13), next.state).increments[0]?.totalTokens).toBe(160);
+  });
+
+  it("carries the acknowledged parent into a fork but not into an unrelated text fallback", () => {
+    const prior = [frame("thread-a", 70, 30, 60, 8)];
+    const fork = [version, marker, log("stdout", codexForkFrame("child", "thread-a"), 2), frame("child", 120, 40, 75, 13)];
+    const visible = fork.filter(row => !isCodexUsageLog(row));
+    const baseline = agentTokenUsageBaseline(prior, fork, visible);
+    expect(parseAgentTokenUsage(visible, { baseline }).total.totalTokens).toBe(30);
+    const fresh = [frame("fresh", 120, 40, 75, 13)];
+    const fallback = agentTokenUsageBaseline(prior, [version, ...fresh], fresh);
+    expect(fallback.previousBySource).toEqual([]);
+    expect(parseAgentTokenUsage(fresh, { baseline: fallback }).total.totalTokens).toBe(160);
+  });
+
+  it("does not interpret a legacy reasoning surplus alone as a reset", () => {
+    const prior = [frame("thread-a", 100, 30, 70, 10)];
+    const delta = (current: AgentLog) => parseAgentTokenUsage([version, current], { baselineLogs: prior }).total.totalTokens;
+    expect(delta(frame("thread-a", 102, 31, 70, 11))).toBe(3);
+    expect(delta(frame("thread-a", 5, 2, 2, 1))).toBe(7);
+    expect(delta(frame("thread-a", 0, 0, 0, 0))).toBe(0);
+  });
+
+  it("ignores runner-supplied, quoted or malformed markers", () => {
+    const end = frame("thread-a", 120, 40, 75, 13);
+    for (const fake of [log("stdout", marker.message, 0), log("stderr", marker.message, 0),
+      log("system", "other " + marker.message, 0), log("system", marker.message.replace('"totalTokens":130', '"totalTokens":99'), 0)]) {
+      expect(parseAgentTokenUsage([fake, end]).total.totalTokens).toBe(173);
+    }
+    expect(() => codexUsageBaselineLog("thread\na", start)).toThrow();
+    expect(() => codexUsageBaselineLog("thread-a", { ...start, cachedInputTokens: 101 })).toThrow();
   });
 });
 

@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { AgentLog } from "@ci-agent/shared";
+import type { AgentLog, AgentTokenUsageTotals } from "@ci-agent/shared";
 
 export interface PromoteCodexExecSessionInput {
   codexHome?: string;
@@ -21,7 +21,7 @@ export interface FindCodexExecSessionInput {
 }
 
 export type FindCodexExecSessionResult =
-  | { status: "found"; filePath: string; sessionId: string }
+  | { status: "found"; filePath: string; sessionId: string; usage?: AgentTokenUsageTotals }
   | { status: "skipped"; reason: string };
 
 export interface UpdateCodexExecSessionBindingInput {
@@ -190,13 +190,42 @@ export async function findCodexExecSession(
     if (!bindingsMatch(sessionBinding(parsed), input.binding)) {
       continue;
     }
-    return { status: "found", filePath, sessionId };
+    const usage = codexResumeCounters(raw);
+    return { status: "found", filePath, sessionId, ...(usage && { usage }) };
   }
 
   return {
     status: "skipped",
     reason: `No matching Codex exec session found for previous context in ${input.cwd}`,
   };
+}
+
+// Use the same rollout bytes already selected for resume. Never substitute an
+// older count if the final counter is unavailable or incomplete.
+function codexResumeCounters(raw: string): AgentTokenUsageTotals | undefined {
+  if (!raw.endsWith("\n")) return;
+  const lines = raw.split("\n");
+  for (let i = lines.length - 2; i > 0; i--) {
+    const line = lines[i]!;
+    if (!line.includes('"token_count"')) continue;
+    let event: unknown;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!isRecord(event) || event.type !== "event_msg" || !isRecord(event.payload) || event.payload.type !== "token_count") continue;
+    const info = event.payload.info;
+    if (!isRecord(info) || !isRecord(info.total_token_usage)) return;
+    const { input_tokens: inputTokens, output_tokens: outputTokens, cached_input_tokens: cachedInputTokens,
+      total_tokens: totalTokens, reasoning_output_tokens: reasoningOutputTokens } = info.total_token_usage;
+    const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+    if (!count(inputTokens) || !count(outputTokens) || !count(cachedInputTokens) || !count(totalTokens) ||
+        inputTokens + outputTokens !== totalTokens || cachedInputTokens > inputTokens ||
+        (reasoningOutputTokens !== undefined && !count(reasoningOutputTokens))) return;
+    return { inputTokens, outputTokens, cachedInputTokens, totalTokens,
+      ...(reasoningOutputTokens !== undefined ? { reasoningOutputTokens } : {}) };
+  }
 }
 
 export async function updateCodexExecSessionBinding(

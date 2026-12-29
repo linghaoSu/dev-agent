@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
-import { createSecretRedactor, type AgentName } from "../packages/shared/src/index.ts";
+import { codexUsageBaselineLog, createSecretRedactor, type AgentName } from "../packages/shared/src/index.ts";
 import { InMemoryStore, type TaskStore } from "../apps/server/src/store.ts";
 import { CLI_WATCH_MAX_BYTES, CLI_WATCH_MAX_SCAN_ROWS, parseCliWatchQuery, readCliWatchPage, registerCliWatchRoutes } from "../apps/server/src/http/cli-watch.ts";
 
@@ -14,6 +14,16 @@ async function seedTask(store: InMemoryStore, agent: AgentName = "codex") {
 }
 
 describe("read-only CLI task watch", () => {
+  it("consumes private usage markers without disclosing the inherited counters or shifting public sequences", async () => {
+    const store = new InMemoryStore(), task = await seedTask(store);
+    await store.addLog(task.id, "system", codexUsageBaselineLog("old-thread",
+      { inputTokens: 10, outputTokens: 2, cachedInputTokens: 1, totalTokens: 12 }));
+    await store.addLog(task.id, "system", "started");
+    const page = await readCliWatchPage(store, task, {});
+    expect(page).toMatchObject({ cursor: "2", logs: [{ sequence: "2", message: "started" }] });
+    expect(JSON.stringify(page)).not.toContain("old-thread");
+  });
+
   it("looks ahead over a page boundary to redact a whole split JSON frame", async () => {
     const store = new InMemoryStore(), task = await seedTask(store);
     const secret = "glpat-private-watch-secret-123456789";

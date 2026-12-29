@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { redactDeep, type GitLabContextSnapshot, type IssueContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
+import { isCodexUsageLog, redactDeep, type GitLabContextSnapshot, type IssueContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import type { PlanRevisionContext, ResolvedPlanRevisionContext } from "../context-reuse.ts";
 import { planHash } from "../plan-artifacts.ts";
 import type { IssuePlanArtifact, TaskStore } from "../store.ts";
@@ -120,7 +120,7 @@ export async function resolveAxIssuePlanText(
     throw new Error("AX previous issue context snapshot does not belong to this issue");
   }
   const redactedSnapshot = snapshot && "issue" in snapshot ? redactDeep(snapshot, redactor) : undefined;
-  const recentLogs = (await store.getLogs(source.id)).slice(-8)
+  const recentLogs = (await store.getLogs(source.id)).filter(log => !isCodexUsageLog(log)).slice(-8)
     .map(({ stream, message, timestamp }) => ({ stream, message: redactor.redact(message), timestamp }));
   return {
     ...textOnly,

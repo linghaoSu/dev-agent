@@ -73,6 +73,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const logs = await store.getLogs(taskId, { operatorDetail: Boolean(oauthUserFromRequest(request)) });
     const previousTaskId = runnerContextReuseFromPayload(task.payload)?.previous?.taskId;
     const baselineLogs = previousTaskId ? await store.getLogs(previousTaskId) : [];
+    const visibleLogs = logsForOperatorApi(logs, operatorLogRedactor);
     const browserTaskDir = await resolveBrowserTaskArtifactDir(browserTaskArtifactDirCandidates(task, config));
     const browserArtifacts = await readBrowserArtifacts(browserTaskDir);
     const dockerTask = usesDockerPlaywright(config, task);
@@ -106,14 +107,14 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
           await hasBrowserVideo(browserTaskDir, browserArtifacts).catch(() => false) && { hasPlayableRecording: true }),
       },
       ...((native || isDockerVisualTask(task)) && task.status !== "PENDING" && visualReviewSnapshot(task, native)),
-      logs: logsForOperatorApi(logs, operatorLogRedactor),
+      logs: visibleLogs,
       tokenUsage: parseAgentTokenUsage(logs, { baselineLogs }),
       usageTaskRef: usageTaskRef(task),
       // Codex reports usage as a running SESSION total, so a resumed task must
       // subtract where the previous one left off. The browser recomputes
       // per-turn usage and needs the same carry-over — the derived baseline
       // rather than the previous task's whole log.
-      tokenUsageBaseline: agentTokenUsageBaseline(baselineLogs),
+      tokenUsageBaseline: agentTokenUsageBaseline(baselineLogs, logs, visibleLogs),
       subagentThreads,
       browserArtifacts: await browserArtifactsWithUrls(
         browserTaskDir,

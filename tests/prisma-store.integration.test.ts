@@ -10,7 +10,7 @@ import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "
 import Fastify from "fastify";
 
 import { createProjectEnvironment } from "../apps/server/src/project-environment.ts";
-import { parseAgentTranscript } from "../packages/shared/src/agent-transcript.ts";
+import { CODEX_USAGE_V2_LOG, codexUsageBaselineLog, parseAgentTranscript } from "../packages/shared/src/agent-transcript.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
 import { moduleRetryReviewStore } from "../apps/server/src/modules/index.ts";
@@ -4159,6 +4159,58 @@ describePrisma("PrismaTaskStore", () => {
 
     expect(claims.filter(Boolean)).toHaveLength(1);
     expect((await store.getTask(task.id))?.statusNoteState).toBe("CREATING");
+  });
+
+  it("checks the actual Docker Codex prefix against settled PG receipts even when both successors name the original plan", async () => {
+    const prisma = await freshPrismaClient();
+    const store = new PrismaTaskStore(prisma);
+    const actor = { gitlabUserId: 7, username: "fixture-developer" };
+    const providerResolved = { actual: "default", gateway: "codex-native-oauth", credentialId: "fixture-credential" };
+    const source = "thread-reused";
+    const target = "mr_fix_plan";
+    const create = (dedupeSuffix: string, previous?: string) => store.createTask(createReviewInput({
+      dedupeSuffix, generation: 2, triggerActor: actor,
+      payload: { providerResolved, ...(previous && { runnerContextReuse: { inheritContext: true, target,
+        previous: { source: "task", taskId: previous, taskTrigger: "MR_FIX_PLAN", taskStatus: "COMPLETED" } } }) },
+    }));
+    const totals = (totalTokens: number) => ({ inputTokens: totalTokens - 10, outputTokens: 10, cachedInputTokens: 20,
+      totalTokens, reasoningOutputTokens: 2 });
+    const settle = async (taskId: string, total: number, prefix?: number, status: "COMPLETED" | "CANCELLED" = "COMPLETED") => {
+      await store.addLog(taskId, "system", prefix ? codexUsageBaselineLog(source, totals(prefix)) : CODEX_USAGE_V2_LOG);
+      await store.addLog(taskId, "stdout", JSON.stringify({ type: "thread.started", thread_id: source }) + "\n");
+      const frame = JSON.stringify({ type: "turn.completed", usage: { input_tokens: total - 10, output_tokens: 10,
+        cached_input_tokens: 20, reasoning_output_tokens: 2 } });
+      await store.addLog(taskId, "stdout", frame.slice(0, 16));
+      await store.addLog(taskId, "stdout", frame.slice(16) + "\n");
+      await store.updateTask(taskId, { status, completedAt: new Date().toISOString() });
+    };
+    const plan = await create("plan");
+    await settle(plan.id, 100);
+    const resume = await create("resume", plan.id);
+    const receipt = { task: resume, source, boundTaskId: plan.id, target, totals: totals(100),
+      credentialId: providerResolved.credentialId, gateway: providerResolved.gateway };
+    expect(await store.hasCodexUsageReceipt(receipt)).toBe(true);
+    // A later cancellation does not revoke a turn that was already recorded.
+    await settle(resume.id, 130, 100, "CANCELLED");
+    const next = await create("next", plan.id);
+    const continued = { ...receipt, task: next, totals: totals(130) };
+    expect(await store.hasCodexUsageReceipt(continued)).toBe(true);
+    for (const mismatch of [
+      { source: "another-thread" }, { target: "mr_review" }, { totals: totals(131) },
+      { credentialId: "other-credential" }, { gateway: "codex-apikey" },
+      { task: { ...next, generation: 1 } }, { task: { ...next, triggerActor: { ...actor, gitlabUserId: 8 } } },
+      { task: { ...next, project: { ...next.project, id: 456 } } },
+      { task: { ...next, mergeRequest: { ...next.mergeRequest!, iid: 46 } } },
+    ]) expect(await store.hasCodexUsageReceipt({ ...continued, ...mismatch })).toBe(false);
+    await settle(next.id, 160, 130);
+    const fork = await create("fork", plan.id);
+    expect(await store.hasCodexUsageReceipt({ ...receipt, task: fork })).toBe(true);
+    await settle(fork.id, 160, 100);
+    const events = await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z");
+    expect(events).toHaveLength(4);
+    expect([plan, resume, next, fork].map(task => events.find(event => event.taskId === task.id)?.totalTokens))
+      .toEqual([100, 30, 30, 60]);
+    expect(await store.backfillTokenUsage()).toBe(0);
   });
 
   it("counts each authorized native upstream response once after task cancellation", async () => {

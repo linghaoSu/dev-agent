@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
+import { agentTokenUsageBaseline, isCodexUsageLog, parseAgentTokenUsage } from "../packages/shared/src/agent-transcript.ts";
+import { logsForOperatorApi } from "../apps/server/src/http/operator-api.ts";
 
 import type { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { GitLabContextProvider } from "../apps/server/src/gitlab-context.ts";
@@ -1467,25 +1469,44 @@ describe("worker-owned task preparation", () => {
     }
   });
 
-  it.each(["completed", "unconfirmed"])("continues MR native resume across head changes without repeating an uncertain run (%s)", async outcome => {
+  it.each(["completed", "forked", "unverified", "unconfirmed"])("continues MR native resume across head changes without repeating an uncertain run (%s)", async outcome => {
     // Under enforce the session history lives in the resolved credential's directory.
     const credentialsRoot = await mkdtemp(path.join(os.tmpdir(), "ci-agent-codex-mr-native-resume-"));
     const codexHome = path.join(credentialsRoot, enforceCredentialId("codex"));
     const store = new InMemoryStore();
+    const triggerActor = { gitlabUserId: 42, username: "fixture-user" };
+    const providerResolved = { actual: "default", credentialId: enforceCredentialId("codex") };
+    const usage = (total: number) => ({ input_tokens: total - 10, output_tokens: 10, cached_input_tokens: 20, reasoning_output_tokens: 2 });
+    const stdout = (total: number) => '{"type":"thread.started","thread_id":"session-mr"}\n' +
+      JSON.stringify({ type: "turn.completed", usage: usage(total) }) + "\n";
     const previousTask = await store.createTask(createReviewInput({
       trigger: "MR_FIX_PLAN",
       headSha: "previous-head",
       generation: 1,
+      triggerActor, payload: { providerResolved },
       dedupeSuffix: "previous-mr-native-resume",
     }));
+    await store.addLog(previousTask.id, "stdout", stdout(100));
     await store.updateTask(previousTask.id, {
       status: "COMPLETED",
       completedAt: new Date(0).toISOString(),
     });
+    // An intervening direct fix advanced this same rollout without replacing
+    // the pinned plan. Both old tasks used the original reasoning convention.
+    const direct = await store.createTask(createReviewInput({
+      trigger: "SLASH_FIX", command: { kind: "fix", instruction: "Fix the fixture", noPlan: true },
+      triggerActor, headSha: "previous-head", generation: 1,
+      payload: { providerResolved, runnerContextReuse: { inheritContext: true, target: "mr_fix_plan",
+        previous: { source: "task", taskId: previousTask.id, taskTrigger: previousTask.trigger, taskStatus: "COMPLETED" } } },
+      dedupeSuffix: "intervening-direct-fix",
+    }));
+    await store.addLog(direct.id, "stdout", stdout(130));
+    await store.updateTask(direct.id, { status: "COMPLETED", completedAt: new Date(1).toISOString() });
     await writeCodexSession(codexHome, {
       cwd: "/work-123-mr-45",
       sessionId: "session-mr",
       binding: {
+        credentialId: providerResolved.credentialId,
         taskId: previousTask.id,
         trigger: previousTask.trigger,
         target: "mr_fix_plan",
@@ -1495,8 +1516,13 @@ describe("worker-owned task preparation", () => {
         mergeRequestIid: 45,
       },
     });
+    const prefix = outcome === "forked" ? 100 : outcome === "unverified" ? 140 : 130;
+    const rollout = path.join(codexHome, "sessions", "2026", "06", "18", "session-mr.jsonl");
+    await appendFile(rollout, JSON.stringify({ type: "event_msg", payload: { type: "token_count",
+      info: { total_token_usage: { ...usage(prefix), total_tokens: prefix } } } }) + "\n");
     const task = await store.createTask(createReviewInput({
       trigger: "MR_FIX_PLAN_REVISED",
+      triggerActor,
       command: { kind: "plan", action: "revise", feedback: "继续修订" },
       headSha: "current-head",
       generation: 1,
@@ -1542,6 +1568,10 @@ describe("worker-owned task preparation", () => {
 
     try {
       if (outcome === "unconfirmed") vi.mocked(runner.executePromptInContainer).mockRejectedValueOnce(new RetainedDockerExecUnconfirmedError());
+      else vi.mocked(runner.executePromptInContainer).mockImplementationOnce(async (_options, events) => {
+        events.onStdout?.(stdout(160));
+        return 0;
+      });
       await worker.processTask(task.id);
 
       const runOptions = vi.mocked(runner.executePromptInContainer).mock.calls[0]?.[0] as
@@ -1558,6 +1588,19 @@ describe("worker-owned task preparation", () => {
       }
       expect(runOptions?.prompt).toContain("Current HEAD has changed since the previous context");
       expect(runOptions?.prompt).toContain("inspect the updated code in the current HEAD yourself");
+      const logs = await store.getLogs(task.id);
+      const visible = logsForOperatorApi(logs);
+      expect(visible.some(isCodexUsageLog)).toBe(false);
+      const baselineLogs = await store.getLogs(previousTask.id);
+      const browser = agentTokenUsageBaseline(baselineLogs, logs, visible);
+      // A counter with no scoped receipt never replaces the original start.
+      const expected = 160 - (outcome === "unverified" ? 102 : prefix);
+      expect(visible.some(row => row.message.includes("增量待复核"))).toBe(outcome === "unverified");
+      expect(parseAgentTokenUsage(visible, { baseline: browser }).total.totalTokens).toBe(expected);
+      expect(parseAgentTokenUsage(logs, { baselineLogs }).total.totalTokens).toBe(expected);
+      const posted = await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z");
+      expect(posted.filter(row => row.taskId === task.id).map(row => row.totalTokens)).toEqual([expected]);
+      expect(posted.find(row => row.taskId === previousTask.id)?.totalTokens).toBe(102);
       const completed = await store.getTask(task.id);
       expect(isRecord(completed?.payload) && isRecord(completed.payload["runnerContextReuse"])
         ? completed.payload["runnerContextReuse"]["nativeResume"]
