@@ -19,6 +19,7 @@ export interface TasksViewProps {
   projectId?: number;
   projectScope?: QueueProjectScope;
   selectedId: string | null;
+  sessionRef?: string | null;
   selectedTask: Task | null;
   rerunningTaskId: string | null;
   /** The grouped queue (docs/design/task-list-grouping.md). */
@@ -46,6 +47,7 @@ export function TasksView({
   projectId,
   projectScope,
   selectedId,
+  sessionRef,
   selectedTask,
   rerunningTaskId,
   queue,
@@ -109,6 +111,7 @@ export function TasksView({
           }}
         />
         <TaskDetail
+          sessionRef={sessionRef}
           recordingRequest={recording?.taskId === selectedId ? recording : undefined}
           onReturnToQueue={() => setMobileDetail(false)}
           detail={detail}

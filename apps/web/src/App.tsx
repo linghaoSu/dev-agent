@@ -247,6 +247,7 @@ export function App() {
         (prev) => {
           const next = new URLSearchParams(prev);
           mutate(next);
+          if (prev.get("task") !== next.get("task")) next.delete("session");
           return next;
         },
         {
@@ -944,6 +945,7 @@ export function App() {
                   rerunningTaskId={rerunningTaskId}
                   queue={queue}
                   selectedId={selectedId}
+                  sessionRef={searchParams.get("session")}
                   onCancelTask={cancelSelectedTask}
                   onObserve={observeTask}
                   cancelPhase={cancellation?.id === selectedId ? cancellation.phase : undefined}

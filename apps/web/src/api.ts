@@ -195,6 +195,7 @@ export interface TaskDetail {
   browserPreviewStatus?: "pending" | "ready";
   session?: {
     id: string;
+    sessionRef?: string;
     status: "OPEN" | "CLOSED";
     expiresAt: string;
     gitlabUsername?: string;
@@ -360,12 +361,15 @@ export interface TokenUsageTaskEvidence {
   status: Task["status"];
   authorizationSource: TaskAuthCredentialSource | null;
   sessionStatus: "OPEN" | "CLOSED" | null;
+  sessionRef: string | null;
   durationMs: number | null;
   backend: TaskExecutionEvidence["backend"];
   failureStage: TaskExecutionFailure["stage"] | null;
   resources: { queueSlotHeld: boolean; runnerReceipt: "observed" | "unconfirmed" };
   scope: "retained_codex_responses_receipts";
   requestCount: number | null;
+  retryCount: number | null;
+  expiredAuthorizationCount: number | null;
   requests: Array<{
     requestRef: string;
     gateway: "task_token" | "substrate_actor";
