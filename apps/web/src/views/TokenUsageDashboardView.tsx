@@ -1371,7 +1371,7 @@ function TaskThroughputCard({ dashboard, project = false }: { dashboard: TokenUs
       <header>
         <div>
           <h2>{project ? "本项目的任务数与成败" : "任务吞吐"}</h2>
-          <span>近 {rangeDays} 天共 {rangeTotal} 个任务（完成/失败按结束日期，其他按创建日期）</span>
+          <span>近 {rangeDays} 天共 {rangeTotal} 个任务（已结束的按结束日期，未结束的按创建日期）</span>
         </div>
         <RangeTabs value={rangeDays} onChange={setRangeDays} />
       </header>
