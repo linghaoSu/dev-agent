@@ -392,11 +392,16 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
   });
 
   it("uses another approved compatible environment only before dispatch, and reports incomplete checks", async () => {
-    const { session, backend, run, log } = setup(kind);
+    const { session, backend, run, log, close } = setup(kind);
     const helm = { ...check, argv: ["helm", "lint", "./chart"], env: "helm", fallback: "compat" };
     await session.run(check, signal);
+    const ready = await session.run({ op: "prepare", env: helm.env, fallback: helm.fallback }, signal);
+    expect(ready.ready).toBe(true);
+    expect(run).toHaveBeenCalledTimes(1);
     run.mockRejectedValueOnce(new ProjectToolNotStartedError());
-    expect((await session.run(helm, signal)).stderr).toContain("compat");
+    expect((await session.run({ ...helm, ticket: ready.ticket }, signal)).stderr).toContain("compat");
+    expect(run.mock.calls.slice(1).map(([input]) => input.initialize)).toEqual(["install-deps helm", "install-deps compat"]);
+    expect(close).toHaveBeenCalledTimes(1);
     run.mockResolvedValueOnce({ stdout: "", stderr: "lint", exitCode: 1, files: [], deleted: [] });
     expect((await session.run(helm, signal)).exitCode).toBe(1);
     expect(run).toHaveBeenCalledTimes(4);
