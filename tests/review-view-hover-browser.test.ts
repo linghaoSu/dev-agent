@@ -121,14 +121,31 @@ if (location.pathname === "/reviews/signed-out") {
   const pressKey = (target, key, modifiers) => target.dispatchEvent(new KeyboardEvent("keydown",
     { key, bubbles: true, cancelable: true, ...modifiers }));
   await wait(() => startToken() && thread(), "missing jump origin");
+  const destinationTable = () => document.querySelector("#rv-file-destination .rv-diff-table");
+  if (destinationTable() || !document.querySelector("#rv-file-destination")?.textContent.includes("function target()"))
+    throw new Error("distant files should be searchable without mounting their tables");
+  if (!document.querySelector("#rv-file-origin .rv-row-text")?.textContent.includes("const item95"))
+    throw new Error("long files should defer offscreen rows");
   startToken().focus();
+  await wait(() => document.querySelector(".rv-overlays .rv-hover-card"), "keyboard type card missing");
   const beforeJump = startToken().getBoundingClientRect().top;
   pressKey(startToken(), "Enter", { ctrlKey: true });
-  await wait(() => backBar()?.textContent.includes("a.ts:1") && scroller().scrollTop > 500,
+  const targetRow = () => document.getElementById("rv-row-destination-hunk-n96");
+  await wait(() => backBar()?.textContent.includes("a.ts:1") && targetRow() && scroller().scrollTop > 500,
     "keyboard jump did not reach a distant definition");
+  const landed = targetRow().getBoundingClientRect().top;
+  // Simulate a discussion expanding above the destination after the jump.
+  destinationTable().rows[0].style.height = "320px";
+  await wait(() => Math.abs(targetRow().getBoundingClientRect().top - landed) <= 2, "late layout shifted the linked line");
+  scroller().dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+  scroller().scrollTop -= 220;
+  destinationTable().rows[0].style.height = "";
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (Math.abs(targetRow().getBoundingClientRect().top - landed) <= 2) throw new Error("jump overrode user scrolling");
   pressKey(window, "ArrowLeft", { altKey: true });
   await wait(() => !backBar() && document.activeElement === startToken() &&
     Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2, "type jump did not restore its token");
+  if (!destinationTable()) throw new Error("visited file lost its table on return");
   if (JSON.stringify(history.state).includes("target();")) throw new Error("source persisted in history");
   pressKey(startToken(), "ArrowRight", { altKey: true });
   await wait(() => backBar() && scroller().scrollTop > 500, "Alt+Right was treated as a token arrow");
@@ -834,12 +851,13 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
   };
   const position = { headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha };
   const navFiles = ["origin", "destination"].map((fileId, i): DiffFile => {
-    const count = i ? 96 : 2;
+    const count = i ? 160 : 96;
     return { ...renamed, fileId, change: "added", oldPath: null, newPath: i ? "b.ts" : "a.ts",
       additions: count, deletions: 0, oldLineCount: 0, newLineCount: count, hunks: [{
         hunkId: fileId + "-hunk", oldStart: 0, oldLines: 0, newStart: 1, newLines: count, header: "",
         lines: Array.from({ length: count }, (_, row) => ({ kind: "add" as const, newLine: row + 1,
-          text: !i ? row ? 'import "./b";' : "target();" : row === count - 1 ? "function target() {}" : "const item" + row + " = " + row + ";" })),
+          text: !i && row === 0 ? "target();" : !i && row === 1 ? 'import "./b";' :
+            i && row === 95 ? "function target() {}" : "const item" + row + " = " + row + ";" })),
       }] };
   });
   const navigationView = { ...withoutIndex, capabilities: { ...base.capabilities, rebuildTypes: true }, view: { ...base.view, id: "jump-navigation", mergeRequestIid: 17, status: "READY" },

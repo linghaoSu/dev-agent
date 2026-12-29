@@ -5,7 +5,7 @@ import type { DiffFile, DiffSnapshot, NormalizedReviewView, NormalizedUnit, Revi
 import { ProfileFilteredSection } from "./ProfileFilteredViews.tsx";
 
 import { Icon } from "./icons.tsx";
-import { tip } from "./Tooltip.tsx";
+import { ReviewOverlay, tip } from "./Tooltip.tsx";
 import { filePath, formatTime, isReviewable, type Depth, type ReviewIndex } from "./model.ts";
 import {
   CHANGE_LABELS,
@@ -415,7 +415,7 @@ export function FileTree({ diff, viewed, selectedFileId, fileHref = filesSearch 
   return (
     <div className="rv-sidebar-body rv-file-tree">
       {fileTree(diff, viewed).map(render)}
-      {hover ? <FileTreeHoverCard hover={hover} /> : null}
+      {hover ? <ReviewOverlay><FileTreeHoverCard hover={hover} /></ReviewOverlay> : null}
     </div>
   );
 }

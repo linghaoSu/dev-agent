@@ -56,7 +56,7 @@ export function WorkerDetails({ snapshot, busy, onStop }: {
           const state = worker.state.replace("WORKER_STATE_", "");
           const node = worker.node || worker.name;
           return <Fragment key={worker.uid}>
-            <tr>
+            <tr data-expanded={open}>
               <th scope="row" title={node}><span className="runtime-compact">{node}</span></th>
               <td><span className={!stale && state === "ACTIVE" ? "runtime-active" : undefined}>{state}</span></td>
               <td>{worker.allocated.actors} 个 Actor</td>

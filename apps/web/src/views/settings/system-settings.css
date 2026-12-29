@@ -58,7 +58,7 @@
 .runtime-table td:last-child, .runtime-table th:last-child { padding-right: 16px; text-align: right; }
 .runtime-table thead th { padding-block: 9px; border-top: none; color: var(--text-muted); background: var(--bg-raise); font-weight: 500; font-size: 12px; }
 .runtime-table tbody th { font-weight: 600; }
-.runtime-table tr:has([aria-expanded="true"]) { background: var(--accent-soft); }
+.runtime-table tr[data-expanded="true"] { background: var(--accent-soft); }
 .runtime-table td[colspan] { padding: 14px 16px; text-align: left; background: var(--bg-raise); }
 .runtime-table td[colspan] > * + * { margin-top: 12px; }
 .runtime-table code { font-family: var(--mono); font-size: 12px; }

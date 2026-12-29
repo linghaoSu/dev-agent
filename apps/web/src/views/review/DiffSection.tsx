@@ -107,6 +107,9 @@ export interface GapComposerState {
 export interface DiffEnv {
   /** `guide`: the diff-first page (§15.1.5), files in reading order with unit labels and side notes. */
   page: "unit" | "files" | "guide";
+  /** The scroll target must exist before navigation or focus restoration runs. */
+  targetHunkId: string | null;
+  locatingNote: boolean;
   content: NormalizedReviewView;
   /** The view is still GENERATING: placeholder owners read「整理中」rather than「未完成」(§17.1). */
   generating: boolean;
@@ -844,6 +847,7 @@ function IndentedCode({ text, other, side, rest }: { text: string; other: string
  */
 function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hunk: DiffHunk; variant?: "format"; raw?: boolean }) {
   const env = useDiffEnv();
+  const [keyboard, setKeyboard] = useState(false);
   const raw = forcedRaw ?? env.rawDiff;
   const owner = env.index.unitByHunkId.get(hunk.hunkId);
   const notes = owner ? hunkAnnotations(hunk, file, owner, env.content, env.index) : new Map<number, Annotation[]>();
@@ -943,11 +947,30 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
   const enterSide = (row: DiffRow, side: "old" | "new") => () => env.selectEnter(hunk.hunkId, rowOf.get(row.line)!, side);
   const tableClass = `rv-diff-table${env.wrap ? " rv-wrap" : ""}${split ? " rv-split-table" : ""}`;
   const rows = variant === "format" ? formatRows(lines) : stackedRows(lines, raw);
+  const renderRows = <T extends DiffRow | [DiffRow | undefined, DiffRow | undefined]>(items: T[], render: (item: T) => ReactNode) => {
+    if (env.page !== "files" || items.length <= ROWS_PER_GROUP) return <tbody>{items.map(render)}</tbody>;
+    const eager = keyboard || env.targetHunkId === hunk.hunkId || env.locatingNote || codeFold.foldedBlocks.size > 0;
+    const groups = [];
+    for (let i = 0; i < items.length; i += ROWS_PER_GROUP) {
+      const batch = items.slice(i, i + ROWS_PER_GROUP);
+      groups.push(
+        <RowGroup colSpan={colSpan} eager={eager} key={i}
+          text={() => batch.map(item => Array.isArray(item) ? item.map(row => row?.line.text).join(" ") : item.line.text).join("\n")}>
+          {() => batch.map(render)}
+        </RowGroup>,
+      );
+    }
+    return groups;
+  };
   return (
     <div
       className="rv-diff-scroll"
       data-hunk={hunk.hunkId}
       {...env.hover.paneProps}
+      onFocusCapture={event => {
+        // Arrow navigation cycles through every token in the pane.
+        if (event.target.matches(":focus-visible")) setKeyboard(true);
+      }}
       {...(hasTokens ? { tabIndex: 0, "aria-label": `${path} 的代码；按 Enter 后用方向键查看标识符类型` } : {})}
     >
       <table aria-label={`${path}，${raw ? "原始" : "智能"}，${split ? "并排" : "堆叠"}代码差异`} className={tableClass}>
@@ -974,9 +997,8 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
           )}
           <col className="rv-col-annotation" style={{ width: 168 }} />
         </colgroup>
-        <tbody>
           {split
-            ? splitRows(lines, raw).map(([left, right]) => {
+            ? renderRows(splitRows(lines, raw), ([left, right]) => {
                 const commentRow = right ?? left!;
                 const commentLine = commentRow.line;
                 const row = rowOf.get(commentLine)!;
@@ -1069,7 +1091,7 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
                   </Fragment>
                 );
               })
-            : rows.map((item) => {
+            : renderRows(rows, (item) => {
                 const row = rowOf.get(item.line)!;
                 const foldKey = hunkFoldRowKey(hunk.hunkId, row);
                 if (codeFold.visibility.hiddenKeys.has(foldKey)) return null;
@@ -1120,9 +1142,19 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
                   </Fragment>
                 );
               })}
-        </tbody>
       </table>
     </div>
+  );
+}
+
+const ROWS_PER_GROUP = 64;
+
+function RowGroup({ colSpan, eager, text, children }: { colSpan: number; eager: boolean; text: () => string; children: () => ReactNode }) {
+  const { ref, near } = useNearViewport<HTMLTableSectionElement>(true);
+  return (
+    <tbody ref={ref}>
+      {near || eager ? children() : <tr><td colSpan={colSpan}><pre className="rv-row-text">{text()}</pre></td></tr>}
+    </tbody>
   );
 }
 
@@ -1602,28 +1634,39 @@ function TruncatedNote({ file }: { file: DiffFile }) {
   );
 }
 
-/** §13.4: placeholder until the file nears the viewport, then loading, then the diff or「加载失败 · 重试」. */
-function LazyBody({ file }: { file: DiffFile }) {
-  const env = useDiffEnv();
-  const ref = useRef<HTMLDivElement>(null);
-  const status = lazyStatus(env.lazy.state, file.fileId);
-  const { need } = env.lazy;
+/** Keep a visited file mounted so scrolling away preserves folds, expanded context and drafts. */
+function useNearViewport<T extends HTMLElement>(enabled: boolean, eager = false) {
+  const { scrollRoot } = useDiffEnv();
+  const ref = useRef<T>(null);
+  const [near, setNear] = useState(eager);
   useEffect(() => {
     const element = ref.current;
-    if (!element || status !== "idle") return;
-    if (typeof IntersectionObserver === "undefined") {
-      need(file.fileId);
+    if (!element || !enabled || near) return;
+    if (eager || typeof IntersectionObserver === "undefined") {
+      setNear(true);
       return;
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) need(file.fileId);
+        if (entries.some((entry) => entry.isIntersecting)) setNear(true);
       },
-      { root: env.scrollRoot.current, rootMargin: "400px 0px" },
+      { root: scrollRoot.current, rootMargin: "400px 0px" },
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [env.scrollRoot, file.fileId, need, status]);
+  }, [scrollRoot, enabled, eager, near]);
+  return { ref, near: near || eager };
+}
+
+/** §13.4: placeholder until the file nears the viewport, then loading, then the diff or「加载失败 · 重试」. */
+function LazyBody({ file }: { file: DiffFile }) {
+  const env = useDiffEnv();
+  const status = lazyStatus(env.lazy.state, file.fileId);
+  const { need } = env.lazy;
+  const { ref, near } = useNearViewport<HTMLDivElement>(status === "idle");
+  useEffect(() => {
+    if (near && status === "idle") need(file.fileId);
+  }, [near, file.fileId, need, status]);
   const lineCount = file.newLineCount ?? file.oldLineCount;
   return (
     <div aria-busy={status === "loading"} className="rv-lazy-body" ref={ref}>
@@ -1712,7 +1755,7 @@ function ViewedBox({ label, ids, fileId, progress, withCount }: { label: string;
 }
 
 /** A file of the unit (its hunks only) or of the file view (all of it). */
-function FileDiff({ file, unitHunks }: { file: DiffFile; unitHunks: DiffHunk[] | null }) {
+function FileDiff({ file, unitHunks, target = false }: { file: DiffFile; unitHunks: DiffHunk[] | null; target?: boolean }) {
   const env = useDiffEnv();
   const path = filePath(file);
   const loaded = fileWithLines(file, env.omitted, env.lazy.state);
@@ -1723,11 +1766,13 @@ function FileDiff({ file, unitHunks }: { file: DiffFile; unitHunks: DiffHunk[] |
   const trivia = env.page !== "unit" ? triviaSummary(fileEntry(file, env.viewed).trivia) : "";
   const shownIds = (unitHunks ?? file.hunks).map((hunk) => hunk.hunkId);
   const closed = isFileClosed(file.fileId, toggleIds, shownIds, env.fold);
+  const defer = env.page === "files" && !env.omitted && !closed;
+  const { ref, near } = useNearViewport<HTMLElement>(defer, target);
   const keepInPlace = useStuckHeaderFold(closed);
   const rowId = `rv-file-${file.fileId}`;
   const showingReferences = env.hover.peekRowId === rowId;
   return (
-    <section className={closed ? "rv-diff-file rv-file-closed" : "rv-diff-file"} id={rowId}>
+    <section className={closed ? "rv-diff-file rv-file-closed" : "rv-diff-file"} id={rowId} ref={ref}>
       <div
         className="rv-file-header rv-fold-header"
         onClick={(event) => {
@@ -1784,7 +1829,9 @@ function FileDiff({ file, unitHunks }: { file: DiffFile; unitHunks: DiffHunk[] |
       {showingReferences && <div id={peekSlotId(rowId)} className="rv-file-references" />}
       {closed ? null : env.comments ? <OutdatedSection discussions={outdated} env={env.comments} /> : null}
       {closed || !env.findingTrack || !loaded ? null : <FindingTrackFileList items={unplacedTrackItems(env.findingTrack, loaded)} />}
-      {closed ? null : loaded ? (
+      {closed ? null : defer && !near ? (
+        <FileText file={file} />
+      ) : loaded ? (
         <FileLayersScope file={loaded}>
           <FileBody file={loaded} shownHunkIds={unitHunks ? new Set(unitHunks.map((hunk) => hunk.hunkId)) : "all"} />
         </FileLayersScope>
@@ -1793,6 +1840,16 @@ function FileDiff({ file, unitHunks }: { file: DiffFile; unitHunks: DiffHunk[] |
       )}
     </section>
   );
+}
+
+/** Keep native find and roughly one row of scroll space per line without mounting the interactive tables. */
+function FileText({ file }: { file: DiffFile }) {
+  const { fold, expandedTrivia } = useDiffEnv();
+  return file.hunks.map(hunk => (
+    <pre className="rv-file-text" key={hunk.hunkId}>
+      {isHunkClosed(hunk.hunkId, fold) || isFolded(hunk, expandedTrivia) ? null : hunkLines(hunk).map(line => line.text).join("\n")}
+    </pre>
+  ));
 }
 
 /**
@@ -2053,11 +2110,13 @@ export function GuideDiff({ order, toolbar }: { order: OrderedFiles; toolbar: Re
 }
 
 /** §13.4 the file view: every file in path order, every hunk, whatever unit owns it. */
-export function FilesDiff({ files, toolbar }: { files: DiffFile[]; toolbar: ReactNode }) {
+export function FilesDiff({ files, toolbar, targetFileId }: { files: DiffFile[]; toolbar: ReactNode; targetFileId: string | null }) {
   return (
     <section className="rv-diff-section">
       {toolbar}
-      {files.map((file) => (file.generated ? <GeneratedFile file={file} key={file.fileId} unitHunks={null} /> : <FileDiff file={file} key={file.fileId} unitHunks={null} />))}
+      {files.map((file, index) => file.generated ? <GeneratedFile file={file} key={file.fileId} unitHunks={null} /> : (
+        <FileDiff file={file} key={file.fileId} target={index === 0 || file.fileId === targetFileId} unitHunks={null} />
+      ))}
     </section>
   );
 }
