@@ -4195,6 +4195,29 @@ describePrisma("PrismaTaskStore", () => {
     }))));
   });
 
+  it.each([false, true])("bills exactly the native round total when the second gateway write succeeds = %s", async complete => {
+    const prisma = await freshPrismaClient();
+    const store = new PrismaTaskStore(prisma);
+    const task = await store.createTask(createReviewInput({ trigger: "MR_REVIEW_VIEW", payload: { runnerSubstrateReview: true } }));
+    const runId = substrateViewRoundRunId(task.id, "initial");
+    const binding = { taskId: task.id, runId, model: "fixture-model", project: task.project };
+    await writeReviewModelUsage(prisma, binding, {
+      responseId: "resp_a", inputTokens: 21, outputTokens: 8, cachedInputTokens: 4, totalTokens: 29,
+    });
+    if (complete) await writeReviewModelUsage(prisma, binding, {
+      responseId: "resp_b", inputTokens: 10, outputTokens: 2, cachedInputTokens: 3, totalTokens: 12,
+    });
+    const frame = JSON.stringify({ type: "turn.completed", thread_id: runId,
+      usage: { input_tokens: 31, cached_input_tokens: 7, output_tokens: 10 } });
+    const log = await store.addLog(task.id, "stdout", frame);
+    await store.addLog(task.id, "stdout", frame);
+    const rows = await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z");
+    expect(rows).toHaveLength(2);
+    expect(rows.find(row => row.totalTokens === 12)).toMatchObject({ inputTokens: 10, cachedInputTokens: 3, outputTokens: 2,
+      logId: complete ? expect.stringMatching(/^substrate-responses-/) : log.id });
+    expect(rows.reduce((total, row) => total + row.totalTokens, 0)).toBe(41);
+  });
+
   it.each(["MR_REVIEW_VIEW", "MR_REVIEW_VIEW_COMPARE", "PROFILE_HARVEST"] as const)(
     "keeps the native %s transcript without billing the same gateway run twice", async trigger => {
       const prisma = await freshPrismaClient();

@@ -825,7 +825,7 @@ export interface PrismaTaskStoreTransactionClient {
   task: PrismaTaskDelegate;
   agentLog: Pick<PrismaAgentLogDelegate, "create" | "deleteMany">;
   tokenUsageIngestState: PrismaTokenUsageIngestStateDelegate;
-  tokenUsageEvent: PrismaTokenUsageEventDelegate;
+  tokenUsageEvent: Pick<PrismaTokenUsageEventDelegate, "createMany">;
   skillSnapshot: Pick<PrismaSkillSnapshotDelegate, "deleteMany" | "createMany">;
   promptBlockSnapshot: PrismaPromptBlockSnapshotDelegate;
   gitLabContextSnapshot: Pick<PrismaGitLabContextSnapshotDelegate, "deleteMany">;
@@ -6925,18 +6925,28 @@ async function ingestPrismaTokenUsage(
     })));
   }
 
-  // The gateway records each response before forwarding it. The runner's final
-  // turn is a summary of that run, not another charge. Other rounds and
-  // embeddings in the same task can still have their own usage.
+  // A completed round summarizes several responses. If one gateway write was
+  // missed, bill only the remainder of that same round.
   let billable = events;
   if (events.length && task.agent === "codex" && isPinnedSubstrateReview({ payload: task.payloadJson }) &&
       ["MR_REVIEW_VIEW", "MR_REVIEW_VIEW_COMPARE", "PROFILE_HARVEST"].includes(task.trigger)) {
-    const paid = await tx.tokenUsageEvent.findMany({
-      where: { taskId: task.id, logId: { startsWith: "substrate-responses-" }, source: { not: null } },
-      select: { source: true }, distinct: ["source"],
+    const paid = await tx.$queryRaw<Array<{ source: string; input: bigint; output: bigint; cached: bigint; total: bigint }>>(Prisma.sql`
+      SELECT source, SUM("inputTokens")::bigint AS input, SUM("outputTokens")::bigint AS output,
+        SUM("cachedInputTokens")::bigint AS cached, SUM("totalTokens")::bigint AS total
+      FROM "TokenUsageEvent"
+      WHERE "taskId" = ${task.id} AND "logId" LIKE 'substrate-responses-%' AND source IS NOT NULL
+      GROUP BY source`);
+    const runs = new Map(paid.map(row => [row.source, row]));
+    billable = events.flatMap(event => {
+      const prior = event.source && runs.get(event.source);
+      if (!prior) return [event];
+      const inputTokens = BigInt(event.inputTokens) - prior.input;
+      const outputTokens = BigInt(event.outputTokens) - prior.output;
+      const cachedInputTokens = BigInt(event.cachedInputTokens) - prior.cached;
+      const totalTokens = BigInt(event.totalTokens) - prior.total;
+      if (totalTokens <= 0n || inputTokens < 0n || outputTokens < 0n || cachedInputTokens < 0n || cachedInputTokens > inputTokens) return [];
+      return [{ ...event, inputTokens, outputTokens, cachedInputTokens, totalTokens }];
     });
-    const runs = new Set(paid.map(row => row.source));
-    billable = events.filter(event => !event.source || !runs.has(event.source));
   }
   const created = billable.length > 0
     ? await tx.tokenUsageEvent.createMany({ data: billable, skipDuplicates: true })
