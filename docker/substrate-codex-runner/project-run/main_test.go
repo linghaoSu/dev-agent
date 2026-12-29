@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -35,11 +36,28 @@ func TestProjectRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var requests atomic.Int32
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in request
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Files == nil || len(*in.Files) != 3 ||
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		step := requests.Add(1)
+		if step <= 2 {
+			if in.Files != nil || in.Argv != nil ||
+				(step == 1 && (in.Op != "prepare" || in.Env != "go" || in.Fallback != "other" || in.Use["helm"] != "3" || in.Ticket != "")) ||
+				(step == 2 && (in.Op != "wait" || in.Ticket != "bound" || in.Env != "" || in.Use != nil)) {
+				t.Errorf("unexpected preparation: %#v", in)
+			}
+			code := 0
+			_ = json.NewEncoder(w).Encode(result{ExitCode: &code, Ticket: "bound", Ready: step == 2})
+			return
+		}
+		if step != 3 || in.Op != "run" || in.Ticket != "bound" || in.Files == nil || len(*in.Files) != 3 ||
 			in.Env != "go" || in.Fallback != "other" || in.Use["helm"] != "3" || len(in.Argv) != 2 || in.Argv[1] != "a b" {
-			t.Errorf("unexpected scoped request: %#v %v", in, err)
+			t.Errorf("unexpected scoped request: %#v", in)
 			w.WriteHeader(400)
 			return
 		}
@@ -59,7 +77,7 @@ func TestProjectRun(t *testing.T) {
 	go srv.Serve(listener)
 	defer srv.Close()
 	code, err := run([]string{"--env", "go", "--fallback", "other", "--use", "helm=3", "--", "tool", "a b"})
-	if code != 42 || err != nil {
+	if code != 42 || err != nil || requests.Load() != 3 {
 		t.Fatalf("%v %v", code, err)
 	}
 	if b, _ := os.ReadFile("main.go"); string(b) != "formatted" {
@@ -72,6 +90,28 @@ func TestProjectRun(t *testing.T) {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("unexpected %s", p)
 		}
+	}
+}
+
+func TestNoCommandAfterFailedPreparation(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "tools.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in request
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Op != "prepare" || in.Tool != "go" || in.Argv != nil || in.Files != nil {
+			t.Error("expected only the environment choice")
+		}
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})}
+	go srv.Serve(listener)
+	defer srv.Close()
+	if _, err := prepare(socket, request{Argv: []string{"go", "version"}}); err == nil || requests.Load() != 1 {
+		t.Fatal("interrupted preparation must stop the request")
 	}
 }
 

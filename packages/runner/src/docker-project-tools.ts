@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { withProjectToolPullConfig } from "./project-tool-registry.ts";
-import { ProjectToolNotStartedError, type ProjectToolBackend, type ProjectToolReference,
+import { PROJECT_TOOL_PREPARE_TIMEOUT_MS, ProjectToolNotStartedError, type ProjectToolBackend, type ProjectToolReference,
   type ProjectToolResult, type ProjectToolScope } from "./project-tools.ts";
 
 const ownerLabel = "io.dev-agent.project-tool.environment";
@@ -16,12 +16,15 @@ const missing = "(missing)";
 // Never inherit host registry, context or proxy settings. Docker injects configured
 // proxies into new containers even without an explicit --env argument.
 function docker(args: string[], options: {
-  signal?: AbortSignal; input?: string; config?: string; allowMissing?: boolean;
+  signal?: AbortSignal; input?: string; config?: string; allowMissing?: boolean; prepare?: boolean;
 } = {}): Promise<string> {
+  options.signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = execFile("docker", args, {
       env: { PATH: process.env.PATH, DOCKER_HOST: "unix:///var/run/docker.sock", DOCKER_CONFIG: options.config ?? "/var/empty" },
-      signal: options.signal, timeout: 300_000, maxBuffer: 64 * 1024 * 1024,
+      signal: options.signal, maxBuffer: 64 * 1024 * 1024,
+      timeout: options.prepare ? PROJECT_TOOL_PREPARE_TIMEOUT_MS : 300_000,
+      killSignal: options.prepare ? "SIGKILL" : "SIGTERM",
     }, (error, stdout, stderr) => {
       if (!error) resolve(stdout.trim());
       else if (options.allowMissing && /no such (?:image|container|object)/i.test(stderr)) resolve(missing);
@@ -150,6 +153,7 @@ export function createDockerProjectTools(hostExecutable = "/usr/local/bin/projec
   return {
     destroy,
     async resolve({ image, pullCredential, signal }) {
+      signal.throwIfAborted();
       const pinned = image.split("@")[1];
       // A daemon hit alone is no proof that the project may read a private image.
       if (pinned && !pullCredential && anonymousPins.has(image)) {
@@ -157,7 +161,7 @@ export function createDockerProjectTools(hostExecutable = "/usr/local/bin/projec
         if (cached) return { digest: pinned, baseId: cached.Id };
       }
       const receipt = await withProjectToolPullConfig(image, pullCredential, config =>
-        docker(["pull", "--", image], { signal, config }));
+        docker(["pull", "--", image], { signal, config, prepare: true }));
       const digest = /^Digest: (sha256:[0-9a-f]{64})\s*$/m.exec(receipt)?.[1];
       if (!digest || (pinned && pinned !== digest)) throw new Error("Unconfirmed Docker project tool pull");
       const reference = byDigest(image, digest);
@@ -187,7 +191,7 @@ export function createDockerProjectTools(hostExecutable = "/usr/local/bin/projec
       try {
         let id: string;
         try {
-          await docker(["start", "-ia", warm.uid], { signal, input: script || ":" });
+          await docker(["start", "-ia", warm.uid], { signal, input: script || ":", prepare: true });
           signal.throwIfAborted();
           id = await docker(["commit", "--change", "LABEL " + ownerLabel + "=" + owner,
             "--change", "LABEL " + versionLabel + "=" + scope.version, warm.uid, tag]);

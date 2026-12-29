@@ -39,7 +39,7 @@ const image = endpoint + "/fixture/go:current";
 const helmImage = endpoint + "/fixture/helm:current";
 const pullCredential = { id: "fixture", dockerConfigDir: credential };
 const backend = createDockerProjectTools(host);
-const signal = AbortSignal.timeout(480_000);
+const signal = AbortSignal.timeout(840_000);
 try {
   await writeFile(credential + "/config.json", JSON.stringify({ auths: { [endpoint]: { auth } },
     proxies: { default: { httpProxy: "http://proxy.invalid" } } }), { mode: 0o600 });
@@ -109,7 +109,7 @@ try {
   ].join("\n");
   let cliEvidence: string[] = [];
   const evidence = await verifyToolScenario(backend, {
-    kind: "docker", image, helmImage, pullCredential, network, installLint,
+    kind: "docker", cli, image, helmImage, pullCredential, network, installLint,
     async disconnect() {
       // Both independent projects finish installing before the one synthetic feed goes away.
       cliEvidence = await verifyProjectRun(backend, { cli, image, pullCredential, network, installLint, signal,

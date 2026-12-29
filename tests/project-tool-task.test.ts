@@ -65,6 +65,101 @@ function setup(kind: "docker" | "substrate") {
 }
 
 describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
+  it("waits across short requests for one environment and consumes the ticket only once", async () => {
+    const { session, run, backend, leases } = setup(kind);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const prepare = backend.prepare;
+    const original = vi.mocked(prepare).getMockImplementation()!;
+    vi.mocked(prepare).mockImplementationOnce(async input => { await gate; return original(input); });
+    vi.useFakeTimers();
+    try {
+      const warm = session.run({ op: "prepare", tool: "make" }, signal);
+      await vi.advanceTimersByTimeAsync(45_000);
+      const { ticket, ready } = await warm;
+      expect(ticket).toBeTruthy();
+      expect(ready).toBe(false);
+      expect((await session.run({ op: "wait", ticket: randomUUID() }, signal)).exitCode).toBe(125);
+      expect((await session.run({ ...check, ticket }, signal)).exitCode).toBe(125);
+      for (let i = 0; i < 6; i++) {
+        const pending = session.run({ op: "wait", ticket }, signal);
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(await pending).toMatchObject({ ready: false, ticket });
+      }
+      expect(run).not.toHaveBeenCalled();
+      release();
+      expect(await session.run({ op: "wait", ticket }, signal)).toMatchObject({ ticket, ready: true });
+      expect(run).not.toHaveBeenCalled();
+      expect(await session.run({ ...check, ticket }, signal)).toMatchObject({ exitCode: 0 });
+      expect((await session.run({ ...check, ticket }, signal)).exitCode).toBe(125);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      vi.useRealTimers();
+      await session.close();
+    }
+    expect(leases.size).toBe(0);
+  });
+
+  it.each(["cancel", "disconnect", "timeout"])("does not dispatch after a preparation %s", async cause => {
+    const { session, backend, run, leases, log } = setup(kind);
+    const client = new AbortController();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    const stopped = vi.fn();
+    vi.mocked(backend.prepare).mockImplementationOnce(({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener("abort", () => { stopped(); reject(signal.reason); });
+    }));
+    vi.useFakeTimers();
+    try {
+      const first = session.run({ op: "prepare", env: "go", tool: "make" }, client.signal);
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(timeout).toHaveBeenCalledWith(600_000);
+      const { ticket } = await first;
+      expect(ticket).toBeTruthy();
+      // Closing a finished poll must not cancel the next authenticated wait.
+      client.abort();
+      expect(stopped).not.toHaveBeenCalled();
+      if (cause === "disconnect") {
+        await vi.advanceTimersByTimeAsync(30_000);
+      } else {
+        const current = new AbortController();
+        const waiting = session.run({ op: "wait", ticket }, current.signal);
+        if (cause === "timeout") deadline.abort(new DOMException("fixture", "TimeoutError"));
+        else current.abort();
+        expect((await waiting).exitCode).toBe(125);
+      }
+      expect(stopped).toHaveBeenCalledTimes(1);
+      expect((await session.run({ ...check, env: "go", ticket }, signal)).exitCode).toBe(125);
+      expect(run).not.toHaveBeenCalled();
+      expect(log.mock.calls.flat().join("\n")).toContain(cause === "timeout" ? "环境准备超时" : "环境准备已取消");
+    } finally {
+      vi.useRealTimers();
+      timeout.mockRestore();
+      await session.close();
+    }
+    expect(leases.size).toBe(0);
+  });
+
+  it("pins the ready fallback and refuses a different selection or a lost result", async () => {
+    const { session, backend, run } = setup(kind);
+    vi.mocked(backend.resolve).mockRejectedValueOnce(new Error("unavailable"));
+    const choice = { env: "go", fallback: "compat" };
+    const ready = await session.run({ op: "prepare", ...choice }, signal);
+    expect(ready.ready).toBe(true);
+    expect(run).not.toHaveBeenCalled();
+    run.mockRejectedValueOnce(new Error("no reply"));
+    const command = { ...check, ...choice, ticket: ready.ticket };
+    expect((await session.run(command, signal)).stderr).toContain("compat make go-lint 执行状态未知");
+    expect((await session.run(command, signal)).exitCode).toBe(125);
+    expect(backend.resolve).toHaveBeenCalledTimes(2);
+    const another = await session.run({ op: "prepare", ...choice }, signal);
+    expect((await session.run({ ...command, ticket: another.ticket, env: "helm" }, signal)).exitCode).toBe(125);
+    expect(run).toHaveBeenCalledTimes(1);
+    await session.close();
+  });
+
   it("uses only approved images, starts lazily, applies task permissions, and initializes once", async () => {
     const { session, backend, input, run, leases, close } = setup(kind);
     const { stdout } = await session.run({ op: "list" }, signal);

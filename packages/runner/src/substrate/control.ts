@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as grpc from "@grpc/grpc-js";
 import { loadSync } from "@grpc/proto-loader";
+import { PROJECT_TOOL_PREPARE_TIMEOUT_MS } from "../project-tools.ts";
 import { unaryRpc } from "../transport/grpc.ts";
 
 export interface SubstrateRef { atespace: string; name: string; }
@@ -259,11 +260,14 @@ export class SubstrateControlClient {
   }
 
   /** We use the v1.0-compatible name-only reference. Never recreate a deleted Actor under the same name. */
-  resumeActor(ref: SubstrateRef, signal?: AbortSignal): Promise<SubstrateResumeResult> {
+  resumeActor(ref: SubstrateRef, signal?: AbortSignal, purpose?: "project-tool"): Promise<SubstrateResumeResult> {
     // A cold Restore waits for image pulls and unpacking. Respect any
     // caller-specified RPC limit and the task's (possibly shorter) lifetime.
     const scope = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
-    return this.call("ResumeActor", { actor: objectRef(ref) }, scope, this.options.rpcTimeoutMs ?? 300_000);
+    const timeoutMs = purpose === "project-tool"
+      ? Math.min(this.options.rpcTimeoutMs ?? PROJECT_TOOL_PREPARE_TIMEOUT_MS, PROJECT_TOOL_PREPARE_TIMEOUT_MS)
+      : this.options.rpcTimeoutMs ?? 300_000;
+    return this.call("ResumeActor", { actor: objectRef(ref) }, scope, timeoutMs);
   }
 
   /** The allocated actor name may never be reused. We send no suspend preconditions. */
@@ -312,7 +316,8 @@ export class SubstrateControlClient {
     return actor;
   }
 
-  async startActor(identity: SubstrateMetadata, rules: readonly SubstrateEgressRule[], signal?: AbortSignal): Promise<SubstrateResumeResult> {
+  async startActor(identity: SubstrateMetadata, rules: readonly SubstrateEgressRule[], signal?: AbortSignal,
+    purpose?: "project-tool"): Promise<SubstrateResumeResult> {
     const actor = await this.getActor(identity, signal);
     if (!actor || actor.metadata.uid !== identity.uid) throw new Error("Substrate Actor identity changed before start");
     const { metadata } = await this.createActorEgressPolicy(identity, rules, signal);
@@ -320,7 +325,7 @@ export class SubstrateControlClient {
       !uuid.test(metadata.uid) || !/^[1-9][0-9]*$/.test(metadata.version)) {
       throw new Error("Substrate Actor egress policy creation was not confirmed");
     }
-    const result = await this.resumeActor(identity, signal);
+    const result = await this.resumeActor(identity, signal, purpose);
     if (result.actor.metadata.uid !== identity.uid) throw new Error("Substrate Actor identity changed during start");
     return result;
   }

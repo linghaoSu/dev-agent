@@ -369,6 +369,8 @@ project-run --env go --fallback go-alt -- make go-lint
 project-run --env helm -- helm lint ./charts/app
 ```
 
+On first use, `project-run` waits up to 10 minutes for the environment. You can cancel during setup. The server rechecks task authorization while waiting. Once the environment is ready, the CLI reads the workspace and sends the command once. It never replays a command with an unknown outcome. Installation and command execution keep their existing time limits.
+
 Commands see uncommitted files at the project root. Reviews and planning receive output and exit codes only. Authorized implementations apply each command's changes and report conflicts without overwriting concurrent edits. Git metadata, common credential files, dependency caches and new Git-ignored files stay out of the changes. Questions and interactive sessions do not use these environments.
 
 After confirming a missing tool, the agent can install it from an allowed source and record its origin, version and digest. If preparation fails, a compatible confirmed environment can be tried. Unavailable checks appear under **Unverified**. Actual check failures retain their exit codes. Task logs show cache hits and misses.
