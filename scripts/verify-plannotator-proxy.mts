@@ -1,5 +1,5 @@
 // Hosted-only integration. Real Fastify, native Actor or local CLI, and browser.
-// The private router, GitLab, model, queue and plan store are local fixtures.
+// GitLab, the model and task data stay synthetic. Only native mode uses the real control plane.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { chmod, readFile, writeFile } from "node:fs/promises";
@@ -13,38 +13,17 @@ import { InMemoryStore } from "../apps/server/src/store.ts";
 import { LocalPlannotatorProxy } from "../apps/server/src/local-plannotator.ts";
 import { plannotatorChannel } from "../apps/server/src/runtime/substrate/plannotator-channel.ts";
 
+const [, , dir, ip, executablePath, transport] = process.argv;
+const local = transport === "local";
+assert.ok(dir && ip && isIPv4(ip) && executablePath);
+const native = transport === "native";
 let phase = "setup";
 const mark = (next: string) => { phase = next; console.log("plan proxy step", next); };
 setTimeout(() => {
   console.error("Plan proxy deadline exceeded", phase, process.getActiveResourcesInfo());
   process.exit(1);
-}, 100_000).unref();
+}, native ? 480_000 : 100_000).unref();
 
-const [, , dir, ip, executablePath, transport] = process.argv;
-const local = transport === "local";
-assert.ok(dir && ip && isIPv4(ip) && executablePath);
-const key = await readFile(dir + "/key");
-const cert = await readFile(dir + "/cert");
-const actorUid = (await readFile(dir + "/uid", "utf8")).trim();
-const target = "test-space/test-editor";
-const requests = new Set<string>();
-const router = createServer({ key, cert, ca: cert, requestCert: true, rejectUnauthorized: true }, (req, res) => {
-  if (req.method !== "POST" || req.headers["ate-target-actor"] !== target ||
-      !/^\/ci-agent\/plannotator\/(open|request|stop)$/.test(req.url ?? "") || req.headers.cookie) {
-    res.writeHead(404).end();
-    return;
-  }
-  const upstream = request({ host: ip, port: 80, method: "POST", path: req.url, headers: req.headers }, reply => {
-    res.writeHead(reply.statusCode!, reply.headers);
-    reply.pipe(res);
-  });
-  upstream.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
-  requests.add(req.url!);
-  req.pipe(upstream);
-});
-await once(router.listen(0, "127.0.0.1"), "listening");
-const address = router.address();
-assert.ok(address && typeof address !== "string");
 // An ordinary HTTP hostname also covers browsers that omit Fetch Metadata outside secure contexts.
 const origin = "http://ci-agent.test:30742";
 const project = { id: 123, pathWithNamespace: "fixture/desk" };
@@ -54,15 +33,15 @@ const source = dir + "/source.md";
 const selections = ["先在灰度分区核对新旧字段。", "观察期内保留原字段，必要时切回。"];
 const comments = ["请补充灰度验收指标。", "哪些情况需要回滚？"];
 const excerpt = "每批回填 500 条，成功后保存游标。";
+const codeSample = "const batchSize = 500;";
 const markdown = [
   "# 历史订单回填计划", "## 灰度验证", selections[0], "## 分批回填", excerpt,
+  ["```typescript", codeSample, "```"].join("\n"),
   "按订单 ID 升序处理。数据写入与游标更新在同一事务中提交。", "## 观察与回退", selections[1],
 ].join("\n\n") + "\n";
 const planHash = createHash("sha256").update(markdown).digest("hex");
 await writeFile(source, markdown);
 if (local) await chmod(source, 0o444);
-const channel = plannotatorChannel({ origin: "https://127.0.0.1:" + address.port, tls: { key, cert, ca: cert } },
-  { atespace: "test-space", actorName: "test-editor", actorUid, artifactId, planHash });
 const store = new InMemoryStore();
 const task = await store.createTask({
   trigger: "ISSUE_ASSIGNED_PLAN", project, issue: { iid: 7, title: "Synthetic plan", state: "opened" },
@@ -77,7 +56,6 @@ const owner = { id: 42, username: "operator", scopes: ["api", "write_repository"
   accessToken: "synthetic", accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString() };
 let level = 20;
 let online = false;
-let active = false;
 const enqueued: string[] = [];
 let notes = 0;
 const turns: { prompt: string; history: readonly { prompt: string; answer: string }[] }[] = [];
@@ -91,9 +69,61 @@ const answers = [
   "每次最多重跑 500 条，已提交的批次会跳过。",
 ];
 const pending = Promise.withResolvers<AbortSignal>();
-const handle = { actorUid, request: channel.request, async stop() { active = false; await channel.stop(); } };
-const matches = scope => scope.gitlabUserId === owner.id && scope.artifactId === artifactId &&
-  scope.projectId === project.id && scope.planHash === planHash;
+async function loopbackFixture() {
+  const key = await readFile(dir + "/key");
+  const cert = await readFile(dir + "/cert");
+  const actorUid = (await readFile(dir + "/uid", "utf8")).trim();
+  const target = "test-space/test-editor";
+  const requests = new Set<string>();
+  const router = createServer({ key, cert, ca: cert, requestCert: true, rejectUnauthorized: true }, (req, res) => {
+    if (req.method !== "POST" || req.headers["ate-target-actor"] !== target ||
+        !/^\/ci-agent\/plannotator\/(open|request|stop)$/.test(req.url ?? "") || req.headers.cookie) {
+      res.writeHead(404).end();
+      return;
+    }
+    const upstream = request({ host: ip, port: 80, method: "POST", path: req.url, headers: req.headers }, reply => {
+      res.writeHead(reply.statusCode!, reply.headers);
+      reply.pipe(res);
+    });
+    upstream.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+    requests.add(req.url!);
+    req.pipe(upstream);
+  });
+  await once(router.listen(0, "127.0.0.1"), "listening");
+  const address = router.address();
+  assert.ok(address && typeof address !== "string");
+  const channel = plannotatorChannel({ origin: "https://127.0.0.1:" + address.port, tls: { key, cert, ca: cert } },
+    { atespace: "test-space", actorName: "test-editor", actorUid, artifactId, planHash });
+  let active = false;
+  const handle = { actorUid, request: channel.request, async stop() { active = false; await channel.stop(); } };
+  const matches = scope => scope.gitlabUserId === owner.id && scope.artifactId === artifactId &&
+    scope.projectId === project.id && scope.planHash === planHash;
+  const actors = {
+    project,
+    async ensure(scope) {
+      if (!online || !matches(scope) || scope.markdown !== markdown) throw new Error("Actor unavailable");
+      await channel.open(scope.markdown, AbortSignal.timeout(20_000));
+      active = true;
+      return handle;
+    },
+    async get(scope) { return active && matches(scope) ? handle : undefined; },
+    async close() { channel.close(); },
+  };
+  return {
+    actors, requests,
+    async finish() {
+      channel.close();
+      const closing = once(router, "close");
+      router.close();
+      router.closeAllConnections();
+      await closing;
+    },
+  };
+}
+const fixture = local ? undefined : native
+  ? await (await import("../fixtures/substrate-plannotator/native.mts")).nativeFixture(project)
+  : await loopbackFixture();
+const scope = { gitlabUserId: owner.id, artifactId, projectId: project.id, planHash };
 const localProxy = new class extends LocalPlannotatorProxy {
   override async startAnnotation(input) {
     if (!online) throw new Error("Local editor unavailable");
@@ -124,17 +154,7 @@ const app = await createEnforceServerApp({
   },
   statusReporter: { async reportQueued() { return "synthetic"; } },
   plannotatorProxy: local ? localProxy : undefined,
-  planActors: local ? undefined : {
-    project,
-    async ensure(scope) {
-      if (!online || !matches(scope) || scope.markdown !== markdown) throw new Error("Actor unavailable");
-      await channel.open(scope.markdown, AbortSignal.timeout(20_000));
-      active = true;
-      return handle;
-    },
-    async get(scope) { return active && matches(scope) ? handle : undefined; },
-    async close() { channel.close(); },
-  },
+  planActors: fixture?.actors,
 });
 
 // Collect the tiny success receipt on the server. A large embedded editor
@@ -158,10 +178,14 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
   context.setDefaultTimeout(20_000);
   const page = await context.newPage();
+  const redirects: string[] = [];
+  const assets: number[] = [];
   page.on("pageerror", e => console.log("editor error", e.name, e.message.slice(0, 150)));
   page.on("response", response => {
     const url = new URL(response.url());
     if (url.origin === origin && url.pathname.startsWith(prefix)) {
+      if (url.pathname === prefix + "/" && response.status() === 302) redirects.push(response.headers().location);
+      if (url.pathname.startsWith(prefix + "/assets/")) assets.push(response.status());
       console.log(response.request().method(), url.pathname.slice(prefix.length), response.status());
     }
   });
@@ -175,30 +199,46 @@ try {
     const url = new URL(route.request().url());
     // Promotional media is outside the plan transport; keep this scenario offline.
     if (route.request().method() === "GET" && announcementMedia.has(url.href)) return route.abort();
-    if (url.origin !== origin || url.pathname.startsWith("/api/")) {
+    if (url.origin !== origin || url.pathname.startsWith("/api/") || url.pathname.startsWith("/assets/")) {
       escaped.add(url.origin + url.pathname);
       return route.abort();
     }
     return route.continue();
   });
-  mark("pending archive");
   const root = origin + prefix + "/";
-  const archive = await page.goto(root);
-  assert.equal(archive.status(), local ? 200 : 503);
-  await page.getByRole("heading", { name: "CI Agent Plan Archive" }).waitFor();
-  assert.equal(await page.locator('a[href="' + root + '"]').count(), 0);
-  assert.equal(requests.size, 0);
+  if (!native) {
+    mark("pending archive");
+    const archive = await page.goto(root);
+    assert.equal(archive.status(), local ? 200 : 503);
+    await page.getByRole("heading", { name: "CI Agent Plan Archive" }).waitFor();
+    assert.equal(await page.locator('a[href="' + root + '"]').count(), 0);
+    if (fixture && "requests" in fixture) assert.equal(fixture.requests.size, 0);
+  }
   mark("read plan");
   online = true;
   const api = path => page.waitForResponse(r => new URL(r.url()).pathname === prefix + "/api/" + path);
+  if (native) context.setDefaultTimeout(290_000);
   const [read, html] = await Promise.all([api("plan"), page.goto(root)]);
+  context.setDefaultTimeout(20_000);
   assert.equal(html.status(), 200);
+  if (native) {
+    assert.ok(redirects.length >= 3 && redirects.length <= 5);
+    const id = new URL(redirects[0], origin).searchParams.get("ci_plan_wait")?.split(".")[0];
+    assert.match(id ?? "", /^[a-f0-9-]{36}$/);
+    redirects.forEach((path, i) => assert.equal(path, prefix + "/?ci_plan_wait=" + id + "." + (i + 1)));
+    assert.equal(page.url(), root);
+    console.log("Cold root resumed", redirects.length, "times on one opening");
+  }
   // Navigation timing counts the decoded page bytes for both embedded and packed builds.
   const bytes = await page.evaluate(() => performance.getEntriesByType("navigation")[0].decodedBodySize);
   assert.equal(bytes, Number(html.headers()["content-length"]));
   assert.ok(bytes > 0 && bytes < 32 * 1024 * 1024);
   assert.equal(read.status(), 200);
-  if (!local) assert.equal(read.request().headers()["x-ci-agent-plan-actor"], actorUid);
+  if (fixture) {
+    const actor = await fixture.actors.get(scope);
+    assert.ok(actor);
+    assert.equal(read.request().headers()["x-ci-agent-plan-actor"], actor.actorUid);
+  }
   assert.equal((await read.json()).plan.trim(), markdown.trim());
   if (!local) assert.equal(await page.evaluate(async () => (await fetch("/api/file")).status), 404);
 
@@ -209,6 +249,12 @@ try {
   mark("appearance choice");
   await page.getByRole("dialog").getByRole("button", { name: "Continue", exact: true }).click();
   await page.locator("[data-terminal-tools-announcement-dialog]").getByRole("button", { name: "Got it", exact: true }).click();
+  mark("highlight the plan's TypeScript example");
+  const code = page.locator("pre > code.pn-code.language-typescript").first();
+  await code.scrollIntoViewIfNeeded();
+  await code.locator('span[style*="color"]').first().waitFor();
+  assert.equal((await code.textContent())?.trim(), codeSample);
+  assert.ok(assets.length && assets.every(status => status === 200));
   if (!local) {
     mark("deny approval");
     await approve.click({ trial: true });
@@ -287,7 +333,7 @@ try {
   mark("ask about selection");
   const composer = await select(excerpt);
   await composer.fill(question);
-  const screenshot = `${process.env.RUNNER_TEMP}/plan-ask-${local ? "docker" : "substrate"}`;
+  const screenshot = `${process.env.RUNNER_TEMP}/plan-ask-${local ? "docker" : native ? "native" : "substrate"}`;
   await popover.screenshot({ path: screenshot + "-selection.png", animations: "disabled" });
   const [session] = await Promise.all([api("ai/session"), popover.getByRole("button", { name: /问一问|Ask AI/i }).click()]);
   const chat = page.locator("[data-ai-message]");
@@ -388,8 +434,8 @@ try {
     assert.ok(revision?.command.feedback.includes(comment));
     assert.ok(action.feedback.includes(comment));
   }
-  if (!local) assert.equal(active, false);
-  if (!local) assert.ok(requests.has("/ci-agent/plannotator/stop"));
+  if (fixture) assert.equal(await fixture.actors.get(scope), undefined);
+  if (fixture && "requests" in fixture) assert.ok(fixture.requests.has("/ci-agent/plannotator/stop"));
   mark("supersede");
   await store.supersedeIssuePlanArtifact(artifactId);
   assert.equal(await page.evaluate(async () => (await fetch("/api/approve", { method: "POST" }).catch(() => null))?.ok ?? false), false);
@@ -398,23 +444,21 @@ try {
   assert.equal(enqueued.length, 1);
   assert.equal(externalAnnotationRequests, 0);
   assert.equal(escaped.size, 0, JSON.stringify([...escaped]));
-  console.log("Real editor", local ? "local CLI" : "mTLS Actor", "private chat, reload, follow-up, clear, two annotations, revision and expiry passed", bytes);
+  console.log("Real editor", transport ?? "loopback", "private chat, reload, follow-up, clear, two annotations, revision and expiry passed", bytes);
 } catch (error) {
+  console.error("Editor failure", phase, error);
   for (const context of browser.contexts()) for (const page of context.pages()) {
     console.error("Synthetic editor at failure", phase, await page.locator("body").innerText().catch(() => "unavailable"));
   }
   throw error;
 } finally {
-  mark("router cleanup");
   localProxy.close();
-  channel.close();
-  const closing = once(router, "close");
-  router.close();
-  router.closeAllConnections();
-  await closing;
-  mark("browser cleanup");
-  await browser.close();
-  mark("server cleanup");
-  await app.close();
+  mark("browser and server cleanup");
+  try {
+    await Promise.all([browser.close(), app.close()]);
+  } finally {
+    mark("router cleanup");
+    await fixture?.finish();
+  }
   mark("closed");
 }

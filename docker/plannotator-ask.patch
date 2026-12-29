@@ -1,3 +1,14 @@
+--- a/apps/hook/vite.config.ts
++++ b/apps/hook/vite.config.ts
+@@ -38,6 +38,8 @@
+   build: {
+     target: 'esnext',
+     chunkSizeWarningLimit: 100000000,
++    // Load lazy modules relative to this plan. Vite's preload helper builds root URLs at runtime.
++    modulePreload: false,
+     cssCodeSplit: false,
+   },
+ });
 --- a/packages/editor/App.tsx
 +++ b/packages/editor/App.tsx
 @@ -94,6 +94,5 @@
