@@ -24,6 +24,8 @@ Object.defineProperty(navigator, "language", { configurable: true, value: "zh-CN
 const reads = [];
 const reviewReads = [];
 const usageTaskRef = "a".repeat(64);
+const usageSessionRef = "b".repeat(16);
+let historicalUsage = false;
 let allowUsageDetails = true;
 const repositoryRequests = [];
 const suggestions = new Map();
@@ -259,7 +261,10 @@ window.fetch = (input, options) => {
       totalTokens: index === 0 ? 0 : null,
     }));
     return Promise.resolve(Response.json({
-      taskRef: usageTaskRef, authorizationSource: "group", sessionStatus: "CLOSED", backend: "substrate",
+      taskRef: usageTaskRef, authorizationSource: "group", backend: "substrate",
+      ...(historicalUsage
+        ? { sessionStatus: null, sessionRef: null, retryCount: null, expiredAuthorizationCount: null }
+        : { sessionStatus: "OPEN", sessionRef: usageSessionRef, retryCount: 2, expiredAuthorizationCount: 1 }),
       status: "COMPLETED", scope: "retained_codex_responses_receipts", requestCount: requests.length, requests,
     }));
   }
@@ -564,6 +569,46 @@ async function applyDates(from, to) {
   document.querySelector('.token-custom-range button[type="submit"]').click();
 }
 
+async function checkUsageSession(href) {
+  const task = { id: "fixture-usage", agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
+    createdAt: since, updatedAt: since, project: { id: 123, pathWithNamespace: "sample/frontend/project-123" } };
+  const originalFetch = window.fetch;
+  const OriginalSocket = window.WebSocket;
+  let opening, terminalRequests = 0;
+  window.fetch = (input, options) => {
+    const path = new URL(input, location.origin).pathname;
+    if (path === "/api/tasks/fixture-usage") return Promise.resolve(Response.json({
+      task, logs: [], auditEvents: [], skills: [], sessionTerminalOpen: true, session: opening,
+    }));
+    if (path.startsWith("/api/tasks/fixture-usage/session")) terminalRequests++;
+    return originalFetch(input, options);
+  };
+  window.WebSocket = class extends OriginalSocket {
+    constructor(...args) { terminalRequests++; super(...args); }
+  };
+  const browse = url => {
+    history.pushState(null, "", url);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  };
+  const notice = () => document.querySelector('[data-testid="usage-session"][role="status"]')?.textContent;
+  // Revisit the same link after close and after a later opening reused the row ID.
+  for (const [sessionRef, status, expected] of [
+    [usageSessionRef, "OPEN", "已打开"], [usageSessionRef, "CLOSED", "已关闭"],
+    ["c".repeat(16), "OPEN", "这次会话已结束或已被替换"],
+  ]) {
+    opening = { id: "retained-opening", sessionRef, status, gitlabUsername: "alice", expiresAt: "2099-01-01T00:00:00Z" };
+    browse(href);
+    await waitFor(() => notice()?.includes(expected), "Usage link did not show " + expected);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (notice().includes("我的终端会话") !== (sessionRef === usageSessionRef)) throw new Error("Usage linked to a different opening");
+    if (terminalRequests || document.querySelector(".webtty")) throw new Error("Inspecting usage started a terminal");
+    browse("/tasks");
+    await waitFor(() => !notice(), "Leaving the task retained its session notice");
+  }
+  window.fetch = originalFetch;
+  window.WebSocket = OriginalSocket;
+}
+
 try {
   await waitFor(() => summary()?.textContent.includes("test-default") && document.body.textContent.includes("37"), "Direct project usage did not load");
   await applyDates("2026-11-18", "2026-11-21");
@@ -716,12 +761,16 @@ try {
     "Task usage records did not load");
   if (receiptRows()?.length !== 6) throw new Error("Missing task usage receipts");
   const usageBody = evidence().textContent;
-  const taskLink = evidence().querySelector("a");
-  if (["启动授权来源 群组", "我的终端会话 已关闭", "未单独记录", "次数未记录", "用量未知 1"].some(text => !usageBody.includes(text)) ||
-      usageBody.includes("0".repeat(64)) || taskLink.target !== "_blank" || taskLink.search !== "?task=fixture-usage&project=123" ||
+  const taskLink = evidence().querySelector('a[href="/tasks?task=fixture-usage&project=123"]');
+  const sessionLink = () => evidence()?.querySelector('a[href*="session="]');
+  if (["启动授权来源 群组", "我的终端会话 已打开", "重试 2", "派发前授权到期 1", "用量未知 1"].some(text => !usageBody.includes(text)) ||
+      usageBody.includes("0".repeat(64)) || taskLink?.target !== "_blank" ||
+      sessionLink()?.textContent.trim() !== "查看我的会话" || sessionLink().target !== "_blank" ||
+      sessionLink().href !== taskLink.href + "&session=" + usageSessionRef ||
       receiptRows()[0].querySelector("td:last-child").textContent !== "0") {
     throw new Error("Missing scoped task evidence or unknown and zero values confused");
   }
+  const sessionHref = sessionLink().href;
   const outcome = evidence().querySelector("select");
   outcome.value = "rejected";
   outcome.dispatchEvent(new Event("change", { bubbles: true }));
@@ -735,8 +784,13 @@ try {
   outcome.dispatchEvent(new Event("change", { bubbles: true }));
   await waitFor(() => receiptRows()?.length === 1 &&
     evidence().querySelector(".token-task-requests tbody").textContent.includes("用量未知"), "Receipt result filter was not applied");
+  historicalUsage = true;
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => evidence()?.textContent.includes("重试 未记录") &&
+    evidence().textContent.includes("派发前授权到期 未记录") && !sessionLink(),
+    "Historical task invented counts or kept a stale session link");
   if (location.search !== originalRange || document.querySelector(".token-custom-range-dimension select").value !== "trigger" ||
-      receiptRows()[0].querySelector("td:last-child").textContent !== "未知") {
+      receiptRows().length !== 1 || receiptRows()[0].querySelector("td:last-child").textContent !== "未知") {
     throw new Error("Drilling into a task changed dates, project dimension or missing usage");
   }
   allowUsageDetails = false;
@@ -1141,6 +1195,7 @@ try {
   if (JSON.stringify(fieldWrites) !== JSON.stringify([null, "high"].map(value =>
     ["PATCH", { agent: "codex", field: "effort", value }]))) throw new Error("Project sent an unrelated preference");
   await exerciseConventions();
+  await checkUsageSession(sessionHref);
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
     conventionWrites, totalsInHeadlines, exactReviewDates, reviewParts, actors, throughput, designReads, reviewReads,
     linkedDates, linkedReads, tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, isolatedEmpty, sparseTrend, singleTrend, longTrend,
