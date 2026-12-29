@@ -104,7 +104,7 @@ it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS).each(["review-agent-
   try {
     await Promise.race([ready, exit.then(() => { throw new Error("Browser exited before fixture loaded"); })]);
     if (name === "usage-task-receipts") {
-      for (const scene of ["substrate", "docker", "missing", "changed", "revoked", "legacy"]) {
+      for (const scene of ["substrate", "replaced", "docker", "missing", "changed", "revoked", "legacy"]) {
         const check = `(async () => {
           await document.fonts.ready;
           const by = id => document.getElementById(id);
@@ -118,6 +118,12 @@ it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS).each(["review-agent-
             select("outcome", "usage_missing");
             by("open-task").click();
             if (by("task-view").hidden || by("outcome").value !== "usage_missing") return false;
+            by("back-to-usage").click();
+          }
+          if (["substrate", "replaced"].includes("${scene}")) {
+            by("open-session").click();
+            if (by("session-result").hidden || !by("session-result").textContent.includes(
+              "${scene}" === "substrate" ? "已关闭" : "已被替换")) return false;
             by("back-to-usage").click();
           }
           const panel = document.querySelector('[data-testid="usage-receipts"]');

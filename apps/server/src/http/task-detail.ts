@@ -125,6 +125,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       browserPreviewUrl: preview,
       ...(preview ? { browserPreviewStatus: "ready" } : {}),
       auditEvents: events
+        .filter(event => event.action !== "model_dispatch")
         .filter(event => !ownedTerminal || !event.action.startsWith("session_") ||
           session && (!event.actor || event.actor.gitlabUserId === session.gitlabUserId))
         .map(event => auditForOperatorApi(ownedTerminal && event.action === "session_close" && event.result === "expired"

@@ -107,6 +107,13 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
 }
 
 export function auditForOperatorApi(event: AuditEvent): AuditEvent {
+  // A gateway correlation ID is bookkeeping, not a separate user activity.
+  if (event.action === "model_request" && event.detail?.includes('"dispatchRef"')) {
+    try {
+      const { dispatchRef: _, ...detail } = JSON.parse(event.detail);
+      return { ...event, actor: publicActor(event.actor), detail: JSON.stringify(detail) };
+    } catch { /* Keep older free-form audit text readable. */ }
+  }
   return { ...event, actor: publicActor(event.actor) };
 }
 

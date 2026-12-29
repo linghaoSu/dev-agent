@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEnforceServerAppWithoutCredentials } from "./helpers/enforce-app.ts";
@@ -906,9 +906,14 @@ describe("GitLab OAuth user boundary", () => {
       expect(ref).toBe(usageTaskRef(project789));
       expect((await detail(ref)).json()).toMatchObject({ requestCount: null, sessionStatus: null, sessionRef: null });
       for (const task of [project789, project456]) {
+        const dispatchRef = randomUUID();
         await store.recordModelRequest(modelRequestReceipt(task.id, "task_token", 40, {
           result: "processed", responseId: "resp_private", totalTokens: 30,
-        }));
+        }, dispatchRef));
+        await store.recordModelRequest({
+          id: dispatchRef, taskId: task.id, action: "model_dispatch", source: "system", result: "observed",
+          detail: JSON.stringify({ gateway: "task_token", retryCount: 1, expiredAuthorizationCount: 0 }),
+        });
         await store.createAuditEvent({
           taskId: task.id, projectId: task.project.id, source: "system",
           action: "execution_failure", result: "model", detail: "model-unavailable",
@@ -919,6 +924,7 @@ describe("GitLab OAuth user boundary", () => {
       const observed = await detail(ref);
       expect(observed.json()).toMatchObject({
         authorizationSource: "project", sessionStatus: null, sessionRef: null,
+        retryCount: 1, expiredAuthorizationCount: 0,
         taskRef: ref, requestCount: 1, failureStage: "model", resources: { queueSlotHeld: false, runnerReceipt: "unconfirmed" },
         requests: [{ outcome: "processed", totalTokens: 30, durationMs: 40 }],
       });
@@ -934,6 +940,8 @@ describe("GitLab OAuth user boundary", () => {
       expect(own.body).not.toContain(terminal.id);
       const taskSession = await app.inject({ url: `/api/tasks/${project789.id}`, headers: { cookie: sessionCookie } });
       expect(taskSession.json().session).toMatchObject({ id: terminal.id, sessionRef });
+      expect(taskSession.body).toContain("model_request");
+      expect(taskSession.body).not.toMatch(/model_dispatch|dispatchRef/);
       await store.closeSession(project789.id);
       expect((await detail(ref)).json()).toMatchObject({ sessionStatus: "CLOSED", sessionRef });
       const reopened = await store.createSession(project789.id, "codex", undefined, terminal.expiresAt);
