@@ -8,6 +8,7 @@ import type {} from "@fastify/websocket";
 import { openOwnedTaskSession } from "./task-session-open.ts";
 import type { ServerAppDependencies } from "../app.ts";
 import { isPinnedSubstrateReview } from "../runner-route.ts";
+import { hashToken } from "../session.ts";
 import type { AgentSession } from "@ci-agent/shared";
 import { isDockerSessionSource, SessionActionError } from "../store.ts";
 import { XTERM_CSS_PATH, XTERM_JS_PATH, renderTerminalLinkErrorPage, renderTerminalPage, validateTerminalSessionLink } from "./operator-auth.ts";
@@ -23,8 +24,17 @@ export interface TaskSessionRouteDeps {
   taskForUser: RouteAccess["taskForUser"];
 }
 
+// Legacy terminals can reuse the same row ID on reopen. Usage reports refer
+// to one opening without publishing the ID used to close it.
+export function sessionOpeningRef(session: AgentSession) {
+  return hashToken(JSON.stringify(["session", session.taskId, session.id, session.createdAt])).slice(0, 16);
+}
+
 export function sessionSummary(session: AgentSession) {
-  return { id: session.id, status: session.status, expiresAt: session.expiresAt, gitlabUsername: session.gitlabUsername };
+  return {
+    id: session.id, sessionRef: sessionOpeningRef(session), status: session.status,
+    expiresAt: session.expiresAt, gitlabUsername: session.gitlabUsername,
+  };
 }
 
 export function registerTaskSessionRoutes(fastify: FastifyInstance, {

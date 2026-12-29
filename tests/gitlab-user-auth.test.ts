@@ -904,7 +904,7 @@ describe("GitLab OAuth user boundary", () => {
       });
       const ref = rangedProject.json().topTasks[0].taskRef;
       expect(ref).toBe(usageTaskRef(project789));
-      expect((await detail(ref)).json().requestCount).toBeNull();
+      expect((await detail(ref)).json()).toMatchObject({ requestCount: null, sessionStatus: null, sessionRef: null });
       for (const task of [project789, project456]) {
         await store.recordModelRequest(modelRequestReceipt(task.id, "task_token", 40, {
           result: "processed", responseId: "resp_private", totalTokens: 30,
@@ -918,7 +918,7 @@ describe("GitLab OAuth user boundary", () => {
       await store.bindSessionUser(project789.id, 42, "alice");
       const observed = await detail(ref);
       expect(observed.json()).toMatchObject({
-        authorizationSource: "project", sessionStatus: null,
+        authorizationSource: "project", sessionStatus: null, sessionRef: null,
         taskRef: ref, requestCount: 1, failureStage: "model", resources: { queueSlotHeld: false, runnerReceipt: "unconfirmed" },
         requests: [{ outcome: "processed", totalTokens: 30, durationMs: 40 }],
       });
@@ -927,13 +927,25 @@ describe("GitLab OAuth user boundary", () => {
       }
       accessLevels.set(789, 30);
       const own = await detail(ref);
+      const { sessionRef } = own.json();
+      expect(sessionRef).toMatch(/^[a-f0-9]{16}$/);
       expect(own.json().sessionStatus).toBe("OPEN");
+      expect(own.json().requests[0]).not.toHaveProperty("sessionRef");
       expect(own.body).not.toContain(terminal.id);
+      const taskSession = await app.inject({ url: `/api/tasks/${project789.id}`, headers: { cookie: sessionCookie } });
+      expect(taskSession.json().session).toMatchObject({ id: terminal.id, sessionRef });
       await store.closeSession(project789.id);
-      expect((await detail(ref)).json().sessionStatus).toBe("CLOSED");
+      expect((await detail(ref)).json()).toMatchObject({ sessionStatus: "CLOSED", sessionRef });
+      const reopened = await store.createSession(project789.id, "codex", undefined, terminal.expiresAt);
+      expect(reopened.id).toBe(terminal.id);
+      await store.bindSessionUser(project789.id, 42, "alice");
+      const nextOpening = (await detail(ref)).json().sessionRef;
+      expect(nextOpening).toMatch(/^[a-f0-9]{16}$/);
+      expect(nextOpening).not.toBe(sessionRef);
+      await store.closeSession(project789.id);
       await store.createSession(project789.id, "codex", undefined, new Date(Date.now() + 60_000).toISOString());
       await store.bindSessionUser(project789.id, 77, actor.username);
-      expect((await detail(ref)).json().sessionStatus).toBeNull();
+      expect((await detail(ref)).json()).toMatchObject({ sessionStatus: null, sessionRef: null });
       accessLevels.set(789, 20);
       expect((await detail(usageTaskRef(project456))).statusCode).toBe(404);
       const foreign = await detail(usageTaskRef(project456), project456.id);
