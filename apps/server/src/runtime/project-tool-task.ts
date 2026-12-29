@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { createTaskRedactor, type Task } from "@ci-agent/shared";
-import { ProjectToolNotStartedError, type ProjectToolBackend, type ProjectToolResult, type ProjectToolScope,
+import { PROJECT_TOOL_PREPARE_TIMEOUT_MS, ProjectToolNotStartedError, type ProjectToolBackend, type ProjectToolResult, type ProjectToolScope,
   type ProjectToolSession } from "@ci-agent/runner/src/project-tools.ts";
 import { z } from "zod";
 import type { ProjectToolEnvironment, ProjectTools } from "../project-tools.ts";
@@ -16,16 +16,26 @@ const path = z.string().min(1).max(4096).refine(text => !/[\x00-\x1f\\]/.test(te
 const files = z.array(z.object({ path, content: z.string().base64(), executable: z.boolean() }).strict()).max(50_000);
 const args = z.array(z.string().refine(value => !value.includes("\0"))).min(1).max(1024)
   .refine(argv => argv[0] && Buffer.byteLength(JSON.stringify(argv)) <= 64 * 1024);
+const selection = { env: identifier.optional(), fallback: identifier.optional(), use: z.record(identifier, version).optional() };
+const ticket = z.string().uuid();
+const environmentName = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
 const request = z.discriminatedUnion("op", [
   z.object({ op: z.literal("list") }).strict(),
-  z.object({ op: z.literal("run"), env: identifier.optional(), fallback: identifier.optional(), argv: args,
-    use: z.record(identifier, version).optional(), files }).strict(),
+  z.object({ op: z.literal("prepare"), ...selection, tool: environmentName.optional() }).strict(),
+  z.object({ op: z.literal("wait"), ticket }).strict(),
+  z.object({ op: z.literal("run"), ...selection, ticket: ticket.optional(), argv: args, files }).strict(),
   z.object({ op: z.literal("install"), env: identifier.optional(), tool: identifier, version, argv: args,
     // Source labels cannot carry URL credentials, query parameters or fragments into the task log.
     source: z.string().min(1).max(512).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:+_~-]*$/) }).strict(),
 ]);
 
 type Settings = Awaited<ReturnType<ProjectTools["forTask"]>>;
+type Command = z.infer<typeof request>;
+type Preparation = {
+  ticket: string; command: Extract<Command, { op: "prepare" }>; stop: AbortController;
+  result: Promise<ProjectToolResult>; budget: AbortSignal; idle?: NodeJS.Timeout;
+};
+type Reply = ProjectToolResult & { ticket?: string; ready?: boolean };
 type Prepared = { version: ToolVersion; available: string[]; session: ProjectToolSession; initialized: boolean; close(): Promise<void> };
 type Execution = {
   task: Task; runOwner: string; kind: ToolPartition["backend"]; backend: ProjectToolBackend;
@@ -43,6 +53,7 @@ export function canUseProjectTools(task: Task) {
 export const projectToolInstructions = [
   "Use project-run list to see confirmed environments, CI jobs, project pins and cached COMMAND=VERSION choices for environments already opened.",
   "Run project-run --env NAME [--fallback COMPATIBLE_NAME] -- COMMAND ARG... at the repository root. Use the environment matching the CI job. Without a job, prefer the project default, then the CI default, then match the command. Supply a confirmed compatible fallback when one exists.",
+  "Cold setup can take up to 10 minutes before the command starts. Allow time for setup and execution. Wait for the original process instead of starting a duplicate.",
   "The tool sees the current project files. Only authorized implementation tasks retain project edits. Do not pass secrets or use this to publish changes.",
   "If a tool is missing, first confirm its absence in the selected environment. Install it without asking for approval via project-run install --env NAME --tool COMMAND --version VERSION --source SOURCE -- INSTALLER ARG... . Use an allowed package source without credentials. This runs in a clean image without the project. Respect project pins. Select a saved version with --use COMMAND=VERSION.",
   "Only retry safe operations. Report each check, environment and result. Keep real check failures as failures. List unavailable checks separately as unverified with the reason. Never report an unexecuted check as passing.",
@@ -86,7 +97,9 @@ export function createProjectToolTask(input: Execution) {
   const lifetime = AbortSignal.any([input.signal, controller.signal]);
   const redactor = createTaskRedactor({ secrets: input.secrets ?? [] });
   const log = (message: string) => input.log(redactor.redact("[project-run] " + message));
-  let executing: Promise<ProjectToolResult> | undefined;
+  let executing: Promise<Reply> | undefined;
+  let preparing: Preparation | undefined;
+  let prepared: { ticket: string; command: Preparation["command"]; environment: string } | undefined;
 
   async function obtain(env: ProjectToolEnvironment, signal: AbortSignal, use?: Record<string, string>, add?: ToolRecipe) {
     const current = resources.get(env.name);
@@ -203,10 +216,7 @@ export function createProjectToolTask(input: Execution) {
     await log("未验证 " + message);
     return { stdout: "", stderr: "未验证 " + message + "\n", exitCode: 125 };
   };
-  async function execute(raw: unknown, signal: AbortSignal): Promise<ProjectToolResult> {
-    const parsed = request.safeParse(raw);
-    if (!parsed.success) return fail("工具参数或工作区文件不符合要求。");
-    const cmd = parsed.data;
+  async function execute(cmd: Exclude<Command, { op: "wait" }>, signal: AbortSignal, chosen?: string): Promise<ProjectToolResult> {
     if (cmd.op === "list") {
       const environments = settings.environments.map(({ name, image }) => ({ name, image,
         jobs: settings.candidates.find(c => c.image === image)?.jobs ?? [],
@@ -217,7 +227,8 @@ export function createProjectToolTask(input: Execution) {
         tools: settings.tools, discovery: settings.discovery, writable }) + "\n", stderr: "", exitCode: 0 };
     }
     // Check raw arguments before JSON escaping can hide a credential.
-    const parameters = cmd.op === "install" ? [cmd.tool, cmd.version, cmd.source, ...cmd.argv] : cmd.argv;
+    const parameters = cmd.op === "install" ? [cmd.tool, cmd.version, cmd.source, ...cmd.argv]
+      : cmd.op === "prepare" ? [cmd.tool ?? ""] : cmd.argv;
     if (parameters.some(value => redactor.redact(value) !== value)) return fail("工具参数不得包含密钥。");
     const initial = cmd.env ?? settings.defaultEnvironment;
     const selected = settings.environments.find(env => env.name === initial);
@@ -241,21 +252,25 @@ export function createProjectToolTask(input: Execution) {
       }
     }
     const defaultFallback = !cmd.env && initial !== ciDefaultEnvironment ? ciDefaultEnvironment : undefined;
-    const alternate = settings.environments.find(env => env !== selected && env.name === (cmd.fallback ?? defaultFallback ?? cmd.argv[0]));
-    const command = cmd.argv[0].split("/").pop() || "command";
-    const target = /^(make|go|helm|npm|pnpm|yarn|cargo|dotnet)$/.test(command) && /^[a-zA-Z][a-zA-Z0-9_.-]{0,62}$/.test(cmd.argv[1] ?? "")
-      ? " " + cmd.argv[1] : "";
+    const argv = cmd.op === "prepare" ? [cmd.tool ?? "tool"] : cmd.argv;
+    const alternate = settings.environments.find(env => env !== selected && env.name === (cmd.fallback ?? defaultFallback ??
+      (cmd.op === "prepare" ? cmd.tool : argv[0])));
+    const command = argv[0].split("/").pop() || "command";
+    const target = /^(make|go|helm|npm|pnpm|yarn|cargo|dotnet)$/.test(command) && /^[a-zA-Z][a-zA-Z0-9_.-]{0,62}$/.test(argv[1] ?? "")
+      ? " " + argv[1] : "";
     const label = redactor.redact(command.replace(/[^A-Za-z0-9_+.-]/g, "_").slice(0, 64) + target);
     const attempted: string[] = [];
-    for (const env of [selected, alternate]) {
+    for (const env of chosen && chosen === alternate?.name ? [alternate] : [selected, alternate]) {
       if (!env) continue;
       attempted.push(env.name);
-      const ready = signal.aborted ? undefined : await obtain(env, signal, cmd.use).catch(() => undefined);
+      const ready = signal.aborted ? undefined : chosen === env.name ? resources.get(env.name)
+        : await obtain(env, signal, cmd.use).catch(() => undefined);
       // Only report a fallback once we have actually tried preparing it.
-      if (env === alternate && selected && !signal.aborted) {
+      if (env === alternate && selected && chosen !== env.name && !signal.aborted) {
         await log(selected.name + " 准备失败，改用 " + env.name + " 复试。");
       }
       if (ready && !signal.aborted) {
+        if (cmd.op === "prepare") return { stdout: env.name, stderr: "", exitCode: 0 };
         try {
           const result = await ready.session.run({ files: cmd.files, argv: cmd.argv,
             initialize: ready.initialized ? undefined : env.initialize, writable, signal });
@@ -280,14 +295,84 @@ export function createProjectToolTask(input: Execution) {
     return fail(label + (attempted.length ? " 在 " + attempted.join("、") + " 准备或初始化失败。" : " 没有可用的已确认兼容环境。"));
   }
 
+  // End each signed request well inside its credential window. Only the
+  // environment survives a wait, never a queued command or project snapshot.
+  async function waitForEnvironment(job: Preparation, client: AbortSignal): Promise<Reply> {
+    clearTimeout(job.idle);
+    const signal = AbortSignal.any([client, job.budget]);
+    let wake!: () => void;
+    const poll = new Promise<undefined>(resolve => { wake = () => resolve(undefined); });
+    const cancel = () => {
+      job.stop.abort(signal.reason);
+      wake();
+      // A late open may still own a lease. Keep the job until cleanup can see it.
+      void job.result.finally(() => { if (preparing === job) preparing = undefined; });
+    };
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    const timer = setTimeout(wake, 45_000);
+    try {
+      const result = await Promise.race([job.result, poll]);
+      if (signal.aborted) {
+        // execute records the attempted environments once the backend settles.
+        const reason = signal.reason?.name === "TimeoutError" ? "超时" : "已取消";
+        return { stdout: "", stderr: "未验证 环境准备" + reason + "，命令未启动。\n", exitCode: 125 };
+      }
+      if (!result) {
+        job.idle = setTimeout(cancel, 30_000);
+      } else {
+        preparing = undefined;
+        if (result.exitCode !== 0) return result;
+        prepared = { ticket: job.ticket, command: job.command, environment: result.stdout };
+      }
+      return { stdout: "", stderr: "", exitCode: 0, ticket: job.ticket, ready: !!result };
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+    }
+  }
+
+  async function dispatch(raw: unknown, signal: AbortSignal): Promise<Reply> {
+    const parsed = request.safeParse(raw);
+    if (!parsed.success) return fail("工具参数或工作区文件不符合要求。");
+    const cmd = parsed.data;
+    if (cmd.op === "wait") {
+      if (!preparing || preparing.ticket !== cmd.ticket || preparing.stop.signal.aborted) {
+        return fail("环境准备请求已失效，命令未启动。");
+      }
+      return waitForEnvironment(preparing, signal);
+    }
+    if (preparing) return fail("环境正在准备，命令未启动。");
+    if (cmd.op === "list") return execute(cmd, signal);
+    const previous = prepared;
+    prepared = undefined;
+    if (cmd.op === "prepare") {
+      const stop = new AbortController();
+      const budget = AbortSignal.any([lifetime, stop.signal, AbortSignal.timeout(PROJECT_TOOL_PREPARE_TIMEOUT_MS)]);
+      const result = execute(cmd, budget).catch(() => ({ stdout: "", stderr: "未验证 环境准备失败，命令未启动。\n", exitCode: 125 }));
+      preparing = { ticket: randomUUID(), command: cmd, result, stop, budget };
+      return waitForEnvironment(preparing, signal);
+    }
+    if (cmd.op === "run" && cmd.ticket) {
+      const prior = previous?.command;
+      const hint = !cmd.fallback && environmentName.safeParse(cmd.argv[0]).success ? cmd.argv[0] : undefined;
+      if (!previous || !prior || cmd.ticket !== previous.ticket || cmd.env !== prior.env || cmd.fallback !== prior.fallback ||
+          hint !== prior.tool || !isDeepStrictEqual(cmd.use, prior.use)) return fail("环境准备请求已失效，命令未启动。");
+      return execute(cmd, signal, previous.environment);
+    }
+    return execute(cmd, signal);
+  }
+
   return {
-    async run(raw: unknown, signal: AbortSignal) {
+    async run(raw: unknown, signal: AbortSignal): Promise<Reply> {
       if (executing || lifetime.aborted) return fail("环境正在使用或任务已结束。");
-      executing = execute(raw, AbortSignal.any([lifetime, signal]));
+      executing = dispatch(raw, AbortSignal.any([lifetime, signal]));
       try { return await executing; } finally { executing = undefined; }
     },
     async close() {
       controller.abort();
+      clearTimeout(preparing?.idle);
+      await preparing?.result;
       await executing?.catch(() => {});
       await Promise.allSettled(Array.from(resources.values(), ready => ready.close()));
       resources.clear();

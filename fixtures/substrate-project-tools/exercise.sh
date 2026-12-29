@@ -21,7 +21,8 @@ trap cleanup EXIT
 docker run --rm --network none -w /src -e GOTOOLCHAIN=local -e CGO_ENABLED=0 \
   --mount "type=bind,src=$PWD/docker/substrate-codex-runner,dst=/src,readonly" \
   --mount "type=bind,src=$work/host/usr/local/bin,dst=/out" golang:1.27-bookworm \
-  go build -trimpath -o /out/project-tool-host ./project-tool-host
+  go build -trimpath -o /out/ ./project-tool-host ./project-run
+mv "$work/host/usr/local/bin/project-run" "$work/project-run"
 docker tag golang:1.27-bookworm "$registry/fixture/go:current"
 docker push --platform linux/amd64 "$registry/fixture/go:current"
 install -m 755 "$(command -v helm)" "$work/helm/helm"
@@ -68,5 +69,5 @@ router=$!
 for component in api router; do
   timeout 40 bash -ec 'until grep -q "^Forwarding from " "$1"; do sleep 1; done' bash "$identity/$component.log"
 done
-pnpm exec tsx fixtures/substrate-project-tools/verify.mts "$registry/fixture/host@$host_digest" |
+pnpm exec tsx fixtures/substrate-project-tools/verify.mts "$registry/fixture/host@$host_digest" "$work/project-run" |
   tee "$RUNNER_TEMP/tool-receipt/events.jsonl"

@@ -1,3 +1,6 @@
+/** Shared across preparation steps. The caller's task/operation signal may expire sooner. */
+export const PROJECT_TOOL_PREPARE_TIMEOUT_MS = 600_000;
+
 /** Trusted pull-side references. Never serialize these into the tool container or task CLI. */
 export interface ProjectToolPullCredential {
   id: string;

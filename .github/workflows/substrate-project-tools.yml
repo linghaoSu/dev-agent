@@ -10,6 +10,8 @@ on:
       - 'docker/substrate-codex-runner.Dockerfile'
       - 'docker/substrate-codex-runner/go.mod'
       - 'docker/substrate-codex-runner/internal/toolpath/**'
+      - 'docker/substrate-codex-runner/project-run/**'
+      - 'docker/substrate-review/project-tool-socket.ts'
       - 'docker/substrate-codex-runner/project-tool-host/**'
       - 'packages/runner/src/*project-tool*.ts'
       - 'packages/runner/src/substrate/control.*'

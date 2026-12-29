@@ -144,8 +144,10 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
   }
 
   async function launch(template: SubstrateMetadata, scope: ProjectToolScope, signal: AbortSignal, offline: boolean, sourceTag?: SubstrateMetadata) {
+    signal.throwIfAborted();
     const ref = { atespace, name: "ci-tool-run-" + randomUUID() };
-    const actor = await control.createActor({ metadata: ref, actorTemplate: template, sourceTag }, signal);
+    // Keep the bounded create RPC alive long enough to receive the UID needed for cleanup.
+    const actor = await control.createActor({ metadata: ref, actorTemplate: template, sourceTag }, cleanup());
     const metadata = actor.metadata;
     if (metadata.atespace !== ref.atespace || metadata.name !== ref.name || !uuid.test(metadata.uid)) {
       throw new Error("Project tool Actor creation not confirmed");
@@ -158,12 +160,15 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
     let channel: ReturnType<typeof projectToolChannel> | undefined;
     try {
       untrack = await scope.track?.(ref.name, metadata.uid);
-      const { actor: running } = await control.startActor(metadata, offline ? [] : rules, signal);
+      signal.throwIfAborted();
+      const { actor: running } = await control.startActor(metadata, offline ? [] : rules, signal, "project-tool");
+      signal.throwIfAborted();
       if (running.status.state !== 2 || running.metadata.uid !== metadata.uid || running.actorTemplate.name !== template.name ||
           running.actorTemplate.atespace !== atespace || running.sourceTag?.name !== sourceTag?.name ||
           running.sourceTag?.atespace !== sourceTag?.atespace) throw new Error("Unexpected project Actor identity");
       channel = projectToolChannel(await options.readEndpoint(), metadata);
       await channel.ready(signal);
+      signal.throwIfAborted();
       let closing: Promise<void> | undefined;
       return { metadata, channel, close() {
         channel!.close();
@@ -223,7 +228,7 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
       try {
         const digest = await withProjectToolPullConfig(image, pullCredential, async dir => {
           const { stdout } = await docker("docker", ["--config", dir, "manifest", "inspect", "--verbose", image],
-            { signal, timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
+            { signal, timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024 });
           return projectManifestDigest(JSON.parse(stdout), platform);
         });
         if (immutable) anonymousPins.set(image, digest);
@@ -270,8 +275,11 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
           const saved = await control.checkpointActor(source.metadata, signal);
           const current = saved.status.snapshots?.find(s => s.generation === saved.status.lastAssignedGeneration);
           if (current?.fidelity !== rootfs) throw new Error("ROOTFS checkpoint unavailable");
+          signal.throwIfAborted();
           attemptedCopy = true;
-          const tag = await control.createPrivateRootfsTag(tagRef, saved.metadata, template.uid, signal);
+          // Finish the bounded copy before deciding whether this attempt must delete its Tag.
+          const tag = await control.createPrivateRootfsTag(tagRef, saved.metadata, template.uid, cleanup());
+          signal.throwIfAborted();
           const id = [tagRef.name, tag.metadata.uid, template.uid].join(":");
           missReason = "ROOTFS 恢复验证失败，已在本次任务重新预热";
           const digests = await coldVerify({ id, scope, signal }, verify, tools);

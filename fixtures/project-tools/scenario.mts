@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+import { serveProjectTools } from "../../docker/substrate-review/project-tool-socket.ts";
 import { createProjectToolTask } from "../../apps/server/src/runtime/project-tool-task.ts";
 import type { ProjectToolBackend, ProjectToolPullCredential, ProjectToolReference, ProjectToolSession } from "../../packages/runner/src/project-tools.ts";
 
@@ -20,10 +25,10 @@ const tools = ["golangci-lint"];
 
 /** Exercise two tool environments on identical, entirely synthetic task snapshots. */
 export async function verifyToolScenario(backend: ProjectToolBackend, input: {
-  kind: Execution["kind"]; image: string; helmImage: string; network?: string; installLint: string;
+  kind: Execution["kind"]; cli: string; image: string; helmImage: string; network?: string; installLint: string;
   pullCredential?: ProjectToolPullCredential; disconnect(): Promise<void>;
 }) {
-  const signal = AbortSignal.timeout(360_000);
+  const signal = AbortSignal.timeout(720_000);
   const artifacts: ProjectToolReference[] = [];
   const evidence: object[] = [];
   async function prepare(environment: string, image: string, script: string, probe: string, tools: string[] = [],
@@ -44,11 +49,13 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     evidence.push({ environment, digest, bytes: artifact.bytes, installed: artifact.digests, incremental: !!parent });
     return { ...ref, bytes: artifact.bytes, digests: artifact.digests, fullScript };
   }
-  // Reuse the published fixture on both backends. Only the command deadline
-  // is injected, after a real resolve, cold verification and session open.
-  async function verifyPreparationDeadline(first: Awaited<ReturnType<typeof prepare>>) {
+  // Inject latency before a real open. Manual runs cross the former five-minute
+  // transport deadline, PRs exercise the same continuation at the first poll.
+  async function verifyPreparation(first: Awaited<ReturnType<typeof prepare>>, slow: boolean) {
     const { projectId, environment, image, baseDigest, version, pullCredential } = first.scope;
-    const taskId = "MR-deadline";
+    const taskId = slow ? "MR-cold" : "MR-deadline";
+    const holdMs = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" ? 305_000 : 46_000;
+    const requests: string[] = [];
     const deadline = new AbortController();
     const resources = new Set<string>();
     const leases = new Set<string>();
@@ -88,9 +95,10 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
         ...backend,
         async prepare() { return assert.fail("must reuse the first artifact"); },
         async open(ref) {
+          if (slow) await delay(holdMs, undefined, { signal: ref.signal });
           const session = await backend.open(ref);
           opens++;
-          deadline.abort(new DOMException("private fixture detail", "TimeoutError"));
+          if (!slow) deadline.abort(new DOMException("private fixture detail", "TimeoutError"));
           return { close: () => session.close(), async run(request) {
             dispatched.push(request.argv[0]);
             assert.equal(request.writable, false);
@@ -99,7 +107,41 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
         },
       },
     });
-    try {
+    async function checkCLI() {
+      const root = await mkdtemp("/tmp/tool-cold-");
+      const socket = root + "/run.sock";
+      const exec = promisify(execFile);
+      const close = await serveProjectTools(socket, async (body, client) => {
+        const command = body as { op: string; files?: unknown; argv?: unknown; ticket?: string };
+        requests.push(command.op);
+        if (command.op !== "run") {
+          assert.equal(command.argv, undefined);
+          assert.equal(command.files, undefined);
+          assert.deepEqual(dispatched, []);
+        }
+        return task.run(body, client);
+      });
+      try {
+        const cwd = await mkdtemp(root + "/repo-");
+        await exec("git", ["init", "-q"], { cwd, signal });
+        await writeFile(cwd + "/main.go", "package demo\n");
+        const response = await exec(input.cli, ["--env", environment, "--", "cat", "/etc/fixture-go.conf"], {
+          cwd, signal, env: { PATH: process.env.PATH, CI_AGENT_PROJECT_TOOL_SOCKET: socket },
+        });
+        assert.equal(response.stdout, "retained\n");
+        assert.equal(response.stderr, "[project-run] go cat exit=0\n");
+        assert.equal(requests[0], "prepare");
+        assert.equal(requests.at(-1), "run");
+        assert.ok(requests.length >= Math.floor(holdMs / 45_000) + 2);
+        assert.ok(requests.slice(1, -1).every(op => op === "wait"));
+        assert.deepEqual(dispatched, ["cat"]);
+        assert.equal(opens, 1);
+      } finally {
+        await close();
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+    async function checkDeadline() {
       const request = { op: "run", env: environment, files: [go(1)] };
       const cancelled = await task.run({ ...request, argv: ["pwd"] }, deadline.signal);
       const reason = "未验证 go pwd 环境准备超时，命令未启动。";
@@ -115,11 +157,15 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
       assert.equal(logs.at(-1), "[project-run] go sh 退出码 125");
       assert.deepEqual(dispatched, ["cat", "sh"]);
       assert.equal(opens, 1);
+    }
+    try {
+      if (slow) await checkCLI();
+      else await checkDeadline();
     } finally {
       await task.close();
     }
     assert.deepEqual([resources.size, leases.size], [0, 0]);
-    evidence.push({ taskId, environment, deadline: "after-open", opens, dispatched, logs,
+    evidence.push({ taskId, environment, ...(slow ? { holdMs, requests } : { deadline: "after-open" }), opens, dispatched, logs,
       remainingResources: resources.size, remainingLeases: leases.size });
   }
   async function withTool(ref: ProjectToolReference, taskId: string, action: (session: ProjectToolSession) => Promise<void>) {
@@ -138,7 +184,8 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
   }
   try {
     const first = await prepare("go", input.image, "go version; echo retained > /etc/fixture-go.conf; chmod 644 /etc/fixture-go.conf", firstLayer);
-    await verifyPreparationDeadline(first);
+    await verifyPreparation(first, false);
+    await verifyPreparation(first, true);
     const helm = await prepare("helm", input.helmImage, "helm version --short", "helm version --short");
     const initial = { files: original, writable: true, signal };
     await withTool(first, "MR-A", async session => {

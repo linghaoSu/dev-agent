@@ -13,11 +13,14 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 )
 
 const maxBytes = 48 << 20
+
+var environmentName = regexp.MustCompile("^[a-z][a-z0-9_-]{0,31}$")
 
 type file struct {
 	Path       string `json:"path"`
@@ -35,6 +38,7 @@ type request struct {
 	Version  string            `json:"version,omitempty"`
 	Source   string            `json:"source,omitempty"`
 	Files    *[]file           `json:"files,omitempty"`
+	Ticket   string            `json:"ticket,omitempty"`
 }
 
 type result struct {
@@ -43,6 +47,8 @@ type result struct {
 	ExitCode *int     `json:"exitCode"`
 	Files    []file   `json:"files"`
 	Deleted  []string `json:"deleted"`
+	Ticket   string   `json:"ticket"`
+	Ready    bool     `json:"ready"`
 }
 
 func parse(args []string) (request, error) {
@@ -80,7 +86,7 @@ func parse(args []string) (request, error) {
 	return r, nil
 }
 
-func send(socket string, r request) (result, error) {
+func send(ctx context.Context, socket string, r request) (result, error) {
 	var res result
 	payload, err := json.Marshal(r)
 	if err != nil || len(payload) > maxBytes {
@@ -94,7 +100,12 @@ func send(socket string, r request) (result, error) {
 		}},
 	}
 	defer client.CloseIdleConnections()
-	resp, err := client.Post("http://task/", "application/json", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://task/", bytes.NewReader(payload))
+	if err != nil {
+		return res, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
 	if err != nil {
 		return res, errors.New("project tool channel unavailable, do not replay a write")
 	}
@@ -105,6 +116,36 @@ func send(socket string, r request) (result, error) {
 		return res, errors.New("project tool result unavailable, do not replay a write")
 	}
 	return res, nil
+}
+
+// Each wait gets a new signed request. Never send the checkout or arguments
+// during preparation, and never retry a command after it has been submitted.
+func prepare(socket string, r request) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	step := request{Op: "prepare", Env: r.Env, Fallback: r.Fallback, Use: r.Use}
+	if r.Fallback == "" && environmentName.MatchString(r.Argv[0]) {
+		step.Tool = r.Argv[0]
+	}
+	for {
+		res, err := send(ctx, socket, step)
+		if ctx.Err() != nil {
+			return "", errors.New("环境准备超时，命令未启动")
+		}
+		if err != nil {
+			return "", errors.New("环境准备中断，命令未启动")
+		}
+		if *res.ExitCode != 0 && res.Stderr != "" {
+			return "", errors.New(strings.TrimPrefix(strings.TrimSpace(res.Stderr), "未验证 "))
+		}
+		if *res.ExitCode != 0 || res.Ticket == "" || (step.Ticket != "" && step.Ticket != res.Ticket) {
+			return "", errors.New("环境准备未确认，命令未启动")
+		}
+		if res.Ready {
+			return res.Ticket, nil
+		}
+		step = request{Op: "wait", Ticket: res.Ticket}
+	}
 }
 
 func run(args []string) (int, error) {
@@ -132,13 +173,17 @@ func run(args []string) (int, error) {
 			return 125, err
 		}
 		defer root.Close()
+		r.Ticket, err = prepare(socket, r)
+		if err != nil {
+			return 125, err
+		}
 		files, err := snapshot(root, dir)
 		if err != nil {
 			return 125, err
 		}
 		r.Files = &files
 	}
-	res, err := send(socket, r)
+	res, err := send(context.Background(), socket, r)
 	if err != nil {
 		return 125, err
 	}

@@ -115,7 +115,7 @@ function fixture(opts: { fidelity?: number; loseRoot?: boolean; failCheckpoint?:
       replaceHeaders: [{ header: "Authorization", credentialUri: "fixture-secret" }],
     } } }],
   });
-  return { backend, templates, actors, tags, launches, warms, calls, deletedTags, scripts };
+  return { backend, control, templates, actors, tags, launches, warms, calls, deletedTags, scripts };
 }
 
 describe("Substrate project tool environments", () => {
@@ -257,6 +257,45 @@ describe("Substrate project tool environments", () => {
     expect(actors.size).toBe(0);
     await task.close();
     await backend.remove({ id, scope, signal });
+  });
+
+  it.each(["create", "resume", "copy"])("reclaims an interrupted %s without fallback or command dispatch", async phase => {
+    const { backend, control, actors, tags, calls, deletedTags, warms } = fixture();
+    const stop = new AbortController();
+    const release = vi.fn(async () => {});
+    const tracked = { ...scope, track: async () => release };
+    const start = vi.spyOn(control, "startActor");
+    if (phase === "create") {
+      const create = control.createActor;
+      vi.spyOn(control, "createActor").mockImplementationOnce(async (spec, signal) => {
+        const actor = await create(spec, signal);
+        stop.abort();
+        signal?.throwIfAborted(); // The control plane has already persisted the Actor.
+        return actor;
+      });
+    } else if (phase === "resume") {
+      start.mockImplementationOnce(async () => {
+        stop.abort();
+        throw stop.signal.reason;
+      });
+    } else {
+      const copy = control.createPrivateRootfsTag;
+      vi.spyOn(control, "createPrivateRootfsTag").mockImplementationOnce(async (...args) => {
+        const tag = await copy(...args);
+        stop.abort();
+        args[3]?.throwIfAborted();
+        return tag;
+      });
+    }
+    await expect(backend.prepare({ ...input, signal: stop.signal, scope: tracked })).rejects.toMatchObject({ name: "AbortError" });
+    expect(start).toHaveBeenCalledTimes(phase === "create" ? 0 : 1);
+    if (phase !== "create") expect(start).toHaveBeenCalledWith(expect.anything(), publicRules, stop.signal, "project-tool");
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(actors.size).toBe(0);
+    expect(tags.size).toBe(0);
+    expect(deletedTags).toHaveLength(phase === "copy" ? 1 : 0);
+    expect(warms).toHaveLength(phase === "copy" ? 1 : 0);
+    expect(calls).toHaveLength(0);
   });
 
   it("tracks each producer, offline verifier and task Actor before start and untracks after confirmed deletion", async () => {

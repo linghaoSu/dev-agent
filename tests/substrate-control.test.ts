@@ -381,6 +381,10 @@ describe("Substrate cold ResumeActor", () => {
         budgets.push(Number(call.getDeadline()) - Date.now());
         done(null, actor);
       },
+      CreateActorEgressPolicy(call: grpc.ServerUnaryCall<unknown, unknown>, done: grpc.sendUnaryData<unknown>) {
+        budgets.push(Number(call.getDeadline()) - Date.now());
+        done(null, policy);
+      },
       ResumeActor(call: grpc.ServerUnaryCall<unknown, unknown>, done: grpc.sendUnaryData<unknown>) {
         budgets.push(Number(call.getDeadline()) - Date.now());
         call.once("cancelled", () => cancelled.resolve());
@@ -417,19 +421,31 @@ describe("Substrate cold ResumeActor", () => {
     expect(budgets).toHaveLength(2);
   });
 
-  it("keeps a caller-supplied deadline even during a cold restore", async () => {
+  it("extends only the project tool ResumeActor RPC, keeping identity and policy calls short", async () => {
+    const resumed = client.startActor(metadata, rules, undefined, "project-tool");
+    await started.promise;
+    expect(budgets).toHaveLength(3);
+    expect(budgets[0]).toBeLessThanOrEqual(31_000);
+    expect(budgets[1]).toBeLessThanOrEqual(31_000);
+    expect(budgets[2]).toBeGreaterThan(590_000);
+    expect(budgets[2]).toBeLessThanOrEqual(601_000);
+    finish();
+    await expect(resumed).resolves.toMatchObject({ actor, resumed: true });
+  });
+
+  it.each([undefined, "project-tool"] as const)("keeps a caller-supplied deadline during a cold restore (%s)", async purpose => {
     client.close();
     client = new SubstrateControlClient({ address, insecure: true, rpcTimeoutMs: 1000 });
-    await expect(client.resumeActor(ref)).rejects.toMatchObject({ code: grpc.status.DEADLINE_EXCEEDED });
+    await expect(client.resumeActor(ref, undefined, purpose)).rejects.toMatchObject({ code: grpc.status.DEADLINE_EXCEEDED });
     await cancelled.promise;
     expect(budgets).toHaveLength(1);
   });
 
-  it.each(["task", "shutdown"])("cancels an in-flight restore on %s without waiting for the RPC budget", async reason => {
+  it.each(["task", "shutdown", "project-tool"])("cancels an in-flight restore on %s without waiting for the RPC budget", async reason => {
     const stop = new AbortController();
-    const resumed = client.resumeActor(ref, stop.signal);
+    const resumed = client.resumeActor(ref, stop.signal, reason === "project-tool" ? reason : undefined);
     await started.promise;
-    if (reason === "task") stop.abort();
+    if (reason !== "shutdown") stop.abort();
     else client.close();
     await expect(resumed).rejects.toMatchObject({ name: "AbortError" });
     await cancelled.promise;

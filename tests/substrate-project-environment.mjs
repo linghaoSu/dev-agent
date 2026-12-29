@@ -35,6 +35,8 @@ const runId = randomUUID(), actorUid = randomUUID();
 const live = process.argv[2] === "ordinary";
 const toolsMode = process.argv[2] === "project-tools";
 let toolRequests = 0;
+const toolNonces = new Set();
+const toolTicket = "3c44ac3e-fc62-4879-b0c2-c02b3cd7cbef";
 let blockedTools = 0;
 let releaseModel;
 const progressReceived = new Promise(resolve => { releaseModel = resolve; });
@@ -213,7 +215,14 @@ if (shell) {
       const envelope = JSON.parse(init.body);
       assert.equal(envelope.targetSha, targetSha);
       assert.match(envelope.nonce, /^[0-9a-f-]{36}$/);
-      assert.deepEqual(envelope.command, { op: "run", env: "go", argv: ["make", "go-lint"],
+      toolNonces.add(envelope.nonce);
+      assert.equal(toolNonces.size, toolRequests);
+      if (toolRequests <= 2) {
+        assert.deepEqual(envelope.command, toolRequests === 1 ? { op: "prepare", env: "go", tool: "make" }
+          : { op: "wait", ticket: toolTicket });
+        return Response.json({ stdout: "", stderr: "", exitCode: 0, ticket: toolTicket, ready: toolRequests === 2 });
+      }
+      assert.deepEqual(envelope.command, { op: "run", ticket: toolTicket, env: "go", argv: ["make", "go-lint"],
         files: [{ path: "main.go", content: Buffer.from("changed").toString("base64"), executable: false }] });
       return Response.json({ stdout: "SHELL_CONFIRMED", stderr: "", exitCode: 0 });
     }
@@ -260,7 +269,7 @@ if (shell) {
     assert.equal(calls, live || toolsMode ? 2 : 1);
     if (toolsMode) {
       assert.equal(blockedTools, 4);
-      assert.equal(toolRequests, 1);
+      assert.equal(toolRequests, 3);
       assert(confirmed);
       assert(!existsSync("/run/ci-agent-output/project-tools.sock"));
     }

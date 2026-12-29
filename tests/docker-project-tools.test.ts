@@ -53,9 +53,11 @@ it("pins the pulled digest, allowing an offline hit only for that exact anonymou
   const pulls: string[] = [];
   exec.mockImplementation((_cmd: string, args: string[], options: { env: NodeJS.ProcessEnv }, done: DockerCallback) => {
     if (args[0] === "pull") {
+      expect(options).toMatchObject({ timeout: 600_000, killSignal: "SIGKILL" });
       pulls.push(args.at(-1)!);
       done(online ? null : new Error(auth), "Digest: " + digest + "\n", auth);
     } else {
+      expect(options).toMatchObject({ timeout: 300_000 });
       expect(args.at(-1)).toBe(pinned.image);
       expect(options.env.DOCKER_CONFIG).not.toBe(pullCredential.dockerConfigDir);
       done(null, JSON.stringify({ Id: baseId, Size: 1234, Config: {} }), "");
@@ -69,6 +71,77 @@ it("pins the pulled digest, allowing an offline hit only for that exact anonymou
   await expect(backend.resolve({ ...pinned, pullCredential })).rejects.toThrow(/^Docker project tool pull failed$/);
   await expect(createDockerProjectTools().resolve(pinned)).rejects.toThrow("pull failed");
   expect(pulls).toEqual([tagged.image, tagged.image, pinned.image, pinned.image]);
+});
+
+it("keeps the caller's shorter cancellation on a cold pull and discards its private config", async () => {
+  const stop = new AbortController();
+  const pullCredential = await credential();
+  const commands: string[] = [];
+  let dir = "";
+  exec.mockImplementation((_cmd: string, args: string[], options: { env: NodeJS.ProcessEnv; signal: AbortSignal }, done: DockerCallback) => {
+    commands.push(args[0]);
+    dir = options.env.DOCKER_CONFIG!;
+    expect(options.signal).toBe(stop.signal);
+    stop.abort();
+    done(new Error(auth), "", "");
+    return {};
+  });
+  await expect(createDockerProjectTools().resolve({ image: repository, pullCredential, signal: stop.signal }))
+    .rejects.toThrow(/^Docker project tool pull failed$/);
+  expect(commands).toEqual(["pull"]);
+  expect(dir).not.toBe(pullCredential.dockerConfigDir);
+  await expect(stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each(["create", "start", "commit"])("reclaims the exact Docker resources if cancelled during %s", async phase => {
+  const stop = new AbortController();
+  const uid = "c".repeat(64);
+  const forget = vi.fn(async () => {});
+  const scope = { image: repository, projectId: 1, environment: "go", taskId: "task", writable: false,
+    baseDigest: digest, version: "a".repeat(64), track: async () => forget };
+  const events: string[] = [];
+  let name = "";
+  let tag = "";
+  exec.mockImplementation((_cmd: string, args: string[], options: { signal?: AbortSignal }, done: DockerCallback) => {
+    if (args[0] === "image" && args[1] === "inspect") {
+      done(null, JSON.stringify({ Id: baseId, Size: 1, Config: {} }), "");
+      return {};
+    }
+    if (args[0] === "container") {
+      done(null, JSON.stringify({ Id: uid, Name: "/" + name }), "");
+      return {};
+    }
+    events.push(args[0]);
+    if (args[0] === phase) stop.abort();
+    if (args[0] === "create") {
+      name = args[args.indexOf("--name") + 1];
+      expect(options.signal).toBeUndefined();
+      done(null, uid, "");
+    } else if (args[0] === "start") {
+      expect(options.signal).toBe(stop.signal);
+      expect(options).toMatchObject({ timeout: 600_000, killSignal: "SIGKILL" });
+      done(stop.signal.aborted ? new Error("aborted") : null, "", "");
+    } else if (args[0] === "commit") {
+      tag = args.at(-1)!;
+      expect(options.signal).toBeUndefined();
+      done(null, "sha256:" + "d".repeat(64), "");
+    } else {
+      expect(options.signal?.aborted).not.toBe(true);
+      if (args[0] === "rm") expect(args.at(-1)).toBe(uid);
+      else {
+        expect(args.slice(0, 3)).toEqual(["image", "rm", "--no-prune"]);
+        expect(args.at(-1)).toMatch(/^ci-agent-project-tool:/);
+        if (tag) expect(args.at(-1)).toBe(tag);
+      }
+      done(null, "", "");
+    }
+    return {};
+  });
+  await expect(createDockerProjectTools().prepare({ baseId, scope, script: ":", verify: ":", signal: stop.signal }))
+    .rejects.toMatchObject(phase === "start" ? { message: "Docker project tool start failed" } : { name: "AbortError" });
+  expect(events).toEqual(phase === "create" ? ["create", "rm"]
+    : phase === "start" ? ["create", "start", "rm", "image"] : ["create", "start", "commit", "rm", "image"]);
+  expect(forget).toHaveBeenCalledOnce();
 });
 
 it("reclaims only the recorded full ID with its original tool name and accepts an already-removed resource", async () => {
