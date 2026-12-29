@@ -265,6 +265,7 @@ export interface GitLabProject extends GitLabProjectPermissions {
   id: number;
   name?: string;
   path_with_namespace: string;
+  container_registry_image_prefix?: string | null;
   web_url?: string;
   archived?: boolean;
   default_branch?: string | null;
@@ -908,6 +909,13 @@ export class GitLabClient {
     const response = await this.request(`/projects/${projectId}/search?${params}`, { signal });
     const hits = JSON.parse(await readBodyUpTo(response, 1024 * 1024)) as { path: string; startline?: number }[];
     return hits.map(hit => ({ path: hit.path, start: hit.startline }));
+  }
+
+  /** Resolve includes at this exact commit, without a pipeline simulation on the default branch. */
+  async getCiLint(projectId: number, commitSha: string, signal?: AbortSignal): Promise<unknown> {
+    const params = new URLSearchParams({ content_ref: commitSha, include_jobs: "true" });
+    const response = await this.request(`/projects/${projectId}/ci/lint?${params}`, { signal, redirect: "error" });
+    return JSON.parse(await readBodyUpTo(response, 2 * 1024 * 1024, true));
   }
 
   async getProjectFileRaw(projectId: number | string, filePath: string, ref: string): Promise<string> {

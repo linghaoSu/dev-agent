@@ -59,7 +59,9 @@ message Volume {
   string name = 1;
   DurableDirVolumeSource durable_dir = 2;
   SystemInfoVolumeSource system_info = 4;
+  ImageVolumeSource image = 5;
 }
+message ImageVolumeSource { string reference = 1; }
 message DurableDirVolumeSource {}
 message SystemInfoVolumeSource { repeated SystemInfoDataSource data_sources = 1; }
 message SystemInfoDataSource {

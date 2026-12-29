@@ -879,9 +879,25 @@ function isStandaloneResultMarker(message: string): boolean {
   return result === "fixed" || result === "refused";
 }
 
+function projectToolReport(logs: Array<Pick<AgentLog, "message" | "stream">>): string[] {
+  const ran: string[] = [];
+  const unavailable = new Set<string>();
+  for (const { message, stream } of logs) {
+    if (stream !== "system" || !message.startsWith("[project-run] ")) continue;
+    const line = message.slice("[project-run] ".length);
+    // Only server-generated summaries belong in the note. Exclude arguments, install sources and script output.
+    if (/^[a-z][a-z0-9_-]{0,31} [a-zA-Z0-9_+. -]{1,128} 退出码 \d{1,3}$/.test(line) ||
+        /^[a-z][a-z0-9_-]{0,31} 准备失败，改用 [a-z][a-z0-9_-]{0,31} 复试。$/.test(line)) ran.push(line);
+    if (/^未验证 [\p{Script=Han}a-zA-Z0-9._+ 、，。-]{1,250}$/u.test(line)) unavailable.add(line.slice(4));
+  }
+  const section = (title: string, lines: string[]) => lines.length
+    ? ["", "#### " + title, ...lines.slice(-12).map(text => "- `" + text + "`")] : [];
+  return [...section("未验证", [...unavailable]), ...section("项目工具执行记录", ran)];
+}
+
 function reviewFollowupSummary(logs: Array<Pick<AgentLog, "message" | "stream" | "timestamp">>): string {
   const digest = buildGitLabDigest(parseAgentTranscript(logs));
-  return digest.lines.join("\n").trim() || "任务已完成，但未捕获摘要。";
+  return [...digest.lines, ...projectToolReport(logs)].join("\n").trim() || "任务已完成，但未捕获摘要。";
 }
 
 function uniqueAutoFixDiscussionSources(autoFix: AutoFixPayloadSummary): Array<AutoFixPayloadSummary["source"]> {
@@ -1451,6 +1467,7 @@ export function formatGitLabTaskNote(input: {
   ].filter(Boolean);
   const diagnostics = [
     ...taskDetails,
+    ...projectToolReport(logs),
     "",
     ...formatTokenUsageBlock(tokenUsage),
     "",

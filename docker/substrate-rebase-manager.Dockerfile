@@ -10,4 +10,5 @@ COPY docker/substrate-review/actor-io.mjs docker/substrate-review/manager.mjs do
 COPY packages/shared/src/review-payload.ts packages/shared/src/review-model-failure.ts ./
 ENV CI_AGENT_TRUSTED_REBASE_ROLE=1
 USER 0:1000
+COPY docker/substrate-review/project-tool-socket.ts /opt/review/
 ENTRYPOINT ["node", "/opt/review/manager.mjs"]

@@ -18,12 +18,15 @@ import {
 } from "./actor-capacity.ts";
 import { workerPoolReader, workerPoolSource } from "./worker-pool.ts";
 import { createNativeSessionComposition } from "./session-composition.ts";
+import { createSubstrateProjectTools } from "./project-tools.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
 import { hasSubstrateWorkerWaitMarker } from "../../runner-route.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
 import { PrismaActorRunStore, type ActorRun } from "./actor-run-store.ts";
 import { SubstrateActorService } from "./actor-service.ts";
-import { parseGlobalEgressAllowedRules, readSubstrateDeploymentConfig, reviewEgressSettings, type InFlightCodexApproval, type ScopedMrImplementation, type SubstrateDependencyScanOptions, type SubstrateReviewOptions, type SubstrateViewHoverOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
+import { parseGlobalEgressAllowedRules, readSubstrateDeploymentConfig, readSubstrateRouterEndpoint, reviewEgressSettings,
+  type InFlightCodexApproval, type ScopedMrImplementation, type SubstrateDependencyScanOptions, type SubstrateReviewOptions,
+  type SubstrateViewHoverOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
 import { SubstrateDependencyScanDispatcher } from "./dependency-scan-dispatch.ts";
 import { SubstrateDependencyScanReceipts } from "./dependency-scan-receipt.ts";
 import { buildDependencyScanActorTemplate, buildReadOnlyActorTemplate } from "./dependency-scan-template.ts";
@@ -369,7 +372,10 @@ export async function loadSubstrateRuntime(input: {
   onCleanupError(runId: string): void;
 }) {
   const { cleanup: { atespace, ...connection }, review, additionalReviews = [], scopedMrImplementation,
-    session, dependencyScan, viewDiff, viewHover } = await readSubstrateDeploymentConfig(input.configFile);
+    session, projectToolRouter, dependencyScan, viewDiff, viewHover } = await readSubstrateDeploymentConfig(input.configFile);
+  const readToolEndpoint = projectToolRouter && (() => readSubstrateRouterEndpoint(projectToolRouter));
+  // Confirm an explicit binding at boot and read rotated credentials for each Actor.
+  await readToolEndpoint?.();
   if (review?.allowUpdatedReview && review.model.provider !== "codex-native-oauth") {
     throw new Error("Native updated review requires native Codex OAuth");
   }
@@ -400,7 +406,7 @@ export async function loadSubstrateRuntime(input: {
     const reviewIndexReceipts = [review, ...additionalReviews].some(row => row?.allowUpdatedReview && row.indexImage)
       ? new SubstrateReviewIndexReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
     const testEgressReservedHosts = [`https://${connection.address}`, connection.authority && `https://${connection.authority}`,
-      input.gitlabBaseUrl, input.issuer, review?.reviewOrigin, session?.routerOrigin,
+      input.gitlabBaseUrl, input.issuer, review?.reviewOrigin, session?.routerOrigin, projectToolRouter?.routerOrigin,
       viewHover?.viewHoverOrigin, viewHover?.vueRegistry, viewHover?.mixed?.vueRegistry, viewDiff?.viewDiffOrigin,
       dependencyScan?.scanOrigin, ...(input.goHoverNetwork ? goHoverServices(input.goHoverNetwork).services : [])]
       .flatMap(value => value && URL.parse(value)?.hostname ? [new URL(value).hostname] : []);
@@ -587,6 +593,16 @@ export async function loadSubstrateRuntime(input: {
       changeNoticeProject: review?.changeNotice ? review.project : undefined,
       interactive,
       planActors,
+      projectToolBackend(projectId: number) {
+        const route: SubstrateReviewOptions | undefined = [review, ...routes].find(row => row?.project.id === projectId);
+        const readEndpoint = readToolEndpoint ?? interactive?.readEndpoint;
+        if (!route || !readEndpoint) return;
+        const { workerSelector, resources, images } = route;
+        const { rules } = reviewEgressSettings({ ...route, playwright: undefined }, input.gitlabBaseUrl, undefined,
+          route.scopedMrImplementation ? undefined : input.globalEgressAllowedHosts);
+        return createSubstrateProjectTools({ control, atespace, workerSelector, resources,
+          helperImage: images.codex, readEndpoint, rules });
+      },
       dependencyGoScan,
       nativeViewDiff,
       nativeViewHover,

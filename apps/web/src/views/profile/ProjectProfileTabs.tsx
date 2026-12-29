@@ -10,6 +10,7 @@ import { ScopeSections } from "../../components/ScopeSections.tsx";
 import { ProjectReviewRows } from "../../components/ProjectReviewRows.tsx";
 import { ProjectTestEgressOrigins } from "../../components/ProjectTestEgressOrigins.tsx";
 import { ProjectEnvironmentVariables } from "../../components/ProjectEnvironmentVariables.tsx";
+import { ProjectToolEnvironments } from "../../components/ProjectToolEnvironments.tsx";
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
 import { ProjectCredentialRows } from "../../components/CredentialBindingsSection.tsx";
 import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
@@ -67,6 +68,9 @@ export function ProjectRunnerSettings({ profile, children, onSaved, gitlabUserId
         <ProjectPromptSettingSection key={projectId} projectId={projectId} />
         <ProjectEnvironmentVariables key={projectId + ":" + gitlabUserId} projectId={projectId} canManage={profile.role === "maintainer"} />
         <ProjectTestEgressOrigins key={"egress:" + projectId + ":" + gitlabUserId} projectId={projectId} canManage={profile.role === "maintainer"} />
+      </div>
+      <div id="tool-environments">
+        <ProjectToolEnvironments key={projectId + ":" + gitlabUserId} projectId={projectId} canManage={profile.role === "maintainer"} />
       </div>
       <div id="ignore-rules">
         <ReviewViewIgnoreRulesSection scope={{ kind: "project", projectId }} {...auth} />

@@ -1,5 +1,9 @@
 import { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { createDockerMrWorkspaceFence } from "./runtime/docker/mr-workspace-fence.ts";
+import { createDockerProjectTools } from "@ci-agent/runner/src/docker-project-tools.ts";
+import { createProjectTools } from "./project-tools.ts";
+import { createProjectToolCache } from "./runtime/project-tool-cache.ts";
+import { createProjectToolRuntime } from "./runtime/project-tool-runtime.ts";
 import type { Task } from "@ci-agent/shared";
 import { GitLabClient } from "@ci-agent/gitlab";
 import { registerStatusNoteDrain } from "./status-note.ts";
@@ -107,6 +111,7 @@ if (config.runnerBackend === "docker" && !retainedDockerReceipts) {
 }
 const plannotatorProxy = new LocalPlannotatorProxy();
 const gitlabClient = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
+const projectTools = createProjectTools({ db: prisma, gitlab: gitlabClient });
 const reporter = new GitLabReporter(gitlabClient, config.publicBaseUrl);
 const credentialResolverCache = createCredentialResolverCache();
 const gitlabContextProvider = new GitLabContextProvider(gitlabClient, {
@@ -389,7 +394,14 @@ const refreshCredentialQuota = createTaskCredentialQuotaRefresher({
   observeQuota,
   verifyCredential: (credential) => credentialVerification.verifyCredentialById(credential, undefined),
 });
+const dockerTools = config.runnerBackend === "docker" ? createDockerProjectTools() : undefined;
+const projectToolRuntime = createProjectToolRuntime({
+  settings: projectTools, store, toolCache: createProjectToolCache(prisma, parseEncryptionKey(config.gitlabUserTokenEncryptionKey)),
+  backend: (kind, id) => kind === "docker" ? dockerTools : substrateRuntime?.projectToolBackend(id),
+  warn: () => deferredLogger.warn({}, "Project tool cleanup will retry"),
+});
 const worker = createWorkerForQueue({
+  projectToolRuntime,
   substrateReview: substrateRuntime?.dispatcher,
   ownDockerMrWorkspace: createDockerMrWorkspaceFence(prisma),
   ownDockerDisposableCredential: createDockerDisposableCredentialOwner(prisma),
@@ -467,9 +479,10 @@ const reviewIntake = config.substrateActorJwtIssuer
         actorUid: actor.uid,
       }, glabProxyKey);
       return glabClientConfigForOrigin(config.gitlabUrl, origin, token);
-    })
+    }, projectToolRuntime)
   : undefined;
 const app = await createServerApp({
+  projectTools,
   planQuestion: privateReviewQuestions.planQuestion,
   ...(reviewIntake?.frames && { nativePreviewFrames: (task: Task) =>
     previewOriginFor?.(task) === "http://127.0.0.1:4173" ? reviewIntake.frames : undefined }),
@@ -621,6 +634,7 @@ let stopProcessReclaim: (() => Promise<void>) | undefined;
 registerStatusNoteDrain(app, store);
 app.addHook("onClose", async () => {
   plannotatorProxy.close();
+  await projectToolRuntime.stop();
   await Promise.all([substrateRuntime?.close(), app.interactiveLogin.closeAll()]);
 });
 const drain = registerServerDrain(app, {
@@ -690,6 +704,7 @@ await startServer({
   },
   listen: async () => { await app.listen({ host: "0.0.0.0", port: config.port }); },
   afterListen: () => {
+    projectToolRuntime.collect();
     sessions.startExpirySweep(app.log);
     stopSessionExpirySweep = () => sessions.stopExpirySweep();
     // Replays webhooks parked after Serializable conflicts outlasted the retry

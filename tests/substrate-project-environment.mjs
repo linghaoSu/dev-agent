@@ -1,5 +1,6 @@
 // Hosted production Manager, Runner and Codex. Both network peers are synthetic.
 import { createServer } from "node:https";
+import { request as socketRequest } from "node:http";
 import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -32,6 +33,9 @@ process.env.CI_AGENT_REVIEW_ORIGIN = origin;
 const runId = randomUUID(), actorUid = randomUUID();
 
 const live = process.argv[2] === "ordinary";
+const toolsMode = process.argv[2] === "project-tools";
+let toolRequests = 0;
+let blockedTools = 0;
 let releaseModel;
 const progressReceived = new Promise(resolve => { releaseModel = resolve; });
 let attempts = 0;
@@ -42,6 +46,9 @@ const input = {
   runId, actorUid, targetSha, baseSha: targetSha, targetBranch: "main",
   prompt: "Review fixture with literal $QA_TOKEN. Do not print environment values.",
   repositoryUrl: "https://git.example.test/team/repo.git",
+  ...(toolsMode && { supportsProjectTools: true, glab: {
+    host: "git.example.test", apiHost: "review.example.test", apiProtocol: "https", token: "ci-agent-glab-" + randomUUID(),
+  } }),
   projectEnvironmentRevision: revision, supportsFailureStage: true, supportsReviewActivity: true, supportsLiveReviewActivity: live,
 };
 if (profile) {
@@ -68,6 +75,21 @@ openssl(["x509", "-req", "-in", dir + "/request", "-CA", ca, "-CAkey", dir + "/c
 function noValues(text) {
   assert(!Object.values(values).some(value => value && text.includes(value)));
 }
+async function expectBlockedTool(command, secrets) {
+  const body = JSON.stringify(command);
+  const response = await new Promise((resolve, reject) => {
+    const req = socketRequest({
+      socketPath: "/run/ci-agent-output/project-tools.sock", path: "/", method: "POST",
+      headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+    }, resolve);
+    req.on("error", reject).end(body);
+  });
+  let raw = "";
+  for await (const chunk of response) raw += chunk;
+  assert(!secrets.some(value => raw.includes(value)));
+  assert(response.statusCode === 200 && JSON.parse(raw).exitCode === 125);
+  blockedTools++;
+}
 let calls = 0, loaded = 0, confirmed = false;
 const model = createServer({ cert: readFileSync(cert), key: readFileSync(dir + "/key.pem") }, async (req, res) => {
   if (req.url !== "/internal/substrate/model/v1/responses") { res.writeHead(404).end(); return; }
@@ -80,16 +102,17 @@ const model = createServer({ cert: readFileSync(cert), key: readFileSync(dir + "
   if (profile) assert(raw.includes(process.argv[2] === "harvest" ? "/harvest-input.json" : "/change-notice.json"));
   assert(++calls <= 2);
   let item;
-  if ((shell || live) && calls === 1) {
+  if ((shell || live || toolsMode) && calls === 1) {
     assert(raw.includes("$QA_TOKEN"));
     const name = ["exec_command", "shell_command", "shell"].find(n => tools.some(t => t.name === n));
     assert(name, "Missing shell tool");
-    const command = live ? "git status --short" : "node -e '" + script + "'";
+    const command = toolsMode ? "printf changed > main.go && project-run --env go make go-lint"
+      : live ? "git status --short" : "node -e '" + script + "'";
     item = { type: "function_call", call_id: "call_check", id: "fc_check", name, status: "completed",
       arguments: JSON.stringify(name === "exec_command" ? { cmd: command } : { command: name === "shell" ? ["bash", "-c", command] : command }) };
   } else {
     if (live) await progressReceived;
-    if (shell) {
+    if (shell || toolsMode) {
       const reply = input.find(x => x.type === "function_call_output" && x.call_id === "call_check");
       assert(reply, "No shell response");
       const output = JSON.stringify(reply.output);
@@ -149,6 +172,15 @@ if (shell) {
         assert(start.prompt.includes("$QA_TOKEN"));
         noValues(start.prompt);
         assert(JSON.stringify(start.taskEnvironment) === JSON.stringify({ revision, values }));
+        if (toolsMode && !blockedTools) {
+          const control = init.headers.authorization.slice("Bearer ".length);
+          const secrets = [values.QA_TOKEN, values.APP_KEY, input.glab.token, control];
+          await expectBlockedTool({ op: "run", argv: ["check", "value=" + values.QA_TOKEN], files: [] }, secrets);
+          const install = { op: "install", env: "go", tool: "lint", source: "fixture", version: "1", argv: ["install", "lint"] };
+          await expectBlockedTool({ ...install, source: values.APP_KEY }, secrets);
+          await expectBlockedTool({ ...install, argv: ["install", input.glab.token] }, secrets);
+          await expectBlockedTool({ ...install, argv: ["install", control] }, secrets);
+        }
       }
       return network(url, init);
     }
@@ -164,14 +196,27 @@ if (shell) {
       return new Response(null, { status: 204 });
     }
 
+    // Count attempted forwarding before assertions. The Manager handles a
+    // rejected fetch as transient, which must never count as local refusal.
+    if (url === runPath + "/project-tools") toolRequests++;
     noValues(init.body);
     assert.equal(callback, undefined);
-    assert(url === runPath + "/result" || url === runPath + "/task-env" || (live && url === runPath + "/activity"));
+    assert(url === runPath + "/result" || url === runPath + "/task-env" || (live && url === runPath + "/activity")
+      || (toolsMode && url === runPath + "/project-tools"));
     const kind = url.slice(runPath.length + 1);
     const domain = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${runId}\n${actorUid}\n`);
     const signed = Buffer.concat([domain, createHash("sha256").update(init.body).digest()]);
 
     assert(verify(null, signed, key, Buffer.from(init.headers["x-dev-agent-manager-signature"], "base64url")));
+    if (kind === "project-tools") {
+      assert.equal(init.method, "POST");
+      const envelope = JSON.parse(init.body);
+      assert.equal(envelope.targetSha, targetSha);
+      assert.match(envelope.nonce, /^[0-9a-f-]{36}$/);
+      assert.deepEqual(envelope.command, { op: "run", env: "go", argv: ["make", "go-lint"],
+        files: [{ path: "main.go", content: Buffer.from("changed").toString("base64"), executable: false }] });
+      return Response.json({ stdout: "SHELL_CONFIRMED", stderr: "", exitCode: 0 });
+    }
     if (kind === "activity") {
       assert.equal(init.method, "POST");
       const packet = JSON.parse(init.body);
@@ -212,7 +257,13 @@ if (shell) {
     assert.equal(JSON.parse(receipt).projectEnvironmentRevision, revision);
     assert.equal(discoveries, 2);
     assert.equal(loaded, profile ? 0 : 1);
-    assert.equal(calls, live ? 2 : 1);
+    assert.equal(calls, live || toolsMode ? 2 : 1);
+    if (toolsMode) {
+      assert.equal(blockedTools, 4);
+      assert.equal(toolRequests, 1);
+      assert(confirmed);
+      assert(!existsSync("/run/ci-agent-output/project-tools.sock"));
+    }
     if (live) {
       assert(attempts >= 2);
       const commandSteps = callback.activity.steps.filter(s => s.tool !== "agent");

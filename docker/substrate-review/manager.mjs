@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { dirname } from "node:path";
@@ -569,8 +569,23 @@ try {
     environment = { revision, values: response.values };
     return environment;
   }
-  let result, testApis;
+  let result, testApis, closeProjectTools;
   try {
+    if (input.supportsProjectTools === true) {
+      const { serveProjectTools, projectToolLimit } = await import("./project-tool-socket.ts");
+      closeProjectTools = await serveProjectTools(output + "/project-tools.sock", (command, client) => {
+        // The Worker never receives this Actor's environment. Reject its values
+        // here before signing arguments that can become shared install recipes.
+        if (echoesEnvironment(command, environment, token, input.glab?.token)) {
+          return { stdout: "", stderr: "[project-run] 未验证，命令中包含受保护的值。\n", exitCode: 125 };
+        }
+        const body = JSON.stringify({ targetSha: input.targetSha, nonce: randomUUID(), command });
+        return request(runPath + "/project-tools", {
+          method: "POST", body, signature: signManagerBody(key, input, "project-tools", body),
+          signal: AbortSignal.any([execution, client]), timeoutMs: 285_000, maxJsonBytes: projectToolLimit,
+        });
+      });
+    }
     const marker = process.argv[2] === "manager" ? 3 : 2;
     if (process.argv[marker] === "--review-test-apis") {
       const { startTestApis } = await import("./manager-test-api.mjs");
@@ -636,6 +651,7 @@ try {
     }
   } finally {
     testApis?.close();
+    await closeProjectTools?.();
     activityReader?.stop();
     const previewDone = stopPreview?.().catch(() => undefined);
     await seal?.close();
@@ -676,10 +692,10 @@ async function publishResult(runPath, key, input, result, cancellation, rebase, 
   await deliverManagerResult(runPath, key, input, result, cancellation);
 }
 
-function echoesEnvironment(value, environment) {
-  if (!environment) return false;
+function echoesEnvironment(value, environment, ...tokens) {
   // Match the shared redactor's 12-character boundary even after rotation.
-  const values = Object.values(environment.values).filter(item => typeof item === "string" && item.length >= 12);
+  const values = [...tokens, ...Object.values(environment?.values ?? {})].filter(item => typeof item === "string" && item.length >= 12);
+  if (!values.length) return false;
   const echoed = part => typeof part === "string" ? values.some(secret => part.includes(secret))
     : part && typeof part === "object" && Object.values(part).some(echoed);
   return echoed(value);

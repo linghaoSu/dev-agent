@@ -4,6 +4,8 @@ FROM ${GO_IMAGE} AS supervisor
 WORKDIR /src
 COPY docker/substrate-codex-runner/ .
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /out/ci-agent-runner .
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /out/project-run ./project-run
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /out/project-tool-host ./project-tool-host
 
 FROM ${GO_IMAGE} AS glab-download
 ARG TARGETARCH
@@ -63,6 +65,8 @@ RUN test -n "${CODEX_CLI_VERSION}" \
     && install -d -o node -g node /workspace
 LABEL io.dev-agent.codex-cli.version="${CODEX_CLI_VERSION}"
 COPY --from=supervisor /out/ci-agent-runner /usr/local/bin/ci-agent-runner
+COPY --from=supervisor /out/project-run /usr/local/bin/project-run
+COPY --from=supervisor /out/project-tool-host /usr/local/bin/project-tool-host
 COPY --from=glab-download /out/glab /usr/local/lib/ci-agent/glab
 COPY --chmod=0755 docker/glab-wrapper.sh /usr/local/bin/glab
 COPY docker/third-party/glab.LICENSE /usr/share/licenses/dev-agent/glab.LICENSE

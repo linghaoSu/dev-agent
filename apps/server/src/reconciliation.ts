@@ -313,9 +313,9 @@ export async function reconcileOpenMergeRequestLifecycles({
         ...runnerVolumeMounts(config, { agent: config.defaultAgent }),
       ],
       managedMountDestinations: managedMountDestinations(config),
-      // Startup may inspect a retained container before the next task resolves
-      // its credential. Leave credential mount comparison to that task.
+      // Only the next task can determine its credential and project tool mounts.
       ignoredMountDestinations: [
+        "/run/ci-agent-tools",
         ...credentialAxisDestinations(config),
         ...(labels.codexGateway ? [`${credentialContainerDir("codex", config)}/sessions`] : []),
       ],

@@ -1,4 +1,11 @@
 ARG DOCKERHUB_MIRROR=docker.io/
+FROM ${DOCKERHUB_MIRROR}library/golang:1.27-bookworm AS project-tool-host
+WORKDIR /src
+COPY docker/substrate-codex-runner/go.mod ./
+COPY docker/substrate-codex-runner/internal/toolpath/ ./internal/toolpath/
+COPY docker/substrate-codex-runner/project-tool-host/ ./project-tool-host/
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /out/project-tool-host ./project-tool-host
+
 FROM ${DOCKERHUB_MIRROR}library/node:26-alpine
 
 ARG ALPINE_REPOSITORY_HOST=dl-cdn.alpinelinux.org
@@ -39,8 +46,10 @@ RUN pnpm config set registry ${NPM_REGISTRY} \
 
 COPY apps/server apps/server
 COPY packages packages
+COPY --from=project-tool-host /out/project-tool-host /usr/local/bin/project-tool-host
 COPY docker/codex-controlled-environment.mjs docker/codex-controlled-environment.d.mts docker/codex-controlled-quiescence.mjs docker/codex-controlled-quiescence.d.mts /app/docker/
 COPY docker/substrate-review/browser-screenshot.mjs docker/substrate-review/browser-screenshot.d.mts docker/substrate-review/browser-resources.mjs docker/substrate-review/browser-resources.d.mts /app/docker/substrate-review/
+COPY docker/substrate-review/project-tool-socket.ts /app/docker/substrate-review/
 
 RUN pnpm --filter @ci-agent/server prisma:generate
 

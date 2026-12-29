@@ -1,0 +1,92 @@
+name: Verify Substrate project tools
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/substrate-project-tools.yml'
+      - 'fixtures/substrate-project-tools/**'
+      - 'fixtures/project-tools/**'
+      - 'docker/substrate-codex-runner.Dockerfile'
+      - 'docker/substrate-codex-runner/go.mod'
+      - 'docker/substrate-codex-runner/internal/toolpath/**'
+      - 'docker/substrate-codex-runner/project-tool-host/**'
+      - 'packages/runner/src/*project-tool*.ts'
+      - 'packages/runner/src/substrate/control.*'
+      - 'apps/server/src/runtime/substrate/project-tool*.ts'
+      - 'apps/server/src/runtime/substrate/review-template.ts'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: substrate-project-tools-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  isolated-rootfs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      KIND_CLUSTER_NAME: substrate-project-tools
+      KUBECTL_CONTEXT: kind-substrate-project-tools
+      ATE_CREDENTIAL_PROVIDER: '{"name":"k8s.io"}'
+      ATE_INGRESS_ALLOWED_SPIFFE_IDS: spiffe://cluster.local/ns/ate-project-tools/sa/tool-runner
+      ATE_ATENET_DATAPLANE: envoy
+      ATE_INSTALL_E2E_TUNING: "true"
+      SUBSTRATE_REVISION: 16a64bfcacc70d0c151d3a4be810fe87632f34a5
+      SUBSTRATE_ARCHIVE_SHA256: 9e9433048370461f5a7dabb9ace3a475c3ad3f94b60dd54a6c507b3bf38d5084
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Pin the same Substrate v1.1.0 source as Control compatibility
+        run: |
+          mkdir substrate "$RUNNER_TEMP/tool-receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/tool-receipt/source-revision"
+          sha256sum fixtures/project-tools/{scenario.mts,package.sh} > "$RUNNER_TEMP/tool-receipt/fixture.sha256"
+          curl -fsSL --retry 3 --max-time 180 \
+            "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
+            -o "$RUNNER_TEMP/substrate.tar.gz"
+          echo "$SUBSTRATE_ARCHIVE_SHA256  $RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
+          git -C substrate init --quiet
+          echo "KUBECONFIG=$RUNNER_TEMP/project-tools.kubeconfig" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: substrate/go.mod
+          cache: false
+      - name: Start an isolated gVisor cluster with a native API and mTLS router
+        id: cluster
+        timeout-minutes: 35
+        working-directory: substrate
+        run: |
+          hack/create-kind-cluster.sh
+          go run ./cmd/ate-setup --kind deploy ate-system
+          go run ./cmd/ate-setup --kind deploy demo counter
+      - name: Reproduce, correct, recheck and reuse real ROOTFS Tags without the feed
+        timeout-minutes: 14
+        run: bash fixtures/substrate-project-tools/exercise.sh
+      - name: Remove the disposable cluster, registry and temporary identity
+        if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
+        working-directory: substrate
+        run: |
+          rm -rf "$RUNNER_TEMP/tool-identity"
+          hack/delete-kind-cluster.sh
+          test -z "$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$KIND_CLUSTER_NAME")"
+          echo "isolated Kind cluster removed" > "$RUNNER_TEMP/tool-receipt/cluster-cleanup"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: substrate-project-tools
+          path: ${{ runner.temp }}/tool-receipt/
+          if-no-files-found: ignore
+          retention-days: 14

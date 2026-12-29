@@ -160,6 +160,53 @@ In **Compose release installation**, look for a successful `published-guide` job
 - [Browser preview](./browser-preview)
 - [Connect an external Substrate control plane](./substrate-external)
 
+## Project tool cache and private images {#project-tools}
+
+Each project gets separate quotas for Docker images and Substrate ROOTFS snapshots. Each backend defaults to 20 GiB and 14 idle days, with platform caps of 100 GiB and 30 days. Use positive integers. Explicit defaults must fit the caps. Keep the Server’s `GITLAB_USER_TOKEN_ENCRYPTION_KEY` stable so it can read saved installation recipes.
+
+Docker stores derived images on the Runner's Docker Engine. Tasks sharing the engine can reuse them. Docker counts each image at its full reported size, including shared layers. Tool images need `/bin/sh` and must avoid declared `VOLUME` paths because Docker commits omit those files.
+
+Substrate estimates each snapshot from the change in free ROOTFS space during warmup plus any parent estimate. Physical storage usage can differ on either backend. The collector removes expired versions first, then the least recently used ones, and skips active versions. Usage may temporarily exceed the limit.
+
+When Substrate only returns a volume snapshot or a restore fails, the task warms and verifies a clean Actor again. It records a cache miss and can continue without publishing the temporary Actor.
+
+Merge these entries into the `server` service in your private Compose configuration. Recreate the service after changing the settings. Omit the credential entry and mount for public images.
+
+```yaml
+services:
+  server:
+    environment:
+      CI_AGENT_PROJECT_TOOL_DEFAULT_MAX_BYTES: '21474836480'
+      CI_AGENT_PROJECT_TOOL_MAX_BYTES: '107374182400'
+      CI_AGENT_PROJECT_TOOL_DEFAULT_IDLE_DAYS: '14'
+      CI_AGENT_PROJECT_TOOL_MAX_IDLE_DAYS: '30'
+      CI_AGENT_PROJECT_TOOL_PULL_CREDENTIALS: >-
+        [{"id":"team-pull","projectId":42,"repositoryPrefix":"registry.example.invalid/team","dockerConfigDir":"/run/secrets/team-pull"}]
+    volumes:
+      - /etc/dev-agent/team-pull:/run/secrets/team-pull:ro
+```
+
+Provision `config.json` in the mounted directory with a pull-only credential in `auths["registry.example.invalid"].auth`. Keep the directory outside task workspaces and images. On Substrate, grant the nodes pull access separately. A Maintainer of project 42 can bind `team-pull` to images under `registry.example.invalid/team`. The console shows the ID and repository prefix only.
+
+### Substrate tool router
+
+Update the Manager and Runner image digests together. Each enabled review route needs an `images.codex` image containing `/usr/local/bin/project-tool-host`. The task Runner must provide `project-run`, and its Manager must support the project tool socket.
+
+To use tools without interactive Sessions, merge the following top-level field into the [Substrate deployment configuration](./substrate-external) alongside `review`. This mTLS router needs no Session images or capability key. When `projectToolRouter` is absent, tools use the configured Session router. Without either router, Substrate tools are unavailable.
+
+```json
+{
+  "projectToolRouter": {
+    "routerOrigin": "https://tools.example.invalid",
+    "routerCaFile": "/run/secrets/substrate/router-ca.pem",
+    "routerCertFile": "/run/secrets/substrate/router-client.pem",
+    "routerKeyFile": "/run/secrets/substrate/router-key.pem"
+  }
+}
+```
+
+Mount the files read-only on the Server. Use the HTTPS origin without a path and absolute paths inside the Server container. The Server checks that the configured files are readable at startup and reloads them for each new Actor channel. An explicit binding takes priority. Unreadable files block startup. Allow the router to reach the tool Actor on port 80 and grant the platform permission to create and delete private ROOTFS tags.
+
 ## Task browser {#task-browser}
 
 Task browsers use Playwright. For browser checks, [configure the Docker policy](./browser-preview) or a Playwright template on Substrate. Projects without a browser policy can still run static reviews. Configure the Docker browser HTTP proxy separately from model egress and the cluster gateway.

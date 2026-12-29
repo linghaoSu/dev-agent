@@ -4,6 +4,7 @@ FROM ${GO_IMAGE} AS supervisor
 WORKDIR /src
 COPY docker/substrate-codex-runner/ .
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /out/ci-agent-runner .
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /out/project-run ./project-run
 
 FROM ${GO_IMAGE} AS glab-download
 ARG TARGETARCH
@@ -55,6 +56,7 @@ RUN npm ci --omit=dev --no-audit --no-fund \
     && install -d -o node -g node /workspace
 LABEL io.dev-agent.claude-cli.version="2.1.336"
 COPY --from=supervisor /out/ci-agent-runner /usr/local/bin/ci-agent-runner
+COPY --from=supervisor /out/project-run /usr/local/bin/project-run
 COPY --from=glab-download /out/glab /usr/local/lib/ci-agent/glab
 COPY --chmod=0755 docker/glab-wrapper.sh /usr/local/bin/glab
 COPY docker/third-party/glab.LICENSE /usr/share/licenses/dev-agent/glab.LICENSE

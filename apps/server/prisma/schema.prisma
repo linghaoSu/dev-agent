@@ -1340,6 +1340,14 @@ model ProjectEnvironment {
   ciphertexts Json
 }
 
+/// Discovery can precede configuration and must never authorize an image.
+model ProjectToolSettings {
+  projectId Int     @id
+  revision  String? @db.Uuid
+  settings  Json?
+  discovery Json?
+}
+
 /// Per-group switches, keyed like RunPreference's group scope: the group's
 /// GitLab full path (`path_with_namespace`), matched exactly. A subgroup
 /// without a row inherits from its parent.
@@ -1812,4 +1820,48 @@ model ProjectTestEgress {
   projectId Int      @id
   origins   String[]
   updatedAt DateTime @updatedAt
+}
+
+model ProjectToolVersion {
+  id          String   @id
+  projectId   Int
+  backend     String
+  family      String
+  environment String
+  image       String
+  baseDigest  String
+  artifact    String
+  bytes       BigInt
+  inventory   String?
+  retired     Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  lastUsedAt  DateTime @default(now())
+  leases      ProjectToolLease[]
+
+  @@index([projectId, backend, lastUsedAt])
+  @@index([family, retired, createdAt])
+}
+
+model ProjectToolLease {
+  id        String @id
+  versionId String
+  taskId    String
+  runOwner  String
+  version   ProjectToolVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+
+  @@index([versionId])
+}
+
+/// Disposable containers and Actors can outlive a server crash or a failed remove.
+model ProjectToolResource {
+  uid       String
+  backend   String
+  name      String
+  projectId Int
+  versionId String
+  taskId    String
+  runOwner  String
+
+  @@id([backend, uid])
+  @@index([projectId, backend])
 }

@@ -5498,6 +5498,30 @@ a.actor-badge:hover .actor-name {
 .project-env .run-pref-note { overflow-wrap: anywhere; }
 .project-env .run-pref-note button { margin-left: 10px; }
 .project-env .project-setting-body { padding: 16px; border-radius: 8px; }
+.project-tools .settings-label button, .project-tools .env-line button { margin-left: auto; }
+.project-tools .settings-label h4 { margin: 0; font-size: 14px; }
+.project-tools .settings-label .text-button { color: var(--accent-strong); border-color: transparent; background: transparent; }
+.project-tools .group-setting-list + .settings-label { margin-top: 22px; }
+.project-tools .group-setting-list { overflow: hidden; }
+.project-tools .env-line {
+  grid-template-columns: minmax(120px, 1fr) minmax(0, 2fr) minmax(138px, 1fr) auto;
+  overflow-wrap: anywhere; padding-block: 12px;
+}
+.project-tools .env-line[data-editing="true"] { background: var(--accent-soft); }
+.project-tools .env-line div > code { font-weight: 600; }
+.project-tools .env-line small { margin-left: 10px; color: var(--accent-strong); font-size: 12px; }
+.project-tools .tool-pending { color: var(--warn-fg); font-size: 12px; }
+.project-tools .tool-limits { grid-template-columns: minmax(0, 1fr) auto auto; gap: 32px; }
+.project-tools .tool-limits strong { color: var(--text); }
+.project-tools .project-setting-body { border-radius: 0; }
+.project-tools fieldset { display: grid; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.project-tools fieldset > label { display: grid; gap: 6px; }
+.project-tools fieldset small { display: block; font-size: 12px; line-height: 1.5; color: var(--text-muted); }
+.project-tools .env-fields > div label { display: flex; align-items: center; margin: 4px 0 8px; }
+.project-tools input[type="checkbox"] { accent-color: var(--accent); }
+.project-tools .agent-auth-input { min-width: 0; font-size: 13px; line-height: 1.5; background: var(--surface); }
+.project-tools .agent-auth-input:focus { border-color: var(--focus); box-shadow: 0 0 0 3px var(--accent-soft); }
+.project-tools .danger-button { margin-right: auto; }
 @container (max-width: 540px) {
   .project-env .env-line { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
   .project-env .env-line code { grid-column: 1/-1; }

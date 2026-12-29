@@ -1548,12 +1548,17 @@ describePrisma("Substrate review intake receipts", () => {
     const route = `/internal/substrate/runs/${runId}`;
     const app = Fastify();
     const read = vi.fn(environment.read);
-    registerSubstrateReviewIntake(app, receipts, verify, undefined, read);
+    const run = vi.fn(async () => ({ stdout: "ok", stderr: "", exitCode: 0 }));
+    const enabled = vi.fn((id: string, owner: string) => id === task.id && owner === "owner");
+    registerSubstrateReviewIntake(app, receipts, verify, undefined, read, [], undefined, { enabled, run });
     const payload = JSON.stringify({ targetSha, revision });
-    const signed = (domain = "task-env", uid: string = actor.uid) => {
+    const signed = (domain = "task-env", uid: string = actor.uid, content = payload) => {
       const prefix = Buffer.from(`ci-agent.substrate.review.${domain}.v1\n${runId}\n${uid}\n`);
-      return sign(null, Buffer.concat([prefix, createHash("sha256").update(payload).digest()]), manager.privateKey).toString("base64url");
+      return sign(null, Buffer.concat([prefix, createHash("sha256").update(content).digest()]), manager.privateKey).toString("base64url");
     };
+    const tools = { nonce: randomUUID(), targetSha, command: { op: "list" } };
+    const call = (value = tools, domain = "project-tools") => app.inject({ method: "POST", url: route + "/project-tools",
+      headers: { ...headers, "x-dev-agent-manager-signature": signed(domain, actor.uid, JSON.stringify(value)) }, payload: value });
     const post = (signature = signed(), body = payload) => app.inject({ method: "POST", url: route + "/task-env",
       headers: { ...headers, "x-dev-agent-manager-signature": signature }, payload: body });
     try {
@@ -1563,6 +1568,14 @@ describePrisma("Substrate review intake receipts", () => {
       expect((await bind()).statusCode).toBe(409);
       expect((await bind(randomUUID())).statusCode).toBe(409);
       expect((await bind(revision)).statusCode).toBe(204);
+      const discovery = (await app.inject({ url: route + "/input", headers })).json();
+      expect(discovery.supportsProjectTools).toBe(true);
+      expect(discovery.runOwner).toBeUndefined();
+      expect((await call(tools, "task-env")).statusCode).toBe(403);
+      expect((await call({ ...tools, targetSha: "0".repeat(40) })).statusCode).toBe(403);
+      expect(run).not.toHaveBeenCalled();
+      expect((await call()).json()).toEqual({ stdout: "ok", stderr: "", exitCode: 0 });
+      expect(run).toHaveBeenCalledWith(task.id, "owner", "substrate", tools.command, expect.any(AbortSignal), tools.nonce);
       expect((await post(signed("result"))).statusCode).toBe(403);
       expect((await post(signed("task-env", randomUUID()))).statusCode).toBe(403);
       expect((await post(signed(), payload + " ")).statusCode).toBe(403);
@@ -1586,6 +1599,8 @@ describePrisma("Substrate review intake receipts", () => {
       expect((await post()).statusCode).toBe(403);
       expect((await post()).statusCode).toBe(403);
       expect(read).toHaveBeenCalledTimes(4);
+      expect((await call()).statusCode).toBe(403);
+      expect(run).toHaveBeenCalledTimes(1);
     } finally { await app.close(); }
   });
 

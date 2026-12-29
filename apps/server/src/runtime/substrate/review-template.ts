@@ -233,6 +233,7 @@ export function actorTemplateComparisonKey(spec: SubstrateActorTemplateSpec): st
     volume.systemInfo?.dataSources.map(source => source.trustBundle
       ? [[...source.trustBundle.names].sort(), source.trustBundle.path]
       : source.actorMetadata?.items.map(item => [item.field, item.path]) ?? null) ?? [],
+    ...(volume.image ? [volume.image.reference] : []),
   ]) ?? [];
   const resources = spec.resources?.limits;
   // Protobuf decodes omitted int64 fields with defaults:true, longs:String as "0".

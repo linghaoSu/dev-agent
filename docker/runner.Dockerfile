@@ -16,6 +16,10 @@ RUN go vet ./... \
   && go mod vendor \
   && go build -trimpath -mod=vendor -o /out/ci-agent-goindex . \
   && /out/ci-agent-goindex version
+COPY docker/substrate-codex-runner/go.mod /project-tools/go.mod
+COPY docker/substrate-codex-runner/internal/toolpath/ /project-tools/internal/toolpath/
+COPY docker/substrate-codex-runner/project-run/ /project-tools/project-run/
+RUN cd /project-tools && go build -trimpath -o /out/project-run ./project-run
 
 # Build the pinned browser files independently of the daily Debian package refresh.
 FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim AS playwright-package
@@ -258,6 +262,7 @@ COPY docker/ci-agent-hover-ts.mjs /usr/local/lib/ci-agent/ci-agent-hover-ts.mjs
 # §18.5 code index: imports the hover extractor next to it (same project discovery and Volar wiring).
 COPY docker/ci-agent-code-index.mjs /usr/local/lib/ci-agent/ci-agent-code-index.mjs
 COPY --from=goindex /out/ci-agent-goindex /usr/local/bin/ci-agent-goindex
+COPY --from=goindex /out/project-run /usr/local/bin/project-run
 COPY --from=goindex /src /usr/local/lib/ci-agent/goindex-src
 RUN chmod +x /usr/local/bin/ci-agent-runner-entrypoint \
   && ci-agent-goindex version \

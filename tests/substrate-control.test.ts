@@ -115,7 +115,7 @@ describe("Substrate v1.1.0 Control API over gRPC", () => {
       },
       CreateTag: (call: grpc.ServerUnaryCall<unknown, SubstrateTag>, done: grpc.sendUnaryData<SubstrateTag>) => {
         calls("create-tag", call.request);
-        currentTag = tag;
+        currentTag ??= tag;
         done(null, currentTag);
       },
       GetTag: (call: grpc.ServerUnaryCall<unknown, SubstrateTag>, done: grpc.sendUnaryData<SubstrateTag>) => {
@@ -310,6 +310,19 @@ describe("Substrate v1.1.0 Control API over gRPC", () => {
     await expect(client.deleteTag(tagMetadata)).resolves.toMatchObject(tag);
     expect(calls).toHaveBeenCalledWith("delete-tag", { tag: tagRef, options: { uid: tagMetadata.uid, version: tagMetadata.version } });
     await expect(client.getTag(tagRef)).resolves.toBeUndefined();
+  });
+
+  it("checks the producer and the copied private Tag separately for ROOTFS fidelity", async () => {
+    const checkpoint = { uuid: "seed", generation: 4, owner: 1, fidelity: 1, actorTemplateUid: templateUid,
+      durableSnapshot: { state: 2 } };
+    currentActor = { ...actor, status: { state: 4, assignedNode: "", lastAssignedGeneration: 4, snapshots: [checkpoint] } };
+    await expect(client.createPrivateRootfsTag(tagRef, metadata, templateUid)).rejects.toThrow("durable ROOTFS checkpoint");
+    expect(calls).not.toHaveBeenCalledWith("create-tag", expect.anything());
+    checkpoint.fidelity = 2;
+    await expect(client.createPrivateVolumeTag(tagRef, metadata, templateUid)).rejects.toThrow("durable volume checkpoint");
+    await expect(client.createPrivateRootfsTag(tagRef, metadata, templateUid)).rejects.toThrow("copy was not confirmed");
+    currentTag = { ...tag, status: { actorTemplateUid: templateUid, snapshot: { ...tag.status!.snapshot!, fidelity: 2 } } };
+    await expect(client.createPrivateRootfsTag(tagRef, metadata, templateUid)).resolves.toMatchObject(currentTag);
   });
 
   it("refuses to publish snapshots containing memory or a replacement Actor", async () => {

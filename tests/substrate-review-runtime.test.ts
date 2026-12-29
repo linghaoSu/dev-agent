@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/index.ts";
 import { parseSubstrateDeploymentConfig, readSubstrateSessionRouter, reviewEgressSettings, type InFlightCodexApproval } from "../apps/server/src/runtime/substrate/review-config.ts";
 import { packCheckoutProject, dependencyScanActorPlan, loadSubstrateRuntime, reviewActorPlan, viewDiffActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
+import * as projectTools from "../apps/server/src/runtime/substrate/project-tools.ts";
 import { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import type { ActorRun, ActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
@@ -267,6 +268,62 @@ describe("Substrate review runtime composition", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("uses a private project tool router independently of Sessions and prefers it when both are configured", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "ci-agent-tool-router-"));
+    const configFile = join(directory, "runtime.json");
+    const router = {
+      routerOrigin: "https://tools.example.invalid", routerCaFile: join(directory, "ca"),
+      routerCertFile: join(directory, "cert"), routerKeyFile: join(directory, "key"),
+    };
+    const session = {
+      ...router, routerOrigin: "https://session.example.invalid", capabilityKeyFile: join(directory, "capability"),
+      images: { session: pin("session", "d"), checkout: pin("checkout", "b") },
+    };
+    const settings = { ...cleanup, review: { ...review, model: { provider: "codex-native-oauth" } } };
+    const load = async (options: object) => {
+      await writeFile(configFile, JSON.stringify({ ...settings, ...options }));
+      return loadSubstrateRuntime({
+        configFile, gitlabBaseUrl: "https://gitlab.example.invalid", issuer: "https://issuer.example.invalid",
+        db: {} as Parameters<typeof loadSubstrateRuntime>[0]["db"], store: new InMemoryStore(), onCleanupError: vi.fn(),
+        gitlab: { getProject: vi.fn(), getMergeRequest: vi.fn(), getBranchHeadSha: vi.fn() },
+      });
+    };
+    const backend = vi.spyOn(projectTools, "createSubstrateProjectTools");
+    try {
+      for (const bad of [{ ...router, routerOrigin: "http://tools.example.invalid" }, { ...router, routerKeyFile: "relative" }, session]) {
+        expect(() => parseSubstrateDeploymentConfig({ ...settings, projectToolRouter: bad })).toThrow();
+      }
+      await expect(load({ projectToolRouter: router })).rejects.toThrow("router credentials could not be loaded");
+      await Promise.all([writeFile(router.routerCaFile, "ca"), writeFile(router.routerCertFile, "cert"), writeFile(router.routerKeyFile, "key")]);
+      const standalone = await load({ projectToolRouter: router });
+      try {
+        expect(standalone.interactive).toBeUndefined();
+        expect(standalone.testEgressReservedHosts).toContain("tools.example.invalid");
+        expect(standalone.projectToolBackend(99)).toBeUndefined();
+        expect(standalone.projectToolBackend(review.project.id)).toBeDefined();
+        const options = backend.mock.calls.at(-1)![0];
+        expect(options.helperImage).toBe(review.images.codex);
+        await writeFile(router.routerCertFile, "rotated");
+        const endpoint = await options.readEndpoint();
+        expect(endpoint.origin).toBe(router.routerOrigin);
+        expect(endpoint.tls.cert.toString()).toBe("rotated");
+      } finally { await standalone.close(); }
+      await writeFile(session.capabilityKeyFile, Buffer.alloc(32, 1));
+      for (const projectToolRouter of [router, undefined]) {
+        const runtime = await load({ projectToolRouter, session });
+        try {
+          expect(runtime.interactive).toBeDefined();
+          expect(runtime.projectToolBackend(review.project.id)).toBeDefined();
+          expect((await backend.mock.calls.at(-1)![0].readEndpoint()).origin)
+            .toBe(projectToolRouter?.routerOrigin ?? session.routerOrigin);
+        } finally { await runtime.close(); }
+      }
+    } finally {
+      backend.mockRestore();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("registers private Session intake on a configured runtime alongside native review indexing", async () => {
     const directory = await mkdtemp(join(tmpdir(), "ci-agent-session-runtime-"));
     const app = Fastify();
@@ -294,6 +351,7 @@ describe("Substrate review runtime composition", () => {
       try {
         expect(disabled.testEgressReservedHosts).toEqual(expect.arrayContaining(["control.example.invalid", "control.remote.invalid"]));
         expect(disabled.interactive).toBeUndefined();
+        expect(disabled.projectToolBackend(review.project.id)).toBeUndefined();
         expect(disabled.planActors).toBeUndefined();
         expect(disabled.reviewIndexReceipts).toBeDefined();
       } finally { await disabled.close(); }

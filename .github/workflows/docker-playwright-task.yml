@@ -17,6 +17,7 @@ on:
       - 'tests/substrate-project-environment.mjs'
       - 'docker/substrate-review-manager.Dockerfile'
       - 'docker/substrate-review/manager.mjs'
+      - 'docker/substrate-review/project-tool-socket.ts'
       - 'packages/shared/src/review-model-failure.ts'
       - 'docker/substrate-review/manager-test-api.mjs'
       - 'apps/server/src/runtime/substrate/test-ip-*.ts'
@@ -183,7 +184,7 @@ jobs:
       - name: Check signed project variables and echo rejection with the real Codex Runner
         timeout-minutes: 2
         run: |
-          for mode in ordinary echo; do
+          for mode in ordinary echo project-tools; do
             docker run --rm --network none --pull never --entrypoint node \
               -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
               -v "$PWD/tests/substrate-project-environment.mjs:/tmp/environment.mjs:ro" \

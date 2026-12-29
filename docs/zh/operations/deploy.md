@@ -160,6 +160,53 @@ Compose 主机按完整引用去重准备 Docker 镜像，重试时复用本机�
 - [浏览器预览](./browser-preview)
 - [接入外部 Substrate 控制面](./substrate-external)
 
+## 项目工具缓存与私有镜像 {#project-tools}
+
+每个项目的 Docker 派生镜像和 Substrate ROOTFS 快照分别计量。每个后端默认可用 20 GiB，闲置 14 天后回收，平台上限分别为 100 GiB 和 30 天。参数使用正整数，显式设置的默认值不能超过上限。请保留 Server 的 `GITLAB_USER_TOKEN_ENCRYPTION_KEY`，以便读取已保存的工具安装命令。
+
+Docker 派生镜像保存在 Runner 使用的 Docker Engine 上，使用同一引擎的任务可复用。计量采用每个派生镜像报告的完整大小，共享层会重复计算。工具镜像需要提供 `/bin/sh`。Docker 提交镜像时会遗漏卷内的文件，因此不支持声明了 `VOLUME` 的工具镜像。
+
+Substrate 按预热前后 ROOTFS 的可用空间变化加上父版本大小估算用量。两端的计量结果都可能与磁盘实际占用不同。回收时先处理到期版本，再按最近使用时间从早到晚清理，跳过正在使用的版本，因此用量可能暂时超过上限。
+
+当 Substrate 仅返回卷快照或恢复失败时，任务会在干净的 Actor 中重新预热并验证。验证成功后记录为缓存未命中，继续执行，临时 Actor 不会发布为共享快照。
+
+将以下字段合并到私有 Compose 配置的 `server` 服务，修改后重新创建该服务。只用公开镜像时可省略凭证配置和目录挂载。
+
+```yaml
+services:
+  server:
+    environment:
+      CI_AGENT_PROJECT_TOOL_DEFAULT_MAX_BYTES: '21474836480'
+      CI_AGENT_PROJECT_TOOL_MAX_BYTES: '107374182400'
+      CI_AGENT_PROJECT_TOOL_DEFAULT_IDLE_DAYS: '14'
+      CI_AGENT_PROJECT_TOOL_MAX_IDLE_DAYS: '30'
+      CI_AGENT_PROJECT_TOOL_PULL_CREDENTIALS: >-
+        [{"id":"team-pull","projectId":42,"repositoryPrefix":"registry.example.invalid/team","dockerConfigDir":"/run/secrets/team-pull"}]
+    volumes:
+      - /etc/dev-agent/team-pull:/run/secrets/team-pull:ro
+```
+
+在挂载目录的 `config.json` 中为 `auths["registry.example.invalid"].auth` 配置仅有拉取权限的凭证。请将目录放在任务工作区之外，避免打入镜像。使用 Substrate 时还需单独为节点授予拉取权限。项目 42 的 Maintainer 可以为 `registry.example.invalid/team` 下的镜像绑定 `team-pull`。控制台只显示凭证 ID 和仓库前缀。
+
+### Substrate 工具路由
+
+请同步更新 Manager 和 Runner 镜像摘要。每条启用工具的评审路由都需要新版 `images.codex`，其中须包含 `/usr/local/bin/project-tool-host`。任务 Runner 须提供 `project-run`，对应的 Manager 须支持工具套接字。
+
+无需开启交互式 Session。将以下顶层字段与 `review` 并列写入 [Substrate 部署配置](./substrate-external)，仅需 mTLS 证书和密钥，无需配置 Session 镜像或能力密钥。省略 `projectToolRouter` 时复用已配置的 Session 路由。两者都没有时，Substrate 工具环境不可用。
+
+```json
+{
+  "projectToolRouter": {
+    "routerOrigin": "https://tools.example.invalid",
+    "routerCaFile": "/run/secrets/substrate/router-ca.pem",
+    "routerCertFile": "/run/secrets/substrate/router-client.pem",
+    "routerKeyFile": "/run/secrets/substrate/router-key.pem"
+  }
+}
+```
+
+请把凭证文件只读挂载到 Server。路由地址填写不带路径的 HTTPS 源，文件路径填写容器内绝对路径。Server 启动时检查文件可读性，每次为新 Actor 建立通道时重新读取。独立配置优先，指定的文件不可读时会阻止启动。请确保路由能访问工具 Actor 的 80 端口，并为平台授予创建和删除私有 ROOTFS 标签的权限。
+
 ## 任务浏览器 {#task-browser}
 
 任务浏览器统一使用 Playwright。需要页面验证时，请[配置 Docker 浏览器策略](./browser-preview)或 Substrate 的 Playwright 模板。没有浏览器策略的项目仍可执行静态审查。Docker 浏览器的 HTTP 正向代理与模型出口代理、集群出口网关各自配置。

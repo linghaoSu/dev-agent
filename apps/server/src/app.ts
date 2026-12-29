@@ -71,6 +71,8 @@ import { registerTaskActionRoutes } from "./http/task-actions.ts";
 import { registerTaskSessionRoutes } from "./http/task-session.ts";
 import { registerCliRoutes } from "./http/cli-routes.ts";
 import { registerProjectEnvironmentRoutes } from "./http/project-environment.ts";
+import { registerProjectToolRoutes } from "./http/project-tools.ts";
+import type { ProjectTools } from "./project-tools.ts";
 import type { ProjectTestEgressDb } from "./project-test-egress.ts";
 import { registerProjectTestEgressRoutes } from "./http/project-test-egress.ts";
 import type { ProjectEnvironment } from "./project-environment.ts";
@@ -168,6 +170,7 @@ export interface ServerAppDependencies {
   autoFixDecider?: MergeRequestAutoFixDecider;
   userAuth?: GitLabUserAuth;
   projectEnvironment?: ProjectEnvironment;
+  projectTools?: ProjectTools;
   projectTestEgressDb?: ProjectTestEgressDb;
   testEgressReservedHosts?: readonly string[];
   testEgressCidrs?: readonly string[];
@@ -281,7 +284,7 @@ export async function createServerApp({
   planActors,
   autoFixDecider = permissiveMergeRequestAutoFixDecider,
   userAuth = new GitLabUserAuth(config, store),
-  projectEnvironment, projectTestEgressDb, testEgressReservedHosts, testEgressCidrs, testEgressProjectId,
+  projectEnvironment, projectTools, projectTestEgressDb, testEgressReservedHosts, testEgressCidrs, testEgressProjectId,
   gitlabUserClientFactory = (accessToken) => new GitLabClient({ baseUrl: config.gitlabUrl, token: accessToken, authType: "bearer" }),
   defaultAgentSelection,
   launchGate,
@@ -410,6 +413,7 @@ export async function createServerApp({
     cidrs: testEgressCidrs, ipProjectId: testEgressProjectId,
   });
   registerProjectEnvironmentRoutes(fastify, { environment: projectEnvironment, userAuth, store, gitlabUrl: config.gitlabUrl });
+  if (projectTools) registerProjectToolRoutes(fastify, { projectTools, userAuth, gitlabUrl: config.gitlabUrl });
   if (userAuth.enabled) {
     registerGitCredentialRoute(fastify, {
       key: credentialEncryptionKey,

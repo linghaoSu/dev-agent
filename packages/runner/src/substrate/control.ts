@@ -49,6 +49,7 @@ export interface SubstrateActor extends ActorSpec {
 interface SubstrateVolume {
   name: string;
   durableDir?: Record<string, never>;
+  image?: { reference: string };
   systemInfo?: { dataSources: Array<
     { trustBundle: { names: string[]; path: string }; actorMetadata?: never }
     | { actorMetadata: { items: Array<{ field: number; path: string }> }; trustBundle?: never }
@@ -123,6 +124,7 @@ const actorRunning = 2;
 const privateTagScope = 1;
 const tagSnapshotOwner = 2;
 const volumeOnly = 1;
+const rootfs = 2;
 const actorSuspended = 4;
 const durableSynchronously = 1;
 const ownSnapshot = 1;
@@ -327,9 +329,19 @@ export class SubstrateControlClient {
     return this.read("GetTag", { tag: objectRef(ref) }, signal);
   }
 
-  /** The source's allocated name must remain reserved while the private copy is published. */
-  async createPrivateVolumeTag(ref: SubstrateRef, identity: SubstrateRef & { uid: string },
+  createPrivateVolumeTag(ref: SubstrateRef, identity: SubstrateRef & { uid: string },
     templateUid: string, signal?: AbortSignal): Promise<SubstrateTag> {
+    return this.createPrivateTag(ref, identity, templateUid, volumeOnly, signal);
+  }
+
+  createPrivateRootfsTag(ref: SubstrateRef, identity: SubstrateRef & { uid: string },
+    templateUid: string, signal?: AbortSignal): Promise<SubstrateTag> {
+    return this.createPrivateTag(ref, identity, templateUid, rootfs, signal);
+  }
+
+  /** The source's allocated name must remain reserved while the private copy is published. */
+  private async createPrivateTag(ref: SubstrateRef, identity: SubstrateRef & { uid: string },
+    templateUid: string, fidelity: typeof rootfs | typeof volumeOnly, signal?: AbortSignal): Promise<SubstrateTag> {
     const metadata = objectRef(ref);
     const sourceActor = objectRef(identity);
     if (metadata.atespace !== sourceActor.atespace || !uuid.test(identity.uid) || !uuid.test(templateUid)) {
@@ -338,9 +350,9 @@ export class SubstrateControlClient {
     const actor = await this.getActor(identity, signal);
     const checkpoint = actor?.status?.snapshots?.find(snapshot => snapshot.generation === actor.status.lastAssignedGeneration);
     if (actor?.metadata?.uid !== identity.uid || actor.status?.state !== actorSuspended || actor.status.workerAssignment?.workerPodUid
-      || !checkpoint?.uuid || checkpoint.owner !== ownSnapshot || checkpoint.fidelity !== volumeOnly
+      || !checkpoint?.uuid || checkpoint.owner !== ownSnapshot || checkpoint.fidelity !== fidelity
       || checkpoint.actorTemplateUid !== templateUid || checkpoint.durableSnapshot?.state !== durableCompleted) {
-      throw new Error("Private Tag requires the original durable volume checkpoint");
+      throw new Error(`Private Tag requires the original durable ${fidelity === rootfs ? "ROOTFS" : "volume"} checkpoint`);
     }
     const tag = await this.call<SubstrateTag>("CreateTag", { tag: { metadata, sourceActor, scope: privateTagScope } }, signal);
     const saved = tag?.status?.snapshot;
@@ -348,7 +360,7 @@ export class SubstrateControlClient {
     if (tag?.metadata?.atespace !== metadata.atespace || tag.metadata.name !== metadata.name || !uuid.test(tag.metadata.uid) || tag.metadata.deleteTime
       || tag.scope !== privateTagScope || tag.sourceActor?.name !== sourceActor.name || tag.sourceActor.atespace !== sourceActor.atespace
       || tag.status?.actorTemplateUid !== templateUid || (tag.status.sourceActorUid && tag.status.sourceActorUid !== identity.uid)
-      || saved?.owner !== tagSnapshotOwner || saved.fidelity !== volumeOnly
+      || saved?.owner !== tagSnapshotOwner || saved.fidelity !== fidelity
       || (saved.actorTemplateUid && saved.actorTemplateUid !== templateUid) || saved.durableSnapshot?.state !== durableCompleted) {
       throw new Error("Private Substrate Tag copy was not confirmed");
     }
