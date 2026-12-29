@@ -145,7 +145,7 @@ if (location.pathname === "/reviews/signed-out") {
   pressKey(window, "ArrowLeft", { altKey: true });
   await wait(() => !backBar() && document.activeElement === startToken() &&
     Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2, "type jump did not restore its token");
-  if (!destinationTable()) throw new Error("visited file lost its table on return");
+  if (!targetRow()) throw new Error("visited definition lost its row on return");
   if (JSON.stringify(history.state).includes("target();")) throw new Error("source persisted in history");
   pressKey(startToken(), "ArrowRight", { altKey: true });
   await wait(() => backBar() && scroller().scrollTop > 500, "Alt+Right was treated as a token arrow");

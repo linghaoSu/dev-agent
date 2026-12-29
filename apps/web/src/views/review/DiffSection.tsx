@@ -953,8 +953,12 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
     const groups = [];
     for (let i = 0; i < items.length; i += ROWS_PER_GROUP) {
       const batch = items.slice(i, i + ROWS_PER_GROUP);
+      if (i === 0 && hunk === file.hunks[0]) {
+        groups.push(<tbody key={i}>{batch.map(render)}</tbody>);
+        continue;
+      }
       groups.push(
-        <RowGroup colSpan={colSpan} eager={eager || (i === 0 && hunk === file.hunks[0])} key={i}
+        <RowGroup colSpan={colSpan} eager={eager} key={i}
           text={() => batch.map(item => Array.isArray(item) ? item.map(row => row?.line.text).join(" ") : item.line.text).join("\n")}>
           {() => batch.map(render)}
         </RowGroup>,
@@ -1151,7 +1155,7 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
 const ROWS_PER_GROUP = 48;
 
 function RowGroup({ colSpan, eager, text, children }: { colSpan: number; eager: boolean; text: () => string; children: () => ReactNode }) {
-  const { ref, near } = useNearViewport<HTMLTableSectionElement>(!eager);
+  const { ref, near } = useNearViewport<HTMLTableSectionElement>(true);
   return (
     <tbody ref={ref}>
       {near || eager ? children() : <tr><td colSpan={colSpan}><pre className="rv-row-text">{text()}</pre></td></tr>}
