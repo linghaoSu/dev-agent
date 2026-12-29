@@ -199,6 +199,8 @@ export interface AgentTokenUsageTotals {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens: number;
+  /** When reported by Codex, already included in outputTokens. */
+  reasoningOutputTokens?: number;
   totalTokens: number;
 }
 
@@ -235,6 +237,8 @@ export interface AgentTokenUsageParserState {
   currentSource?: string;
   modelBySource?: Array<{ source: string; model: string }>;
   previousBySource: Array<{ source: string; totals: AgentTokenUsageTotals }>;
+  /** Present only for opted-in tasks. A replay must not rewind an already seeded thread. */
+  codexUsageV2?: string[];
   /** Set by the last phase marker read (`tokenUsagePhaseLog`); absent when none or after a reset. */
   phase?: string;
 }
@@ -265,6 +269,38 @@ export function tokenUsagePhaseOf(log: Pick<AgentLog, "stream" | "message">): st
   return phase && phase !== "-" ? phase : null;
 }
 
+/** Server-written opt-in. Old transcripts must still reconcile with their original ledger. */
+export const CODEX_USAGE_V2_LOG = "[codex-usage-v2]";
+
+export function isCodexUsageLog(log: Pick<AgentLog, "stream" | "message">): boolean {
+  return log.stream === "system" && (log.message === CODEX_USAGE_V2_LOG || log.message.startsWith(CODEX_USAGE_V2_LOG + " "));
+}
+
+function validTokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function codexUsageStart(message: string) {
+  const data = parseJsonIfComplete(message.slice(CODEX_USAGE_V2_LOG.length + 1));
+  if (!isRecord(data) || typeof data.source !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(data.source)) return;
+  const { source, inputTokens, outputTokens, cachedInputTokens, totalTokens, reasoningOutputTokens } = data;
+  if (!validTokenCount(inputTokens) || !validTokenCount(outputTokens) || !validTokenCount(cachedInputTokens) || !validTokenCount(totalTokens) ||
+      cachedInputTokens > inputTokens || totalTokens !== inputTokens + outputTokens ||
+      (reasoningOutputTokens !== undefined && !validTokenCount(reasoningOutputTokens))) return;
+  return { source, totals: { inputTokens, outputTokens, cachedInputTokens, totalTokens,
+    ...(reasoningOutputTokens !== undefined && { reasoningOutputTokens }) } };
+}
+
+/** The actual cumulative counters read immediately before resuming this thread. */
+export function codexUsageBaselineLog(source: string, totals: AgentTokenUsageTotals): string {
+  const { inputTokens, outputTokens, cachedInputTokens, totalTokens, reasoningOutputTokens } = totals;
+  const message = CODEX_USAGE_V2_LOG + " " + JSON.stringify({
+    source, inputTokens, outputTokens, cachedInputTokens, totalTokens, reasoningOutputTokens,
+  });
+  if (!codexUsageStart(message)) throw new Error("Invalid Codex usage baseline");
+  return message;
+}
+
 export interface AgentTokenUsageIncrement extends AgentTokenUsageSample {
   frameIndex: number;
 }
@@ -275,6 +311,7 @@ export interface AgentTokenUsageIngestResult {
 }
 
 interface TokenUsageFrame {
+  codex: boolean;
   timestamp: string;
   label: string;
   source?: string;
@@ -296,6 +333,7 @@ export function parseAgentTokenUsage(
     carried?.previousBySource ?? [],
     carried?.modelBySource ?? [],
   );
+  if (carried?.codexUsageV2) state.codexUsageV2 = [];
   const samples = ingestAgentTokenUsageLogs(logs, state).increments;
 
   return {
@@ -312,13 +350,41 @@ export function parseAgentTokenUsage(
 export interface AgentTokenUsageBaseline {
   previousBySource: AgentTokenUsageParserState["previousBySource"];
   modelBySource: AgentTokenUsageParserState["modelBySource"];
+  codexUsageV2?: true;
 }
 
-export function agentTokenUsageBaseline(logs: AgentLogLike[]): AgentTokenUsageBaseline {
-  const { state } = ingestAgentTokenUsageLogs(logs);
+export function agentTokenUsageBaseline(
+  logs: AgentLogLike[], currentLogs: AgentLogLike[] = [], visibleLogs = currentLogs,
+): AgentTokenUsageBaseline {
+  const { state: previous } = ingestAgentTokenUsageLogs(logs);
+  const state = createAgentTokenUsageParserState(previous.previousBySource, previous.modelBySource);
+  // Replay only the current task's control rows. Keep internal thread identifiers
+  // off the wire until the operator can see that thread in an actual stdout frame.
+  const start = ingestAgentTokenUsageLogs(currentLogs.filter(isCodexUsageLog), state).state;
+  if (start.codexUsageV2) {
+    const hidden = new Set([...start.previousBySource, ...(start.modelBySource ?? [])].map(row => row.source));
+    let tail = "";
+    for (const log of visibleLogs) {
+      if (!hidden.size) break;
+      if (log.stream !== "stdout") continue;
+      const { frames, pending } = splitStdout(tail + log.message, log.timestamp);
+      tail = pending?.message ?? "";
+      for (const frame of frames) {
+        const event = parseJsonIfComplete(frame.message.trim());
+        if (!isRecord(event)) continue;
+        const type = normalizedType(event.type);
+        const source = tokenUsageSource(event);
+        if (source && (type === "thread_started" || usageRecord(event))) hidden.delete(source);
+        if (type === "thread_forked" && typeof event.forked_from === "string") hidden.delete(event.forked_from);
+      }
+    }
+    start.previousBySource = start.previousBySource.filter(row => !hidden.has(row.source));
+    start.modelBySource = start.modelBySource?.filter(row => !hidden.has(row.source));
+  }
   return {
-    previousBySource: state.previousBySource,
-    modelBySource: state.modelBySource ?? [],
+    previousBySource: start.previousBySource,
+    modelBySource: start.modelBySource ?? [],
+    ...(start.codexUsageV2 && { codexUsageV2: true }),
   };
 }
 
@@ -350,6 +416,7 @@ export function ingestAgentTokenUsageLog(
 
   let framePosition = initialState.framePosition ?? 0;
   let phase = initialState.phase;
+  let codexUsageV2 = initialState.codexUsageV2;
 
   const consume = (message: string, timestamp: string, frameIndex: number, position: number) => {
     const fork = codexForkFrameOf(message);
@@ -368,7 +435,7 @@ export function ingestAgentTokenUsageLog(
     }
     currentSource = tokenUsageFrameSource(message) ?? currentSource;
     const frameModel = tokenUsageFrameModel(message);
-    const frame = tokenUsageFrame(message, timestamp, currentSource, frameModel);
+    const frame = tokenUsageFrame(message, timestamp, currentSource, frameModel, codexUsageV2 !== undefined);
     if (!frame) {
       // Context event (e.g. thread.started) announcing a model without usage:
       // attribute it to the current session.
@@ -386,7 +453,7 @@ export function ingestAgentTokenUsageLog(
     }
     const model = frame.model ?? (frame.source ? modelBySource.get(frame.source) : undefined);
     const previous = frame.source ? previousBySource.get(frame.source) : undefined;
-    const usage = previous ? tokenUsageDelta(previous, frame.totals) : frame.totals;
+    const usage = previous ? tokenUsageDelta(previous, frame.totals, frame.codex) : frame.totals;
     if (frame.source) {
       previousBySource.set(frame.source, frame.totals);
     }
@@ -405,7 +472,13 @@ export function ingestAgentTokenUsageLog(
   };
 
   const marker = tokenUsagePhaseOf(log);
-  if (marker !== undefined) {
+  if (isCodexUsageLog(log)) {
+    const start = codexUsageStart(log.message);
+    if (start && !codexUsageV2?.includes(start.source)) {
+      previousBySource.set(start.source, start.totals);
+      codexUsageV2 = [...(codexUsageV2 ?? []), start.source];
+    } else if (log.message === CODEX_USAGE_V2_LOG) codexUsageV2 ??= [];
+  } else if (marker !== undefined) {
     phase = marker ?? undefined;
   } else if (log.stream !== "stdout") {
     // stdout and stderr are independent pipes: a stderr warning landing
@@ -432,6 +505,7 @@ export function ingestAgentTokenUsageLog(
   return {
     state: {
       framePosition,
+      ...(codexUsageV2 && { codexUsageV2 }),
       ...(pendingStdout ? { pendingStdout } : {}),
       ...(currentSource ? { currentSource } : {}),
       ...(modelBySource.size > 0
@@ -504,7 +578,7 @@ export function parseAgentTranscript(logs: AgentLogLike[], options: TranscriptDi
     }
     // A row emptied by frame reassembly (its content was merged into the row
     // the frame started on) carries nothing to render.
-    if (log.message === "") {
+    if (log.message === "" || isCodexUsageLog(log)) {
       continue;
     }
 
@@ -1332,7 +1406,7 @@ function stdoutJsonFrames(message: string, timestamp: string): {
   return { items: frames, ...(pending ? { pending } : {}) };
 }
 
-function tokenUsageFrame(message: string, timestamp: string, fallbackSource?: string, fallbackModel?: string): TokenUsageFrame | undefined {
+function tokenUsageFrame(message: string, timestamp: string, fallbackSource?: string, fallbackModel?: string, codexUsageV2 = false): TokenUsageFrame | undefined {
   const event = parseJsonIfComplete(message.trim());
   if (!isRecord(event)) {
     return undefined;
@@ -1341,12 +1415,14 @@ function tokenUsageFrame(message: string, timestamp: string, fallbackSource?: st
   if (!usage) {
     return undefined;
   }
-  const totals = tokenUsageTotals(usage);
+  const codex = codexUsageV2 && normalizedType(event.type) === "turn_completed";
+  const totals = tokenUsageTotals(usage, codex);
   if (!hasTokenUsage(totals)) {
     return undefined;
   }
   const type = stringValue(event.type);
   return {
+    codex,
     timestamp,
     label: type ?? "token usage",
     source: tokenUsageSource(event) ?? fallbackSource,
@@ -2095,7 +2171,8 @@ function usageRecord(event: Record<string, unknown>): Record<string, unknown> | 
  * Normalises the three usage shapes runners emit into one ledger.
  *
  * OpenAI (Codex `turn.completed`): `cached_input_tokens` is a SUBSET of
- * `input_tokens`, so total = input + output.
+ * `input_tokens`, and reasoning is included in output. Legacy unmarked
+ * tasks retain the original fallback so history still matches the ledger.
  *
  * Anthropic (Claude stream-json `assistant`/`result`): `input_tokens` is only
  * the uncached remainder — `cache_read_input_tokens` and
@@ -2107,7 +2184,7 @@ function usageRecord(event: Record<string, unknown>): Record<string, unknown> | 
  * opencode (`step-finish.tokens`): `{input, output, reasoning, cache:{read,
  * write}, total}` with the same independent-cache semantics as Anthropic.
  */
-function tokenUsageTotals(usage: Record<string, unknown>): AgentTokenUsageTotals {
+function tokenUsageTotals(usage: Record<string, unknown>, codex: boolean): AgentTokenUsageTotals {
   const cache = recordValue(usage.cache);
   const cacheWriteTokens = tokenNumber(
     usage.cache_creation_input_tokens,
@@ -2142,17 +2219,24 @@ function tokenUsageTotals(usage: Record<string, unknown>): AgentTokenUsageTotals
   const cachedInputTokens = cacheIsIndependent
     ? cacheReadTokens
     : tokenNumber(usage.cached_input_tokens, usage.cachedInputTokens);
-  const reasoningOutputTokens = tokenNumber(
+  const reasoningOutputTokens = tokenNumberOrUndefined(
     usage.reasoning_output_tokens,
     usage.reasoningOutputTokens,
     usage.reasoning,
   );
+  if (codex && !cacheIsIndependent) {
+    const total = [usage.total_tokens, usage.totalTokens, usage.total]
+      .map(value => typeof value === "string" && value.trim() ? Number(value) : value)
+      .find(validTokenCount);
+    return { inputTokens, outputTokens, cachedInputTokens, totalTokens: total ?? inputTokens + outputTokens,
+      ...(reasoningOutputTokens !== undefined && { reasoningOutputTokens }) };
+  }
   return {
     inputTokens,
     outputTokens,
     cachedInputTokens,
     totalTokens: tokenNumberOrUndefined(usage.total_tokens, usage.totalTokens, usage.total)
-      ?? inputTokens + outputTokens + reasoningOutputTokens + (cacheIsIndependent ? cachedInputTokens : 0),
+      ?? inputTokens + outputTokens + (reasoningOutputTokens ?? 0) + (cacheIsIndependent ? cachedInputTokens : 0),
   };
 }
 
@@ -2167,12 +2251,23 @@ function tokenUsageSource(event: Record<string, unknown>): string | undefined {
     stringValue(payload?.sessionId);
 }
 
-function tokenUsageDelta(previous: AgentTokenUsageTotals, current: AgentTokenUsageTotals): AgentTokenUsageTotals {
+function tokenUsageDelta(previous: AgentTokenUsageTotals, current: AgentTokenUsageTotals, codex: boolean): AgentTokenUsageTotals {
+  const inputTokens = tokenDelta(previous.inputTokens, current.inputTokens);
+  const outputTokens = tokenDelta(previous.outputTokens, current.outputTokens);
+  // A legacy total may include reasoning. A drop in that total alone cannot
+  // justify counting an otherwise monotonic thread's entire history again.
+  const totalOnlyDrop = codex && current.totalTokens < previous.totalTokens &&
+    current.totalTokens === current.inputTokens + current.outputTokens &&
+    previous.inputTokens + previous.outputTokens > 0 && current.inputTokens >= previous.inputTokens &&
+    current.outputTokens >= previous.outputTokens && current.cachedInputTokens >= previous.cachedInputTokens;
+  const priorReasoning = previous.reasoningOutputTokens ?? (previous.totalTokens === 0 ? 0 : undefined);
   return {
-    inputTokens: tokenDelta(previous.inputTokens, current.inputTokens),
-    outputTokens: tokenDelta(previous.outputTokens, current.outputTokens),
+    inputTokens,
+    outputTokens,
     cachedInputTokens: tokenDelta(previous.cachedInputTokens, current.cachedInputTokens),
-    totalTokens: tokenDelta(previous.totalTokens, current.totalTokens),
+    ...(current.reasoningOutputTokens !== undefined && priorReasoning !== undefined &&
+      { reasoningOutputTokens: tokenDelta(priorReasoning, current.reasoningOutputTokens) }),
+    totalTokens: totalOnlyDrop ? inputTokens + outputTokens : tokenDelta(previous.totalTokens, current.totalTokens),
   };
 }
 
@@ -2185,6 +2280,8 @@ function addTokenUsage(left: AgentTokenUsageTotals, right: AgentTokenUsageTotals
     inputTokens: left.inputTokens + right.inputTokens,
     outputTokens: left.outputTokens + right.outputTokens,
     cachedInputTokens: left.cachedInputTokens + right.cachedInputTokens,
+    ...((left.reasoningOutputTokens !== undefined || right.reasoningOutputTokens !== undefined) &&
+      { reasoningOutputTokens: (left.reasoningOutputTokens ?? 0) + (right.reasoningOutputTokens ?? 0) }),
     totalTokens: left.totalTokens + right.totalTokens,
   };
 }

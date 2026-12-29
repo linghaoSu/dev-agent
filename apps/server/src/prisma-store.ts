@@ -202,6 +202,8 @@ import {
   type TaskProjectStatusCounts,
   type TokenUsageEvent,
   type TokenUsageEventFilter,
+  type CodexUsageReceipt,
+  codexReceiptCounters,
   defaultProjectSettings,
   defaultGroupSettings,
   defaultSystemSettings,
@@ -2282,6 +2284,32 @@ export class PrismaTaskStore implements TaskStore {
     });
     const logs = rows.slice(0, limit).map((row) => ({ ...logFromRow(row), sequence: row.sequence.toString() }));
     return { logs, cursor: logs.at(-1)?.sequence ?? after, hasMore: rows.length > limit };
+  }
+
+  async hasCodexUsageReceipt(receipt: CodexUsageReceipt): Promise<boolean> {
+    const { task, source, credentialId, gateway, target, boundTaskId } = receipt;
+    const actor = task.triggerActor?.gitlabUserId;
+    if (!actor) return false;
+    // Match the exact prefix of the selected rollout. Neither the latest task
+    // on the MR nor the largest count on a sibling branch is authoritative.
+    const counters = codexReceiptCounters(receipt).map(totals =>
+      Prisma.sql`s."stateJson" @> ${JSON.stringify({ previousBySource: [{ source, totals }] })}::jsonb`);
+    const [match] = await this.prisma.$queryRaw<{ found: boolean }[]>(Prisma.sql`
+      SELECT EXISTS (
+        SELECT 1 FROM "Task" t JOIN "TokenUsageIngestState" s ON s."taskId" = t.id
+        WHERE t.id <> ${task.id} AND NOT t."privateReviewQuestion" AND t.agent = 'codex'
+          AND t."projectId" = ${task.project.id}
+          AND t."mergeRequestIid" IS NOT DISTINCT FROM ${task.mergeRequest?.iid ?? null}::integer
+          AND t."issueIid" IS NOT DISTINCT FROM ${task.issue?.iid ?? null}::integer
+          AND COALESCE(t.generation, 1) = ${task.generation ?? 1}
+          AND t."triggerActorJson"->>'gitlabUserId' = ${String(actor)}
+          AND t."payloadJson"->'providerResolved'->>'credentialId' = ${credentialId}
+          AND t."payloadJson"->'providerResolved'->>'gateway' IS NOT DISTINCT FROM ${gateway ?? null}::text
+          AND (t.id = ${boundTaskId} OR t."payloadJson"->'runnerContextReuse'->>'target' = ${target})
+          AND (${Prisma.join(counters, " OR ")})
+          AND EXISTS (SELECT FROM "TokenUsageEvent" e WHERE e."taskId" = t.id AND e.source = ${source})
+      ) AS found`);
+    return match?.found === true;
   }
 
   async listTokenUsageEvents(startAt: string, endAt: string, filter: TokenUsageEventFilter = {}): Promise<TokenUsageEvent[]> {

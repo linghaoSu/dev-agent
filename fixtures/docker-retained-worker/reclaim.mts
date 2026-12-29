@@ -25,6 +25,7 @@ import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import { CODEX_USAGE_V2_LOG } from "../../packages/shared/src/agent-transcript.ts";
 import type { AgentLog } from "../../packages/shared/src/types.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
@@ -495,6 +496,7 @@ async function scenario(
       });
       const reportLogs = JSON.parse(reports[0]!) as AgentLog[];
       assert.deepEqual(reportLogs.map(log => [log.stream, log.message]), [
+        ["system", CODEX_USAGE_V2_LOG],
         ["stdout", Buffer.from(proof.stdout.encoded, "base64").toString("utf8")],
         ["stderr", Buffer.from(proof.stderr.encoded, "base64").toString("utf8")],
       ]);

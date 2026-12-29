@@ -31,6 +31,7 @@ import { MODULE_TRIGGERS, type TaskHandlerRegistry } from "./task-handlers.ts";
 import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-task-runner.ts";
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
 import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./ports/project-platform-input.ts";
+import { type AgentTokenUsageTotals, CODEX_USAGE_V2_LOG, codexUsageBaselineLog, isCodexUsageLog } from "@ci-agent/shared";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
 import { assertReviewBrowserAllowed, resolveVisualReview, reviewBrowserOffAtClaim, visualReviewNote } from "./review-visual-verification.ts";
 import { pinVisualReview } from "./runtime/substrate/visual-review.ts";
@@ -246,6 +247,7 @@ interface RunnerContextPreparation {
   contextReuse?: ResolvedRunnerContextReuse;
   codexResumeSessionId?: string;
   codexResumeSessionFilePath?: string;
+  resumeUsage?: AgentTokenUsageTotals;
   gatewayHistory?: GatewayHistoryUse;
 }
 
@@ -253,6 +255,7 @@ interface NativeResumePreparation {
   status: NativeResumeStatus;
   sessionId?: string;
   sessionFilePath?: string;
+  resumeUsage?: AgentTokenUsageTotals;
   gatewayHistory?: GatewayHistoryUse;
 }
 
@@ -2534,6 +2537,11 @@ export class Worker {
           };
         };
         let runnerOptions = buildRunnerOptions(executionTask, runnerContextPreparation.codexResumeSessionId);
+        // Scope the new counting rules to newly launched Docker Codex runs.
+        // Existing transcripts, Substrate receipts and private turns are independent.
+        if (runnerOptions.agent === "codex" && !executionTask.privateReviewQuestion) {
+          await this.store.addLog(executionTask.id, "system", CODEX_USAGE_V2_LOG);
+        }
         const browserDirectory = runnerOptions.env?.BROWSER_TASK_ARTIFACT_DIR;
         if (playwrightBrowser?.dockerRelay && browserDirectory) {
           // Docker's authorization probe also mounts this directory.
@@ -2684,6 +2692,14 @@ export class Worker {
             return { exitCode: await runAgent(), resumed: false };
           }
 
+          // Pin the actual inherited prefix before the first stdout chunk. The
+          // referenced plan may be older, or a different copy of this thread.
+          if (runnerOptions.agent === "codex" && !executionTask.privateReviewQuestion) {
+            const marker = await this.codexResumeUsageMarker(executionTask, runnerContextPreparation.contextReuse,
+              runnerContextPreparation.resumeUsage, resumeSessionId).catch(() => undefined);
+            await this.store.addLog(executionTask.id, "system", marker ??
+              "无法核实本次 Codex 续跑的用量起点，沿用原上下文的计量记录，增量待复核。");
+          }
           let resumeExitCode: number;
           try {
             resumeExitCode = await runAgent();
@@ -3965,6 +3981,7 @@ export class Worker {
         contextReuse: resolvedReuse,
         codexResumeSessionId: nativeResume.sessionId,
         codexResumeSessionFilePath: nativeResume.sessionFilePath,
+        resumeUsage: nativeResume.resumeUsage,
         gatewayHistory: nativeResume.gatewayHistory,
       };
     }
@@ -3996,7 +4013,7 @@ export class Worker {
       ? await this.store.getGitLabContextSnapshot(previous.contextSnapshotId)
       : await this.store.getLatestGitLabContextSnapshotForTask(previousTask.id);
     if (contextSnapshot && contextSnapshot.taskId !== previousTask.id) throw mismatch();
-    const recentLogs = (await this.store.getLogs(previousTask.id)).slice(-8)
+    const recentLogs = (await this.store.getLogs(previousTask.id)).filter(log => !isCodexUsageLog(log)).slice(-8)
       .map((log) => ({ stream: log.stream, message: log.message, timestamp: log.timestamp }));
     return {
       ...textOnly,
@@ -4054,7 +4071,7 @@ export class Worker {
       ? await readPinnedIssuePlanMarkdown(this.store, task, previous, this.persistRedactorFor([]))
       : undefined;
     const recentLogs = previous.taskId
-      ? (await this.store.getLogs(previous.taskId)).slice(-8).map((log) => ({
+      ? (await this.store.getLogs(previous.taskId)).filter(log => !isCodexUsageLog(log)).slice(-8).map((log) => ({
           stream: log.stream,
           message: log.message,
           timestamp: log.timestamp,
@@ -4071,6 +4088,17 @@ export class Worker {
       ...(recentLogs?.length ? { recentLogs } : {}),
       ...(contextSnapshot ? { contextSnapshot } : {}),
     };
+  }
+
+  private async codexResumeUsageMarker(
+    task: Task, reuse: ResolvedRunnerContextReuse | undefined, totals: AgentTokenUsageTotals | undefined, source: string,
+  ): Promise<string | undefined> {
+    const provider = providerResolvedFromTask(task);
+    const credentialId = provider?.credentialId;
+    if (!totals || !credentialId || !reuse?.previous?.taskId || !this.store.hasCodexUsageReceipt) return;
+    if (!await this.store.hasCodexUsageReceipt({ task, source, credentialId, gateway: provider?.gateway,
+      target: reuse.target, boundTaskId: reuse.previous.taskId, totals })) return;
+    return codexUsageBaselineLog(source, totals);
   }
 
   private async tryPrepareNativeResume(
@@ -4137,6 +4165,7 @@ export class Worker {
         return {
           sessionId: result.sessionId,
           sessionFilePath: result.filePath,
+          resumeUsage: result.usage,
           gatewayHistory,
           status: {
             attempted: true,
@@ -5336,7 +5365,10 @@ export class Worker {
     if (!checkpoint?.controlledRuntime && !payload?.runnerControlledStop && !payload?.runnerControlledBackend) {
       if (canUseRetainedDockerReviewTranscript(task)) {
         const recovered = await this.store.getRetainedDockerReviewReportLogs?.(task);
-        if (recovered) return recovered;
+        if (recovered) {
+          const usageLogs = (await this.store.getLogs(task.id)).filter(isCodexUsageLog);
+          return [...usageLogs, ...recovered];
+        }
       }
       return this.store.getLogs(task.id);
     }

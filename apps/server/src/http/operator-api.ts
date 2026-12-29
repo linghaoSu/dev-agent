@@ -6,7 +6,7 @@ import { approvedMrPlanReference, planReviewUrl } from "../plan-artifacts.ts";
 import { isWaitingForSubstrateWorker, projectCapacityWaitAttempts, PROJECT_CAPACITY_WAIT_KEY, SUBSTRATE_WORKER_WAIT_KEY } from "../runner-route.ts";
 import type { AppConfig } from "../config.ts";
 import type { AuditEvent, TaskStore } from "../store.ts";
-import { publicFixPreview, splitStdout } from "@ci-agent/shared";
+import { isCodexUsageLog, publicFixPreview, splitStdout } from "@ci-agent/shared";
 import type { AgentLog, SecretRedactor, Task } from "@ci-agent/shared";
 
 export const API_LOG_OUTPUT_FIELD_LIMIT = 8_000;
@@ -223,6 +223,7 @@ export function logsForOperatorApi(logs: AgentLog[], redactor?: SecretRedactor):
   };
 
   for (const log of logs) {
+    if (isCodexUsageLog(log)) continue;
     // Rows start empty and are filled by `appendMessage`, so a row that only
     // carried the tail of someone else's frame ends up empty rather than
     // repeating content already attributed to the starting row.

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -11,6 +11,39 @@ import {
 } from "../apps/server/src/agents/codex/session-history.ts";
 
 describe("Codex session history promotion", () => {
+  it("uses the final counter of the selected rollout and skips incomplete usage without interrupting resume", async () => {
+    const codexHome = await mkdtemp(path.join(os.tmpdir(), "ci-agent-resume-counters-"));
+    const sessions = path.join(codexHome, "sessions");
+    const filePath = path.join(sessions, "thread-one.jsonl");
+    const binding = { taskId: "task-one", sessionId: "thread-one", credentialId: "credential-one",
+      projectId: 17, mergeRequestIid: 2, generation: 1, target: "mr_fix_plan" };
+    const input = { codexHome, cwd: "/work-17-mr-2", binding };
+    const counter = async () => {
+      const result = await findCodexExecSession(input);
+      expect(result.status).toBe("found");
+      return result.status === "found" ? result.usage : undefined;
+    };
+    const usage = { input_tokens: 80, cached_input_tokens: 20, output_tokens: 10, reasoning_output_tokens: 3, total_tokens: 90 };
+    const frame = (total_token_usage: unknown) => JSON.stringify({ type: "event_msg", payload: { type: "token_count",
+      info: { total_token_usage } } });
+    const header = JSON.stringify({ type: "session_meta", payload: { id: binding.sessionId, cwd: input.cwd, ciAgent: binding } });
+    try {
+      await mkdir(sessions);
+      const body = header + "\n" + frame(usage) + "\n";
+      await writeFile(filePath, body);
+      expect(await counter()).toEqual({ inputTokens: 80, cachedInputTokens: 20, outputTokens: 10,
+        reasoningOutputTokens: 3, totalTokens: 90 });
+      await appendFile(filePath, frame(usage).slice(0, 40));
+      expect(await counter()).toBeUndefined();
+      for (const invalid of [{ ...usage, total_tokens: 105 }, { ...usage, cached_input_tokens: 81 }, null]) {
+        await writeFile(filePath, body + frame(invalid) + "\n");
+        expect(await counter()).toBeUndefined();
+      }
+    } finally {
+      await rm(codexHome, { recursive: true, force: true });
+    }
+  });
+
   it("promotes the latest matching Codex exec session so TUI resume can see it", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "ci-agent-codex-history-"));
     const sessionDir = path.join(root, "sessions", "2026", "06", "18");

@@ -110,6 +110,7 @@ import {
   type ProfileSettingsPatch,
 } from "./store-profile-records.ts";
 import { runnerContextReuseFromPayload } from "./context-reuse.ts";
+import { providerResolvedFromTask } from "./provider-config.ts";
 import { isAgentName } from "./default-agent.ts";
 import { assertAgentModelChoice } from "./model-selection.ts";
 import { REVIEW_TRIGGERS, TRIGGER_TRAITS, triggerTraits } from "./trigger-traits.ts";
@@ -823,6 +824,25 @@ export function redactStoredTaskTextIsNoop(
   redactors: { text: SecretRedactor; snapshot: SecretRedactor },
 ): boolean {
   return !redactors.text.rewrites && !redactors.snapshot.rewrites;
+}
+
+/** Match the resumed counters to the same thread in the existing usage ledger. */
+export interface CodexUsageReceipt {
+  task: Task;
+  source: string;
+  credentialId: string;
+  gateway?: string;
+  target: string;
+  boundTaskId: string;
+  totals: AgentTokenUsageTotals;
+}
+
+/** Old Codex frames without total_tokens included reasoning twice. Compare on
+ * both known bases, but use the native input + output for the new delta. */
+export function codexReceiptCounters({ totals }: CodexUsageReceipt): AgentTokenUsageTotals[] {
+  const { inputTokens, outputTokens, cachedInputTokens, totalTokens, reasoningOutputTokens } = totals;
+  const counts = { inputTokens, outputTokens, cachedInputTokens, totalTokens };
+  return reasoningOutputTokens ? [counts, { ...counts, totalTokens: totalTokens + reasoningOutputTokens }] : [counts];
 }
 
 export interface TokenUsageEvent extends AgentTokenUsageTotals {
@@ -2648,6 +2668,7 @@ export interface MergeRequestLifecycleStore {
 }
 
 export interface TaskLogStore {
+  hasCodexUsageReceipt?(receipt: CodexUsageReceipt): Promise<boolean>;
   recordModelRequest(receipt: import("./model-request.ts").ModelRequestReceipt): Promise<void>;
   addLog(taskId: string, stream: AgentLog["stream"], message: string): Promise<AgentLog>;
   getLogs(taskId: string, options?: { operatorDetail: boolean }): Promise<AgentLog[]>;
@@ -4049,6 +4070,29 @@ export class InMemoryStore implements TaskStore {
     }
     const logs = rows.slice(0, limit);
     return { logs, cursor: logs.at(-1)?.sequence ?? after, hasMore: rows.length > limit };
+  }
+
+  async hasCodexUsageReceipt(receipt: CodexUsageReceipt): Promise<boolean> {
+    const { task, source, credentialId, gateway, target, boundTaskId } = receipt;
+    const actor = task.triggerActor?.gitlabUserId;
+    if (!actor) return false;
+    for (const prior of this.tasks.values()) {
+      if (prior.id === task.id || prior.privateReviewQuestion || prior.agent !== "codex" ||
+          prior.project.id !== task.project.id || prior.mergeRequest?.iid !== task.mergeRequest?.iid ||
+          prior.issue?.iid !== task.issue?.iid || (prior.generation ?? 1) !== (task.generation ?? 1) ||
+          prior.triggerActor?.gitlabUserId !== actor ||
+          (prior.id !== boundTaskId && runnerContextReuseFromPayload(prior.payload)?.target !== target)) continue;
+      const provider = providerResolvedFromTask(prior);
+      if (provider?.credentialId !== credentialId || provider?.gateway !== gateway) continue;
+      const counters = this.tokenUsageStates.get(prior.id)?.previousBySource.find(row => row.source === source)?.totals;
+      if (!counters || !codexReceiptCounters(receipt).some(row => row.inputTokens === counters.inputTokens &&
+          row.outputTokens === counters.outputTokens && row.cachedInputTokens === counters.cachedInputTokens &&
+          row.totalTokens === counters.totalTokens)) continue;
+      for (const event of this.tokenUsageEvents.values()) {
+        if (event.taskId === prior.id && event.source === source) return true;
+      }
+    }
+    return false;
   }
 
   async listTokenUsageEvents(startAt: string, endAt: string, filter: TokenUsageEventFilter = {}): Promise<TokenUsageEvent[]> {

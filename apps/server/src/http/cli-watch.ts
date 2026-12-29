@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { splitStdout, type SecretRedactor, type Task } from "@ci-agent/shared";
+import { isCodexUsageLog, splitStdout, type SecretRedactor, type Task } from "@ci-agent/shared";
 import {
   normalizeLogPageInput,
   type GetLogPageInput,
@@ -259,8 +259,10 @@ function finishCliWatchPage(
   redactor?: SecretRedactor,
 ) {
   const consumed = page.rows;
-  const rendered = logsForOperatorApi(consumed, redactor);
-  const logs = rendered.map((log, index) => ({ ...log, sequence: consumed[index]!.sequence }));
+  // Paging still consumes internal rows. Only public rows own a rendered sequence.
+  const visible = consumed.filter(log => !isCodexUsageLog(log));
+  const rendered = logsForOperatorApi(visible, redactor);
+  const logs = rendered.map((log, index) => ({ ...log, sequence: visible[index]!.sequence }));
   const result = {
     logs,
     cursor: consumed.at(-1)?.sequence ?? after,
