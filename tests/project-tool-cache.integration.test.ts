@@ -36,10 +36,10 @@ integration.each(["docker", "substrate"] as const)("Project tool cache on %s", b
   });
   afterAll(async () => { await db?.$disconnect(); });
 
-  async function running(id: string) {
+  async function running(id: string, projectId = partition.projectId) {
     const use = lease(id);
     await db.task.create({ data: {
-      id: use.taskId, trigger: "SLASH_REVIEW", status: "RUNNING", projectId: partition.projectId,
+      id: use.taskId, trigger: "SLASH_REVIEW", status: "RUNNING", projectId,
       projectPath: "team/demo", dedupeKey: id, payloadJson: {},
       runOwner: use.runOwner, runClaimUntil: new Date(Date.now() + hour),
     } });
@@ -49,7 +49,7 @@ integration.each(["docker", "substrate"] as const)("Project tool cache on %s", b
     await db.projectToolVersion.update({ where: { id }, data: { lastUsedAt: new Date(Date.now() - hours * hour) } });
   }
   async function seed(id: string, hours: number, scope: ToolPartition = partition) {
-    const owner = lease(id);
+    const owner = await running(id, scope.projectId);
     expect(await cache.publish(scope, id, [], owner, version(id))).toBe(true);
     await cache.release(owner);
     await age(id, hours);
@@ -93,6 +93,11 @@ integration.each(["docker", "substrate"] as const)("Project tool cache on %s", b
     await db.task.update({ where: { id: lease("expired").taskId }, data: { runClaimUntil: new Date(Date.now() - hour) } });
     await db.task.update({ where: { id: lease("finished").taskId }, data: { status: "COMPLETED" } });
 
+    for (const id of ["reassigned", "expired", "finished"]) {
+      const stale = { ...lease(id), id: "late-" + id };
+      await expect(cache.publish(partition, "late", [], stale, version(stale.id))).rejects.toThrow("no longer owns");
+    }
+    expect(await cache.list("late")).toEqual([]);
     await cache.collect(partition, { ...room, maxBytes: 1 }, backend, signal);
     expect(remove).toHaveBeenCalledTimes(3);
     expect(await db.projectToolLease.count()).toBe(0);
@@ -151,14 +156,15 @@ integration.each(["docker", "substrate"] as const)("Project tool cache on %s", b
     const installs = ["fmt", "lint"].map(tool => ({
       tool, version: "1", source: "synthetic", argv: ["synthetic-installer", "--install", tool], digest: "hash-" + tool,
     }));
-    const outcomes = await Promise.all(installs.map(install =>
-      cache.publish(partition, "base", [], lease(install.tool), version(install.tool, [install]))));
+    const owners = await Promise.all(installs.map(install => running(install.tool)));
+    const outcomes = await Promise.all(installs.map((install, index) =>
+      cache.publish(partition, "base", [], owners[index], version(install.tool, [install]))));
     expect(outcomes.filter(Boolean)).toHaveLength(1);
     const winner = installs[outcomes.indexOf(true)];
     expect(await cache.list("base")).toEqual([{ id: winner.tool, artifact: "artifact-" + winner.tool, bytes: 10, installs: [winner] }]);
     expect(await db.projectToolLease.count()).toBe(1);
 
-    expect(await cache.publish(partition, "base", [winner.tool], lease("merged"), version("merged", installs))).toBe(true);
+    expect(await cache.publish(partition, "base", [winner.tool], await running("merged"), version("merged", installs))).toBe(true);
     expect((await cache.list("base")).find(row => row.id === "merged")?.installs).toEqual(installs);
     const stored = await db.projectToolVersion.findUniqueOrThrow({ where: { id: "merged" } });
     expect(stored.inventory).toBeTruthy();

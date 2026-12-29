@@ -373,6 +373,10 @@ Commands see uncommitted files at the project root. Reviews and planning receive
 
 After confirming a missing tool, the agent can install it from an allowed source and record its origin, version and digest. If preparation fails, a compatible confirmed environment can be tried. Unavailable checks appear under **Unverified**. Actual check failures retain their exit codes. Task logs show cache hits and misses.
 
+After first use, `project-run list` shows cached versions under `available`. If the project has no conflicting pin, use `project-run --env helm --use helm=3.16.1 -- helm lint ./charts/app` to select a saved version. The version and source come from the install request. The digest is calculated from the installed executable. Keep secrets and repository contents out of install commands because the resulting filesystem is shared within the project environment.
+
+Each request and response is limited to 48 MiB including encoding. Sync supports up to 50,000 regular files. Symlinks and hard-linked project files cannot be synchronized. Check the working tree before retrying if a command loses its response.
+
 ### System
 
 Open **更多 → 系统管理** (administrators) or **更多 → 部署状态** (other signed-in users). The Runner table shows each Agent’s state, pending and active task count, CLI version and credential status. The default Agent includes the source when available. Select **详情** to inspect and copy the complete image reference. A dash means the value was unavailable. Administrators can select **查看部署级路由** in the details to expand that Runner’s credential selector without changing it. The section links also lead to deployment variables and the credential inventory. See the [operations handbook](../operations/deploy.md).

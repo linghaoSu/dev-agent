@@ -42,6 +42,11 @@ export function createProjectToolCache(db: PrismaClient, key: Buffer | undefined
       const { installs, ...row } = value;
       const inventory = installs.length ? encrypt(JSON.stringify(installs), key, Buffer.from(family + row.id)) : null;
       return locked(partition, async tx => {
+        // A warmup can outlive its worker claim. Check again at the shared publication boundary.
+        const owner = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Task"
+          WHERE id = ${lease.taskId} AND "projectId" = ${partition.projectId} AND status = 'RUNNING'
+            AND "runOwner" = ${lease.runOwner} AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') FOR SHARE`;
+        if (!owner.length) throw new Error("Project tool task no longer owns its run");
         // A parallel install may have added another tool. Merge its recipe before publishing.
         if (await tx.projectToolVersion.findFirst({ where: { family, retired: false, id: { notIn: observed } },
           select: { id: true } })) return false;

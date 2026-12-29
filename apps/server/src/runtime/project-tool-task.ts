@@ -216,10 +216,13 @@ export function createProjectToolTask(input: Execution) {
       return { stdout: JSON.stringify({ environments, defaultEnvironment: settings.defaultEnvironment, ciDefaultEnvironment,
         tools: settings.tools, discovery: settings.discovery, writable }) + "\n", stderr: "", exitCode: 0 };
     }
+    // Check raw arguments before JSON escaping can hide a credential.
+    const parameters = cmd.op === "install" ? [cmd.tool, cmd.version, cmd.source, ...cmd.argv] : cmd.argv;
+    if (parameters.some(value => redactor.redact(value) !== value)) return fail("工具参数不得包含密钥。");
     const initial = cmd.env ?? settings.defaultEnvironment;
     const selected = settings.environments.find(env => env.name === initial);
     if (cmd.op === "install") {
-      if (!selected || redactor.redact(JSON.stringify(cmd)) !== JSON.stringify(cmd)) return fail("请选择已确认的环境，安装参数不得包含密钥。");
+      if (!selected) return fail("请选择已确认的工具环境。");
       if (settings.tools && Object.hasOwn(settings.tools, cmd.tool) && settings.tools[cmd.tool] !== cmd.version) {
         return fail(cmd.tool + " 须使用项目指定版本 " + settings.tools[cmd.tool]);
       }

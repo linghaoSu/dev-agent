@@ -60,7 +60,7 @@ function setup(kind: "docker" | "substrate") {
     open: vi.fn(async () => ({ run, close })),
   };
   const input = { task, runOwner: "owner", backend, cache, kind, platform: "linux/amd64", settings, signal,
-    credentials: async () => undefined, secrets: ["do-not-store"], log };
+    credentials: async () => undefined, secrets: ["do-not-store", 'synthetic"secret'], log };
   return { input, backend, cache, leases, run, close, log, session: createProjectToolTask(input) };
 }
 
@@ -97,6 +97,11 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
   it("shares clean verified installs across tasks of one project, keeping versions and pins separate", async () => {
     const { session, backend, input, leases, log } = setup(kind);
     expect((await session.run({ ...install("3"), argv: ["install", "do-not-store"] }, signal)).exitCode).toBe(125);
+    for (const request of [check, install("3")]) {
+      const refused = await session.run({ ...request, argv: ["sh", "-c", 'echo synthetic"secret'] }, signal);
+      expect(refused.stderr).toContain("不得包含密钥");
+      expect(refused.stderr).not.toContain("secret");
+    }
     expect(backend.prepare).not.toHaveBeenCalled();
     for (const version of ["3", "4"]) {
       const result = await session.run(install(version), signal);

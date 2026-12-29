@@ -164,6 +164,12 @@ In **Compose release installation**, look for a successful `published-guide` job
 
 Each project gets separate quotas for Docker images and Substrate ROOTFS snapshots. Each backend defaults to 20 GiB and 14 idle days, with platform caps of 100 GiB and 30 days. Use positive integers. Explicit defaults must fit the caps. Keep the Server’s `GITLAB_USER_TOKEN_ENCRYPTION_KEY` stable so it can read saved installation recipes.
 
+Docker stores derived images on the Runner's Docker Engine. Tasks sharing the engine can reuse them. Docker counts each image at its full reported size, including shared layers. Tool images need `/bin/sh` and must avoid declared `VOLUME` paths because Docker commits omit those files.
+
+Substrate estimates each snapshot from the change in free ROOTFS space during warmup plus any parent estimate. Physical storage usage can differ on either backend. The collector removes expired versions first, then the least recently used ones, and skips active versions. Usage may temporarily exceed the limit.
+
+When Substrate only returns a volume snapshot or a restore fails, the task warms and verifies a clean Actor again. It records a cache miss and can continue without publishing the temporary Actor.
+
 Merge these entries into the `server` service in your private Compose configuration. Recreate the service after changing the settings. Omit the credential entry and mount for public images.
 
 ```yaml
