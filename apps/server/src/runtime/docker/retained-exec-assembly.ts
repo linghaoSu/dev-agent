@@ -220,8 +220,31 @@ export async function prepareDockerRetainedExecAssembly(input: {
     if ((await engine.inspectExec(binding.execId)).Running) throw new Error("Cancelled Docker execution is still running");
   }
 
+  const runner = new DockerAgentRunner(undefined, engine, observe, capture, cancelSavedRetainedExec);
   return {
-    runner: new DockerAgentRunner(undefined, engine, observe, capture, cancelSavedRetainedExec),
+    runner,
+    async workspaceWriterStopped(intent: DockerRetainedExecutionIntent): Promise<boolean> {
+      const { containerId, imageId, engineId, execId, commandHash } = intent;
+      if (!full(containerId, /^[a-f0-9]{64}$/) || path.dirname(intent.workspacePath) !== workspaceRoot) return false;
+      if (engineId !== undefined && engineId !== await localPrivateDockerEngineId()) return false;
+      // A successful full-ID lookup distinguishes removal from an unavailable Docker socket.
+      const { stdout } = await readDockerCli("docker", ["--host", `unix://${socket}`, "ps", "-aq", "--no-trunc",
+        "--filter", `id=${containerId}`], { timeout: 3_000 });
+      if (!stdout.trim()) {
+        if (engineId) return true;
+        // Older shared checkouts had no Engine ID. Require a local replacement on the same mount.
+        if (intent.serverPublishedMr || execId || commandHash) return false;
+        const replacement = await runner.containerLaunch(intent.containerName);
+        return !!replacement?.containerId && replacement.containerId !== containerId &&
+          replacement.mountSources?.includes(intent.workspacePath) === true;
+      }
+      if (stdout.trim() !== containerId) return false;
+      const original = await engine.inspectContainer(containerId);
+      if (original.Id !== containerId || original.Image !== imageId) return false;
+      if (original.State.Running === false) return true;
+      if (!engineId || !full(execId, /^[a-f0-9]{64}$/) || !full(commandHash, /^[a-f0-9]{64}$/)) return false;
+      return await receipts.inspectExit(receiptBinding({ ...intent, execId, commandHash })) !== undefined;
+    },
     async listenForCapture(signal: AbortSignal) {
       // Compose runs one capture process for this private spool. Unlink the
       // socket left behind if that service was stopped ungracefully.

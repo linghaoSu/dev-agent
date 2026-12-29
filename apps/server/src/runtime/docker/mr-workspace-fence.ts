@@ -1,8 +1,9 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { Task } from "@ci-agent/shared";
 import type { PrismaTaskRow } from "../../prisma-store.ts";
+import type { DockerRetainedExecutionIntent } from "../../store.ts";
 import { mergeRequestLeaseKey } from "../../workspace-lease.ts";
-import { readDockerMrPublication } from "./approved-mr.ts";
+import { dockerApprovedMr, readDockerMrPublication } from "./approved-mr.ts";
 import { readCommitsPublication } from "../substrate/rebase-publication.ts";
 
 export function dockerSessionWorkspaceKey(attemptId: string): string {
@@ -70,20 +71,21 @@ export function createDockerMrWorkspaceFence(db: PrismaClient) {
   };
 }
 
-/**
- * The Worker exports a Docker commits candidate only after the retained Engine Exec
- * exited or the exact credential container stopped. Its server-verified publication
- * is therefore a completion proof for that attempt. A launch record, CLI exit code
- * or an expired lease alone never permits us to release a workspace.
- */
-export async function reconcileCompletedDockerWriters(db: PrismaClient): Promise<void> {
+export type DockerWriterStopped = (intent: DockerRetainedExecutionIntent) => Promise<boolean>;
+
+/** Publication proves exit on success. A failed implementation needs independent stop evidence for this attempt. */
+export async function reconcileDockerWorkspaceWriters(db: PrismaClient, writerStopped?: DockerWriterStopped): Promise<void> {
+  const implementation = Prisma.sql`t.trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION'
+    AND t."dockerRetainedExecutionJson"->'serverPublishedMr' = 'true'::jsonb
+    AND t."dockerRetainedExecutionJson" = t."payloadJson"->'mrImplementation'`;
+  const recordedStop = Prisma.sql`(${implementation} AND t."payloadJson"->>'mrStopped' = r."attemptId")`;
   const eligible = Prisma.sql`
     FROM "AxCredentialReservation" r JOIN "Task" t ON t.id = r."taskId"
     WHERE r.backend = 'docker' AND r."executionJson" = '{"workspaceWriter":"worker"}'::jsonb
       AND r."dockerSessionOwnerLeaseUntil" IS NULL AND r."syncOperationToken" IS NULL AND NOT r."syncComplete"
       AND r."dockerWorkspaceProjectId" = t."projectId" AND r."dockerWorkspaceMergeRequestIid" = t."mergeRequestIid"
       AND r.key = ('docker-mr-worker:' || r."attemptId") AND r."attemptId" <> ''
-      AND t.status = 'COMPLETED' AND t."completedAt" IS NOT NULL
+      AND t."completedAt" IS NOT NULL
       AND NOT t."privateReviewQuestion" AND t."runnerExecutionJson" IS NULL
       AND ((t."runOwner" IS NULL AND t."runClaimUntil" IS NULL) OR t."runClaimUntil" <= (clock_timestamp() AT TIME ZONE 'UTC'))
       AND t."dockerRetainedExecutionJson"->>'taskId' = t.id
@@ -93,26 +95,37 @@ export async function reconcileCompletedDockerWriters(db: PrismaClient): Promise
       AND t."dockerRetainedExecutionJson"->>'headSha' = t."headSha"
       AND t."dockerRetainedExecutionJson"->>'containerId' ~ '^[a-f0-9]{64}$'
       AND t."dockerRetainedExecutionJson"->>'imageId' ~ '^sha256:[a-f0-9]{64}$'
-      AND ((t.trigger = 'CI_COMMITS' AND t."payloadJson" ? 'dockerCommitsPublication')
-        OR (t.trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION' AND t."payloadJson" ? 'mrPublication'
-          AND t."dockerRetainedExecutionJson"->'serverPublishedMr' = 'true'::jsonb
-          AND t."dockerRetainedExecutionJson" = t."payloadJson"->'mrImplementation'))`;
-  const rows = await db.$queryRaw<Array<{ key: string; token: string; projectId: number; iid: number }>>(Prisma.sql`
-    SELECT r.key, r.token, t."projectId", t."mergeRequestIid" AS iid ${eligible}`);
+      AND ((t.status = 'COMPLETED' AND ((t.trigger = 'CI_COMMITS' AND t."payloadJson" ? 'dockerCommitsPublication')
+          OR (${implementation} AND t."payloadJson" ? 'mrPublication')))
+        OR (t.status IN ('FAILED', 'CANCELLED') AND NOT (t."payloadJson" ? 'mrPublication')
+          AND ((${implementation}) OR (t.trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION'
+            AND NOT (t."payloadJson" ? 'mrImplementation') AND NOT (t."dockerRetainedExecutionJson" ? 'serverPublishedMr')))))`;
+  const rows = await db.$queryRaw<Array<{
+    key: string; token: string; projectId: number; iid: number; status: string;
+    intent: DockerRetainedExecutionIntent; stopped: boolean | null;
+  }>>(Prisma.sql`
+    SELECT r.key, r.token, t."projectId", t."mergeRequestIid" AS iid, t.status, t."dockerRetainedExecutionJson" AS intent,
+      ${recordedStop} AS stopped ${eligible}`);
   if (!rows.length) return;
   // Workspace keys are also used by the standalone terminal without a generated database client.
   const { taskFromRow } = await import("../../prisma-store.ts");
-  for (const { key, token, projectId, iid } of rows) {
+  for (const { key, token, projectId, iid, status, intent, stopped } of rows) {
+    // Keep Docker I/O outside the MR lock. Revalidate the exact binding before releasing it.
+    if (status !== "COMPLETED" && !stopped && !await writerStopped?.(intent).catch(() => false)) continue;
     await db.$transaction(async tx => {
       // A terminal can bind, or a writer can be replaced, while the scan waits.
       await lockDockerMrWorkspace(tx, projectId, iid);
       const [row] = await tx.$queryRaw<PrismaTaskRow[]>(Prisma.sql`
         SELECT t.* ${eligible}
           AND r.key = ${key} AND r.token = ${token} AND t."projectId" = ${projectId} AND t."mergeRequestIid" = ${iid}
+          AND t.status = ${status}::"TaskStatus" AND t."dockerRetainedExecutionJson" = ${JSON.stringify(intent)}::jsonb
+          AND (${!stopped} OR ${recordedStop})
         FOR UPDATE OF r, t`);
       if (!row) return;
       const task = taskFromRow(row);
-      if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
+      if (status !== "COMPLETED") {
+        if (!dockerApprovedMr(task)) return;
+      } else if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
         const repair = readDockerMrPublication(task);
         if (!repair?.published || repair.headSha !== row.reportableHeadSha || repair.generation !== row.reportableGeneration) return;
       } else {

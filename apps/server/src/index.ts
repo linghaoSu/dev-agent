@@ -672,7 +672,9 @@ const shutdown = () => {
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
-const reapDockerCredentials = config.runnerBackend === "docker" ? () => reconcileDockerCredentialReservations(prisma) : undefined;
+const reapDockerCredentials = config.runnerBackend === "docker"
+  ? () => reconcileDockerCredentialReservations(prisma, retainedDockerReceipts?.workspaceWriterStopped)
+  : undefined;
 let reconcileStep = "";
 const reconcileSteps = buildReconcileSteps({
   store, runner, config, workspaceProvider, queue, app,

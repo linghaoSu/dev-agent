@@ -3,7 +3,7 @@ import type { DisposableCredentialReservation } from "@ci-agent/runner/src/agent
 import { removeDisposableDockerCredentialContainer } from "@ci-agent/runner/src/docker-runner.ts";
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../../review-question/public-task.ts";
 import { nativeCredentialKey } from "../native-credential-key.ts";
-import { dockerSessionWorkspaceKey, hasDockerMrWorkspaceWriter, lockDockerMrWorkspace, reconcileCompletedDockerWriters } from "./mr-workspace-fence.ts";
+import { dockerSessionWorkspaceKey, hasDockerMrWorkspaceWriter, lockDockerMrWorkspace, reconcileDockerWorkspaceWriters, type DockerWriterStopped } from "./mr-workspace-fence.ts";
 import { closeAbandonedDockerSessions } from "./session-owner-lease.ts";
 
 interface DockerCredentialResource {
@@ -198,9 +198,9 @@ export async function retireDockerCredentialContainer(db: PrismaClient, claim: D
 }
 
 /** A bound container may still be writing after its owner expires. */
-export async function reconcileDockerCredentialReservations(db: PrismaClient): Promise<void> {
+export async function reconcileDockerCredentialReservations(db: PrismaClient, writerStopped?: DockerWriterStopped): Promise<void> {
   await closeAbandonedDockerSessions(db);
-  await reconcileCompletedDockerWriters(db);
+  await reconcileDockerWorkspaceWriters(db, writerStopped);
   const abandoned = await db.$queryRaw<Array<{ key: string; token: string; executionJson: Prisma.JsonValue }>>`
     SELECT r.key, r.token, r."executionJson"
     FROM "AxCredentialReservation" r

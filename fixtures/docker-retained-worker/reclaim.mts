@@ -637,6 +637,8 @@ async function scenario(
           execId: stored.execId, commandHash: stored.commandHash };
         assert.equal(await apiRunner.inspectMrExecution(bound), "running");
         assert.equal(await apiRunner.inspectMrExecution({ ...bound, engineId: "different-engine" }), "unknown");
+        const writer = { ...bound, runOwner: original.owner, workspacePath: original.workspace, headSha: git.head };
+        assert.equal(await assembly.workspaceWriterStopped(writer), false);
         const cancelQueue = createTaskQueue(undefined);
         try {
           const config = loadConfig({ GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-retained-token",
@@ -673,9 +675,18 @@ async function scenario(
           assert.equal((await engine.inspectContainer(original.id)).State.Running, true);
           assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
           assert.equal(await apiRunner.inspectMrExecution(bound), "stopped");
+          assert.equal(await assembly.workspaceWriterStopped(writer), true);
           assert.equal((await engine.inspectContainer(original.id)).State.Running, true);
           assert.equal(await apiRunner.inspectMrExecution(bound, true), "stopped");
           assert.equal(await apiRunner.inspectMrExecution(bound), "stopped");
+          assert.equal(await assembly.workspaceWriterStopped({ ...writer, engineId: "different-engine" }), false);
+          const legacy = { ...writer, execId: undefined, commandHash: undefined, engineId: undefined };
+          assert.equal(await assembly.workspaceWriterStopped(legacy), false);
+          const replacement = docker("run", "-d", "--network", "none", "--name", bound.containerName,
+            "--mount", `type=bind,source=${original.workspace},target=/workspace`, "--entrypoint", "sleep", image, "infinity");
+          assert.equal(await assembly.workspaceWriterStopped(legacy), true);
+          assert.equal((await engine.inspectContainer(replacement)).State.Running, true);
+          assert.equal(await readFile(sentinel, "utf8"), "original working tree");
           console.log("Ordinary Docker review cancellation stopped the original Exec after loss of the Start reply");
           if (loseCancellationReply) {
             assert.equal(stopRequests, 1);
