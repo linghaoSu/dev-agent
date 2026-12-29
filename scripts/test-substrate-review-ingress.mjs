@@ -71,7 +71,9 @@ try {
   await Promise.all([once(upstream, "listening"), once(probe, "listening")]);
   const port = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
-  const config = await readFile(new URL("../apps/web/nginx.conf", import.meta.url), "utf8");
+  // Exercise the real routes with a loopback upstream. Docker DNS is covered by the Web image fixture.
+  const config = (await readFile(new URL("../apps/web/nginx.conf", import.meta.url), "utf8"))
+    .replace(/upstream dev_agent_server\s*\{[^}]*\}/, `upstream dev_agent_server { server 127.0.0.1:${upstream.address().port}; }`);
   await writeFile(path.join(root, "nginx.conf"), `error_log stderr;
 pid nginx.pid;
 master_process off;
@@ -83,8 +85,7 @@ http {
   fastcgi_temp_path fastcgi_body;
   uwsgi_temp_path uwsgi_body;
   scgi_temp_path scgi_body;
-  ${config.replace("listen 80;", `listen 127.0.0.1:${port};`)
-    .replaceAll("http://server:8787", `http://127.0.0.1:${upstream.address().port}`)}
+  ${config.replace("listen 80;", `listen 127.0.0.1:${port};`)}
 }
 `);
   nginx = spawn("nginx", ["-p", root + "/", "-c", "nginx.conf", "-g", "daemon off;"], { stdio: "inherit" });

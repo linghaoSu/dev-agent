@@ -64,10 +64,11 @@ http {
   fastcgi_temp_path fastcgi_temp;
   uwsgi_temp_path uwsgi_temp;
   scgi_temp_path scgi_temp;
+  upstream dev_agent_server { server ${new URL(upstream).host}; }
   server {
     listen 127.0.0.1:${port};
     location = /health { return 204; }
-    ${location.replace("http://server:8787", upstream)}
+    ${location}
   }
 }`);
   const process = spawn("nginx", ["-p", root + "/", "-c", config, "-g", "daemon off;"], { stdio: ["ignore", "ignore", "pipe"] });
