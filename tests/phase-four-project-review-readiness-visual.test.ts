@@ -59,6 +59,11 @@ const failedTask = {
 };
 const failedGroup = { key: "mr:43:8", kind: "mr", iid: 8, title: failedTask.mergeRequest.title, project: failedTask.project,
   latestTask: failedTask, taskCount: 1, lastActivityAt: failedTask.createdAt, expandable: false };
+// The verification link deliberately points to the second task, never the queue default.
+const headTask = { ...failedTask, id: "queue-head", dedupeKey: "head-43", createdAt: "2026-12-16T09:10:00Z",
+  mergeRequest: { ...failedTask.mergeRequest, iid: 9, title: "Queue head" } };
+const headGroup = { ...failedGroup, key: "mr:43:9", iid: 9, title: headTask.mergeRequest.title,
+  latestTask: headTask, lastActivityAt: headTask.createdAt };
 function executionChecks(projectId: number) {
   const none = { status: "unverified" };
   const result = (status: string, taskId: string, sha: string) => projectId === 44 ? none
@@ -84,13 +89,14 @@ function fixtureApi(url: URL, body: string): { status?: number; value: unknown }
       checkReads.push(id);
       return { value: executionChecks(id) };
     }
-    case "/api/task-groups": return activeScenario.startsWith("execution-checks") && url.searchParams.get("project") === "43"
-      ? { value: { groups: [failedGroup], statusCounts: { all: 1, failed: 1, blocked: 0, completed: 0, running: 0 } } }
+    case "/api/task-groups": return activeScenario.startsWith("execution-checks")
+      ? { value: { groups: [headGroup, failedGroup], statusCounts: { all: 2, failed: 2, blocked: 0, completed: 0, running: 0 } } }
       : { value: { groups: [], total: 0 } };
     case "/api/task-groups/locate": return { value: { groupKey: failedGroup.key, rowTaskId: failedTask.id, group: failedGroup } };
+    case "/api/tasks/queue-head": return { value: { task: headTask, logs: [] } };
     case "/api/tasks/check-review": return { value: { task: failedTask, logs: [] } };
     case "/api/approvals": return { value: { plans: [], approvals: [] } };
-    case "/api/project-stars": return { value: { projectIds: [42] } };
+    case "/api/project-stars": return { value: { projectIds: activeScenario.startsWith("execution-checks") ? [42, 43] : [42] } };
     case "/api/credential-targets": return { value: { targets: repositories.map((repo) => ({
       kind: "project", ref: String(repo.id), label: repo.pathWithNamespace, accessLevel: 40, bindingCount: 0,
     })), truncated: false } };
@@ -183,10 +189,12 @@ async function verifyBackends() {
     history.pushState(null, "", "/profile/" + id + "/connection");
     window.dispatchEvent(new PopStateEvent("popstate"));
   };
-  let mode = "normal", release;
+  let mode = "normal", release, connectionReads = 0, headReads = 0;
   const request = window.fetch.bind(window);
   window.fetch = async (input, options) => {
     const url = new URL(input, location.href);
+    if (/\/(settings\/effective|connect-config|connect-status)$/.test(url.pathname)) connectionReads++;
+    if (url.pathname === "/api/tasks/queue-head") headReads++;
     if (!url.pathname.endsWith("/execution-checks")) return request(input, options);
     if (options?.cache !== "no-store" || (options.method && options.method !== "GET")) throw Error("Invalid verification request");
     const response = await request(input, options);
@@ -222,12 +230,24 @@ async function verifyBackends() {
     find(".operator-identity").click();
     if (get("table") !== table || /[\u4e00-\u9fff]/.test(find(selector).innerText)) throw Error("Backend checks reset or mixed languages");
   } else {
+    await waitFor(() => find(".project-first-review"), "Initial connection checks did not settle");
+    const table = get("table"), before = location.href, reads = connectionReads;
+    await fetch("/release-queue-head");
+    await waitFor(() => find('.recent-projects a[href="/profile/43"]'), "The background queue did not arrive");
+    await new Promise(requestAnimationFrame);
+    if (location.href !== before || get("table") !== table || connectionReads !== reads || headReads) {
+      throw Error("The background queue navigated or repeated the connection checks");
+    }
     get("summary").click();
     await waitFor(() => !find(selector).open && !get("table"), "Collapsed verification retained task evidence");
+    find('.sidebar a[href^="/tasks"]').click();
+    await waitFor(() => new URLSearchParams(location.search).get("task") === "queue-head" &&
+      byText(".detail-title h2", "Queue head"), "Returning to Tasks did not select the unchanged queue head");
+    go(43);
     await open("fe-sdk");
     current().click();
     await waitFor(() => location.pathname === "/tasks" && location.search === "?project=43&task=check-review" &&
-      byText(".detail-title h2", "Check example") && find('.detail-actions [aria-label="重跑"]'),
+      byText(".group-title", "Queue head") && byText(".detail-title h2", "Check example") && find('.detail-actions [aria-label="重跑"]'),
       "Failed check did not lead to its task and existing retry control");
     go(43);
     await open("fe-sdk");
@@ -389,6 +409,8 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
     appType: "custom",
   });
   const html = await readFile(path.join(webRoot, "index.html"), "utf8");
+  let releaseHead!: () => void;
+  const headReady = new Promise<void>(resolve => { releaseHead = resolve; });
   let receive: ((value: unknown) => void) | undefined;
   let projectRequests: Array<{ path: string; scenario: string; query: string | null; projectIds?: unknown; submitted: boolean }> = [];
   const server = createServer(async (request, response) => {
@@ -403,8 +425,12 @@ it.skipIf(!chrome || !visual)("captures the project onboarding result and first-
           ? (JSON.parse(body) as { projectIds?: unknown }).projectIds : undefined;
         projectRequests.push({ path: url.pathname, scenario: activeScenario, query: url.searchParams.get("pattern"), projectIds, submitted });
       }
+      if (activeScenario === "execution-checks-desktop" && url.pathname === "/api/task-groups") await headReady;
       const fixture = fixtureApi(url, body);
       response.writeHead(fixture.status ?? 200, { "content-type": "application/json" }).end(JSON.stringify(fixture.value));
+    } else if (url.pathname === "/release-queue-head") {
+      releaseHead();
+      response.writeHead(204).end();
     } else if (url.pathname === "/visual-receipt" && request.method === "POST") {
       let body = "";
       for await (const chunk of request) body += chunk;

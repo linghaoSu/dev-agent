@@ -43,7 +43,7 @@ export interface TaskGroupQueue {
   clickGroup: (group: TaskGroup) => void;
   preferGroup: (filter: Filter, key: string) => void;
   loadMore: () => Promise<void>;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<void> | undefined;
   reset: () => void;
   setError: (message: string | null) => void;
 }
@@ -55,6 +55,7 @@ export interface TaskGroupQueue {
  */
 export function useTaskGroupQueue({
   enabled,
+  autoSelectHead,
   filter,
   projectId,
   starred = false,
@@ -65,6 +66,7 @@ export function useTaskGroupQueue({
   onUnauthorized,
 }: {
   enabled: boolean;
+  autoSelectHead: boolean;
   filter: Filter;
   projectId?: number;
   starred?: boolean;
@@ -143,6 +145,8 @@ export function useTaskGroupQueue({
     setHasMore(Boolean(page.nextCursor));
     setLoaded(true);
     setError(null);
+    // Other views need recent projects, but selecting a task replaces their URL.
+    if (!autoSelectHead) return;
     const preferred = preferredGroup.current;
     const first = (preferred?.filter === filter ? page.groups.find((group) => group.key === preferred.key) : undefined) ?? page.groups[0];
     if (preferred?.filter === filter) preferredGroup.current = undefined;
@@ -152,18 +156,10 @@ export function useTaskGroupQueue({
       selectTask(first.latestTask.id, { replace: true });
     }
     // A direct task link can remain open even when the queue filter has no matches.
-  }, [filter, onEmptyHead, selectTask]);
+  }, [autoSelectHead, filter, onEmptyHead, selectTask]);
 
   const loadHead = useCallback(async () => ({ key: queryKey, page: await fetchTaskGroupPage({ filter, projectId, starred }) }), [filter, projectId, queryKey, starred]);
-  usePolling({ enabled, intervalMs: 60_000, load: loadHead, onData: applyHead, onError: handleError });
-
-  const refresh = useCallback(async () => {
-    try {
-      applyHead(await loadHead());
-    } catch (loadError) {
-      handleError(loadError);
-    }
-  }, [applyHead, handleError, loadHead]);
+  const refresh = usePolling({ enabled, intervalMs: 60_000, load: loadHead, onData: applyHead, onError: handleError });
 
   const loadMore = useCallback(async () => {
     const cursor = nextCursorRef.current;
