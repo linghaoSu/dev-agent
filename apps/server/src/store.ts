@@ -3,7 +3,7 @@ import { projectCapacityDelay, type ProjectCapacity } from "./project-capacity.t
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import type { VisualRules } from "./review-visual-verification.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import type { DockerLiveTurnNoteInput } from "./runtime/docker/live-question-note.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -862,7 +862,7 @@ export interface TokenUsageEvent extends AgentTokenUsageTotals {
   /** Available only in credential-scoped queries. */
   credentialId?: string;
   usageActorGitlabUserId?: number;
-  /** §15.4: the run phase the frame belongs to (`review_view_compare`); absent otherwise. */
+  /** Optional breakdown, e.g. review comparison, profile embedding or plan questions. */
   phase?: string;
   timestamp: string;
 }
@@ -1279,6 +1279,29 @@ export interface TokenUsageEventFilter {
 
 export interface TokenUsageCredential {
   credentialId: string;
+}
+
+export const PLAN_QUESTION_TOKEN_PHASE = "plan_question";
+
+export interface PlanQuestionUsage extends AgentTokenUsageTotals {
+  taskId: string;
+  project: ProjectRef;
+  credentialId: string;
+  usageActorGitlabUserId: number;
+  model: string;
+  responseId: string;
+}
+
+/** Link the charge to the original plan without appending a log or reopening its execution. */
+export function planQuestionUsageEvent(usage: PlanQuestionUsage) {
+  const { taskId, project, credentialId, responseId, usageActorGitlabUserId, model } = usage;
+  const key = createHash("sha256").update(JSON.stringify([taskId, credentialId, responseId])).digest("hex");
+  return {
+    logId: "plan-question-" + key, frameIndex: 0, taskId, projectId: project.id, projectPath: project.pathWithNamespace,
+    phase: PLAN_QUESTION_TOKEN_PHASE, agent: "codex", model, credentialId, usageActorGitlabUserId,
+    timestamp: new Date().toISOString(), inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+    cachedInputTokens: usage.cachedInputTokens, totalTokens: usage.totalTokens,
+  };
 }
 
 export function taskUsageAttribution(
@@ -2693,6 +2716,7 @@ export interface MergeRequestLifecycleStore {
 
 export interface TaskLogStore {
   hasCodexUsageReceipt?(receipt: CodexUsageReceipt): Promise<boolean>;
+  recordPlanQuestionUsage(usage: PlanQuestionUsage): Promise<void>;
   recordModelRequest(receipt: import("./model-request.ts").ModelRequestReceipt): Promise<void>;
   addLog(taskId: string, stream: AgentLog["stream"], message: string, usage?: TokenUsageCredential): Promise<AgentLog>;
   getLogs(taskId: string, options?: { operatorDetail: boolean }): Promise<AgentLog[]>;
@@ -4119,6 +4143,12 @@ export class InMemoryStore implements TaskStore {
     return false;
   }
 
+  async recordPlanQuestionUsage(usage: PlanQuestionUsage): Promise<void> {
+    const event = planQuestionUsageEvent(usage);
+    const id = event.logId + ":0";
+    if (!this.tokenUsageEvents.has(id)) this.tokenUsageEvents.set(id, { id, ...event });
+  }
+
   async listTokenUsageEvents(startAt: string, endAt: string, filter: TokenUsageEventFilter = {}): Promise<TokenUsageEvent[]> {
     const start = Date.parse(startAt);
     const end = Date.parse(endAt);
@@ -4132,6 +4162,7 @@ export class InMemoryStore implements TaskStore {
     }
     return [...this.tokenUsageEvents.values()]
       .filter((event) => {
+        if (filter.credentialId === undefined && event.phase === PLAN_QUESTION_TOKEN_PHASE) return false;
         const timestamp = Date.parse(event.timestamp);
         return timestamp >= start && timestamp <= end &&
           (filter.projectId === undefined || event.projectId === filter.projectId) &&
@@ -5024,6 +5055,7 @@ export class InMemoryStore implements TaskStore {
       }
     }
     for (const event of this.tokenUsageEvents.values()) {
+      if (event.phase === PLAN_QUESTION_TOKEN_PHASE) continue;
       if (event.projectId === projectId && (!first || event.timestamp < first)) first = event.timestamp;
     }
     return {

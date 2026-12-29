@@ -2549,6 +2549,34 @@ export function defineTaskStoreContract({
       });
     });
 
+    it("counts a plan question response once for the asking user without changing the finished task", async () => {
+      await withStore(createStore, async store => {
+        const task = await store.createTask(createIssueInput({
+          triggerActor: { gitlabUserId: 11, username: "planner" },
+          payload: { providerResolved: { actual: "custom", credentialId: "original" } },
+        }));
+        await store.updateTask(task.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+        const usage = {
+          taskId: task.id, project: task.project, credentialId: "current", usageActorGitlabUserId: 12,
+          model: "fixture", responseId: "resp_synthetic_ask", inputTokens: 10, outputTokens: 5,
+          cachedInputTokens: 2, totalTokens: 15,
+        };
+        await store.recordPlanQuestionUsage(usage);
+        await store.recordPlanQuestionUsage(usage);
+        const range = ["1970-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z"] as const;
+        const rows = await store.listTokenUsageEvents(...range, { credentialId: "current" });
+        expect(rows).toMatchObject([{
+          taskId: task.id, credentialId: "current", usageActorGitlabUserId: 12, phase: "plan_question",
+          totalTokens: 15, inputTokens: 10, outputTokens: 5, cachedInputTokens: 2,
+        }]);
+        expect(JSON.stringify(rows)).not.toContain(usage.responseId);
+        expect(await store.listTokenUsageEvents(...range, { credentialId: "original" })).toEqual([]);
+        expect(await store.listTokenUsageEvents(...range, { projectId: task.project.id })).toEqual([]);
+        expect(await store.getLogs(task.id)).toEqual([]);
+        expect((await store.getTask(task.id))?.status).toBe("COMPLETED");
+      });
+    });
+
     it("tags the token events between two phase markers with their phase (review-view-design §15.4)", async () => {
       await withStore(createStore, async (store) => {
         const task = await store.createTask(createReviewInput({ headSha: "token-phase" }));

@@ -147,7 +147,7 @@ export function registerPrivatePlanEditor(app: FastifyInstance, deps: EditorDeps
         if (live.statusCode !== 200 || signal.aborted) throw new Error();
       }
       const history = chat.turns.map(turn => ({ prompt: question(turn), answer: turn.answer }));
-      const answer = await planQuestion({ user, project: task.project, markdown, prompt: input, history, signal });
+      const answer = await planQuestion({ taskId: task.id, user, project: task.project, markdown, prompt: input, history, signal });
       if (!answer || signal.aborted) throw new Error();
       // Check the original login, editor and plan again before releasing a private response.
       const current = await userAuth.authenticate(request);

@@ -111,7 +111,8 @@ describe("credential usage", () => {
       taskPath,
       report: {
         from: "2026-01-01", to: "2026-01-01", totalTokens: 1254, unallocatedTaskCount: 1,
-        tasks: [row, { ...row, actorUsername: null, actorGitlabUserId: 9, totalTokens: 14 },
+        tasks: [{ ...row, planQuestionTokens: 1100 },
+          { ...row, actorUsername: null, actorGitlabUserId: 9, totalTokens: 14, planQuestionTokens: 0 },
           { ...row, taskId: "retired", retained: false, actorUsername: null, totalTokens: 6 }],
       },
     }));
@@ -119,7 +120,28 @@ describe("credential usage", () => {
       "任务详情已清理", "用量无法分摊", 'href="/tasks?task=task%209"', 'target="_blank"']) {
       expect(html).toContain(text);
     }
+    expect(html.match(/含「问一问」[\d,]+/g)).toEqual(["含「问一问」1,100"]);
+    expect(html).toContain("「问一问」按提问人统计");
+    expect(html).toContain("<b>1,234</b>");
     expect(html).not.toContain('href="/tasks?task=retired"');
+  });
+
+  it("separates two GitLab IDs asking about the same plan under a reused username", () => {
+    const html = renderToStaticMarkup(createElement(CredentialUsageDetails, {
+      taskPath,
+      report: {
+        from: "2026-01-01", to: "2026-01-01", totalTokens: 30, unallocatedTaskCount: 0,
+        tasks: [{ id: 11, tokens: 10 }, { id: 22, tokens: 20 }].map(({ id, tokens }) => ({
+          taskId: "plan", projectPath: "studio/example", retained: true, lastUsedAt: "2026-01-01T01:02:00Z",
+          actorUsername: "alice", actorGitlabUserId: id, totalTokens: tokens, planQuestionTokens: tokens,
+        })),
+      },
+    }));
+    expect(html.match(/@alice \(ID 11\)/g)).toHaveLength(2);
+    expect(html.match(/@alice \(ID 22\)/g)).toHaveLength(2);
+    expect(html).toContain("<b>20</b>");
+    expect(html).toContain("<b>10</b>");
+    expect(html).not.toContain("2 个任务");
   });
 
   it("uses the server's default dates and reports errors instead of empty usage", async () => {

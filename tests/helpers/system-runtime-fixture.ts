@@ -35,11 +35,11 @@ const credentialUsage={
   from:"2026-12-01",to:"2026-12-30",totalTokens:248600,unallocatedTaskCount:0,
   tasks:[
     {taskId:"22a89f01-search",projectPath:"studio/catalog",reference:"!38",title:"调整搜索排序",
-      actorUsername:"mira",totalTokens:103200,lastUsedAt:"2026-12-29T09:32:00Z",retained:true},
+      actorUsername:"mira",actorGitlabUserId:18,totalTokens:103200,lastUsedAt:"2026-12-29T09:32:00Z",retained:true},
     {taskId:"f759e1c4-import",projectPath:"studio/importer",reference:"#15",title:"批量导入预览",
-      actorUsername:"jun",totalTokens:82000,lastUsedAt:"2026-12-29T03:07:00Z",retained:true},
+      actorUsername:"jun",actorGitlabUserId:29,totalTokens:82000,planQuestionTokens:1600,lastUsedAt:"2026-12-29T03:07:00Z",retained:true},
     {taskId:"683ed006-filter",projectPath:"studio/catalog",reference:"!42",title:"修复分组筛选",
-      actorUsername:"mira",totalTokens:49100,lastUsedAt:"2026-12-28T08:08:00Z",retained:true},
+      actorUsername:"mira",actorGitlabUserId:18,totalTokens:49100,lastUsedAt:"2026-12-28T08:08:00Z",retained:true},
     {taskId:"040bf10c-retired",projectPath:"studio/importer",
       actorUsername:null,totalTokens:14300,lastUsedAt:"2026-12-10T01:19:00Z",retained:false}
   ]
@@ -119,6 +119,9 @@ async function verifyCredentialUsage(q){
         : !item.querySelector("a"));
       check(row?.textContent.includes(task.projectPath)&&hasTokens(row,task.totalTokens)&&
         (!task.actorUsername||row.textContent.includes("@"+task.actorUsername)),"incorrect credential task: "+task.taskId);
+      const questions=row.querySelector("td:last-child small");
+      check(task.planQuestionTokens ? questions?.textContent.includes("含「问一问」") && hasTokens(questions,task.planQuestionTokens)
+        : !questions,"incorrect plan question subtotal: "+task.taskId);
     }
   }
   await checkTasks(credentialUsage.tasks);

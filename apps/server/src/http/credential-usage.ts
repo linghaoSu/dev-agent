@@ -2,6 +2,7 @@ import { PROFILE_EMBEDDING_TOKEN_PHASE, type CredentialUsageReport } from "@ci-a
 import type { FastifyRequest } from "fastify";
 
 import { providerResolvedFromTask } from "../provider-config.ts";
+import { PLAN_QUESTION_TOKEN_PHASE } from "../store.ts";
 import type { CredentialRoutesDeps } from "./credentials.ts";
 import { REPORTER_ACCESS } from "./route-access.ts";
 
@@ -41,7 +42,8 @@ export async function credentialUsage(
     if (use.actors.size === 1) actorIds.add([...use.actors][0]);
   }
   const names = await store.listUsageActorNames([...actorIds]);
-  const rows = new Map<string, CredentialUsageReport["tasks"][number]>();
+  type UsageRow = CredentialUsageReport["tasks"][number];
+  const rows = new Map<string, UsageRow>();
   const unallocated = new Set<string>();
   let totalTokens = 0;
   for (const event of visible) {
@@ -58,13 +60,16 @@ export async function credentialUsage(
     }
     const actorUsername = actorId === undefined ? null : names.get(actorId) ?? null;
     const key = `${event.taskId}\0${actorId ?? ""}`;
-    const row = rows.get(key) ?? {
+    const row: UsageRow = rows.get(key) ?? {
       taskId: event.taskId, projectPath: event.projectPath, retained: Boolean(task),
       reference: task?.mergeRequest ? `!${task.mergeRequest.iid}` : task?.issue ? `#${task.issue.iid}` : undefined,
       title: task?.mergeRequest?.title ?? task?.issue?.title,
       actorUsername, actorGitlabUserId: actorId, lastUsedAt: event.timestamp, totalTokens: 0,
     };
     row.totalTokens += event.totalTokens;
+    if (event.phase === PLAN_QUESTION_TOKEN_PHASE) {
+      row.planQuestionTokens = (row.planQuestionTokens ?? 0) + event.totalTokens;
+    }
     totalTokens += event.totalTokens;
     if (event.timestamp > row.lastUsedAt) row.lastUsedAt = event.timestamp;
     rows.set(key, row);
