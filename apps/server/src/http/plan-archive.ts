@@ -2,7 +2,7 @@
 // verbatim out of the former http/helpers.ts (consolidation-plan-2026-11 §5
 // 1.1).
 import { renderTerminalLinkErrorPage } from "./operator-auth.ts";
-import { escapeScriptString } from "./plannotator-proxy.ts";
+import { CLEAR_PLAN_WAIT, escapeScriptString } from "./plannotator-proxy.ts";
 import type { GitLabWebhookPayload, IssueRef, ProjectRef, SlashCommand, Task } from "@ci-agent/shared";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -34,6 +34,7 @@ export interface PlanArchiveContext {
 
 interface PlanArchiveDisplay {
   localAnnotationUnavailable?: true;
+  continued?: boolean;
 }
 
 export function isMergeRequestPlanArtifact(artifact: PlanArtifact): artifact is MergeRequestPlanArtifact {
@@ -465,6 +466,7 @@ export function renderPlanArchivePage(input: PlanArchiveDisplay & {
       </section>
     </main>
     <script nonce="${escapeHtml(input.scriptNonce)}">
+      ${input.continued ? CLEAR_PLAN_WAIT : ""}
       const result = document.getElementById("result");
       const feedback = document.getElementById("feedback");
       async function submitAction(body) {

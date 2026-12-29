@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createPlanActors } from "../apps/server/src/runtime/substrate/plannotator-runtime.ts";
-import { planActorKey } from "../apps/server/src/runtime/substrate/plannotator-lease.ts";
+import { PLAN_STARTUP_MS, planActorKey } from "../apps/server/src/runtime/substrate/plannotator-lease.ts";
 
 const mock = vi.hoisted(() => ({ reserve: vi.fn(), renew: vi.fn(), channel: vi.fn() }));
 vi.mock("../apps/server/src/runtime/substrate/plannotator-lease.ts", async source => ({
@@ -120,36 +120,51 @@ function useStartupClock() {
   });
 }
 
-it("shares a two-minute cold pull across review opens without queuing API requests", async () => {
+it("continues one three-minute pull only for the original viewer and opening, without queuing API requests", async () => {
   useStartupClock();
   const { service, start, channel } = fixture();
   const resume = start.getMockImplementation()!;
   start.mockImplementationOnce(async (plan, signal) => {
-    await new Promise(resolve => setTimeout(resolve, 120_000));
+    await new Promise(resolve => setTimeout(resolve, 180_000));
     return resume(plan, signal);
   });
-  const first = service.ensure(input);
-  await vi.advanceTimersByTimeAsync(100_000);
-  const retry = service.ensure(input);
+  const onPending = vi.fn<(id: string) => void>();
+  const first = service.ensure(input, { onPending });
+  const wait = { resumeId: onPending.mock.calls[0]![0], onPending };
+  expect(wait.resumeId).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(160_000);
+  await expect(service.ensure({ ...input, gitlabUserId: 8 }, wait)).rejects.toThrow("Expired");
+  const retry = service.ensure(input, wait);
+  expect(onPending).toHaveBeenLastCalledWith(wait.resumeId);
   expect(await service.get(scope)).toBeUndefined();
   expect(channel.open).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(20_000);
-  expect(await retry).toBe(await first);
-  expect(await service.get(scope)).toBe(await first);
+  const handle = await first;
+  expect(await retry).toBe(handle);
+  expect(await service.get(scope)).toBe(handle);
+  expect(await service.ensure(input, wait)).toBe(handle);
+  await handle.stop();
+  await expect(service.ensure(input, wait)).rejects.toThrow("Expired");
   expect(start).toHaveBeenCalledTimes(1);
+  await service.ensure(input);
+  await expect(service.ensure(input, wait)).rejects.toThrow("Expired");
+  expect(start).toHaveBeenCalledTimes(2);
   await service.close();
 });
 
-it("aborts a stalled pull at 150s, cleans up the run and allows a fresh open", async () => {
+it("expires a stalled pull and allows a fresh open only without a continuation", async () => {
   useStartupClock();
   const { service, start, cleanup, runId } = fixture();
   start.mockImplementationOnce((_plan, signal) => new Promise<never>((_, reject) =>
     signal.addEventListener("abort", () => reject(signal.reason), { once: true })));
-  const failed = expect(service.ensure(input)).rejects.toThrow("deadline");
-  await vi.advanceTimersByTimeAsync(150_000);
+  const onPending = vi.fn<(id: string) => void>();
+  const failed = expect(service.ensure(input, { onPending })).rejects.toThrow("deadline");
+  await vi.advanceTimersByTimeAsync(PLAN_STARTUP_MS);
   await failed;
   expect(cleanup).toHaveBeenLastCalledWith(runId, expect.anything());
   expect(await service.get(scope)).toBeUndefined();
+  await expect(service.ensure(input, { resumeId: onPending.mock.calls[0]![0], onPending })).rejects.toThrow("Expired");
+  expect(start).toHaveBeenCalledTimes(1);
   await service.ensure(input);
   expect(start).toHaveBeenCalledTimes(2);
   await service.close();

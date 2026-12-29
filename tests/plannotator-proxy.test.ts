@@ -986,7 +986,7 @@ describe("local Plannotator proxy", () => {
     expect(query).toHaveBeenCalledTimes(2);
   });
 
-  it("isolates native approval pages by viewer and opening while preserving selected plan text in feedback", async () => {
+  async function nativePageFixture() {
     const store = new InMemoryStore();
     const queue = { ...createQueue(), enqueue: vi.fn(async () => undefined) };
     const project = { id: 123, pathWithNamespace: "sample/project" };
@@ -1008,16 +1008,15 @@ describe("local Plannotator proxy", () => {
     const reporter = { id: 42, username: "reporter", scopes: ["api", "write_repository"], accessToken: "token",
       accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
     const developer = { ...reporter, id: 43, username: "developer" };
-    let viewer = reporter;
-    let permitted = false;
+    const access = { viewer: reporter, permitted: false };
     const userAuth = {
-      enabled: true, authenticate: async () => viewer, authenticateUserId: async () => viewer,
-      hasProjectAccess: async (user: typeof reporter, id: number, access: number) =>
-        permitted && id === project.id && access <= (user === reporter ? 20 : 30),
+      enabled: true, authenticate: async () => access.viewer, authenticateUserId: async () => access.viewer,
+      hasProjectAccess: async (user: typeof reporter, id: number, level: number) =>
+        access.permitted && id === project.id && level <= (user === reporter ? 20 : 30),
     } as unknown as GitLabUserAuth;
     const openings = new Map<number, NativePlanHandle>();
     const create = vi.fn<NativePlanActors["ensure"]>(async scope => {
-      expect(scope).toEqual({ artifactId, projectId: project.id, gitlabUserId: viewer.id, planHash: planInput.planHash, markdown });
+      expect(scope).toEqual({ artifactId, projectId: project.id, gitlabUserId: access.viewer.id, planHash: planInput.planHash, markdown });
       const actorUid = randomUUID();
       const handle: NativePlanHandle = { actorUid,
         request: vi.fn<NativePlanHandle["request"]>(async ({ path }) => path === "/"
@@ -1034,6 +1033,89 @@ describe("local Plannotator proxy", () => {
       config: createConfig(), store, queue, runner: {} as DockerAgentRunner, userAuth,
       planActors: { project, ensure: create, get: async scope => openings.get(scope.gitlabUserId), close: async () => undefined },
     });
+    return { app, access, create, openings, queue, store, artifactId, planInput, reporter, developer, project, issue };
+  }
+
+  it.each(["ready", "stalled"])("bounds root redirects to the same cold opening (%s)", async outcome => {
+    const { app, access, create, queue, artifactId, openings, reporter } = await nativePageFixture();
+    access.permitted = true;
+    const root = `/web/plannotator/${artifactId}/`;
+    const id = randomUUID();
+    let release!: (handle: NativePlanHandle) => void;
+    const pending = new Promise<NativePlanHandle>(resolve => { release = resolve; });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let url = root;
+      for (let step = 0; step < (outcome === "ready" ? 4 : 6); step++) {
+        let started!: () => void;
+        const waiting = new Promise<void>(resolve => { started = resolve; });
+        create.mockImplementationOnce((_scope, wait) => {
+          wait?.onPending(id);
+          started();
+          return pending;
+        });
+        const request = app.inject({ method: "GET", url }).then(reply => reply);
+        await waiting;
+        expect(create.mock.calls[step]![1]?.resumeId).toBe(step ? id : undefined);
+        await vi.advanceTimersByTimeAsync(45_000);
+        const response = await request;
+        expect(response.headers["cache-control"]).toBe("no-store");
+        if (step === 5) {
+          expect(response.statusCode).toBe(503);
+          expect(response.headers.location).toBeUndefined();
+          expect(response.body).toContain("Interactive annotation is unavailable.");
+          expect(response.body).toContain("history.replaceState");
+          break;
+        }
+        url = `${root}?ci_plan_wait=${id}.${step + 1}`;
+        expect(response.statusCode).toBe(302);
+        expect(response.headers.location).toBe(url);
+      }
+      if (outcome === "ready") {
+        const page = await app.inject({ method: "GET", url });
+        const handle = openings.get(reporter.id)!;
+        release(handle);
+        expect(create.mock.calls[4]![1]?.resumeId).toBe(id);
+        expect(page.statusCode).toBe(200);
+        expect(page.body).toContain("history.replaceState");
+        expect(page.body).toContain(handle.actorUid);
+        expect(handle.request).toHaveBeenCalledTimes(1);
+      }
+      expect(queue.enqueue).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await app.close();
+    }
+  });
+
+  it.each(["revoked", "switched", "archived", "replaced", "exited"])("rechecks a cold open after a change (%s)", async change => {
+    const { app, access, create, store, queue, planInput, artifactId, reporter, developer, openings } = await nativePageFixture();
+    access.permitted = true;
+    const open = create.getMockImplementation()!;
+    create.mockImplementationOnce(async (scope, wait) => {
+      wait?.onPending(randomUUID());
+      const handle = await open(scope);
+      if (change === "revoked") access.permitted = false;
+      if (change === "switched") access.viewer = developer;
+      if (change === "archived") await store.supersedeIssuePlanArtifact(artifactId);
+      if (change === "replaced") await store.createIssuePlanArtifact({ ...planInput, id: randomUUID(), sourceTokenHash: randomUUID() });
+      if (change === "exited") openings.set(reporter.id, { ...handle, actorUid: randomUUID() });
+      return handle;
+    });
+    try {
+      const page = await app.inject({ method: "GET", url: `/web/plannotator/${artifactId}/` });
+      if (change === "revoked" || change === "switched") expect(page.statusCode).toBe(404);
+      else expect(page.body).toContain("Interactive annotation is unavailable.");
+      expect(page.headers.location).toBeUndefined();
+      expect(page.body).not.toContain("Approval was not accepted");
+      expect(queue.enqueue).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("isolates native approval pages by viewer and opening while preserving selected plan text in feedback", async () => {
+    const { app, access, create, openings, queue, store, artifactId, planInput, reporter, developer, project, issue } = await nativePageFixture();
     try {
       const root = `/web/plannotator/${artifactId}`;
       const open = () => app.inject({ method: "GET", url: root + "/" });
@@ -1041,8 +1123,9 @@ describe("local Plannotator proxy", () => {
         headers: { origin: "https://ci-agent.example", "x-ci-agent-plan-actor": actorUid }, payload: body });
       expect((await open()).statusCode).toBe(404);
       expect(create).not.toHaveBeenCalled();
-      permitted = true;
+      access.permitted = true;
       expect((await app.inject({ method: "GET", url: root + "/api/plan" })).statusCode).toBe(409);
+      expect((await app.inject({ method: "GET", url: root + "/?ci_plan_wait=invalid" })).statusCode).toBe(409);
       expect(create).not.toHaveBeenCalled();
       const page = await open();
       const reportHandle = openings.get(reporter.id)!;
@@ -1058,7 +1141,7 @@ describe("local Plannotator proxy", () => {
       expect(asset.body).toBe(`import("${root}/assets/chunk-Cd.js")`);
       expect((await post("approve", reportHandle.actorUid)).statusCode).toBe(404);
 
-      viewer = developer;
+      access.viewer = developer;
       expect((await app.inject({ method: "GET", url: root + "/assets/index-Ab.js" })).statusCode).toBe(409);
       expect((await post("approve", reportHandle.actorUid)).statusCode).toBe(409);
       expect((await open()).statusCode).toBe(200);
@@ -1284,6 +1367,9 @@ describe("local Plannotator proxy", () => {
     });
 
     try {
+      const expired = await app.inject({ method: "GET", url: `/web/plannotator/${artifact.id}/?ci_plan_wait=${randomUUID()}.1` });
+      expect(expired.statusCode).toBe(409);
+      expect(startAnnotation).not.toHaveBeenCalled();
       const page = await app.inject({ method: "GET", url: `/web/plannotator/${artifact.id}` });
       const api = await app.inject({ method: "GET", url: `/web/plannotator/${artifact.id}/api/plan` });
       const archive = await app.inject({ method: "GET", url: `/web/plans/${artifact.id}` });

@@ -13,7 +13,7 @@ import { type IssuePlanActionResult, type PlanArchiveActionBody, getPlanArtifact
 import { handleIssuePlanCommand } from "./issue-plan.ts";
 import { handleMergeRequestPlanCommand } from "./merge-request-plan.ts";
 import { approvalForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
-import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
+import { hasReadScope, hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { isCurrentPlanArtifact, proxyLocalPlannotator } from "./plannotator-proxy.ts";
 import { proxyNativePlannotator } from "./native-plannotator-proxy.ts";
 import { registerPrivatePlanEditor } from "./plannotator-questions.ts";
@@ -151,6 +151,7 @@ export function registerPlanArchiveRoutes(fastify: FastifyInstance, {
 
   const proxyPlannotator = async (request: FastifyRequest, reply: FastifyReply) => {
     const artifactId = (request.params as { artifactId: string }).artifactId;
+    const wait = request.method === "GET" ? (request.query as { ci_plan_wait?: unknown }).ci_plan_wait : undefined;
     if (userAuth.enabled) {
       const context = await loadPlanArchiveContext(store, artifactId);
       const minimumAccessLevel = request.method === "GET" || request.method === "HEAD"
@@ -166,7 +167,12 @@ export function registerPlanArchiveRoutes(fastify: FastifyInstance, {
           return reply.code(404).send({ error: "Plan artifact not found" });
         }
         return proxyNativePlannotator(request, reply, {
-          actors: planActors, config, store, context, gitlabUserId: operator.id,
+          actors: planActors, config, store, context, gitlabUserId: operator.id, wait,
+          async canStillRead() {
+            const current = await userAuth.authenticate(request);
+            return current?.id === operator.id && hasReadScope(current) &&
+              userAuth.hasProjectAccess(current, context.task.project.id, REPORTER_ACCESS);
+          },
           async execute(action, actorUid) {
             const recorded = await executePlanArchiveAction(artifactId, action, operator, {
               artifactId, planHash: context.artifact.planHash, actorUid,
@@ -176,6 +182,8 @@ export function registerPlanArchiveRoutes(fastify: FastifyInstance, {
         });
       }
     }
+    // A continuation cannot fall through to starting a different backend.
+    if (wait !== undefined) return reply.code(409).send();
     return proxyLocalPlannotator(request, reply, plannotatorProxy, store, config, async (id, body) =>
       executePlanArchiveAction(id, body, oauthUserFromRequest(request)));
   };

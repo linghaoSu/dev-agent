@@ -299,12 +299,16 @@ export function shouldForwardResponseHeader(key: string): boolean {
   ].includes(key.toLowerCase());
 }
 
+// Drop a finished continuation so an explicit refresh starts a normal open.
+export const CLEAR_PLAN_WAIT = "history.replaceState(history.state, '', location.pathname + location.hash);";
+
 export function injectPlannotatorProxyScript(html: string, artifactId: string,
-  native?: { nonce: string; actorUid: string }, viewerId?: number): string {
+  native?: { nonce: string; actorUid: string; continued?: boolean }, viewerId?: number): string {
   const prefix = `/web/plannotator/${escapeScriptString(artifactId)}`;
   const script = [
     native ? `<script nonce="${escapeScriptString(native.nonce)}">` : "<script>",
     "(() => {",
+    ...(native?.continued ? [CLEAR_PLAN_WAIT] : []),
     `  const prefix = "${prefix}";`,
     "  const rewrite = (value) => {",
     "    if (typeof value === 'string' && value.startsWith('/api/')) return prefix + value;",

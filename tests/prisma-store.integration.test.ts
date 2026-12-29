@@ -37,7 +37,7 @@ import { buildPrivateReviewQuestionPrompt } from "../apps/server/src/review-ques
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
-import { planActorKey, renewPlanEditor, reservePlanEditor } from "../apps/server/src/runtime/substrate/plannotator-lease.ts";
+import { PLAN_STARTUP_MS, planActorKey, renewPlanEditor, reservePlanEditor } from "../apps/server/src/runtime/substrate/plannotator-lease.ts";
 import { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { holdSubstrateSessionTeardown } from "../apps/server/src/runtime/substrate/session-teardown.ts";
@@ -143,6 +143,7 @@ describePrisma("receiver comparison", () => {
 });
 
 describePrisma("native Plannotator Actor reservations", () => {
+  const expiredStartupSeconds = PLAN_STARTUP_MS / 1000 + 16;
   const actorTemplate = { name: "ci-plannotator-test", atespace: "ci" };
   const scope = { artifactId: randomUUID(), projectId: 7, gitlabUserId: 8, planHash: "a".repeat(64) };
   const version = "b".repeat(40);
@@ -191,7 +192,7 @@ describePrisma("native Plannotator Actor reservations", () => {
     expect((await runs.get(next.plan.runId))?.progress.state).toBe("planned");
   });
 
-  it("protects a two-minute cold pull but sweeps an abandoned startup without a reopen", async () => {
+  it("protects a cold pull through the owner's cleanup grace but sweeps an abandoned startup without a reopen", async () => {
     const db = await freshPrismaClient();
     const { plan } = await reservePlanEditor(db, scope, actorTemplate, version);
     const actorUid = randomUUID();
@@ -201,11 +202,11 @@ describePrisma("native Plannotator Actor reservations", () => {
       WHERE "runId" = $2`, seconds, plan.runId);
     const cleanup = vi.fn(async () => undefined);
     const sweep = createSubstrateActorSweep(db, { cleanup }, "ci", vi.fn());
-    await age(120);
+    await age(PLAN_STARTUP_MS / 1000 + 1);
     await sweep(new AbortController().signal);
     expect(cleanup).not.toHaveBeenCalled();
     await expect(reservePlanEditor(db, scope, actorTemplate, version)).rejects.toThrow("busy");
-    await age(166);
+    await age(expiredStartupSeconds);
     await sweep(new AbortController().signal);
     expect(cleanup).toHaveBeenCalledWith(plan.runId, expect.anything());
     expect(await renewPlanEditor(db, plan, actorUid)).toBe(false);
@@ -219,7 +220,9 @@ describePrisma("native Plannotator Actor reservations", () => {
     expect(new Set(reservations.map(r => r.plan.taskId)).size).toBe(scopes.length);
     const { plan } = reservations[0]!;
     expect(planActorKey("other", scope)).not.toBe(plan.taskId);
-    await db.$executeRawUnsafe('UPDATE "SubstrateActorRun" SET "createdAt" = CURRENT_TIMESTAMP - interval \'166 seconds\' WHERE "runId" = $1', plan.runId);
+    await db.$executeRawUnsafe(`UPDATE "SubstrateActorRun"
+      SET "createdAt" = CURRENT_TIMESTAMP - $1::double precision * interval '1 second'
+      WHERE "runId" = $2`, expiredStartupSeconds, plan.runId);
     const { plan: next } = await reservePlanEditor(db, scope, actorTemplate, version);
     expect((await new PrismaActorRunStore(db).get(plan.runId))?.progress.state).toBe("released");
     const actorUid = randomUUID();

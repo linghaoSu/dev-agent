@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
 import type { SubstrateActorService } from "./actor-service.ts";
@@ -15,7 +15,8 @@ export interface NativePlanHandle {
 }
 export interface NativePlanActors {
   project: { id: number; pathWithNamespace: string };
-  ensure(input: PlanActorScope & { markdown: string }): Promise<NativePlanHandle>;
+  ensure(input: PlanActorScope & { markdown: string },
+    wait?: { resumeId?: string; onPending(id: string): void }): Promise<NativePlanHandle>;
   get(input: PlanActorScope): Promise<NativePlanHandle | undefined>;
   close(): Promise<void>;
 }
@@ -36,7 +37,7 @@ export function createPlanActors(deps: Dependencies): NativePlanActors {
   const { atespace, project, db, actors, control } = deps;
   const { template, version } = plannotatorTemplate(atespace, deps.workerSelector, deps.image);
   type Current = NativePlanHandle & { verify(): Promise<void> };
-  type Opening = { pending: Promise<Current>; ready?: Current };
+  type Opening = { id: string; pending: Promise<Current>; ready?: Current };
   const openings = new Map<string, Opening>();
   const shutdown = new AbortController();
 
@@ -145,17 +146,22 @@ export function createPlanActors(deps: Dependencies): NativePlanActors {
 
   return {
     project,
-    async ensure(scope) {
+    async ensure(scope, wait) {
       shutdown.signal.throwIfAborted();
       if (scope.projectId !== project.id || !scope.markdown || Buffer.byteLength(scope.markdown) > 1_048_576 ||
           createHash("sha256").update(scope.markdown).digest("hex") !== scope.planHash) throw new Error("Invalid plan document");
       const key = planActorKey(atespace, scope);
       const active = openings.get(key);
+      // A browser continuation may only join the original opening. Never
+      // create or adopt a replacement after failure, shutdown or exit.
+      if (wait?.resumeId !== undefined && wait.resumeId !== active?.id) throw new Error("Expired plan opening");
+      const id = active?.id ?? randomUUID();
+      if (!active?.ready) wait?.onPending(id);
       if (active) { const handle = await active.pending; await handle.verify(); return handle; }
       const forget = (): void => { if (openings.get(key)?.pending === opened) openings.delete(key); };
       const { markdown, ...identity } = scope;
       const opened: Promise<Current> = launch(identity, markdown, forget).catch(error => { forget(); throw error; });
-      const entry: Opening = { pending: opened };
+      const entry: Opening = { id, pending: opened };
       openings.set(key, entry);
       entry.ready = await opened;
       return entry.ready;
