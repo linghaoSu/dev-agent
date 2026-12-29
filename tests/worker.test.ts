@@ -58,7 +58,7 @@ import { createTaskQueue, type TaskQueueAdapter } from "../apps/server/src/task-
 import { tryAcquireWorkspaceLease } from "../apps/server/src/workspace-lease.ts";
 import type { DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
 import { readTaskPlanEffect, taskExecutionEvidence } from "../apps/server/src/task-execution-evidence.ts";
-import { createTaskRedactor } from "../packages/shared/src/index.ts";
+import { CODEX_USAGE_V2_LOG, codexUsageBaselineLog, createTaskRedactor, parseAgentTokenUsage } from "../packages/shared/src/index.ts";
 import type { AgentLog, AgentName, Task } from "../packages/shared/src/index.ts";
 import { defaultReviewViewHoverConfig, type AppConfig } from "../apps/server/src/config.ts";
 import type { CredentialAuditRecord } from "../apps/server/src/credential-scope.ts";
@@ -438,6 +438,29 @@ describe("Worker", () => {
     await finalizer.finalizeMergeRequestTask(running, completion, runOwner);
     expect(releaseTerminal).toHaveBeenCalledOnce();
     expect(releaseTerminal).toHaveBeenCalledWith(task.id, runOwner);
+  });
+
+  it("uses only the task's Codex usage markers alongside a recovered Docker review transcript", async () => {
+    const store = new InMemoryStore();
+    const task = await store.createTask({ ...createStatusInput(), trigger: "SLASH_REVIEW",
+      command: { kind: "review", scope: "diff" }, headSha: "a".repeat(40),
+      mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" } });
+    const completed = await store.updateTask(task.id, { status: "COMPLETED", reportStatus: "PENDING" });
+    const version = await store.addLog(task.id, "system", CODEX_USAGE_V2_LOG);
+    const start = await store.addLog(task.id, "system", codexUsageBaselineLog("thread-a", {
+      inputTokens: 100, outputTokens: 20, cachedInputTokens: 30, totalTokens: 120,
+    }));
+    await store.addLog(task.id, "system", "interrupted worker");
+    await store.addLog(task.id, "stdout", "partial live output");
+    const recovered: AgentLog = { id: "retained", taskId: task.id, stream: "stdout", timestamp: task.createdAt,
+      message: JSON.stringify({ type: "turn.completed", thread_id: "thread-a", usage: {
+        input_tokens: 120, output_tokens: 30, cached_input_tokens: 50, reasoning_output_tokens: 8,
+      } }) };
+    Object.assign(store, { getRetainedDockerReviewReportLogs: async () => [recovered] });
+    const worker = await createEnforceWorker(store, createConfig(), {} as DockerAgentRunner);
+    const logs = await (worker as unknown as { agentReportLogs(task: Task): Promise<AgentLog[]> }).agentReportLogs(completed);
+    expect(logs).toEqual([version, start, recovered]);
+    expect(parseAgentTokenUsage(logs).total.totalTokens).toBe(30);
   });
 
   it.each([

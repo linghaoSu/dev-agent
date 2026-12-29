@@ -5365,7 +5365,10 @@ export class Worker {
     if (!checkpoint?.controlledRuntime && !payload?.runnerControlledStop && !payload?.runnerControlledBackend) {
       if (canUseRetainedDockerReviewTranscript(task)) {
         const recovered = await this.store.getRetainedDockerReviewReportLogs?.(task);
-        if (recovered) return recovered;
+        if (recovered) {
+          const usageLogs = (await this.store.getLogs(task.id)).filter(isCodexUsageLog);
+          return [...usageLogs, ...recovered];
+        }
       }
       return this.store.getLogs(task.id);
     }
