@@ -722,6 +722,8 @@ export function useJumpRestore(mainRef: React.RefObject<HTMLElement>, jumpReturn
     if (!main) return;
     const bounds = main.getBoundingClientRect();
     const discussion = [...main.querySelectorAll<HTMLElement>("[data-discussion]")].find(item => {
+      // Reading a hidden thread's bounds forces layout inside the closed details.
+      if (item.closest("details:not([open])")) return false;
       const rect = item.getBoundingClientRect();
       return rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom;
     });

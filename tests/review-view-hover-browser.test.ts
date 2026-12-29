@@ -161,7 +161,15 @@ if (location.pathname === "/reviews/signed-out") {
     throw new Error("discussion is outside the reader");
   const fileLink = document.querySelector('.rv-file-nav-item[href*="file=destination"]');
   if (!fileLink) throw new Error("file navigation missing");
+  const hidden = document.querySelector('details:not([open]) [data-discussion="old-note"]');
+  if (!hidden) throw new Error("missing closed outdated discussion");
+  let measuredHidden = false;
+  hidden.getBoundingClientRect = () => {
+    measuredHidden = true;
+    return Element.prototype.getBoundingClientRect.call(hidden);
+  };
   fileLink.click();
+  if (measuredHidden) throw new Error("file navigation measured a hidden discussion");
   await wait(() => location.search.includes("file=destination") && scroller().scrollTop > beforeScroll + 50, "file link did not navigate");
   const middleTable = () => document.querySelector("#rv-file-middle .rv-diff-table");
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -939,6 +947,10 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
           declEnd: line, nameLine: line, start: 1, end: 2, totalLines: 2, lines: source ? ["target();", 'import "./b";'] : ["const item0 = 0;", ""] });
       }
       if (url.pathname.endsWith("/discussions")) return send({ currentUser: base.currentUser, discussions: [{
+        discussionId: "old-note", file: { fileId: "origin" }, path: { oldPath: null, newPath: "a.ts" },
+        resolvable: true, resolved: false, outdated: true, notes: [{ noteId: "old-note", author: base.currentUser,
+          body: "Outdated", bodyHtml: "<p>Outdated</p>", createdAt: base.view.createdAt, awards: [] }],
+      }, {
         discussionId: "origin-note", anchor: { hunkId: "origin-hunk", side: "new", line: 1 },
         resolvable: true, resolved: false, outdated: false, notes: [{ noteId: "origin-note", author: base.currentUser,
           body: "Origin", bodyHtml: "<p>Origin</p>", createdAt: base.view.createdAt, awards: [] }],
