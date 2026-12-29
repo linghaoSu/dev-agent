@@ -584,7 +584,7 @@ describe("L3a 路径 1~5 × enforce 命中：只挂解析出的那一条凭证�
 describe("L3b 路径 6 × enforce 命中：刻意零条凭证挂载（与 L3a 相反）", () => {
   /**
    * `reconciliation.ts` 的 `credentialLessInjection = { credentialId: "" }` 与
-   * `credentialInjection: {}`、`ignoredMountDestinations: credentialAxisDestinations(config)`
+   * `credentialInjection: {}`、对账时忽略 `credentialAxisDestinations(config)`
    * 是同一段刻意设计：「对凭证轴不作任何主张」。对账没有 task.agent、也没有本次解析
    * 结果，填任何一条凭证都是编造；而不排除凭证轴的话，worker 按收窄期望建出的在途
    * 容器会被对账判 mismatch，重建成三份全局凭证全挂的形态——凭证边界在重启时被绕开。
@@ -602,7 +602,7 @@ describe("L3b 路径 6 × enforce 命中：刻意零条凭证挂载（与 L3a �
     const call = ensureCall(runner)!;
     expect(call.volumeMounts.filter((mount) => mount.source.startsWith("/host/credentials"))).toEqual([]);
     expect(call.volumeMounts.filter((mount) => mount.destination === "/run/secrets/codex-home")).toEqual([]);
-    expect(call.ignoredMountDestinations).toEqual(credentialAxisDestinations(config));
+    expect(call.ignoredMountDestinations).toEqual(["/run/ci-agent-tools", ...credentialAxisDestinations(config)]);
     // 标签必须原样写回，否则 persistentContainerMismatchReason 逐键比对会把每个带
     // 凭证标签的容器判为 mismatch，每次重启全量重建。
     expect(call.labels).toMatchObject({ "ci-agent.credential-id": CREDENTIAL_ID });

@@ -3,7 +3,6 @@ import path from "node:path";
 
 const MAX_BYTES = 256 * 1024;
 const allowed = new Set([
-  "CI_AGENT_PROJECT_TOOL_SOCKET",
   "GITLAB_TOKEN", "GITLAB_FE_PR_TOKEN", "GITLAB_FE_PR_TOKEN_NAME", "GITLAB_URL", "GITLAB_HOST", "GL_HOST", "GLAB_NO_PROMPT", "GLAB_CONFIG_DIR", "CI_AGENT_GLAB_PROXY", "CI_AGENT_GLAB_API_HOST", "CI_AGENT_GLAB_API_PROTOCOL", "CI_AGENT_GLAB_TOKEN", "GITLAB_PROJECT", "GITLAB_PROJECT_BRANCH",
   "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
   "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT",
@@ -51,7 +50,6 @@ export function validateCodexControlledEnvironment(capsule, input) {
   if (!exact(capsule, ["version", "bindingHash", "env"]) || capsule.version !== 1 || capsule.bindingHash !== input.bindingHash
     || !object(capsule.env) || Object.keys(capsule.env).length > 64) fail();
   const env = capsule.env;
-  if (env.CI_AGENT_PROJECT_TOOL_SOCKET !== undefined && !/^\/run\/ci-agent-tools\/[a-f0-9]{32}\.sock$/.test(env.CI_AGENT_PROJECT_TOOL_SOCKET)) fail();
   if (env.HOME !== input.home || env.CODEX_HOME !== `${input.home}/.codex` || env.CI_AGENT_RUNNER_AGENT !== "codex") fail();
   if (env.CI_AGENT_AX_SOCKS_PROXY_FILE !== undefined && env.CI_AGENT_AX_SOCKS_PROXY_FILE !== `${path.posix.dirname(input.home)}/network/socks-proxy-url`) fail();
   for (const [key, value] of Object.entries(env)) {

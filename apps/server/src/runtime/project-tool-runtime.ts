@@ -12,11 +12,11 @@ type Active = {
 };
 
 export function createProjectToolRuntime(input: {
-  settings: ProjectTools; cache: ProjectToolCache; store: Pick<TaskStore, "getTask" | "addLog">;
+  settings: ProjectTools; toolCache: ProjectToolCache; store: Pick<TaskStore, "getTask" | "addLog">;
   backend(kind: Kind, projectId: number): ProjectToolBackend | undefined;
   warn(): void;
 }) {
-  const { cache, store, settings } = input;
+  const { toolCache: cache, store, settings } = input;
   const active = new Map<string, Active>();
   async function close(taskId: string, owner: string) {
     const current = active.get(owner);

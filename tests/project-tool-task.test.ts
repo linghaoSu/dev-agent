@@ -243,7 +243,7 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     const { input, backend, cache } = setup(kind);
     const other = kind === "docker" ? "substrate" : "docker";
     const getTask = vi.fn(async () => task);
-    const runtime = createProjectToolRuntime({ cache, backend: () => backend, warn: vi.fn(),
+    const runtime = createProjectToolRuntime({ toolCache: cache, backend: () => backend, warn: vi.fn(),
       settings: { forTask: vi.fn(async () => settings), resolvePullCredential: input.credentials,
         get: vi.fn(), save: vi.fn() },
       store: { getTask, addLog: vi.fn() } });

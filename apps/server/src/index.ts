@@ -396,7 +396,7 @@ const refreshCredentialQuota = createTaskCredentialQuotaRefresher({
 });
 const dockerTools = config.runnerBackend === "docker" ? createDockerProjectTools() : undefined;
 const projectToolRuntime = createProjectToolRuntime({
-  settings: projectTools, store, cache: createProjectToolCache(prisma, parseEncryptionKey(config.gitlabUserTokenEncryptionKey)),
+  settings: projectTools, store, toolCache: createProjectToolCache(prisma, parseEncryptionKey(config.gitlabUserTokenEncryptionKey)),
   backend: (kind, id) => kind === "docker" ? dockerTools : substrateRuntime?.projectToolBackend(id),
   warn: () => deferredLogger.warn({}, "Project tool cleanup will retry"),
 });
