@@ -8,10 +8,8 @@ export type ModelRequestReceipt = {
   id: string;
   taskId: string;
   source: "system";
-  action: "model_request";
-  result: RequestOutcome;
   detail: string;
-};
+} & ({ action: "model_request"; result: RequestOutcome } | { action: "model_dispatch"; result: "observed" });
 
 /** One confirmed Responses ID per task. A rejected or unconfirmed attempt
  * without a response ID has its own server-issued identity. Never persist IDs
@@ -24,13 +22,14 @@ export function modelRequestReceipt(
     | { result: "usage_missing"; responseId?: string }
     | { result: "unconfirmed" }
     | { result: "rejected"; rateLimitRetryAt?: string | null },
+  dispatchRef?: string | null,
 ): ModelRequestReceipt {
   const response = ("responseId" in outcome && outcome.responseId) || randomUUID();
   const id = createHash("sha256").update(JSON.stringify(["model_request", taskId, response])).digest("hex");
   return {
     id, taskId, action: "model_request", source: "system", result: outcome.result,
     detail: JSON.stringify({
-      gateway, durationMs: Math.max(0, Math.round(durationMs)),
+      gateway, dispatchRef, durationMs: Math.max(0, Math.round(durationMs)),
       totalTokens: outcome.result === "processed" ? outcome.totalTokens : null,
       ...(outcome.result === "rejected" && { rateLimitRetryAt: outcome.rateLimitRetryAt }),
     }),
@@ -41,17 +40,39 @@ export function usageTaskRef(task: Pick<Task, "id" | "project">) {
   return createHash("sha256").update(JSON.stringify(["usage", task.project.id, task.id])).digest("hex");
 }
 
-/** Project only fixed categories and counts. Never expose the raw audit row. */
 export function modelRequestEvidence(task: Task, events: AuditEvent[]) {
-  return events.flatMap(event => {
-    if (event.taskId !== task.id || event.projectId !== task.project.id || event.action !== "model_request" ||
-        event.source !== "system" || !/^[a-f0-9]{64}$/.test(event.id) ||
-        !["processed", "rejected", "usage_missing", "unconfirmed"].includes(event.result)) return [];
+  return modelRequestSummary(task, events).requests;
+}
+
+/** A single inbound request can cause multiple dispatches, or expire before
+ * the first dispatch. Neither changes the number of distinct response IDs. */
+export function modelRequestSummary(task: Task, events: AuditEvent[]) {
+  const expected = new Set<string>();
+  const observed = new Set<string>();
+  let retryCount = 0, expiredAuthorizationCount = 0, legacy = false;
+  const requests = events.flatMap(event => {
+    if (event.taskId !== task.id || event.projectId !== task.project.id || event.source !== "system" ||
+        (event.action !== "model_request" && event.action !== "model_dispatch")) return [];
     let detail;
     try { detail = JSON.parse(event.detail ?? ""); } catch { return []; }
-    if ((detail?.gateway !== "task_token" && detail?.gateway !== "substrate_actor") ||
+    if (detail?.gateway !== "task_token" && detail?.gateway !== "substrate_actor") return [];
+    if (event.action === "model_dispatch") {
+      if (event.result === "observed" && !observed.has(event.id) &&
+          Number.isSafeInteger(detail.retryCount) && detail.retryCount >= 0 &&
+          Number.isSafeInteger(detail.expiredAuthorizationCount) && detail.expiredAuthorizationCount >= 0) {
+        observed.add(event.id);
+        retryCount += detail.retryCount;
+        expiredAuthorizationCount += detail.expiredAuthorizationCount;
+      }
+      return [];
+    }
+    if (!/^[a-f0-9]{64}$/.test(event.id) ||
+        !["processed", "rejected", "usage_missing", "unconfirmed"].includes(event.result) ||
         !Number.isSafeInteger(detail.durationMs) || detail.durationMs < 0 ||
         (event.result === "processed" && (!Number.isSafeInteger(detail.totalTokens) || detail.totalTokens < 0))) return [];
+    // null means an ordinary measured dispatch. Older receipts lack the field.
+    if (typeof detail.dispatchRef === "string") expected.add(detail.dispatchRef);
+    else if (detail.dispatchRef !== null) legacy = true;
     const retryAt: unknown = detail.rateLimitRetryAt;
     const validTime = typeof retryAt === "string" && Number.isFinite(Date.parse(retryAt))
       && new Date(retryAt).toISOString() === retryAt;
@@ -61,4 +82,6 @@ export function modelRequestEvidence(task: Task, events: AuditEvent[]) {
       ...(event.result === "rejected" && (retryAt === null || validTime) && { rateLimitRetryAt: retryAt }),
     }];
   });
+  const complete = !legacy && (requests.length > 0 || observed.size > 0) && [...expected].every(id => observed.has(id));
+  return { requests, retryCount: complete ? retryCount : null, expiredAuthorizationCount: complete ? expiredAuthorizationCount : null };
 }

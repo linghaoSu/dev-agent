@@ -1,5 +1,6 @@
 import type { QuotaObserver } from "../credential-quota.ts";
 import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import dns from "node:dns";
 import { Readable } from "node:stream";
@@ -542,7 +543,16 @@ type CodexResponsesAuthorization = {
 
 const nativeCodexResponses = "https://chatgpt.com/backend-api/codex/responses";
 
-type CodexAttempt = (url: string, init: RequestInit, redactor: SecretRedactor) => Promise<Response>;
+type CodexAttempt = {
+  fetch(url: string, init: RequestInit, redactor: SecretRedactor): Promise<Response>;
+  expired?(): void;
+  finish?(): Promise<void>;
+};
+
+function codexConnectTimeout(error: unknown): boolean {
+  const cause = error instanceof TypeError ? error.cause : undefined;
+  return cause instanceof Error && "code" in cause && cause.code === "UND_ERR_CONNECT_TIMEOUT";
+}
 
 function taskRequestsStream(body: Buffer): boolean {
   try { return JSON.parse(body.toString("utf8"))?.stream === true; }
@@ -562,21 +572,30 @@ function observeCodexRequests(fetcher: GatewayFetcher, log: FastifyBaseLogger, s
 }): CodexAttempt {
   const { recordModelRequest, recordUsage, taskId } = scope;
   const bound = taskId && recordModelRequest;
-  if (!bound && !recordUsage && scope.reviewStream === undefined) return fetcher;
-  return async (url, init, redactor) => {
+  if (!bound && !recordUsage && scope.reviewStream === undefined) return { fetch: fetcher };
+  // One observer per inbound request. Only the paths that might retry or
+  // hit a bearer deadline need a separate record, even if no POST follows.
+  let dispatchRef: string | null = null;
+  let dispatches = 0, expiredAuthorizationCount = 0;
+  const write = async (receipt: ModelRequestReceipt) => {
+    try { await recordModelRequest?.(receipt); }
+    catch { log.error({ reason: "write_failed" }, "Could not record model request receipt"); }
+  };
+  const attempt: CodexAttempt["fetch"] = async (url, init, redactor) => {
     const start = performance.now();
     const record = async (outcome: Parameters<typeof modelRequestReceipt>[3]) => {
-      if (!taskId || !recordModelRequest) return;
-      try { await recordModelRequest(modelRequestReceipt(taskId, scope.gateway, performance.now() - start, outcome)); }
-      catch { log.error({ reason: "write_failed" }, "Could not record model request receipt"); }
+      if (taskId && recordModelRequest) await write(modelRequestReceipt(taskId, scope.gateway, performance.now() - start, outcome, dispatchRef));
     };
     let response: Response;
+    dispatches++;
     try { response = await fetcher(url, init); }
     catch (error) {
+      if (codexConnectTimeout(error)) dispatchRef ??= randomUUID();
       await record({ result: "unconfirmed" });
       throw error;
     }
     if (!response.ok) {
+      if (response.status === 401) dispatchRef ??= randomUUID();
       if (response.status === 429) {
         await record({ result: "rejected", rateLimitRetryAt: rateLimitRetryAt(response.headers, redactor) });
       } else {
@@ -618,6 +637,20 @@ function observeCodexRequests(fetcher: GatewayFetcher, log: FastifyBaseLogger, s
     }));
     return new Response(observed, { status: response.status, statusText: response.statusText, headers: response.headers });
   };
+  return {
+    fetch: attempt,
+    expired() {
+      dispatchRef ??= randomUUID();
+      expiredAuthorizationCount++;
+    },
+    async finish() {
+      if (!dispatchRef || !taskId || !recordModelRequest) return;
+      await write({
+        id: dispatchRef, taskId, action: "model_dispatch", source: "system", result: "observed",
+        detail: JSON.stringify({ gateway: scope.gateway, retryCount: Math.max(0, dispatches - 1), expiredAuthorizationCount }),
+      });
+    },
+  };
 }
 
 function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fetcher: CodexAttempt,
@@ -646,14 +679,13 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
       if (authorization?.expiresAt !== undefined && !(authorization.expiresAt > Date.now())) {
         // Use the same bounded refresh path as a remote rejection, without
         // sending the expired bearer or replaying a completed model request.
+        fetcher.expired?.();
         return Response.json({ error: "Expired gateway credential" }, { status: 401 });
       }
       try {
-        return await fetcher(url, init, redactor);
+        return await fetcher.fetch(url, init, redactor);
       } catch (error) {
-        const cause = error instanceof TypeError ? error.cause : undefined;
-        if (init.signal?.aborted || !(cause instanceof Error) ||
-            !("code" in cause) || cause.code !== "UND_ERR_CONNECT_TIMEOUT") throw error;
+        if (init.signal?.aborted || !codexConnectTimeout(error)) throw error;
         if (attempt > 0) throw new Error("模型上游连接超时，已重试一次");
       }
     }
@@ -693,7 +725,8 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
     redact: (text) => redactor.redact(text),
     redactUnknown: (value) => redactor.redactUnknown(value),
   };
-  return forwardPassthrough(reply, send, endpoint, headers, body, dynamicRedactor, "openai", lease);
+  return forwardPassthrough(reply, (url, init) => send(url, init).finally(fetcher.finish),
+    endpoint, headers, body, dynamicRedactor, "openai", lease);
 }
 
 interface SubstrateCodexLease {

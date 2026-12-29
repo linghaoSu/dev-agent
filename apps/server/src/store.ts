@@ -1783,6 +1783,7 @@ export const AUDIT_ACTIONS = [
   "runner_auth_checked",
   "execution_receipt",
   "model_request",
+  "model_dispatch",
   "execution_failure",
   "credential_create",
   "credential_update",
