@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { createProjectToolTask } from "../../apps/server/src/runtime/project-tool-task.ts";
 import type { ProjectToolBackend, ProjectToolPullCredential, ProjectToolReference, ProjectToolSession } from "../../packages/runner/src/project-tools.ts";
+
+type Execution = Parameters<typeof createProjectToolTask>[0];
 
 const file = (path: string, body: string) => ({ path, content: Buffer.from(body).toString("base64"), executable: false });
 const go = (n: number) => file("main.go", `package demo\nfunc count() int { return ${n} }\n`);
@@ -17,7 +20,7 @@ const tools = ["golangci-lint"];
 
 /** Exercise two tool environments on identical, entirely synthetic task snapshots. */
 export async function verifyToolScenario(backend: ProjectToolBackend, input: {
-  image: string; helmImage: string; network?: string; installLint: string;
+  kind: Execution["kind"]; image: string; helmImage: string; network?: string; installLint: string;
   pullCredential?: ProjectToolPullCredential; disconnect(): Promise<void>;
 }) {
   const signal = AbortSignal.timeout(360_000);
@@ -41,6 +44,84 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     evidence.push({ environment, digest, bytes: artifact.bytes, installed: artifact.digests, incremental: !!parent });
     return { ...ref, bytes: artifact.bytes, digests: artifact.digests, fullScript };
   }
+  // Reuse the published fixture on both backends. Only the command deadline
+  // is injected, after a real resolve, cold verification and session open.
+  async function verifyPreparationDeadline(first: Awaited<ReturnType<typeof prepare>>) {
+    const { projectId, environment, image, baseDigest, version, pullCredential } = first.scope;
+    const taskId = "MR-deadline";
+    const deadline = new AbortController();
+    const resources = new Set<string>();
+    const leases = new Set<string>();
+    const logs: string[] = [];
+    const dispatched: string[] = [];
+    let opens = 0;
+    const task = createProjectToolTask({
+      task: { id: taskId, project: { id: projectId }, trigger: "MR_ASSIGNED_REVIEW" } as Execution["task"],
+      kind: input.kind, platform: "linux/amd64", runOwner: taskId, dockerNetwork: "none", signal,
+      settings: { environments: [{ name: environment, image, pullCredentialId: pullCredential?.id,
+        prewarm: first.fullScript, initialize: "test -f main.go" }],
+        candidates: [], defaultEnvironment: environment, discovery: "available", maxBytes: 10 * 1024 ** 3, idleDays: 1 },
+      async credentials(project, ref, id) {
+        assert.ok(pullCredential?.dockerConfigDir);
+        assert.deepEqual([project, ref, id], [projectId, image, pullCredential.id]);
+        return { id, projectId, dockerConfigDir: pullCredential.dockerConfigDir, repositoryPrefix: image.split("/go:")[0] };
+      },
+      async log(message) { logs.push(message); },
+      cache: {
+        async list() { return [{ id: version, artifact: first.id, bytes: first.bytes, installs: [] }]; },
+        async acquire(partition, id, lease) {
+          assert.deepEqual(partition, { projectId, backend: input.kind });
+          assert.equal(id, version);
+          leases.add(lease.id);
+          return true;
+        },
+        async release(lease, retire) { assert.ok(!retire && leases.delete(lease.id)); },
+        async track(_partition, _owner, _version, _name, uid) {
+          resources.add(uid);
+          return async () => { resources.delete(uid); };
+        },
+        async publish() { return assert.fail("read-only fixture cache"); },
+        async partitions() { return []; },
+        async collect() {},
+      },
+      backend: {
+        ...backend,
+        async prepare() { return assert.fail("must reuse the first artifact"); },
+        async open(ref) {
+          const session = await backend.open(ref);
+          opens++;
+          deadline.abort(new DOMException("private fixture detail", "TimeoutError"));
+          return { close: () => session.close(), async run(request) {
+            dispatched.push(request.argv[0]);
+            assert.equal(request.writable, false);
+            return session.run(request);
+          } };
+        },
+      },
+    });
+    try {
+      const request = { op: "run", env: environment, files: [go(1)] };
+      const cancelled = await task.run({ ...request, argv: ["pwd"] }, deadline.signal);
+      const reason = "未验证 go pwd 环境准备超时，命令未启动。";
+      assert.deepEqual(cancelled, { stdout: "", stderr: reason + "\n", exitCode: 125 });
+      assert.deepEqual(logs, [`[project-run] go ${baseDigest} 缓存命中`, "[project-run] " + reason]);
+      assert.deepEqual(dispatched, []);
+      assert.deepEqual([resources.size, leases.size], [1, 1]);
+      const read = await task.run({ ...request, argv: ["cat", "/etc/fixture-go.conf"] }, signal);
+      assert.deepEqual(read, { stdout: "retained\n", stderr: "[project-run] go cat exit=0\n", exitCode: 0 });
+      assert.equal(logs.at(-1), "[project-run] go cat 退出码 0");
+      const exited = await task.run({ ...request, argv: ["sh", "-c", "printf ran; exit 125"] }, signal);
+      assert.deepEqual(exited, { stdout: "ran", stderr: "[project-run] go sh exit=125\n", exitCode: 125 });
+      assert.equal(logs.at(-1), "[project-run] go sh 退出码 125");
+      assert.deepEqual(dispatched, ["cat", "sh"]);
+      assert.equal(opens, 1);
+    } finally {
+      await task.close();
+    }
+    assert.deepEqual([resources.size, leases.size], [0, 0]);
+    evidence.push({ taskId, environment, deadline: "after-open", opens, dispatched, logs,
+      remainingResources: resources.size, remainingLeases: leases.size });
+  }
   async function withTool(ref: ProjectToolReference, taskId: string, action: (session: ProjectToolSession) => Promise<void>) {
     const writable = taskId === "MR-A";
     const session = await backend.open({ ...ref, scope: { ...ref.scope, taskId, writable, dockerNetwork: writable ? input.network : "none" } });
@@ -57,6 +138,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
   }
   try {
     const first = await prepare("go", input.image, "go version; echo retained > /etc/fixture-go.conf; chmod 644 /etc/fixture-go.conf", firstLayer);
+    await verifyPreparationDeadline(first);
     const helm = await prepare("helm", input.helmImage, "helm version --short", "helm version --short");
     const initial = { files: original, writable: true, signal };
     await withTool(first, "MR-A", async session => {

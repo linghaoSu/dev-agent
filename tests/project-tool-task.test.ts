@@ -212,6 +212,50 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     expect(leases.size).toBe(0);
   });
 
+  it.each([false, true])("reports only attempted environments on a preparation deadline (fallback reached: %s)", async fallback => {
+    const { session, backend, run, log, leases } = setup(kind);
+    const controller = new AbortController();
+    if (fallback) vi.mocked(backend.prepare).mockRejectedValueOnce(new Error("private primary details"));
+    vi.mocked(backend.prepare).mockImplementationOnce(async () => {
+      controller.abort(new DOMException("private timeout details", "TimeoutError"));
+      throw new Error("private backend details");
+    });
+    const result = await session.run({ ...check, fallback: "compat" }, controller.signal);
+    const message = fallback ? "未验证 go 准备失败，compat make go-lint 环境准备超时，命令未启动。"
+      : "未验证 go make go-lint 环境准备超时，命令未启动。";
+    expect(result).toEqual({ stdout: "", stderr: message + "\n", exitCode: 125 });
+    expect(log.mock.calls).toEqual([["[project-run] " + message]]);
+    expect(backend.resolve).toHaveBeenCalledTimes(fallback ? 2 : 1);
+    expect(run).not.toHaveBeenCalled();
+    await session.close();
+    expect(leases.size).toBe(0);
+  });
+
+  it("does not dispatch if the environment becomes ready after cancellation", async () => {
+    const { session, backend, run, close, log, leases } = setup(kind);
+    const controller = new AbortController();
+    vi.mocked(backend.open).mockImplementationOnce(async () => {
+      controller.abort();
+      return { run, close };
+    });
+    const result = await session.run({ ...check, fallback: "compat" }, controller.signal);
+    expect(result.stderr).toContain("环境准备已取消，命令未启动");
+    expect(log.mock.calls.flat().join("\n")).not.toMatch(/退出码|复试/);
+    expect(run).not.toHaveBeenCalled();
+    await session.close();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(leases.size).toBe(0);
+  });
+
+  it("keeps a real exit 125 as a command result", async () => {
+    const { session, run, log } = setup(kind);
+    run.mockResolvedValueOnce({ stdout: "ran", stderr: "", exitCode: 125, files: [], deleted: [] });
+    expect(await session.run({ ...check, fallback: "compat" }, signal)).toMatchObject({ stdout: "ran", exitCode: 125 });
+    expect(log).toHaveBeenLastCalledWith("[project-run] go make go-lint 退出码 125");
+    expect(run).toHaveBeenCalledTimes(1);
+    await session.close();
+  });
+
   it("uses another approved compatible environment only before dispatch, and reports incomplete checks", async () => {
     const { session, backend, run, log } = setup(kind);
     const helm = { ...check, argv: ["helm", "lint", "./chart"], env: "helm", fallback: "compat" };

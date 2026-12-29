@@ -13,6 +13,7 @@ on:
       - 'docker/substrate-codex-runner/project-tool-host/**'
       - 'packages/runner/src/*project-tool*.ts'
       - 'packages/runner/src/substrate/control.*'
+      - 'apps/server/src/runtime/project-tool*.ts'
       - 'apps/server/src/runtime/substrate/project-tool*.ts'
       - 'apps/server/src/runtime/substrate/review-template.ts'
       - 'pnpm-lock.yaml'
