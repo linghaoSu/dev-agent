@@ -109,9 +109,12 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
       assert.deepEqual([resources.size, leases.size], [1, 1]);
       const read = await task.run({ ...request, argv: ["cat", "/etc/fixture-go.conf"] }, signal);
       assert.deepEqual(read, { stdout: "retained\n", stderr: "[project-run] go cat exit=0\n", exitCode: 0 });
-      assert.deepEqual(dispatched, ["cat"]);
-      assert.equal(opens, 1);
       assert.equal(logs.at(-1), "[project-run] go cat 退出码 0");
+      const exited = await task.run({ ...request, argv: ["sh", "-c", "printf ran; exit 125"] }, signal);
+      assert.deepEqual(exited, { stdout: "ran", stderr: "[project-run] go sh exit=125\n", exitCode: 125 });
+      assert.equal(logs.at(-1), "[project-run] go sh 退出码 125");
+      assert.deepEqual(dispatched, ["cat", "sh"]);
+      assert.equal(opens, 1);
     } finally {
       await task.close();
     }
