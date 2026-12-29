@@ -31,6 +31,19 @@ const inventory=[
 ].map((entry,i)=>({...entry,id:"demo-"+i,ownerGitlabUserId:i%2?31:42,ownerUsername:i%2?"sample":"alice",updatedAt:observedAt,createdAt:observedAt}));
 const reviewPath="/api/system/review-view", groupPath="/api/groups/example%2Fstudio/review-view";
 const projectPath="/api/projects/103/review-view", scopeRequests=[];
+const credentialUsage={
+  from:"2026-12-01",to:"2026-12-30",totalTokens:248600,unallocatedTaskCount:0,
+  tasks:[
+    {taskId:"22a89f01-search",projectPath:"studio/catalog",reference:"!38",title:"调整搜索排序",
+      actorUsername:"mira",totalTokens:103200,lastUsedAt:"2026-12-29T09:32:00Z",retained:true},
+    {taskId:"f759e1c4-import",projectPath:"studio/importer",reference:"#15",title:"批量导入预览",
+      actorUsername:"jun",totalTokens:82000,lastUsedAt:"2026-12-29T03:07:00Z",retained:true},
+    {taskId:"683ed006-filter",projectPath:"studio/catalog",reference:"!42",title:"修复分组筛选",
+      actorUsername:"mira",totalTokens:49100,lastUsedAt:"2026-12-28T08:08:00Z",retained:true},
+    {taskId:"040bf10c-retired",projectPath:"studio/importer",
+      actorUsername:null,totalTokens:14300,lastUsedAt:"2026-12-10T01:19:00Z",retained:false}
+  ]
+};
 const effective={enabled:true,source:{layer:"system",mode:"default_on"}};
 const timing={timing:"on_open",source:{layer:"system"}};
 const scopeReview={deploymentEnabled:true,systemMode:"default_on",mode:"inherit",effective,inherited:effective,
@@ -49,6 +62,7 @@ const runtimeResponses={
     effective:{enabled:false,source:{layer:"operator"}}},
   [projectPath+"/usage"]:{view:{taskCount:0}},
   [versionPath]:versionInfo,[adminPath]:{credentials:inventory},"/api/credentials/demo-0/audit":{events:[]},
+  "/api/credentials/demo-0/usage":credentialUsage,
   "/api/runners":{ runners, defaultAgent:"codex", readOnly:!manager,
     defaultAgentSelection:{agent:"codex",source:"deployment",deploymentDefault:"codex",writable:manager} },
   "/api/auth-sources":{readOnly:!manager, agents:runners.map(({id},i)=>({
@@ -80,7 +94,7 @@ function runtimeResponse(path,options,url){
       return Response.json({...runtimeResponses[path],mode:"off",effective:{enabled:false,source:{layer:"group",groupPath:"example/studio"}}});
     }
   }
-  if(path===versionPath||path.startsWith(adminPath))adminRequests.push(options?.method||"GET");
+  if(path===versionPath||path.startsWith(adminPath)||path.startsWith("/api/credentials/demo-0/"))adminRequests.push(options?.method||"GET");
   if(path==="/api/system/credential-bindings"){
     adminRequests.push(options?.method||"GET");
     return (lifecycle?Promise.resolve():routesReady).then(()=>Response.json({bindings:routeBindings,canUnbindOthers:true}));
@@ -91,6 +105,36 @@ function runtimeResponse(path,options,url){
     return Response.json({}, {status:409});
   }
   if(path in runtimeResponses)return Response.json(runtimeResponses[path]);
+}
+async function verifyCredentialUsage(q){
+  const panel=()=>q('[data-testid="cred-usage-panel"]');
+  const rows=()=>[...document.querySelectorAll('[data-testid="cred-usage-tasks"] tbody tr')];
+  const button=text=>[...panel().querySelectorAll("button")].find(node=>node.textContent.includes(text));
+  const hasTokens=(node,total)=>node?.textContent.replaceAll(",","").includes(String(total));
+  async function checkTasks(tasks){
+    await waitFor(()=>rows().length===tasks.length,"expected "+tasks.length+" credential tasks");
+    for(const task of tasks){
+      const row=rows().find(item=>task.retained
+        ? item.querySelector("a")?.getAttribute("href")==="/tasks?task="+encodeURIComponent(task.taskId)
+        : !item.querySelector("a"));
+      check(row?.textContent.includes(task.projectPath)&&hasTokens(row,task.totalTokens)&&
+        (!task.actorUsername||row.textContent.includes("@"+task.actorUsername)),"incorrect credential task: "+task.taskId);
+    }
+  }
+  await checkTasks(credentialUsage.tasks);
+  check(q('[data-testid="cred-usage-tab"]')&&hasTokens(panel(),credentialUsage.totalTokens)&&
+    hasTokens(button("@mira"),152300)&&hasTokens(button("@jun"),82000),"missing credential or actor totals");
+  await capture("registry-usage-light");
+  for(const name of ["mira","jun"]){
+    button("@"+name).click();
+    await checkTasks(credentialUsage.tasks.filter(task=>task.actorUsername===name));
+    const reset=button("查看全部");
+    check(reset?.getClientRects().length,"missing credential filter reset");
+    reset.click();
+    await checkTasks(credentialUsage.tasks);
+  }
+  q('[data-testid="cred-audit-tab"]').click();
+  await waitFor(()=>q('[data-testid="cred-audit-empty"]')?.getClientRects().length&&!panel()?.getClientRects().length,"history unavailable");
 }
 async function verifyRuntime(){
   const q=selector=>document.querySelector(selector);
@@ -194,7 +238,7 @@ async function verifyRuntime(){
   check(bound.textContent.includes("系统兜底")&&bound.textContent.includes("@alice")&&q("#system-registry table").textContent.includes("需要重新登录"),"admin metadata missing");
   await capture("registry-light");
   bound.querySelector('[data-testid="admin-cred-audit-demo-0"]').click();
-  await waitFor(()=>q('[data-testid="cred-audit-empty"]'),"history unavailable");
+  await verifyCredentialUsage(q);
   q(".cred-audit-drawer .auth-confirm-foot button").click();
   await waitFor(()=>!q(".cred-audit-drawer"),"history remained open");
   bound.querySelector(".btn-danger").click();

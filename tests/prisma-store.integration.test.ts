@@ -4227,11 +4227,12 @@ describePrisma("PrismaTaskStore", () => {
   it("counts each authorized native upstream response once after task cancellation", async () => {
     const prisma = await freshPrismaClient();
     const store = new PrismaTaskStore(prisma);
-    const input = createReviewInput({ headSha: "native-usage", triggerActor: { gitlabUserId: 4, username: "fixture-user" } });
+    const input = createReviewInput({ headSha: "native-usage", triggerActor: { gitlabUserId: 4, username: "fixture-user" },
+      approvalActor: { gitlabUserId: 9, username: "approver" } });
     const task = await store.createTask(input);
     await store.updateTask(task.id, { status: "CANCELLED" });
 
-    const binding = { taskId: task.id, runId: task.id, model: "bound-model", project: input.project };
+    const binding = { taskId: task.id, runId: task.id, model: "bound-model", project: input.project, credentialId: "bound-credential" };
     const usage = { responseId: "resp_first", model: "actual-model", inputTokens: 18, outputTokens: 6, cachedInputTokens: 3, totalTokens: 24 };
     await Promise.all([writeReviewModelUsage(prisma, binding, usage), writeReviewModelUsage(prisma, binding, usage)]);
     await writeReviewModelUsage(prisma, binding, { ...usage, responseId: "resp_second", model: undefined });
@@ -4239,6 +4240,16 @@ describePrisma("PrismaTaskStore", () => {
 
     const events = await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z");
     expect(events).toHaveLength(2);
+    for (const event of events) {
+      expect(event).not.toHaveProperty("credentialId");
+      expect(event).not.toHaveProperty("usageActorGitlabUserId");
+    }
+    const scoped = await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z",
+      { credentialId: binding.credentialId });
+    expect(scoped).toHaveLength(2);
+    for (const event of scoped) {
+      expect(event).toMatchObject({ credentialId: binding.credentialId, usageActorGitlabUserId: 9, triggerActorUsername: "fixture-user" });
+    }
     expect(events.map(({ taskId, projectId, agent, triggerActorUsername, model, inputTokens, outputTokens, cachedInputTokens, totalTokens }) =>
       ({ taskId, projectId, agent, triggerActorUsername, model, inputTokens, outputTokens, cachedInputTokens, totalTokens }),
     )).toEqual(expect.arrayContaining(["actual-model", "bound-model"].map(model => ({
@@ -4250,9 +4261,10 @@ describePrisma("PrismaTaskStore", () => {
   it.each([false, true])("bills exactly the native round total when the second gateway write succeeds = %s", async complete => {
     const prisma = await freshPrismaClient();
     const store = new PrismaTaskStore(prisma);
-    const task = await store.createTask(createReviewInput({ trigger: "MR_REVIEW_VIEW", payload: { runnerSubstrateReview: true } }));
+    const task = await store.createTask(createReviewInput({ trigger: "MR_REVIEW_VIEW", triggerActor: { username: "actor", gitlabUserId: 7 },
+      payload: { runnerSubstrateReview: true, providerResolved: { actual: "custom", credentialId: "round-credential" } } }));
     const runId = substrateViewRoundRunId(task.id, "initial");
-    const binding = { taskId: task.id, runId, model: "fixture-model", project: task.project };
+    const binding = { taskId: task.id, runId, model: "fixture-model", project: task.project, credentialId: "round-credential" };
     await writeReviewModelUsage(prisma, binding, {
       responseId: "resp_a", inputTokens: 21, outputTokens: 8, cachedInputTokens: 4, totalTokens: 29,
     });
@@ -4268,6 +4280,13 @@ describePrisma("PrismaTaskStore", () => {
     expect(rows.find(row => row.totalTokens === 12)).toMatchObject({ inputTokens: 10, cachedInputTokens: 3, outputTokens: 2,
       logId: complete ? expect.stringMatching(/^substrate-responses-/) : log.id });
     expect(rows.reduce((total, row) => total + row.totalTokens, 0)).toBe(41);
+    const scoped = await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z",
+      { credentialId: binding.credentialId });
+    expect(scoped.map(event => [event.usageActorGitlabUserId, event.totalTokens])).toEqual(expect.arrayContaining([[7, 29], [7, 12]]));
+    await store.createAuditEvent({ source: "system", result: "ok", action: "credential_used",
+      projectId: task.project.id, taskId: task.id, credentialId: "other" });
+    expect(await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z",
+      { credentialId: "other" })).toEqual([]);
   });
 
   it.each(["MR_REVIEW_VIEW", "MR_REVIEW_VIEW_COMPARE", "PROFILE_HARVEST"] as const)(
@@ -4279,7 +4298,7 @@ describePrisma("PrismaTaskStore", () => {
         ...(trigger !== "PROFILE_HARVEST" && { mergeRequest }) });
       const view = trigger === "MR_REVIEW_VIEW";
       const runId = view ? substrateViewRoundRunId(task.id, "compare") : task.id;
-      const binding = { taskId: task.id, runId, model: "bound-model", project };
+      const binding = { taskId: task.id, runId, model: "bound-model", project, credentialId: "native-credential" };
       const usage = { responseId: "resp_native", inputTokens: 21, outputTokens: 8, cachedInputTokens: 4, totalTokens: 29 };
       await Promise.all([writeReviewModelUsage(prisma, binding, usage), writeReviewModelUsage(prisma, binding, usage)]);
       const frame = JSON.stringify({ type: "turn.completed", thread_id: runId,
@@ -4299,10 +4318,16 @@ describePrisma("PrismaTaskStore", () => {
         expect(rows.reduce((total, row) => total + row.totalTokens, 0)).toBe(41);
       } else if (trigger === "PROFILE_HARVEST") {
         const { recordEmbeddingUsage } = await import("../apps/server/src/modules/project-profile/embedding-client.ts");
-        await recordEmbeddingUsage(store, task.id, { model: "fixture-embedding", promptTokens: 7 });
+        await recordEmbeddingUsage(store, task.id, { model: "fixture-embedding", promptTokens: 7, credentialId: "embedding" });
         const rows = await events();
         expect(rows.find(row => row.phase === "profile_embedding")).toMatchObject({ model: "fixture-embedding", totalTokens: 7 });
         expect(rows.reduce((total, row) => total + row.totalTokens, 0)).toBe(36);
+        const range = ["2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z"] as const;
+        expect(await store.listTokenUsageEvents(...range, { credentialId: "embedding" })).toMatchObject([
+          { credentialId: "embedding", phase: "profile_embedding", totalTokens: 7 },
+        ]);
+        expect(await store.listTokenUsageEvents(...range, { credentialId: binding.credentialId }))
+          .toMatchObject([{ credentialId: binding.credentialId, totalTokens: 29 }]);
       }
     },
   );
@@ -4317,7 +4342,8 @@ describePrisma("PrismaTaskStore", () => {
   it("backfills token usage from a frame split across same-millisecond rows", async () => {
     const prisma = await freshPrismaClient();
     const store = new PrismaTaskStore(prisma);
-    const task = await store.createTask(createReviewInput({ headSha: "backfill-split" }));
+    const task = await store.createTask(createReviewInput({ headSha: "backfill-split",
+      payload: { providerResolved: { actual: "custom", credentialId: "current" } } }));
     const frame = `${JSON.stringify({
       type: "turn.completed",
       thread_id: "session-a",
@@ -4332,9 +4358,15 @@ describePrisma("PrismaTaskStore", () => {
 
     await expect(store.backfillTokenUsage()).resolves.toBe(1);
 
-    const events = await store.listTokenUsageEvents("2026-08-27T00:00:00.000Z", "2026-08-27T02:00:00.000Z");
+    const range = ["2026-08-27T00:00:00.000Z", "2026-08-27T02:00:00.000Z"] as const;
+    const events = await store.listTokenUsageEvents(...range);
     expect(events).toHaveLength(1);
     expect(events[0]!.totalTokens).toBe(50);
+    expect(await store.listTokenUsageEvents(...range, { credentialId: "current" })).toEqual([]);
+    const launch = await store.createAuditEvent({ source: "system", result: "ok", action: "credential_used",
+      projectId: task.project.id, taskId: task.id, credentialId: "legacy" });
+    await prisma.$executeRawUnsafe('UPDATE "AuditEvent" SET "createdAt" = $1 WHERE id = $2', new Date("2026-08-26T12:00:00Z"), launch.id);
+    expect(await store.listTokenUsageEvents(...range, { credentialId: "legacy" })).toEqual(events);
   });
 
   it("finalizes an AX question without recording a review or changing the review slot", async () => {

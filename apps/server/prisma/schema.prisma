@@ -398,6 +398,9 @@ model TokenUsageEvent {
   model             String?
   agent             String?
   triggerActorUsername String?
+  /// Snapshots of the running credential and its user, independent of task retention.
+  credentialId         String?
+  usageActorGitlabUserId Int?
   projectId         Int?
   /// §15.4: the phase of the run the frame belongs to (`review_view_compare`); null otherwise.
   phase             String?
@@ -414,6 +417,7 @@ model TokenUsageEvent {
   @@unique([logId, frameIndex])
   @@index([timestamp])
   @@index([projectPath, timestamp])
+  @@index([credentialId, timestamp])
   @@index([taskId, controlTurnId, controlEpoch])
 }
 

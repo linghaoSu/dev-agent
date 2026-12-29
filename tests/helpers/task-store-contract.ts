@@ -31,7 +31,7 @@ import { defineReviewViewHoverStoreContract } from "./review-view-hover-store-co
 import { defineReviewViewStoreContract } from "./review-view-store-contract.ts";
 import { defineWebhookInboxStoreContract } from "./webhook-inbox-store-contract.ts";
 import type { AgentSession, IssueContextSnapshot, RunnerExecutionCheckpoint, Task } from "../../packages/shared/src/index.ts";
-import { REVIEW_VIEW_COMPARE_TOKEN_PHASE, tokenUsagePhaseLog } from "../../packages/shared/src/index.ts";
+import { PROFILE_EMBEDDING_TOKEN_PHASE, REVIEW_VIEW_COMPARE_TOKEN_PHASE, tokenUsagePhaseLog } from "../../packages/shared/src/index.ts";
 
 export interface TaskStoreTestHandle {
   store: TaskStore;
@@ -2502,6 +2502,50 @@ export function defineTaskStoreContract({
           "1970-01-01T00:00:00.000Z",
           "2100-01-01T00:00:00.000Z",
         )).resolves.toEqual(beforeBackfill);
+      });
+    });
+
+    it("keeps the charged user and credential per event, including separate embedding calls on the same task", async () => {
+      await withStore(createStore, async (store) => {
+        const task = await store.createTask(createReviewInput({
+          triggerActor: { gitlabUserId: 11, username: "trigger" },
+          approvalActor: { gitlabUserId: 12, username: "approver" },
+          payload: { providerResolved: { actual: "custom", credentialId: "review" } },
+        }));
+        const frame = (session_id: string, total: number) => JSON.stringify({
+          session_id, credentialId: "from-stdout",
+          usage: { prompt_tokens: total, completion_tokens: 0, total_tokens: total },
+        }) + "\n";
+        await store.addLog(task.id, "stdout", frame("review", 23), { credentialId: "not-an-embedding" });
+        await store.addLog(task.id, "system", tokenUsagePhaseLog(PROFILE_EMBEDDING_TOKEN_PHASE));
+        await store.addLog(task.id, "stdout", frame("vector", 5), { credentialId: "embedding" });
+        await store.addLog(task.id, "stdout", frame("unknown", 3));
+        await store.addLog(task.id, "system", tokenUsagePhaseLog(undefined));
+        await store.updateTask(task.id, { payload: { providerResolved: { actual: "custom", credentialId: "later" } } });
+
+        const range = ["1970-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z"] as const;
+        const visible = await store.listTokenUsageEvents(...range, { projectId: task.project.id });
+        expect(visible).toHaveLength(3);
+        for (const event of visible) {
+          expect(event).not.toHaveProperty("credentialId");
+          expect(event).not.toHaveProperty("usageActorGitlabUserId");
+        }
+        const review = { credentialId: "review", projectId: task.project.id };
+        expect(await store.listTokenUsageEvents(...range, review)).toMatchObject([
+          { credentialId: "review", usageActorGitlabUserId: 12, triggerActorUsername: "trigger", totalTokens: 23 },
+        ]);
+        expect(await store.listTokenUsageEvents(...range, { credentialId: "embedding" })).toMatchObject([
+          { credentialId: "embedding", usageActorGitlabUserId: 12, totalTokens: 5 },
+        ]);
+        const launch = { ...review, taskId: task.id, source: "system", result: "ok", action: "credential_used" } as const;
+        await store.createAuditEvent({ ...launch, projectId: task.project.id + 1 });
+        await store.createAuditEvent({ ...launch, action: "credential_denied" });
+        expect(await store.listTokenUsageEvents(...range, review)).toHaveLength(1);
+        await store.createAuditEvent(launch);
+        await store.createAuditEvent(launch);
+        const withLegacy = await store.listTokenUsageEvents(...range, review);
+        expect(withLegacy.map(row => row.totalTokens).sort((a, b) => a - b)).toEqual([3, 23]);
+        expect(await store.listTokenUsageEvents(...range, { ...review, projectId: task.project.id + 1 })).toEqual([]);
       });
     });
 

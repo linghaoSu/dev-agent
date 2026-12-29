@@ -1369,6 +1369,7 @@ export class PrismaTaskControlStore {
           id: taskControlHash({ taskId: input.taskId, bindingHash: state.bindingHash, usageEventId: sample.eventId }),
           logId: row.id, frameIndex: 0, taskId: task.id, projectId: task.projectId, projectPath: task.projectPath,
           source: state.native!.threadId, model: state.launch.model, agent: task.agent,
+          credentialId: state.launch.credentialId, usageActorGitlabUserId: state.launch.userId,
           triggerActorUsername: typeof actor?.username === "string" ? actor.username : undefined, timestamp: row.timestamp,
           inputTokens: BigInt(result.delta.inputTokens), cachedInputTokens: BigInt(result.delta.cachedInputTokens),
           outputTokens: BigInt(result.delta.outputTokens), totalTokens: BigInt(result.delta.totalTokens),

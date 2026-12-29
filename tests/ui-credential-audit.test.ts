@@ -3,7 +3,8 @@ import { createRequire } from "node:module";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, fetchCredentialAudit, type AuditEvent } from "../apps/web/src/api.ts";
+import { ApiError, fetchCredentialAudit, fetchCredentialUsage, type AuditEvent } from "../apps/web/src/api.ts";
+import { CredentialUsageDetails } from "../apps/web/src/components/credentials/CredentialUsagePanel.tsx";
 import {
   AUDIT_PAGE_SIZE,
   CredentialAuditPanel,
@@ -97,6 +98,35 @@ describe("CredentialAuditPanel", () => {
 
   it("offers 加载更多 only while a further page exists", () => {    expect(panel({ events: [usedEvent], hasMore: true })).toContain("加载更多");
     expect(panel({ events: [usedEvent], hasMore: false })).not.toContain("加载更多");
+  });
+});
+
+describe("credential usage", () => {
+  it("counts a shared task once, shows each actor's tokens and keeps retired tasks out of links", () => {
+    const row = {
+      taskId: "task 9", projectPath: "studio/example", reference: "!42", title: "Filtering",
+      retained: true, lastUsedAt: "2026-01-01T01:02:00Z", actorUsername: "alice", totalTokens: 1234,
+    };
+    const html = renderToStaticMarkup(createElement(CredentialUsageDetails, {
+      taskPath,
+      report: {
+        from: "2026-01-01", to: "2026-01-01", totalTokens: 1254, unallocatedTaskCount: 1,
+        tasks: [row, { ...row, actorUsername: "bob", totalTokens: 14 },
+          { ...row, taskId: "retired", retained: false, actorUsername: null, totalTokens: 6 }],
+      },
+    }));
+    for (const text of ["2 个任务", "@alice", "@bob", "1,234", "1,254", "!42 Filtering", "未知使用人",
+      "任务详情已清理", "用量无法分摊", 'href="/tasks?task=task%209"', 'target="_blank"']) {
+      expect(html).toContain(text);
+    }
+    expect(html).not.toContain('href="/tasks?task=retired"');
+  });
+
+  it("uses the server's default dates and reports errors instead of empty usage", async () => {
+    const fetcher = vi.fn(async () => Response.json({ error: "unavailable" }, { status: 503 }));
+    vi.stubGlobal("fetch", fetcher);
+    await expect(fetchCredentialUsage("a/b")).rejects.toBeInstanceOf(ApiError);
+    expect(fetcher).toHaveBeenCalledWith("/api/credentials/a%2Fb/usage", expect.anything());
   });
 });
 

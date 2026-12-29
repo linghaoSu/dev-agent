@@ -81,7 +81,7 @@ export function effectiveEmbeddingModel(settings: Pick<ProfileSettings, "embeddi
 export async function recordEmbeddingUsage(
   store: Pick<TaskLogStore, "addLog">,
   taskId: string,
-  usage: { model: string; promptTokens: number },
+  usage: { model: string; promptTokens: number; credentialId?: string },
 ): Promise<void> {
   if (usage.promptTokens <= 0) return;
   const frame = JSON.stringify({
@@ -93,7 +93,7 @@ export async function recordEmbeddingUsage(
   try {
     await store.addLog(taskId, "system", tokenUsagePhaseLog(PROFILE_EMBEDDING_TOKEN_PHASE));
     // The leading newline ends any half frame a runner left unterminated, so it is not glued to this one.
-    await store.addLog(taskId, "stdout", `\n${frame}\n`);
+    await store.addLog(taskId, "stdout", `\n${frame}\n`, usage.credentialId ? { credentialId: usage.credentialId } : undefined);
   } finally {
     await store.addLog(taskId, "system", tokenUsagePhaseLog(undefined)).catch(() => undefined);
   }

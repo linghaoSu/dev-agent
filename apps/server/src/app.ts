@@ -581,6 +581,7 @@ export async function createServerApp({
     store,
     config,
     userAuth,
+    filterByProjectAccess,
     copilot: copilotAuth,
     credentialContainers,
     interactiveLogin,

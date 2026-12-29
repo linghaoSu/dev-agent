@@ -9179,6 +9179,66 @@ a.actor-badge:hover .actor-name {
   cursor: default;
 }
 
+.cred-usage {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.cred-usage form,
+.cred-usage-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 6px;
+}
+
+.cred-usage form input {
+  width: auto;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+
+.cred-usage-heading { justify-content: space-between; }
+.cred-usage-heading b { font-size: 17px; }
+.cred-usage small { color: var(--text-muted); font-size: 12px; }
+.cred-usage-people { max-height: 190px; overflow-y: auto; }
+
+.cred-usage-people button {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) 5fr auto minmax(100px, auto);
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cred-usage-people button:hover { background: var(--surface-3); }
+.cred-usage-people button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-strong); }
+.cred-usage meter { appearance: none; width: 100%; height: 6px; border: 0; }
+.cred-usage meter::-webkit-meter-bar { background: var(--border); border: 0; }
+.cred-usage meter::-webkit-meter-optimum-value { background: var(--accent); border-radius: 3px; }
+.cred-usage meter::-moz-meter-bar { background: var(--accent); }
+.cred-usage table { border-collapse: collapse; width: 100%; }
+.cred-usage :is(th, td) { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
+.cred-usage th { background: var(--surface-3); font-weight: 500; color: var(--text-muted); font-size: 12px; }
+.cred-usage td:first-child { width: 46%; }
+.cred-usage td small { display: block; margin-top: 2px; }
+.cred-usage a { color: var(--accent-strong); }
+.cred-usage time, .cred-usage th { white-space: nowrap; }
+.cred-usage-people b, .cred-usage :is(th, td):last-child { text-align: right; white-space: nowrap; }
+
 /* Wider than the form dialogs: it holds a real terminal, and an 80-column
    device-flow prompt wrapping mid-code is unreadable. */
 .login-dialog {

@@ -48,6 +48,9 @@ import {
   type TaskStore,
 } from "../store.ts";
 import { hasWriteScope, oauthUserFromRequest, type AuthenticatedGitLabUser, type GitLabUserAuth } from "./gitlab-user-auth.ts";
+import { credentialUsage } from "./credential-usage.ts";
+import type { RouteAccess } from "./route-access.ts";
+import { dayKey, parseShanghaiUsageRange } from "../token-usage-dashboard.ts";
 
 // AuditEvent predates service-wide resources and requires a project id; zero
 // denotes "not a GitLab project".
@@ -74,7 +77,11 @@ export interface CredentialRoutesDeps {
     | "listCredentialBindingsByTarget"
     | "createAuditEvent"
     | "listAuditEvents"
+    | "listTasksByIds"
+    | "listTokenUsageEvents"
+    | "listUsageActorNames"
   >;
+  filterByProjectAccess: RouteAccess["filterByProjectAccess"];
   config: Pick<AppConfig, "codingAgentAddons" | "gitlabUrl" | "agentAuthManagerUsers" | "gitlabUserTokenEncryptionKey"> & RemoveCredentialDirConfig;
   userAuth: Pick<GitLabUserAuth, "enabled">;
   /**
@@ -555,14 +562,27 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
     }));
 
   /**
-   * Per-credential audit trail (#82 P4-1). Its own gate instance, the only one
-   * that lets a manager past ownership: the trail carries no key material, and
-   * a manager investigating "why was this credential refused" otherwise has
-   * nothing but the database.
+   * Both history views share the same owner or manager access.
    */
   const requireOwnerOrManager = createCredentialOwnerGate(deps, {
     managerUsernames: config.agentAuthManagerUsers,
   });
+
+  fastify.get("/api/credentials/:id/usage", async (request, reply) =>
+    guard(reply, async () => {
+      const gate = await requireOwnerOrManager(request, reply);
+      if (!gate) return reply;
+      let { from, to } = request.query as { from?: string; to?: string };
+      if (from === undefined && to === undefined) {
+        const now = new Date();
+        from = dayKey(new Date(now.getTime() - 29 * 86_400_000));
+        to = dayKey(now);
+      }
+      const range = parseShanghaiUsageRange(from, to);
+      if (!from || !to || !range) return reply.code(400).send({ error: "invalid date range" });
+      reply.header("Cache-Control", "private, no-store");
+      return credentialUsage(deps, request, gate.credential.id, { from, to, ...range });
+    }));
 
   fastify.get("/api/credentials/:id/audit", async (request, reply) =>
     guard(reply, async () => {

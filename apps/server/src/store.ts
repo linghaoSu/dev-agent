@@ -58,6 +58,7 @@ import type {
 import {
   createAgentTokenUsageParserState,
   ingestAgentTokenUsageLog,
+  PROFILE_EMBEDDING_TOKEN_PHASE,
   compareTaskGroups,
   discoversTaskGroup,
   isTaskGroupRow,
@@ -858,6 +859,9 @@ export interface TokenUsageEvent extends AgentTokenUsageTotals {
   model?: string;
   agent?: string;
   triggerActorUsername?: string;
+  /** Available only in credential-scoped queries. */
+  credentialId?: string;
+  usageActorGitlabUserId?: number;
   /** §15.4: the run phase the frame belongs to (`review_view_compare`); absent otherwise. */
   phase?: string;
   timestamp: string;
@@ -1269,6 +1273,26 @@ export function parseReviewViewTiming(raw: string | null | undefined): ReviewVie
 
 export interface TokenUsageEventFilter {
   projectId?: number;
+  /** Includes older unattributed frames only for tasks with a matching credential_used audit in the same project. */
+  credentialId?: string;
+}
+
+export interface TokenUsageCredential {
+  credentialId: string;
+}
+
+export function taskUsageAttribution(
+  payload: unknown,
+  actor: ActorIdentity | undefined,
+  phase: string | undefined,
+  usage?: TokenUsageCredential | "backfill",
+) {
+  // Replaying logs cannot establish which credential was bound when they were produced.
+  if (usage === "backfill") return {};
+  const credentialId = phase === PROFILE_EMBEDDING_TOKEN_PHASE
+    ? usage?.credentialId
+    : providerResolvedFromTask({ payload })?.credentialId;
+  return credentialId ? { credentialId, usageActorGitlabUserId: actor?.gitlabUserId } : {};
 }
 
 // ---- Run preference (#82): domain types, errors and helpers ----
@@ -2670,7 +2694,7 @@ export interface MergeRequestLifecycleStore {
 export interface TaskLogStore {
   hasCodexUsageReceipt?(receipt: CodexUsageReceipt): Promise<boolean>;
   recordModelRequest(receipt: import("./model-request.ts").ModelRequestReceipt): Promise<void>;
-  addLog(taskId: string, stream: AgentLog["stream"], message: string): Promise<AgentLog>;
+  addLog(taskId: string, stream: AgentLog["stream"], message: string, usage?: TokenUsageCredential): Promise<AgentLog>;
   getLogs(taskId: string, options?: { operatorDetail: boolean }): Promise<AgentLog[]>;
   getRetainedDockerReviewReportLogs?(task: Pick<Task, "id" | "generation" | "headSha">): Promise<AgentLog[] | undefined>;
   /** Task-scoped insertion order; global sequence gaps do not prove retention loss. */
@@ -4032,12 +4056,12 @@ export class InMemoryStore implements TaskStore {
       .sort((left, right) => right.startedAt!.localeCompare(left.startedAt!) || right.id.localeCompare(left.id))[0];
   }
 
-  async addLog(taskId: string, stream: AgentLog["stream"], message: string): Promise<AgentLog> {
+  async addLog(taskId: string, stream: AgentLog["stream"], message: string, usage?: TokenUsageCredential): Promise<AgentLog> {
     const task = this.requireTask(taskId);
-    return this.appendLog(task, stream, message);
+    return this.appendLog(task, stream, message, usage);
   }
 
-  private appendLog(task: Task, stream: AgentLog["stream"], message: string): AgentLog {
+  private appendLog(task: Task, stream: AgentLog["stream"], message: string, usage?: TokenUsageCredential): AgentLog {
     const taskId = task.id;
     const log: AgentLog = {
       id: randomUUID(),
@@ -4050,7 +4074,7 @@ export class InMemoryStore implements TaskStore {
     this.logSequences.set(log, ++this.nextLogSequence);
     list.push(log);
     this.logs.set(taskId, list);
-    this.ingestTokenUsageLog(task, log);
+    this.ingestTokenUsageLog(task, log, usage);
     return log;
   }
 
@@ -4098,11 +4122,26 @@ export class InMemoryStore implements TaskStore {
   async listTokenUsageEvents(startAt: string, endAt: string, filter: TokenUsageEventFilter = {}): Promise<TokenUsageEvent[]> {
     const start = Date.parse(startAt);
     const end = Date.parse(endAt);
+    const legacy = new Set<string>();
+    if (filter.credentialId !== undefined) {
+      for (const audit of this.auditEvents.values()) {
+        if (audit.credentialId === filter.credentialId && audit.action === "credential_used" && audit.taskId) {
+          legacy.add(`${audit.projectId}:${audit.taskId}`);
+        }
+      }
+    }
     return [...this.tokenUsageEvents.values()]
       .filter((event) => {
         const timestamp = Date.parse(event.timestamp);
         return timestamp >= start && timestamp <= end &&
-          (filter.projectId === undefined || event.projectId === filter.projectId);
+          (filter.projectId === undefined || event.projectId === filter.projectId) &&
+          (filter.credentialId === undefined || event.credentialId === filter.credentialId ||
+            (event.credentialId === undefined && legacy.has(`${event.projectId}:${event.taskId}`)));
+      })
+      .map(event => {
+        if (filter.credentialId !== undefined) return event;
+        const { credentialId: _credential, usageActorGitlabUserId: _actor, ...publicEvent } = event;
+        return publicEvent;
       })
       // Stable sort + Map insertion order keeps same-millisecond events in
       // ingestion order; the previous id tie-break was random (UUID-derived).
@@ -4122,7 +4161,7 @@ export class InMemoryStore implements TaskStore {
     const initialSize = this.tokenUsageEvents.size;
     for (const task of this.tasks.values()) {
       for (const log of this.logs.get(task.id) ?? []) {
-        this.ingestTokenUsageLog(task, log);
+        this.ingestTokenUsageLog(task, log, "backfill");
       }
     }
     return this.tokenUsageEvents.size - initialSize;
@@ -6918,7 +6957,7 @@ export class InMemoryStore implements TaskStore {
     );
   }
 
-  private ingestTokenUsageLog(task: Task, log: AgentLog): void {
+  private ingestTokenUsageLog(task: Task, log: AgentLog, usage?: TokenUsageCredential | "backfill"): void {
     if (task.privateReviewQuestion) return;
     const existing = this.tokenUsageStates.get(task.id);
     if (!existing) {
@@ -6948,6 +6987,7 @@ export class InMemoryStore implements TaskStore {
         model: increment.model,
         agent: task.agent,
         triggerActorUsername: task.triggerActor?.username,
+        ...taskUsageAttribution(task.payload, task.approvalActor ?? task.triggerActor, increment.phase, usage),
         ...(increment.phase ? { phase: increment.phase } : {}),
         timestamp: increment.timestamp,
         inputTokens: increment.inputTokens,

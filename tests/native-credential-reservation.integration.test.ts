@@ -7,11 +7,13 @@ import path from "node:path";
 import { createNativeCodexModelAuthorization } from "../apps/server/src/agents/codex/native-oauth-gateway.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { createCodexNativeOAuthCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import { credentialAuditToStoreInput, credentialUsedAuditRecord } from "../apps/server/src/credential-gate.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
-import { registerSubstrateCodexGateway, SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from "../apps/server/src/http/gateway-proxy.ts";
+import { registerCodexApiKeyGateway, registerSubstrateCodexGateway, SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from "../apps/server/src/http/gateway-proxy.ts";
 import { createProviderAssembly } from "../apps/server/src/http/provider-assembly.ts";
-import { modelRequestEvidence } from "../apps/server/src/model-request.ts";
+import { modelRequestEvidence, type ModelRequestReceipt } from "../apps/server/src/model-request.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
+import { mergeProviderResolvedPayload } from "../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { reconcileRetainedDockerReportRetries } from "../apps/server/src/reconciliation.ts";
 import { createDockerCredentialProbeOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "../apps/server/src/runtime/docker/credential-reservation.ts";
@@ -19,6 +21,7 @@ import { createDockerMrWorkspaceFence, lockDockerMrWorkspace, type DockerWriterS
 import { authorizeSubstrateCodexModel } from "../apps/server/src/runtime/substrate/review-model-binding.ts";
 import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
 import { responseStream } from "./helpers/codex-responses-fixture.mjs";
+import { credentialsApp } from "./helpers/credentials-api.ts";
 import { enforceLaunchGate } from "./helpers/enforce-fixture.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 
@@ -532,6 +535,88 @@ integration("Native credential ownership in PostgreSQL", () => {
         expect(lines.join("")).not.toContain(secret);
       }
     } finally { await app.close(); }
+  });
+
+  it.each(["docker", "substrate"] as const)("reports each %s task's usage once to the credential owner despite repeated use records", async backend => {
+    const store = new PrismaTaskStore(first);
+    const reader = new PrismaTaskStore(second);
+    const owner = await credentialsApp({ store: reader, projectAccess: () => 40 });
+    const gateway = Fastify();
+    try {
+      const project = { id: 17, pathWithNamespace: "example/project" };
+      const { id: credentialId, label } = await store.createCredential({
+        agent: "codex", method: "oauth", label: "shared", ownerGitlabUserId: 7, ownerUsername: "alice",
+      });
+      await store.createCredentialBinding({ targetKind: "project", targetRef: String(project.id), credentialId,
+        runnerAgent: "codex", boundByUserId: 7 });
+      const credential = { credentialId, label, ownerUsername: "alice", source: "project" } as const;
+      const model = "fixture-model";
+      const native = backend === "substrate";
+      const tokens = createProxyTaskTokenService(store);
+      const authorization = { bearer: "synthetic-upstream" };
+      const common = {
+        modelUpstream: { fetch: async () => new Response(responseStream("answer", model), { headers: { "content-type": "text/event-stream" } }) },
+        recordModelRequest: (receipt: ModelRequestReceipt) => store.recordModelRequest(receipt),
+      };
+      if (native) {
+        await registerSubstrateCodexGateway(gateway, { ...common, authorize: authorizeSubstrateCodexModel({
+          project, store, verify: async token => ({ atespace: "ci", name: "review", uid: token }),
+          receipts: { codexModelState: async ({ uid }) => ({ runId: uid, taskId: uid, credentialId, model,
+            targetSha: "a".repeat(40), managerKey: "fixture", native: true, detached: false }) },
+          getAuthorization: async () => authorization,
+          recordUsage: (binding, usage) => writeReviewModelUsage(first, { ...binding, project }, usage),
+        }) });
+      } else {
+        await registerCodexApiKeyGateway(gateway, { ...common, store, config: { credentialsRoot: root },
+          taskTokens: tokens, getNativeCodexOAuth: async () => authorization });
+      }
+      const shanghaiDay = () => new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+      const from = shanghaiDay();
+      const triggerActor = { gitlabUserId: 8, username: "bob" };
+      const expected = [];
+      for (const approvalActor of [undefined, { gitlabUserId: 9, username: "carol" }]) {
+        const actor = approvalActor ?? triggerActor;
+        await owner.signInAs({ id: actor.gitlabUserId, username: actor.username });
+        const task = await store.createTask({
+          trigger: approvalActor ? "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" : "SLASH_REVIEW",
+          agent: "codex", project, triggerActor, approvalActor,
+          mergeRequest: { iid: actor.gitlabUserId, sourceBranch: "feature", targetBranch: "main" },
+          payload: mergeProviderResolvedPayload(native ? { runnerSubstrateReview: true } : {},
+            { provider: "custom", gateway: "codex-native-oauth" }, { model, credential }),
+        });
+        const used = credentialAuditToStoreInput(credentialUsedAuditRecord({ task, agent: "codex", credential }));
+        await store.createAuditEvent(used);
+        await store.createAuditEvent(used);
+        const token = native ? task.id : (await tokens.issue({ taskId: task.id, credentialId })).token;
+        const url = native ? SUBSTRATE_CODEX_GATEWAY_BASE_PATH + "/responses" : "/proxy/openai/" + credentialId + "/v1/responses";
+        const response = await gateway.inject({ method: "POST", url, headers: { authorization: "Bearer " + token },
+          payload: { model, input: "fixture", store: false, stream: true } });
+        expect(response.statusCode).toBe(200);
+        if (!native) await store.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", thread_id: task.id,
+          usage: { input_tokens: 10, output_tokens: 5, cached_input_tokens: 0 } }));
+        const requests = await reader.listAuditEvents({ taskId: task.id, actions: ["model_request"] });
+        expect(modelRequestEvidence(task, requests)).toMatchObject([
+          { gateway: native ? "substrate_actor" : "task_token", outcome: "processed", totalTokens: 15 },
+        ]);
+        expected.push({ taskId: task.id, actor });
+      }
+      expect(await reader.listAuditEvents({ credentialId, actions: ["credential_used"] })).toHaveLength(4);
+      const events = await reader.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z", { credentialId });
+      expect(events).toHaveLength(2);
+      const to = shanghaiDay();
+      const result = await owner.app.inject({ method: "GET", headers: owner.headers,
+        url: `/api/credentials/${credentialId}/usage?from=${from}&to=${to}` });
+      expect(result.statusCode).toBe(200);
+      const report = result.json();
+      expect(report).toMatchObject({ from, to, totalTokens: 30, unallocatedTaskCount: 0 });
+      expect(report.tasks).toHaveLength(2);
+      for (const { taskId, actor } of expected) {
+        expect(events).toContainEqual(expect.objectContaining({ taskId, credentialId, usageActorGitlabUserId: actor.gitlabUserId,
+          inputTokens: 10, outputTokens: 5, totalTokens: 15 }));
+        expect(report.tasks).toContainEqual(expect.objectContaining({ taskId, actorUsername: actor.username,
+          projectPath: project.pathWithNamespace, totalTokens: 15, retained: true }));
+      }
+    } finally { await Promise.all([gateway.close(), owner.cleanup()]); }
   });
 
   it("does not replay an exchange when the response may have been lost", async () => {

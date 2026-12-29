@@ -285,6 +285,14 @@ The overview lists recent issues and merge requests with tasks. Select an issue 
 
 Entering a credential does not mean tasks will use it — it must be **bound** to a project, group, or the system layer (see below).
 
+#### View credential usage {#credential-usage}
+
+In **我的凭证** (My credentials), select **使用历史** (Usage history) for a credential. Administrators can open the same view from **系统管理 → 全部凭证**. It opens on **用量明细** (Usage details). Switch to **操作记录** (Activity) to see actions involving the credential.
+
+The default range covers the last 30 calendar days including today in Shanghai time. To change it, choose both dates and select **查询**. Both dates count. Select a user to filter the tasks and see each task’s token usage. A task link opens its details in a new tab. Recorded usage can remain visible after task details expire.
+
+Tasks that ran after approval count toward the approver. Other tasks count toward the person who triggered them. The list shows current GitLab usernames or **未知使用人** (Unknown user) when no account matches. Totals include only usage recorded for this credential in projects you can view. Missing historical records can leave gaps. If an older task used multiple credentials and its usage cannot be split, the view counts that task separately and excludes its tokens from the total. Check the provider’s invoice for actual charges.
+
 ### Project settings
 
 On desktop, use the section list on the left to move between defaults, credentials and review settings in a project or group. The list reflects what you can access. Selecting a section keeps you in the same scope and preserves edits. On a project, it also takes you to the project prompt and profile settings.
@@ -383,7 +391,7 @@ Each request and response is limited to 48 MiB including encoding. Sync supports
 
 Open **更多 → 系统管理** (administrators) or **更多 → 部署状态** (other signed-in users). The Runner table shows each Agent’s state, pending and active task count, CLI version and credential status. The default Agent includes the source when available. Select **详情** to inspect and copy the complete image reference. A dash means the value was unavailable. Administrators can select **查看部署级路由** in the details to expand that Runner’s credential selector without changing it. The section links also lead to deployment variables and the credential inventory. See the [operations handbook](../operations/deploy.md).
 
-Administrators can expand **部署变量** to check variable names and the signed-in account. Variable values stay private. **全部凭证** lists each credential's owner, method, verification status and any system fallback role. Select **使用历史** to view activity. Review the impact on bindings and active tasks before confirming or cancelling deletion.
+Administrators can expand **部署变量** to check variable names and the signed-in account. Variable values stay private. **全部凭证** lists each credential's owner, method, verification status and any system fallback role. Select **使用历史** to [view task usage by user](#credential-usage) or review activity. Review the impact on bindings and active tasks before confirming or cancelling deletion.
 
 Administrators can use **版本信息** to check the following details.
 - The console server and web front end commits, build time, Node version and server start time. Different commits can indicate a partial deployment.
