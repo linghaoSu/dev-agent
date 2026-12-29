@@ -12,11 +12,14 @@ on:
       - 'scripts/publish-substrate-addon-image.sh'
       - 'scripts/verify-substrate-addon-image.sh'
       - 'scripts/verify-plannotator-proxy.*'
+      - 'fixtures/substrate-plannotator/**'
+      - 'fixtures/substrate-project-tools/certificate.go'
       - 'apps/server/src/http/*plannotator*.ts'
       - 'apps/server/src/plannotator-assets.ts'
       - 'apps/server/src/http/plan-archive*.ts'
       - 'apps/server/src/runtime/substrate/plannotator-*.ts'
       - '.dockerignore'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -26,33 +29,119 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Exercise isolated Plannotator on its production recipe
+      - &editor-image
+        name: Build the editor from this checkout
         run: |
+          git rev-parse HEAD
           docker build --platform linux/amd64 --target substrate-plannotator --build-arg SERVER_BASE_IMAGE=scratch \
             -f docker/server-with-plannotator.Dockerfile -t ci-agent-plannotator:check .
+      - name: Exercise isolated Plannotator on its production recipe
+        run: |
           for action in approve feedback stop; do
             docker run --rm -i --network none --cap-drop ALL --cap-add NET_BIND_SERVICE --cap-add SETUID --cap-add SETGID \
               --security-opt no-new-privileges --memory 512m --cpus .5 --entrypoint node ci-agent-plannotator:check \
               --input-type=module - "$action" < scripts/verify-substrate-plannotator.mjs
           done
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
           cache: pnpm
-      - name: Open a pending plan through the real proxy and Chromium
+      - &browser-deps
+        name: Prepare the server and Chromium dependencies
         run: |
           bash scripts/github-install-ubuntu-packages.sh --no-install-recommends fonts-noto-cjk
           pnpm install --frozen-lockfile
           pnpm --filter @ci-agent/server prisma:generate
           npm ci --prefix docker/playwright-runtime --ignore-scripts --no-audit --no-fund
-          bash scripts/verify-plannotator-proxy.sh
+      - name: Open a pending plan through the real proxy and Chromium
+        run: bash scripts/verify-plannotator-proxy.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plannotator-ask
           path: ${{ runner.temp }}/plan-ask-*.png
+          if-no-files-found: error
+          retention-days: 7
+
+  isolated-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    # The shared certificate helper is restricted to these exact names.
+    # This job has a fresh hosted runner, its own cluster and no project credentials.
+    env:
+      KIND_CLUSTER_NAME: substrate-project-tools
+      KUBECTL_CONTEXT: kind-substrate-project-tools
+      ATE_CREDENTIAL_PROVIDER: '{"name":"k8s.io"}'
+      ATE_INGRESS_ALLOWED_SPIFFE_IDS: spiffe://cluster.local/ns/ate-project-tools/sa/tool-runner
+      ATE_ATENET_DATAPLANE: envoy
+      ATE_INSTALL_E2E_TUNING: "true"
+      SUBSTRATE_REVISION: 16a64bfcacc70d0c151d3a4be810fe87632f34a5
+      SUBSTRATE_ARCHIVE_SHA256: 9e9433048370461f5a7dabb9ace3a475c3ad3f94b60dd54a6c507b3bf38d5084
+    services:
+      postgres:
+        image: ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: plan_editor
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d plan_editor"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    steps:
+      - *checkout
+      - *editor-image
+      - *pnpm
+      - *node
+      - *browser-deps
+      - name: Migrate the disposable PostgreSQL database
+        env: &database
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/plan_editor
+        run: pnpm --filter @ci-agent/server exec prisma migrate deploy
+      - name: Pin the Substrate v1.1.0 source used by the project tools fixture
+        run: |
+          mkdir substrate
+          curl -fsSL --retry 3 --max-time 180 \
+            "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
+            -o "$RUNNER_TEMP/substrate.tar.gz"
+          echo "$SUBSTRATE_ARCHIVE_SHA256  $RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
+          git -C substrate init --quiet
+          echo "KUBECONFIG=$RUNNER_TEMP/project-tools.kubeconfig" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: substrate/go.mod
+          cache: false
+      - name: Start a disposable gVisor cluster with the native API and router
+        id: cluster
+        timeout-minutes: 35
+        working-directory: substrate
+        run: |
+          hack/create-kind-cluster.sh
+          go run ./cmd/ate-setup --kind deploy ate-system
+          go run ./cmd/ate-setup --kind deploy demo counter
+      - name: Open a cold editor through the native control plane and router
+        timeout-minutes: 14
+        env: *database
+        run: bash fixtures/substrate-plannotator/exercise.sh
+      - name: Remove the temporary identity, Kind cluster and registry
+        if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
+        working-directory: substrate
+        run: |
+          rm -rf "$RUNNER_TEMP/tool-identity"
+          hack/delete-kind-cluster.sh
+          test -z "$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$KIND_CLUSTER_NAME")"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plannotator-native
+          path: |
+            ${{ runner.temp }}/plan-native.json
+            ${{ runner.temp }}/plan-ask-native*.png
           if-no-files-found: error
           retention-days: 7
