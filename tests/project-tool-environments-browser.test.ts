@@ -198,7 +198,9 @@ it.skipIf(!chrome)("manages confirmed project tool environments, CI discovery, q
     }
     return response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
       '<!doctype html><html lang="zh-CN" data-theme="light"><meta charset="utf-8"><link rel="stylesheet" href="/fixture.css">' +
-      '<main class="pp-page" id="fixture" style="padding:28px;max-width:1216px;margin:auto"></main><script type="module" src="/fixture.js"></script></html>');
+      '<style>* {transition:none!important}</style><div class="app-shell" style="display:block">' +
+      '<main class="pp-page" id="fixture" style="padding:28px;max-width:1216px;margin:auto"></main></div>' +
+      '<script type="module" src="/fixture.js"></script></html>');
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");

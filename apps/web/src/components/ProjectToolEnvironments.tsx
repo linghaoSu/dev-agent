@@ -194,7 +194,7 @@ function Environments({ projectId, t }: { projectId: string; t: Copy }) {
       {notice && <p role="status" className="run-pref-note">{notice}</p>}
       <div className="group-setting-list">
         {open?.kind === "environment" && !original && !candidate && form}
-        {!settings.environments.length && open?.kind !== "environment" &&
+        {!settings.environments.length && (candidate || open?.kind !== "environment") &&
           <p role="status">{t("尚未配置环境。可手动添加，或确认下方的 CI 镜像。", "Add an environment or confirm a CI image below.")}</p>}
         {settings.environments.map(row => <Fragment key={row.name}>
           <div className="env-line" data-editing={row === original}>
@@ -213,7 +213,7 @@ function Environments({ projectId, t }: { projectId: string; t: Copy }) {
           onClick={event => begin(event.currentTarget, { kind: "scan" })}>{t("按提交识别", "Scan a commit")}</button>}
       </div>
       <p className="env-context">
-        {settings.commitSha && <>{t("来自提交 ", "From commit ")}<code title={settings.commitSha}>{settings.commitSha.slice(0, 8)}</code>. </>}
+        {settings.commitSha && <>{t("来自提交 ", "From commit ")}<code title={settings.commitSha}>{settings.commitSha.slice(0, 8)}</code>{t("。", ". ")}</>}
         {t("仅已确认的镜像可用，手动设置优先。", "Only confirmed images can run. Manual settings take priority.")}
       </p>
       {settings.discovery === "unavailable" && <p role="status" className="env-warning">{t("本次读取 CI 配置失败，保留上次识别结果。",

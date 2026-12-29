@@ -9,8 +9,9 @@ import { promisify } from "node:util";
 import { createDockerProjectTools } from "../../packages/runner/src/docker-project-tools.ts";
 import { ProjectToolNotStartedError } from "../../packages/runner/src/project-tools.ts";
 import { verifyToolScenario } from "../project-tools/scenario.mts";
+import { verifyProjectRun } from "./cli.mts";
 
-const [, , registry, host] = process.argv;
+const [, , registry, host, cli] = process.argv;
 assert.match(registry, /^127\.0\.0\.1:\d+$/);
 const docker = (...args: string[]) => promisify(execFile)("docker", args, { timeout: 90_000 });
 const credential = await mkdtemp(process.env.RUNNER_TEMP + "/tool-credential-");
@@ -66,15 +67,21 @@ try {
     await session.close();
     await backend.remove(ref);
   }
+  const network = "project-tool-isolated";
+  const installLint = [
+    'test -z "$HTTP_PROXY"',
+    "curl --fail --silent --max-time 15 http://tool-feed:8080/lint.deb -o /tmp/lint.deb",
+    "dpkg -i /tmp/lint.deb",
+    "rm /tmp/lint.deb",
+  ].join("\n");
+  let cliEvidence: string[] = [];
   const evidence = await verifyToolScenario(backend, {
-    image, helmImage, pullCredential, network: "project-tool-isolated",
-    installLint: [
-      'test -z "$HTTP_PROXY"',
-      "curl --fail --silent --max-time 15 http://tool-feed:8080/lint.deb -o /tmp/lint.deb",
-      "dpkg -i /tmp/lint.deb",
-      "rm /tmp/lint.deb",
-    ].join("\n"),
-    async disconnect() { await docker("rm", "-f", "tool-feed"); },
+    image, helmImage, pullCredential, network, installLint,
+    async disconnect() {
+      // Both independent projects finish installing before the one synthetic feed goes away.
+      cliEvidence = await verifyProjectRun(backend, { cli, image, pullCredential, network, installLint, signal,
+        async disconnect() { await docker("rm", "-f", "tool-feed"); } });
+    },
   });
   await docker("tag", registry + "/fixture/helm:current", registry + "/fixture/go:current");
   await docker("push", registry + "/fixture/go:current");
@@ -82,7 +89,7 @@ try {
   assert.notEqual(newer.digest, base.digest);
   assert.equal((await docker("image", "ls", "-q", "ci-agent-project-tool")).stdout.trim(), "");
   assert.equal((await docker("ps", "-aq", "--filter", "name=project-tool-")).stdout.trim(), "");
-  console.log(JSON.stringify({ backend: "docker", evidence }, null, 2));
+  console.log(JSON.stringify({ backend: "docker", evidence, cliEvidence }, null, 2));
 } finally {
   gate.close();
   gate.closeAllConnections();

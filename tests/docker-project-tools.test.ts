@@ -50,7 +50,8 @@ it("pins the pulled digest, allowing an offline hit only for that exact anonymou
   const pullCredential = await credential();
   let online = true;
   const pulls: string[] = [];
-  exec.mockImplementation((_cmd, args: string[], options, done) => {
+  exec.mockImplementation((_cmd: string, args: string[], options: { env: NodeJS.ProcessEnv },
+    done: (error: Error | null, stdout: string, stderr: string) => void) => {
     if (args[0] === "pull") {
       pulls.push(args.at(-1)!);
       done(online ? null : new Error(auth), "Digest: " + digest + "\n", auth);

@@ -351,6 +351,28 @@ The project’s **设置** tab shows one row per Runner under **凭证**. The fi
   Changing it needs **Developer or higher** on the scope. Global packages, group packages and your own follow their branch; binding someone else's personal package pins its version at that moment, and when they publish a newer one an "upgrade" button appears here.
 - **GitLab repository onboarding**: the picker shows the selection count and disables submission until a project is selected. Search for a project by keyword, URL, numeric ID, full path, or a wildcard. Select results across pages and confirm; the bot adds itself as a Developer and creates / repairs the webhook. Only non-archived projects where you have Maintainer / Owner permission are listed; wildcards are only used for this one filter, and newly created repositories are not onboarded automatically. Failed entries can be retried individually.
 
+#### Project tool environments {#project-tools}
+
+In project settings, open **Tool environments**. A project Maintainer with GitLab write access can add an image directly or enter a full commit SHA and select **Find images**. Review the publisher before saving a candidate. Saving authorizes that image for this project. Confirmed tags follow updates. Each task pins the digest on first use.
+
+Manual choices take precedence. Discovery reads the expanded GitLab CI configuration for the task commit, including `include` and resolvable variables. Only confirmed environments can run, even when discovery fails. For tasks without a matching job, prefer the project default, then a confirmed CI default, then an environment suited to the command.
+
+- Use the **warmup script** for system packages, libraries and configuration. It runs without project files. Keep credentials and project data out of the script. For a private image, bind a pull-only reference supplied by an administrator.
+- Use the **initialization script** for task dependencies once the checkout is ready. Each environment starts on first use and is reused until the task ends.
+- Enter one `command=version` per line, such as `helm=3.16.1`, to set preferred versions. The agent selects unpinned versions per task. Verified installations can be reused across MRs and Issues in the same project environment. Adjust capacity and idle time within the [platform limits](../operations/deploy.md#project-tools).
+
+For example, one repair can use both Go and Helm.
+
+```sh
+project-run list
+project-run --env go --fallback go-alt -- make go-lint
+project-run --env helm -- helm lint ./charts/app
+```
+
+Commands see uncommitted files at the project root. Reviews and planning receive output and exit codes only. Authorized implementations apply each command's changes and report conflicts without overwriting concurrent edits. Git metadata, common credential files, dependency caches and new Git-ignored files stay out of the changes. Questions and interactive sessions do not use these environments.
+
+After confirming a missing tool, the agent can install it from an allowed source and record its origin, version and digest. If preparation fails, a compatible confirmed environment can be tried. Unavailable checks appear under **Unverified**. Actual check failures retain their exit codes. Task logs show cache hits and misses.
+
 ### System
 
 Open **更多 → 系统管理** (administrators) or **更多 → 部署状态** (other signed-in users). The Runner table shows each Agent’s state, pending and active task count, CLI version and credential status. The default Agent includes the source when available. Select **详情** to inspect and copy the complete image reference. A dash means the value was unavailable. Administrators can select **查看部署级路由** in the details to expand that Runner’s credential selector without changing it. The section links also lead to deployment variables and the credential inventory. See the [operations handbook](../operations/deploy.md).

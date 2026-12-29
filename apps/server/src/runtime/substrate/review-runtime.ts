@@ -589,7 +589,7 @@ export async function loadSubstrateRuntime(input: {
       interactive,
       planActors,
       projectToolBackend(projectId: number) {
-        const route = [review, ...routes].find(row => row?.project.id === projectId);
+        const route: SubstrateReviewOptions | undefined = [review, ...routes].find(row => row?.project.id === projectId);
         if (!route || !interactive) return;
         const { workerSelector, resources, images } = route;
         const { rules } = reviewEgressSettings({ ...route, playwright: undefined }, input.gitlabBaseUrl, undefined,

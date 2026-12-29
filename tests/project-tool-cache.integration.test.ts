@@ -31,7 +31,7 @@ integration.each(["docker", "substrate"] as const)("Project tool cache on %s", b
     cache = createProjectToolCache(db, randomBytes(32));
   }, 120_000);
   beforeEach(async () => {
-    remove.mockReset();
+    remove.mockClear();
     await truncateAllTables(db);
   });
   afterAll(async () => { await db?.$disconnect(); });

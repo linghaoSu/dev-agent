@@ -76,11 +76,11 @@ integration("Project tool environments", () => {
       expect(gitlab.getCiLint).toHaveBeenCalledOnce();
       const other = "a".repeat(40);
       expect((await app.inject(url + "?commitSha=" + other)).json().commitSha).toBe(other);
-      const saved = await put();
-      expect(saved.statusCode).toBe(200);
+      const writes = await Promise.all([put(), put()]);
+      expect(writes.map(response => response.statusCode).sort()).toEqual([200, 409]);
+      const saved = writes.find(response => response.statusCode === 200)!;
       expect(saved.json()).toMatchObject({ candidates: [], defaultEnvironment: "helm", tools: { helm: "3" } });
       expect(saved.body).not.toContain(ref.dockerConfigDir);
-      expect((await put()).statusCode).toBe(409);
       expect((await projectTools.forTask(42, sha)).defaultEnvironment).toBe("helm");
       expect(await projectTools.resolvePullCredential(42, image, ref.id)).toEqual(ref);
       expect(await projectTools.resolvePullCredential(43, image, ref.id)).toBeUndefined();
@@ -110,6 +110,10 @@ integration("Project tool environments", () => {
     expect(task.defaultEnvironment).toBeUndefined();
     const current = await service.get(42);
     expect(current.commitSha).toBe(sha);
+    gitlab.getCiLint.mockResolvedValueOnce({ ...lint, merged_yaml: "test:\n  script: make check" });
+    expect(await service.get(42, "c".repeat(40))).toMatchObject({
+      commitSha: "c".repeat(40), discovery: "available", candidates: [],
+    });
     const restricted = createProjectTools({ db, gitlab, policy: projectToolPolicy({
       CI_AGENT_PROJECT_TOOL_MAX_BYTES: "5000", CI_AGENT_PROJECT_TOOL_MAX_IDLE_DAYS: "3",
     }) });

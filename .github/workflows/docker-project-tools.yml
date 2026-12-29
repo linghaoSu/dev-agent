@@ -8,6 +8,7 @@ on:
       - 'fixtures/docker-project-tools/**'
       - 'fixtures/project-tools/**'
       - 'docker/server.Dockerfile'
+      - 'docker/substrate-review/project-tool-socket.ts'
       - 'docker/substrate-codex-runner/go.mod'
       - 'docker/substrate-codex-runner/internal/toolpath/**'
       - 'docker/substrate-codex-runner/project-run/**'
@@ -44,7 +45,7 @@ jobs:
           docker run --rm --network none -w /src -e GOTOOLCHAIN=local -e CGO_ENABLED=0 \
             --mount "type=bind,src=$PWD/docker/substrate-codex-runner,dst=/src,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/tools,dst=/out" golang:1.27-bookworm \
-            sh -ec 'go test ./project-run ./project-tool-host && go build -trimpath -o /out/project-tool-host ./project-tool-host'
+            sh -ec 'go test ./project-run ./project-tool-host && go build -trimpath -o /out/ ./project-run ./project-tool-host'
       - name: Stage two images and a private software source
         run: |
           docker run -d --name tool-registry -p 127.0.0.1::5000 registry:3
@@ -68,7 +69,7 @@ jobs:
       - name: Reproduce, correct, recheck and reuse offline
         shell: bash
         run: |
-          pnpm exec tsx fixtures/docker-project-tools/verify.mts "$FIXTURE_REGISTRY" "$RUNNER_TEMP/tools/project-tool-host" \
+          pnpm exec tsx fixtures/docker-project-tools/verify.mts "$FIXTURE_REGISTRY" "$RUNNER_TEMP/tools/project-tool-host" "$RUNNER_TEMP/tools/project-run" \
             | tee "$RUNNER_TEMP/docker-project-tools.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

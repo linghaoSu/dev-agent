@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { ProjectToolRun, ProjectToolScope } from "@ci-agent/runner/src/project-tools.ts";
-import type { SubstrateActor, SubstrateActorTemplate, SubstrateEgressRule, SubstrateRef, SubstrateTag } from "@ci-agent/runner/src/substrate/control.ts";
+import type { ProjectToolRun, ProjectToolScope } from "../packages/runner/src/project-tools.ts";
+import type { SubstrateActor, SubstrateActorTemplate, SubstrateEgressRule, SubstrateRef, SubstrateTag } from "../packages/runner/src/substrate/control.ts";
 import { projectToolChannel } from "../apps/server/src/runtime/substrate/project-tool-channel.ts";
 import { createSubstrateProjectTools, projectManifestDigest } from "../apps/server/src/runtime/substrate/project-tools.ts";
 

@@ -7,7 +7,7 @@ const hub = "https://index.docker.io/v1/";
 
 /** Only the pull side reads the platform-managed, project-authorized credential. */
 export async function projectToolPullAuth(image: string, credential?: ProjectToolPullCredential):
-Promise<{ registry: string; auth?: string }> {
+  Promise<{ registry: string; auth?: string }> {
   if (!/^[a-z0-9][a-zA-Z0-9_./:@-]*$/.test(image)) throw new Error("Invalid project tool image");
   const first = image.split("/", 1)[0]!;
   const registry = image.includes("/") && (first === "localhost" || /[.:]/.test(first)) ? first : "docker.io";

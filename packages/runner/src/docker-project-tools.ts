@@ -60,7 +60,7 @@ async function inspect(reference: string, signal: AbortSignal, allowMissing = fa
 async function ownedImage({ id, scope, signal }: ProjectToolReference, allowMissing = false) {
   if (!digestPattern.test(id)) throw new Error("Invalid Docker tool image");
   const image = await inspect(id, signal, allowMissing);
-  if (image && (image.Id !== id || !image.RepoTags?.some(tag => tag.startsWith(toolTag)) ||
+  if (image && (image.Id !== id || !image.RepoTags?.some(tag => tag.replace(/^docker\.io\/library\//, "").startsWith(toolTag)) ||
       image.Config.Labels?.[ownerLabel] !== environmentKey(scope) || image.Config.Labels?.[versionLabel] !== scope.version)) {
     throw new Error("Docker tool image ownership mismatch");
   }
