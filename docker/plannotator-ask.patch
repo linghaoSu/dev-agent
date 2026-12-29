@@ -14,20 +14,59 @@
 -import { askSessionSetupHint } from '@plannotator/ui/utils/askSessionSetupHint';
  import { useFirstRunAnnouncementWindow } from '@plannotator/ui/hooks/useFirstRunAnnouncementWindow';
  import { AgentToolAnnouncementDialog } from '@plannotator/ui/components/AgentToolAnnouncementDialog';
-@@ -4116,5 +4114,5 @@
+@@ -2270,5 +2268,7 @@
+   const { editorAnnotations, deleteEditorAnnotation } = useEditorAnnotations();
++  // Embedded plans have no external agent. Two editors otherwise exhaust the HTTP/1.1 pool.
++  const embeddedPlan = window.location.pathname.startsWith('/web/plannotator/');
+   const { externalAnnotations, updateExternalAnnotation, deleteExternalAnnotation } = useExternalAnnotations<Annotation>({
+-    enabled: isApiMode && !goalSetupMode && !documentReadOnly,
++    enabled: !embeddedPlan && isApiMode && !goalSetupMode && !documentReadOnly,
+     onSessionClosed: (event) => {
+       // The agent close keeps the draft, so a comment typed in the last
+@@ -3716,5 +3716,11 @@
+   useEffect(() => {
+     if (!sourceWatchSubscription.key || typeof EventSource === 'undefined') return;
++    if (embeddedPlan) {
++      // Reconcile on return instead of keeping a filesystem stream open per tab.
++      const refresh = () => void reconcileOpenSourceDocumentsRef.current();
++      window.addEventListener('focus', refresh);
++      return () => window.removeEventListener('focus', refresh);
++    }
+
+     const dirs = sourceWatchSubscription.dirs;
+     const timers = new Map<string, ReturnType<typeof setTimeout>>();
+@@ -3750,5 +3756,5 @@
+       source.close();
+     };
+-  }, [sourceWatchSubscription.key]);
++  }, [sourceWatchSubscription.key, embeddedPlan]);
+
+   const handleTaterModeChange = useCallback((enabled: boolean) => {
+@@ -4096,7 +4102,8 @@
+     if (!shouldConnectAnnotateClientLease({ annotateMode, isSharedSession, submitted, clientLease })) return;
+
+-    const stream = openAnnotateClientLeaseStream(SharedEventSource, window);
++    // The proxy adds the plan prefix after SharedEventSource would choose a cross-tab channel.
++    const stream = openAnnotateClientLeaseStream(embeddedPlan ? EventSource : SharedEventSource, window);
+     return () => stream.close();
+-  }, [annotateMode, isSharedSession, submitted, clientLease]);
++  }, [annotateMode, isSharedSession, submitted, clientLease, embeddedPlan]);
+
+   // Which capabilities request has settled, keyed by the inputs that decide
+@@ -4116,5 +4123,5 @@
 
      let cancelled = false;
 -    fetch('/api/ai/capabilities')
 +    fetch('/api/ai/capabilities?planChat=1')
        .then(res => res.ok ? res.json() : null)
        .then(data => {
-@@ -4122,4 +4120,5 @@
+@@ -4122,4 +4129,5 @@
          if (data?.available) {
            const providers = data.providers ?? [];
 +          if (data.chat) aiChat.restorePlanChat(data.chat);
            setAiAvailable(true);
            setAiProviders(providers);
-@@ -5601,7 +5600,8 @@
+@@ -5601,7 +5609,8 @@
 
    const aiChat = useAIChat({
 -    storageKey: isLoading ? null : aiChatStorageKey(currentServerSession(), 'editor'),
@@ -38,19 +77,19 @@
 +    providerId: 'dev-agent',
      model: aiConfig.model,
      reasoningEffort: aiConfig.reasoningEffort,
-@@ -5621,4 +5621,5 @@
+@@ -5621,4 +5630,5 @@
      sessionId: aiSessionId,
    } = aiChat;
 +  const [clearingChat, setClearingChat] = useState(false);
    const canUseAI = aiAvailable && aiContext !== null;
    const askScopeFromContext = useCallback(
-@@ -5688,4 +5689,5 @@
+@@ -5688,4 +5698,5 @@
 
    const handleAskAI = useCallback((question: string, context?: CommentAskAIContext): boolean => {
 +    if (clearingChat) return false;
      if (!canUseAI) {
        toast.error('Ask AI is unavailable');
-@@ -5720,9 +5722,10 @@
+@@ -5720,9 +5731,10 @@
      askScopeFromContext,
      canUseAI,
 +    clearingChat,
@@ -62,14 +101,14 @@
 +    handleAskAI(question, { kind: 'general', label: '计划全文', sourcePath: aiDocumentPath });
    }, [aiDocumentMode, aiDocumentPath, handleAskAI]);
 
-@@ -7285,5 +7288,5 @@
+@@ -7285,5 +7297,5 @@
      <DocumentAIChatPanel
        messages={aiMessages}
 -      isCreatingSession={aiIsCreatingSession}
 +      isCreatingSession={aiIsCreatingSession || clearingChat}
        isStreaming={aiIsStreaming}
        onAskGeneral={handleAskGeneralAI}
-@@ -7297,6 +7300,20 @@
+@@ -7297,6 +7309,20 @@
          onSessionAskAction: handleSessionAskAction,
        })}
 -      askSessionSetupHint={askSessionSetupHint(origin, aiProviders)}
@@ -92,7 +131,7 @@
 +      }}
      />
    );
-@@ -8011,5 +8028,5 @@
+@@ -8011,5 +8037,5 @@
                      <SparklesIcon className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
                      <h2 className="text-xs font-medium text-foreground">
 -                      AI
@@ -228,6 +267,15 @@
 +            aria-label="发送问题"
            >
              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+--- a/packages/ui/hooks/useFileBrowser.ts
++++ b/packages/ui/hooks/useFileBrowser.ts
+@@ -119,5 +119,5 @@
+   },
+   watchTrees(paths, onChange) {
+-    if (typeof EventSource === "undefined") return undefined;
++    if (typeof EventSource === "undefined" || window.location.pathname.startsWith("/web/plannotator/")) return undefined;
+
+     const timers = new Map<string, ReturnType<typeof setTimeout>>();
 --- a/packages/ui/hooks/useAIChat.ts
 +++ b/packages/ui/hooks/useAIChat.ts
 @@ -343,5 +343,5 @@

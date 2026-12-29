@@ -155,8 +155,9 @@ mark("browser");
 const browser = await chromium.launch({ executablePath, args: ["--disable-background-networking", "--no-proxy-server", "--host-resolver-rules=MAP ci-agent.test 127.0.0.1"] });
 try {
   await app.listen({ host: "127.0.0.1", port: 30742 });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
-  page.setDefaultTimeout(20_000);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
+  context.setDefaultTimeout(20_000);
+  const page = await context.newPage();
   page.on("pageerror", e => console.log("editor error", e.name, e.message.slice(0, 150)));
   page.on("response", response => {
     const url = new URL(response.url());
@@ -170,7 +171,7 @@ try {
     "https://plannotator.ai/assets/tui-herdr-full-demo.webm",
   ]);
   const escaped = new Set<string>();
-  await page.route("**/*", route => {
+  await context.route("**/*", route => {
     const url = new URL(route.request().url());
     // Promotional media is outside the plan transport; keep this scenario offline.
     if (route.request().method() === "GET" && announcementMedia.has(url.href)) return route.abort();
@@ -223,9 +224,38 @@ try {
   mark("open as developer");
   level = 30;
   // The pinned editor shows a separate promotional dialog on the second visit.
-  await page.context().addCookies([{ name: "plannotator-announce-inbox-seen", value: "1", url: origin }]);
-  const [capabilities] = await Promise.all([api("ai/capabilities"), page.reload()]);
+  await context.addCookies([{ name: "plannotator-announce-inbox-seen", value: "1", url: origin }]);
+  // Both tabs share Chromium's HTTP/1.1 connection pool. Wait for the actual
+  // CLI leases before probing it. The native Actor has no persistent stream.
+  const lease = prefix + "/api/annotate/client-lease";
+  const streams = new Map<object, string>();
+  context.on("response", response => {
+    if (response.ok() && response.headers()["content-type"]?.startsWith("text/event-stream")) {
+      streams.set(response.request(), new URL(response.url()).pathname);
+    }
+  });
+  context.on("requestfinished", request => streams.delete(request));
+  context.on("requestfailed", request => streams.delete(request));
+  const waitForLease = (tab: typeof page) => local && tab.waitForResponse(r => r.ok() && new URL(r.url()).pathname === lease);
+  const [capabilities] = await Promise.all([api("ai/capabilities"), waitForLease(page), page.reload()]);
   assert.equal((await capabilities.json()).available, true);
+
+  mark("two same-origin editors");
+  const second = await context.newPage();
+  await Promise.all([waitForLease(second), second.goto(root)]);
+  await second.getByText(selections[0], { exact: true }).first().waitFor();
+  await second.getByRole("button", { name: "问一问", exact: true }).first().click();
+  const draft = second.getByPlaceholder(/针对计划/);
+  await draft.fill(question);
+  assert.equal(await draft.inputValue(), question);
+  assert.equal(await page.evaluate(async () => {
+    const result = await fetch("/api/ai/capabilities?planChat=1", { cache: "no-store", signal: AbortSignal.timeout(5_000) });
+    return result.ok && (await result.json()).available;
+  }), true);
+  assert.deepEqual([...streams.values()], local ? [lease, lease] : []);
+  assert.equal(turns.length, 0);
+  await second.close();
+
   const popover = page.locator("[data-comment-popover]");
   async function select(text: string) {
     const block = page.getByText(text, { exact: true }).first();
@@ -366,7 +396,7 @@ try {
   await page.goto(root);
   await page.getByRole("heading", { name: "CI Agent Plan Archive" }).waitFor();
   assert.equal(enqueued.length, 1);
-  if (!local) assert.equal(externalAnnotationRequests, 0);
+  assert.equal(externalAnnotationRequests, 0);
   assert.equal(escaped.size, 0, JSON.stringify([...escaped]));
   console.log("Real editor", local ? "local CLI" : "mTLS Actor", "private chat, reload, follow-up, clear, two annotations, revision and expiry passed", bytes);
 } catch (error) {
