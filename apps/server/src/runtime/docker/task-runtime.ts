@@ -95,8 +95,13 @@ export function createDockerTaskRuntime(
   const destination = "/run/ci-agent-tools";
   async function toolMount(identity: string) {
     const source = path.join(config.workspaceRoot, ".tools-" + createHash("sha256").update(identity).digest("hex").slice(0, 20));
-    await mkdir(source, { recursive: true, mode: 0o711 });
-    return { source, destination, readOnly: true };
+    try {
+      await mkdir(source, { recursive: true, mode: 0o711 });
+      return { source, destination, readOnly: true };
+    } catch {
+      // The optional tool channel must not prevent ordinary Runner work.
+      return undefined;
+    }
   }
   const runtime: DockerTaskRuntime = {
     inspectMrExecution: (identity, retire) => runner.inspectMrExecution?.(identity, retire) ?? Promise.resolve("unknown"),
@@ -153,7 +158,8 @@ export function createDockerTaskRuntime(
     },
     async prepareRetainedWorkspace(options, reserve, projectId) {
       if (tools && projectId && await tools.configured(projectId)) {
-        options = { ...options, volumeMounts: [...(options.volumeMounts ?? []), await toolMount(options.containerName)],
+        const mount = await toolMount(options.containerName);
+        if (mount) options = { ...options, volumeMounts: [...(options.volumeMounts ?? []), mount],
           managedMountDestinations: [...(options.managedMountDestinations ?? []), destination] };
       }
       if (reserve && runner.startRetainedCredentialContainer) {
@@ -269,10 +275,10 @@ export function createDockerTaskRuntime(
     if (!tools.enabled(task.id, runOwner, "docker")) return runtime.startTask(input);
     const mount = await toolMount(retained?.containerName ?? runOwner);
     const name = randomBytes(16).toString("hex") + ".sock";
-    const close = await serveProjectTools(path.join(mount.source, name),
+    const close = mount && await serveProjectTools(path.join(mount.source, name),
       (body, signal) => tools.run(task.id, runOwner, "docker", body, signal)).catch(() => undefined);
     try {
-      if (!close) {
+      if (!mount || !close) {
         await store.addLog(task.id, "system", "[project-run] 未验证 项目工具通信不可用。");
         return await runtime.startTask(input);
       }
@@ -282,7 +288,7 @@ export function createDockerTaskRuntime(
       } });
     } finally {
       await close?.();
-      if (!retained) await rmdir(mount.source).catch(() => undefined);
+      if (mount && !retained) await rmdir(mount.source).catch(() => undefined);
     }
   } };
 }

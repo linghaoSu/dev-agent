@@ -31,6 +31,54 @@ it("discovers included jobs and the default image only from CI Lint at the task 
   expect(fetch.mock.calls[0]?.[0]).toBe("https://gitlab.example.invalid/api/v4/projects/42/ci/lint?content_ref=" + sha + "&include_jobs=true");
 });
 
+it("resolves included templates before applying global, parent and job variable precedence", async () => {
+  const gitlab = { getCiLint: async () => ({
+    valid: true, includes: [{ type: "local", location: "go.yml" }],
+    jobs: ["lint", "explicit", "multiple", "override", "reset"].map(name => ({ name })),
+    merged_yaml: [
+      "variables: { TAG: '1.23' }",
+      ".go:", "  image: { name: 'golang:$TAG' }", "  variables: { TAG: '1.24' }",
+      ".next:", "  variables: { TAG: '1.25' }",
+      "lint:", "  extends: .go", "  script: go vet ./...",
+      "explicit:", "  extends: lint", "  image: 'golang:$TAG'",
+      "multiple:", "  extends: [.go, .next]", "  script: go test ./...",
+      "override:", "  extends: multiple", "  variables: { TAG: '1.26' }",
+      "reset:", "  extends: lint", "  variables: null",
+    ].join("\n"),
+  }) };
+  expect(await discoverToolImages(gitlab, 42, sha)).toEqual({
+    commitSha: sha, discovery: "available", candidates: [
+      { image: "golang:1.24", jobs: ["lint", "explicit"], isDefault: false },
+      { image: "golang:1.25", jobs: ["multiple"], isDefault: false },
+      { image: "golang:1.26", jobs: ["override"], isDefault: false },
+      { image: "golang:1.23", jobs: ["reset"], isDefault: false },
+    ],
+  });
+});
+
+it("applies default and variable inheritance after extends without guessing incomplete jobs", async () => {
+  const gitlab = { getCiLint: async () => ({
+    valid: true, jobs: ["plain", "isolated", "allowed", "blocked", "missing", "loop", "deep"].map(name => ({ name })),
+    merged_yaml: [
+      "variables: { TAG: '1.24', OTHER: '3' }", "default: { image: 'golang:$TAG' }",
+      ".base:", "  inherit: { default: false, variables: [TAG] }", "  script: go version",
+      "plain:", "  script: go version",
+      "isolated:", "  extends: .base",
+      "allowed:", "  extends: .base", "  inherit: { default: [image] }",
+      "blocked:", "  extends: allowed", "  image: 'helm:$OTHER'",
+      "missing:", "  extends: .unknown", "  image: 'golang:$TAG'",
+      "loop:", "  extends: loop",
+      "deep:", "  extends: .t0",
+      ...Array.from({ length: 11 }, (_, index) => ".t" + index + ": { extends: .t" + (index + 1) + " }"),
+      ".t11: { image: 'unreachable:1' }",
+    ].join("\n"),
+  }) };
+  expect(await discoverToolImages(gitlab, 42, sha)).toEqual({
+    commitSha: sha, discovery: "unresolved",
+    candidates: [{ image: "golang:1.24", jobs: ["plain", "allowed"], isDefault: true }],
+  });
+});
+
 it("uses only the current project's GitLab registry prefix", async () => {
   const gitlab = {
     getCiLint: async () => ({ valid: true, jobs: [{ name: "lint" }], merged_yaml: "lint:\n  image: $CI_REGISTRY_IMAGE/tools:go" }),

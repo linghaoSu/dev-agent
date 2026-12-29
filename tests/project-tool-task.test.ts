@@ -121,6 +121,51 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     expect(leases.size).toBe(0);
   });
 
+  it("switches versions offline when the same tools were installed in a different order", async () => {
+    const { session, backend, input } = setup(kind);
+    await session.run(install("3"), signal);
+    await session.run({ ...install("1"), tool: "fmt", argv: ["install", "fmt"] }, signal);
+    await session.run(install("4"), signal);
+    await session.close();
+    const next = createProjectToolTask({ ...input, task: { ...task, id: "issue-b", trigger: "ISSUE_ASSIGNED_PLAN" } });
+    vi.mocked(backend.prepare).mockRejectedValue(new Error("feed disabled"));
+    const helm = { ...check, env: "helm", argv: ["helm", "lint"] };
+    expect((await next.run(helm, signal)).exitCode).toBe(0);
+    const { stdout } = await next.run({ op: "list" }, signal);
+    expect(JSON.parse(stdout).environments[1].available.sort()).toEqual(["fmt=1", "helm=3", "helm=4"]);
+    expect(stdout).not.toContain("argv");
+    expect((await next.run({ ...helm, use: { helm: "3" } }, signal)).exitCode).toBe(0);
+    const active = JSON.parse((await next.run({ op: "list" }, signal)).stdout).environments[1].installed;
+    expect(active).toMatchObject([{ tool: "helm", version: "3" }, { tool: "fmt", version: "1" }]);
+    expect(backend.prepare).toHaveBeenCalledTimes(3);
+    await next.close();
+  });
+
+  it("keeps the image pinned until task end and resolves the tag again on the next task", async () => {
+    const { session, input, backend, log } = setup(kind);
+    await session.run(check, signal);
+    const changed = "sha256:" + "e".repeat(64);
+    vi.mocked(backend.resolve).mockResolvedValue({ digest: changed, baseId: "new-image" });
+    const next = createProjectToolTask({ ...input, task: { ...task, id: "MR-B" } });
+    await next.run(check, signal);
+    await session.run({ ...check, argv: ["go", "version"] }, signal);
+    expect(backend.resolve).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(backend.open).mock.calls.map(([{ scope }]) => scope.baseDigest)).toEqual([digest, changed]);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(changed + " 缓存未命中"));
+    await Promise.all([session.close(), next.close()]);
+  });
+
+  it("keeps the confirmed CI default available after the project default fails", async () => {
+    const { input, backend } = setup(kind);
+    const next = createProjectToolTask({ ...input, settings: { ...settings, defaultEnvironment: "compat" } });
+    expect(JSON.parse((await next.run({ op: "list" }, signal)).stdout))
+      .toMatchObject({ defaultEnvironment: "compat", ciDefaultEnvironment: "go" });
+    vi.mocked(backend.resolve).mockRejectedValueOnce(new Error("offline"));
+    expect((await next.run({ ...check, argv: ["helm", "lint"] }, signal)).stderr).toContain("[project-run] go");
+    expect(vi.mocked(backend.resolve).mock.calls.map(([{ image }]) => image)).toEqual(["compat:current", "go:current"]);
+    await next.close();
+  });
+
   it("rebuilds an unusable restore, records a miss and never publishes a temporary artifact", async () => {
     const { input, backend, session, leases, log } = setup(kind);
     await session.run(check, signal);

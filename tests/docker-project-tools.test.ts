@@ -100,13 +100,17 @@ it("reclaims only the recorded full ID with its original tool name and accepts a
   expect(removed).toEqual([uid]);
 });
 
-it.each([true, false])("never starts an unrecorded prewarm and retains records on failed removal (tracked=%s)", async tracked => {
+it.each([
+  { tracked: true, dockerNetwork: "", expected: "bridge" },
+  { tracked: false, dockerNetwork: "none", expected: "none" },
+])("prewarms on $expected only after registration and retains records on failed removal", async ({ tracked, dockerNetwork, expected }) => {
   const uid = "c".repeat(64);
   const forget = vi.fn(async () => {});
   const events: string[] = [];
   let name = "";
   exec.mockImplementation((_cmd: string, args: string[], _options: unknown, done: DockerCallback) => {
     if (args[0] === "create") {
+      expect(args[args.indexOf("--network") + 1]).toBe(expected);
       name = args[args.indexOf("--name") + 1];
       events.push("create");
       done(null, uid, "");
@@ -118,7 +122,7 @@ it.each([true, false])("never starts an unrecorded prewarm and retains records o
     return {};
   });
   const scope = { image: repository, projectId: 1, environment: "go", taskId: "task", writable: false,
-    baseDigest: digest, version: "a".repeat(64),
+    baseDigest: digest, version: "a".repeat(64), dockerNetwork,
     async track(container: string, id: string) {
       expect([container, id]).toEqual([name, uid]);
       events.push("track");

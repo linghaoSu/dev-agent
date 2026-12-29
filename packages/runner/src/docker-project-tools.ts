@@ -70,7 +70,8 @@ async function ownedImage({ id, scope, signal }: ProjectToolReference, allowMiss
   return image;
 }
 
-function isolation(network = "bridge", install = false) {
+function isolation(configured?: string, install = false) {
+  const network = configured || "bridge";
   if (network === "host" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(network)) {
     throw new Error("Unsupported Docker tool network");
   }

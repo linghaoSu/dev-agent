@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { createTaskRedactor, type Task } from "@ci-agent/shared";
 import { ProjectToolNotStartedError, type ProjectToolBackend, type ProjectToolResult, type ProjectToolScope,
   type ProjectToolSession } from "@ci-agent/runner/src/project-tools.ts";
@@ -25,7 +26,7 @@ const request = z.discriminatedUnion("op", [
 ]);
 
 type Settings = Awaited<ReturnType<ProjectTools["forTask"]>>;
-type Prepared = { version: ToolVersion; session: ProjectToolSession; initialized: boolean; close(): Promise<void> };
+type Prepared = { version: ToolVersion; available: string[]; session: ProjectToolSession; initialized: boolean; close(): Promise<void> };
 type Execution = {
   task: Task; runOwner: string; kind: ToolPartition["backend"]; backend: ProjectToolBackend;
   settings: Settings; credentials: ProjectTools["resolvePullCredential"]; cache: ProjectToolCache;
@@ -40,8 +41,8 @@ export function canUseProjectTools(task: Task) {
 }
 
 export const projectToolInstructions = [
-  "Use project-run list to see confirmed project tool environments, their CI jobs and preferred versions.",
-  "Run project-run --env NAME [--fallback COMPATIBLE_NAME] -- COMMAND ARG... at the repository root for project checks. Select one environment per command. Use the project default, then the CI default, then match the command. Supply a compatible fallback when one exists.",
+  "Use project-run list to see confirmed environments, CI jobs, project pins and cached COMMAND=VERSION choices for environments already opened.",
+  "Run project-run --env NAME [--fallback COMPATIBLE_NAME] -- COMMAND ARG... at the repository root. Use the environment matching the CI job. Without a job, prefer the project default, then the CI default, then match the command. Supply a confirmed compatible fallback when one exists.",
   "The tool sees the current project files. Only authorized implementation tasks retain project edits. Do not pass secrets or use this to publish changes.",
   "If a tool is missing, first confirm its absence in the selected environment. Install it without asking for approval via project-run install --env NAME --tool COMMAND --version VERSION --source SOURCE -- INSTALLER ARG... . Use an allowed package source without credentials. This runs in a clean image without the project. Respect project pins. Select a saved version with --use COMMAND=VERSION.",
   "Only retry safe operations. Report each check, environment and result. Keep real check failures as failures. List unavailable checks separately as unverified with the reason. Never report an unexecuted check as passing.",
@@ -50,7 +51,10 @@ export const projectToolInstructions = [
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
 const recipe = ({ tool, version, source, argv }: ToolRecipe): ToolRecipe => ({ tool, version, source, argv });
-const same = (a: ToolRecipe[], b: ToolRecipe[]) => hash(a.map(recipe)) === hash(b.map(recipe));
+const same = (a: ToolRecipe[], b: ToolRecipe[]) => a.length === b.length && a.every(i => {
+  const other = b.find(t => t.tool === i.tool);
+  return other && isDeepStrictEqual(recipe(i), recipe(other));
+});
 const probe = (tools: string[]) =>
   ["set -e", ...tools.map(name => "command -v " + quote(name) + " >/dev/null"), ":"].join("\n");
 const installScript = (tools: ToolRecipe[], prewarm = "") =>
@@ -74,6 +78,8 @@ export function createProjectToolTask(input: Execution) {
   const { backend, cache, task, settings } = input;
   const partition = { projectId: task.project.id, backend: input.kind };
   const writable = triggerTraits(task.trigger).writesToRepo;
+  const ciImage = settings.candidates.find(candidate => candidate.isDefault)?.image;
+  const ciDefaultEnvironment = settings.environments.find(env => env.image === ciImage)?.name;
   const resources = new Map<string, Prepared>();
   const pins = new Map<string, Awaited<ReturnType<ProjectToolBackend["resolve"]>>>();
   const controller = new AbortController();
@@ -180,7 +186,8 @@ export function createProjectToolTask(input: Execution) {
         retry = desired;
         continue;
       }
-      const ready: Prepared = { version, session, initialized: false, async close() {
+      const available = [...new Set([version, ...versions].flatMap(row => row.installs.map(i => i.tool + "=" + i.version)))];
+      const ready: Prepared = { version, available, session, initialized: false, async close() {
         try { await session.close(); } finally { await release(false); }
       } };
       resources.set(env.name, ready);
@@ -203,9 +210,10 @@ export function createProjectToolTask(input: Execution) {
     if (cmd.op === "list") {
       const environments = settings.environments.map(({ name, image }) => ({ name, image,
         jobs: settings.candidates.find(c => c.image === image)?.jobs ?? [],
+        available: resources.get(name)?.available,
         installed: resources.get(name)?.version.installs.map(({ tool, version, source, digest }) => ({ tool, version, source, digest })),
       }));
-      return { stdout: JSON.stringify({ environments, defaultEnvironment: settings.defaultEnvironment,
+      return { stdout: JSON.stringify({ environments, defaultEnvironment: settings.defaultEnvironment, ciDefaultEnvironment,
         tools: settings.tools, discovery: settings.discovery, writable }) + "\n", stderr: "", exitCode: 0 };
     }
     const initial = cmd.env ?? settings.defaultEnvironment;
@@ -229,7 +237,8 @@ export function createProjectToolTask(input: Execution) {
         return fail(tool + " 须使用项目指定版本 " + settings.tools[tool]);
       }
     }
-    const alternate = settings.environments.find(env => env !== selected && env.name === (cmd.fallback ?? cmd.argv[0]));
+    const defaultFallback = !cmd.env && initial !== ciDefaultEnvironment ? ciDefaultEnvironment : undefined;
+    const alternate = settings.environments.find(env => env !== selected && env.name === (cmd.fallback ?? defaultFallback ?? cmd.argv[0]));
     const command = cmd.argv[0].split("/").pop() || "command";
     const target = /^(make|go|helm|npm|pnpm|yarn|cargo|dotnet)$/.test(command) && /^[a-zA-Z][a-zA-Z0-9_.-]{0,62}$/.test(cmd.argv[1] ?? "")
       ? " " + cmd.argv[1] : "";

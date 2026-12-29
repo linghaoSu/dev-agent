@@ -40,6 +40,36 @@ function inherits(inherit: unknown, name: string) {
   return inherit !== false && (!Array.isArray(inherit) || inherit.includes(name));
 }
 
+// CI Lint merges includes but can leave extends intact. Merge only the maps
+// used for image selection, with later parents and finally the job winning.
+function resolveJob(yaml: Record<string, unknown>, name: string) {
+  let visits = 0;
+  function visit(key: unknown, depth: number): Record<string, unknown> | undefined {
+    // GitLab limits depth to eleven. Also bound fan-out across shared parents.
+    if (depth > 11 || ++visits > 256 || typeof key !== "string" || !Object.hasOwn(yaml, key)) return;
+    const job = yaml[key];
+    if (!record(job)) return;
+    if (job.extends === undefined) return job;
+    const result: Record<string, unknown> = {};
+    function merge(source: Record<string, unknown>) {
+      for (const field of ["image", "variables", "inherit"]) {
+        if (!Object.hasOwn(source, field)) continue;
+        const previous = result[field];
+        const next = source[field];
+        result[field] = record(previous) && record(next) ? { ...previous, ...next } : next;
+      }
+    }
+    for (const parent of Array.isArray(job.extends) ? job.extends : [job.extends]) {
+      const base = visit(parent, depth + 1);
+      if (!base) return;
+      merge(base);
+    }
+    merge(job);
+    return result;
+  }
+  return visit(name, 0);
+}
+
 // Only the merged document and immutable task facts can supply values. Never
 // resolve project secrets, runner variables, or shell parameter expressions.
 function resolveImage(raw: unknown, job: Record<string, unknown>, globals: unknown, facts: Record<string, string>) {
@@ -103,10 +133,9 @@ export async function discoverToolImages(gitlab: ToolImageGitLab, projectId: num
     }
     add(fallback, yaml.variables, {});
     for (const { name } of jobs) {
-      const job = yaml[name];
-      if (!record(job)) { unresolved = true; continue; }
+      const job = resolveJob(yaml, name);
+      if (!job) { unresolved = true; continue; }
       const inherited = !record(job.inherit) || inherits(job.inherit.default, "image");
-      if (job.extends && job.image === undefined) { unresolved = true; continue; }
       add(job.image ?? (inherited ? fallback : undefined), yaml.variables, job, name);
     }
     return { commitSha, discovery: unresolved ? "unresolved" : "available", candidates: [...found.values()] };
