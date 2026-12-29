@@ -35,6 +35,8 @@ bash deploy/release.sh up "$tag"
 
 启动命令会拉取镜像（含 Runner）、启动 PostgreSQL 和 Redis、执行数据库迁移，再启动完整服务栈。Server 的 `/healthz` 和 Web 的 `/` 均须返回 HTTP 200。失败时排查后重新执行 `up`。切回旧镜像不会撤销迁移。首次安装后请[接入项目并验证审查](../guide/getting-started.md#connect-project)。
 
+要检查从 Web 到 Server 的完整链路，请访问 Web 端口的 `/healthz`。Web 会把该请求转发给 Server。即使 Server 不可用，首页仍可能正常加载。Compose 替换 Server 后，Web 会通过 Docker DNS 自动刷新地址。单实例 Server 重启期间，请求仍可能短暂中断。
+
 ## 升级官方发布版
 
 同机升级时，`guide` 保留现有配置和用户自定义项。缺少机器人或 OAuth 必填字段时，仅编辑引导在新目录中提示的临时副本。预检前退出会删除临时副本。通过预检后，更新的配置保存在 `deploy/.env`。如果缺少数据库配置、令牌加密密钥或 Webhook 密钥，需先恢复原设置。

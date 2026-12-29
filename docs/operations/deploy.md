@@ -35,6 +35,8 @@ With a tag, `up` checks the effective Compose images against the published manif
 
 Startup pulls images including the Runner, starts PostgreSQL and Redis, migrates the database, then starts all services. Both Server `/healthz` and Web `/` must return HTTP 200. Correct any error before retrying `up`. Reverting the images leaves database migrations in place. [Connect a project and check a review](../guide/getting-started.md#connect-project).
 
+To check the full route, request `/healthz` on the Web port. Web forwards this path to Server. The home page can still load while Server is unavailable. On a Compose network Web refreshes the Server address through Docker DNS after a replacement. A single Server can still interrupt requests while it restarts.
+
 ## Upgrade an official installation
 
 For a same-host upgrade, `guide` keeps existing values, including custom settings. If required bot or OAuth fields are missing, edit only the temporary copy shown in the new checkout. Exiting before preflight discards that copy. A successful preflight saves the updated configuration as `deploy/.env`. Missing database settings, token encryption keys or webhook secrets require recovery of the original settings before proceeding.
