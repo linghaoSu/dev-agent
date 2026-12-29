@@ -945,7 +945,7 @@ describe("local Plannotator proxy", () => {
     const answer = await call("ai/query", ask);
     expect(answer.statusCode).toBe(200);
     expect(answer.body).toContain("Only after success.");
-    expect(query).toHaveBeenCalledWith(expect.objectContaining({ markdown, history: [], prompt: expect.stringContaining("500 rows") }));
+    expect(query).toHaveBeenCalledWith(expect.objectContaining({ taskId: task.id, markdown, history: [], prompt: expect.stringContaining("500 rows") }));
     expect((await call("draft", { annotations: [{ text: "Do not send" }], draftGeneration: 2 })).statusCode).toBe(204);
     expect((await call("draft", { annotations: [], draftGeneration: 1 })).statusCode).toBe(409);
     expect((await call("ai/session", {})).statusCode).toBe(409);

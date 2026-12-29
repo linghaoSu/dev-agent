@@ -8,9 +8,11 @@ import { request } from "node:http";
 import { isIPv4 } from "node:net";
 import { createHash, randomUUID } from "node:crypto";
 import { chromium } from "../docker/playwright-runtime/node_modules/playwright-core/index.mjs";
+import { responseStream } from "../tests/helpers/codex-responses-fixture.mjs";
 import { createEnforceServerApp } from "../tests/helpers/enforce-app.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { LocalPlannotatorProxy } from "../apps/server/src/local-plannotator.ts";
+import { createPlanQuestion } from "../apps/server/src/modules/review-view/plan-question.ts";
 import { plannotatorChannel } from "../apps/server/src/runtime/substrate/plannotator-channel.ts";
 
 const [, , dir, ip, executablePath, transport] = process.argv;
@@ -69,6 +71,68 @@ const answers = [
   "每次最多重跑 500 条，已提交的批次会跳过。",
 ];
 const pending = Promise.withResolvers<AbortSignal>();
+// Use a project credential held by a different user than the person asking.
+const holder = 17;
+const { id: credentialId } = await store.createCredential({
+  agent: "codex", method: "oauth", label: "fixture", ownerGitlabUserId: holder, ownerUsername: "maintainer",
+});
+await store.createCredentialBinding({ credentialId, targetKind: "project", targetRef: String(project.id),
+  runnerAgent: "codex", boundByUserId: holder });
+const noRepositoryRead = async () => { throw new Error("Unexpected repository read"); };
+const planQuestion = createPlanQuestion({
+  store, config: { credentialsRoot: dir },
+  credentialGitLab: {
+    getUser: async id => id === holder ? { state: "active" } : undefined,
+    getProjectMemberAll: async (target, id) => String(target) === String(project.id) && id === holder ? { access_level: 40 } : undefined,
+    getGroupMemberAll: async () => undefined,
+  },
+  userAuth: { authenticateUserId: async () => owner },
+  projectAccess: async (user, id) => {
+    assert.equal(user.id, owner.id);
+    assert.equal(id, project.id);
+    return level;
+  },
+  gitlabForUser: () => ({
+    getProject: async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace }),
+    getMergeRequest: noRepositoryRead, listMergeRequestDiffVersions: noRepositoryRead, getMergeRequestDiffVersion: noRepositoryRead,
+  }),
+  getAuthorization: async () => ({ bearer: "synthetic-oauth-key", accountId: "synthetic-account" }),
+  modelUpstream: {
+    redactionSecrets: [],
+    async fetch(url, init) {
+      assert.equal(url, "https://chatgpt.com/backend-api/codex/responses");
+      assert.ok(init?.signal);
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.stream, true);
+      const { plan, question: prompt, history } = JSON.parse(body.input[0].content[0].text);
+      assert.equal(plan, markdown);
+      const turn = turns.push({ prompt, history });
+      if (turn === 3) {
+        pending.resolve(init.signal);
+        await once(init.signal, "abort");
+        throw init.signal.reason;
+      }
+      if (turn === 4) throw new Error("private model failure");
+      const answer = answers[turn <= 2 ? turn - 1 : turn - 3];
+      return new Response(responseStream(answer, body.model, "plan_" + turn), { headers: { "content-type": "text/event-stream" } });
+    },
+  },
+});
+
+async function verifyUsage(expected: number) {
+  const events = await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z", { credentialId });
+  assert.equal(events.length, expected);
+  for (const event of events) {
+    assert.equal(event.phase, "plan_question");
+    assert.equal(event.credentialId, credentialId);
+    assert.equal(event.usageActorGitlabUserId, owner.id);
+    assert.equal(event.taskId, task.id);
+    assert.equal(event.projectId, project.id);
+    assert.deepEqual([event.inputTokens, event.outputTokens, event.totalTokens], [10, 5, 15]);
+  }
+  return events.reduce((sum, event) => sum + event.totalTokens, 0);
+}
+
 async function loopbackFixture() {
   const key = await readFile(dir + "/key");
   const cert = await readFile(dir + "/cert");
@@ -138,20 +202,7 @@ const app = await createEnforceServerApp({
   userAuth: { enabled: true, async authenticate() { return owner; }, async authenticateUserId() { return owner; },
     async hasProjectAccess(user, id, required) { return user.id === owner.id && id === project.id && required <= level; } },
   runner: {}, gitlabClient: { async createIssueNote() { notes++; return { id: 7 }; } },
-  async planQuestion({ user, project: scope, markdown: plan, prompt, history, signal }) {
-    assert.equal(user.id, owner.id);
-    assert.equal(scope.id, project.id);
-    assert.equal(plan, markdown);
-    turns.push({ prompt, history: [...history] });
-    if (turns.length <= 2) return answers[turns.length - 1];
-    if (turns.length === 3) {
-      pending.resolve(signal);
-      await once(signal, "abort");
-      return undefined;
-    }
-    if (turns.length === 4) throw new Error("private model failure");
-    return answers[turns.length - 3];
-  },
+  planQuestion,
   statusReporter: { async reportQueued() { return "synthetic"; } },
   plannotatorProxy: local ? localProxy : undefined,
   planActors: fixture?.actors,
@@ -300,6 +351,7 @@ try {
   }), true);
   assert.deepEqual([...streams.values()], local ? [lease, lease] : []);
   assert.equal(turns.length, 0);
+  await verifyUsage(0);
   await second.close();
 
   const popover = page.locator("[data-comment-popover]");
@@ -340,6 +392,7 @@ try {
   await chat.getByText(answers[0], { exact: true }).waitFor();
   assert.ok(turns[0].prompt.includes(excerpt) && turns[0].prompt.includes(question));
   assert.deepEqual(turns[0].history, []);
+  await verifyUsage(1);
   const ask = async (text: string) => {
     const input = page.getByPlaceholder(/Ask about|针对计划/);
     await input.fill(text);
@@ -350,6 +403,7 @@ try {
   await chat.getByText(answers[1], { exact: true }).waitFor();
   assert.ok(turns[1].prompt.includes(followUp));
   assert.deepEqual(turns[1].history, [{ prompt: turns[0].prompt, answer: answers[0] }]);
+  await verifyUsage(2);
   await page.screenshot({ path: screenshot + ".png", animations: "disabled" });
   await page.locator('aside[data-annotation-panel="true"]').filter({ has: page.getByPlaceholder(/针对计划/) })
     .screenshot({ path: screenshot + "-chat.png", animations: "disabled" });
@@ -361,6 +415,7 @@ try {
   assert.ok(signal.aborted);
   const [failed] = await Promise.all([api("ai/query"), ask(retry)]);
   assert.equal(failed.status(), 502);
+  await verifyUsage(2);
   await chat.getByText("暂时无法回答，请重试。", { exact: true }).waitFor();
   const [retried] = await Promise.all([api("ai/query"), chat.getByRole("button", { name: "重试" }).last().click()]);
   await chat.getByText(answers[2], { exact: true }).waitFor();
@@ -374,6 +429,7 @@ try {
     })).status, { path, body: response.request().postData() }), 404);
   }
   assert.equal(turns.length, 5);
+  await verifyUsage(3);
 
   mark("restore original annotations");
   level = 30;
@@ -383,6 +439,7 @@ try {
   await chat.getByText(answers[0], { exact: true }).waitFor();
   await chat.getByText(answers[2], { exact: true }).waitFor();
   assert.equal(turns.length, 5, "reload must not generate another answer");
+  await verifyUsage(3);
   mark("continue the restored chat and clear it separately from annotations");
   await ask("按之前选中的批次大小，最多重跑多少条？");
   await chat.getByText(answers[3], { exact: true }).waitFor();
@@ -400,6 +457,8 @@ try {
   assert.equal(current.approvalStatus, "PENDING");
   assert.deepEqual(await store.listIssuePlanActions(project.id, 7), []);
   assert.equal((await store.listTasks()).length, 1);
+  const totalTokens = await verifyUsage(4);
+  console.log("Plan question usage", transport ?? "loopback", { answers: answers.length, totalTokens, tasks: 1 });
   assert.equal(enqueued.length, 0);
   assert.equal(notes, 0);
   level = 20;

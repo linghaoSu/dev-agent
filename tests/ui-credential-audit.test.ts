@@ -111,7 +111,8 @@ describe("credential usage", () => {
       taskPath,
       report: {
         from: "2026-01-01", to: "2026-01-01", totalTokens: 1254, unallocatedTaskCount: 1,
-        tasks: [row, { ...row, actorUsername: null, actorGitlabUserId: 9, totalTokens: 14 },
+        tasks: [{ ...row, planQuestionTokens: 1100 },
+          { ...row, actorUsername: null, actorGitlabUserId: 9, totalTokens: 14, planQuestionTokens: 0 },
           { ...row, taskId: "retired", retained: false, actorUsername: null, totalTokens: 6 }],
       },
     }));
@@ -119,6 +120,9 @@ describe("credential usage", () => {
       "任务详情已清理", "用量无法分摊", 'href="/tasks?task=task%209"', 'target="_blank"']) {
       expect(html).toContain(text);
     }
+    expect(html.match(/含「问一问」[\d,]+/g)).toEqual(["含「问一问」1,100"]);
+    expect(html).toContain("「问一问」按提问人统计");
+    expect(html).toContain("<b>1,234</b>");
     expect(html).not.toContain('href="/tasks?task=retired"');
   });
 

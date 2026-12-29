@@ -282,6 +282,8 @@ export interface CredentialUsageReport {
     retained: boolean;
     lastUsedAt: string;
     totalTokens: number;
+    /** Tokens for plan questions, already included in this row's total. */
+    planQuestionTokens?: number;
   }[];
 }
 

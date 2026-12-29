@@ -85,6 +85,39 @@ describe("GET /api/credentials/:id/usage", () => {
     }
   });
 
+  it("groups plan generation and questions by the actual user while keeping one plan task", async () => {
+    const ctx = await setup();
+    try {
+      await ctx.signInAs({ id: 9, username: "bob" });
+      await ctx.signInAs({ id: 12, username: "dana" });
+      const task = await ctx.task(7, ctx.credential.id);
+      await ctx.usage(task.id, 25);
+      const turn = (user: number, responseId: string, credentialId = ctx.credential.id) =>
+        ctx.store.recordPlanQuestionUsage({
+          taskId: task.id, project, credentialId, usageActorGitlabUserId: user, responseId, model: "fixture",
+          inputTokens: 10, outputTokens: 5, totalTokens: 15, cachedInputTokens: 0,
+        });
+      await turn(9, "resp_a");
+      await turn(12, "resp_b");
+      await turn(12, "resp_c");
+      await turn(12, "resp_d", ctx.other.id);
+      const response = await ctx.read();
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        totalTokens: 70, unallocatedTaskCount: 0,
+        tasks: [
+          { taskId: task.id, actorUsername: "bob", totalTokens: 40, planQuestionTokens: 15 },
+          { taskId: task.id, actorUsername: "dana", totalTokens: 30, planQuestionTokens: 30 },
+        ],
+      });
+      expect((await ctx.read("", ctx.headers.cookie, ctx.other.id)).json()).toMatchObject({
+        totalTokens: 15, tasks: [{ taskId: task.id, actorUsername: "dana", planQuestionTokens: 15 }],
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
   it("counts repeated legacy use of one credential once and leaves a mixed task unallocated once", async () => {
     const ctx = await setup();
     try {

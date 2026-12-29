@@ -113,7 +113,11 @@ export function CredentialUsageDetails({ report, taskPath }: {
               </td>
               <td>{person(row)}</td>
               <td><time dateTime={row.lastUsedAt}>{shanghai.format(new Date(row.lastUsedAt))}</time></td>
-              <td>{count.format(row.totalTokens)}</td>
+              <td>
+                {count.format(row.totalTokens)}
+                {row.planQuestionTokens !== undefined && row.planQuestionTokens > 0 &&
+                  <small>含「问一问」{count.format(row.planQuestionTokens)}</small>}
+              </td>
             </tr>)}</tbody>
         </table>
         {limit < rows.length && <button className="btn" type="button" onClick={() => setLimit(limit + PAGE_SIZE)}>加载更多</button>}
@@ -121,7 +125,7 @@ export function CredentialUsageDetails({ report, taskPath }: {
       {report.unallocatedTaskCount > 0 && <p className="cred-note">
         另有 {report.unallocatedTaskCount} 个历史任务涉及多条凭证，用量无法分摊，未计入合计。
       </p>}
-      <p className="cred-note">仅统计可见项目已入账的任务用量。审批后执行的任务按审批人统计，其余按触发人统计。</p>
+      <p className="cred-note">仅统计可见项目已入账的用量。「问一问」按提问人统计，已计入总量。审批后执行的任务按审批人统计，其余按触发人统计。</p>
     </>
   );
 }

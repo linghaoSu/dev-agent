@@ -202,6 +202,9 @@ import {
   type TaskProjectStatusCounts,
   type TokenUsageEvent,
   type TokenUsageEventFilter,
+  PLAN_QUESTION_TOKEN_PHASE,
+  planQuestionUsageEvent,
+  type PlanQuestionUsage,
   type CodexUsageReceipt,
   codexReceiptCounters,
   defaultProjectSettings,
@@ -460,6 +463,9 @@ export type PrismaMergeRequestLifecycleRow = PrismaMergeRequestLifecycleModel;
 export type PrismaPromptBlockSnapshotRow = PrismaPromptBlockSnapshotModel;
 export type PrismaTokenUsageEventRow = PrismaTokenUsageEventModel;
 export type PrismaTokenUsageIngestStateRow = PrismaTokenUsageIngestStateModel;
+
+// A private question uses a credential after the plan task ends. Keep execution reports unchanged.
+const executionUsage = { OR: [{ phase: null }, { phase: { not: PLAN_QUESTION_TOKEN_PHASE } }] };
 
 interface PrismaTaskDelegate {
   findFirst(args: Prisma.TaskFindFirstArgs): Promise<PrismaTaskRow | null>;
@@ -2314,6 +2320,10 @@ export class PrismaTaskStore implements TaskStore {
     return match?.found === true;
   }
 
+  async recordPlanQuestionUsage(usage: PlanQuestionUsage): Promise<void> {
+    await this.prisma.tokenUsageEvent.createMany({ data: planQuestionUsageEvent(usage), skipDuplicates: true });
+  }
+
   async listTokenUsageEvents(startAt: string, endAt: string, filter: TokenUsageEventFilter = {}): Promise<TokenUsageEvent[]> {
     const start = new Date(startAt), end = new Date(endAt);
     if (filter.credentialId !== undefined) {
@@ -2333,6 +2343,7 @@ export class PrismaTaskStore implements TaskStore {
     }
     const rows = await this.prisma.tokenUsageEvent.findMany({
       where: {
+        ...executionUsage,
         timestamp: { gte: start, lte: end },
         ...(filter.projectId !== undefined ? { projectId: filter.projectId } : {}),
       },
@@ -3778,7 +3789,7 @@ export class PrismaTaskStore implements TaskStore {
     const [first, firstUsage, firstReview, reviewed] = await Promise.all([
       this.prisma.task.findFirst({ where: { projectId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
       // Tasks are purged after terminalTaskTtlDays; token usage events are kept.
-      this.prisma.tokenUsageEvent.findMany({ where: { projectId }, orderBy: { timestamp: "asc" }, take: 1 }),
+      this.prisma.tokenUsageEvent.findMany({ where: { projectId, ...executionUsage }, orderBy: { timestamp: "asc" }, take: 1 }),
       this.prisma.task.findFirst({ where: reviewWhere, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
       this.prisma.task.findMany({
         where: reviewWhere,
