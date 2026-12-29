@@ -45,8 +45,7 @@ jobs:
           cache: pnpm
       - name: Open a pending plan through the real proxy and Chromium
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          bash scripts/github-install-ubuntu-packages.sh --no-install-recommends fonts-noto-cjk
           pnpm install --frozen-lockfile
           pnpm --filter @ci-agent/server prisma:generate
           npm ci --prefix docker/playwright-runtime --ignore-scripts --no-audit --no-fund

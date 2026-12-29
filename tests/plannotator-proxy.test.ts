@@ -924,12 +924,13 @@ describe("local Plannotator proxy", () => {
       hasProjectAccess: async () => permitted,
     } as unknown as GitLabUserAuth;
     const query = vi.fn(async () => "Only after success.");
-    const actor = (uid: number) => ({ actorUid: "actor-" + uid, request: vi.fn(), stop: vi.fn() });
+    const request = vi.fn(async () => ({ statusCode: 200, contentType: "application/json", body: Buffer.alloc(0) }));
+    const actor = (uid: number) => ({ actorUid: "actor-" + uid, request, stop: vi.fn() });
     const queue = { ...createQueue(), enqueue: vi.fn(async () => undefined) };
     const app = await createEnforceServerApp({
       config: createConfig(), store, queue, runner: {} as DockerAgentRunner, userAuth, planQuestion: query,
-      ...backend === "substrate" ? { planActors: { project, ensure: vi.fn(), get: async scope => actor(scope.gitlabUserId),
-        close: async () => undefined } } : { plannotatorProxy: { getSession: () => ({ artifactId: id }) } as unknown as LocalPlannotatorProxy },
+      ...(backend === "substrate" ? { planActors: { project, ensure: vi.fn(), get: async scope => actor(scope.gitlabUserId),
+        close: async () => undefined } } : { plannotatorProxy: { getSession: () => ({ artifactId: id }) } as unknown as LocalPlannotatorProxy }),
     });
     onTestFinished(async () => { await app.close(); });
     const call = (path: string, payload?: object, owner = viewer, origin = "https://ci-agent.example") => app.inject({
@@ -947,14 +948,21 @@ describe("local Plannotator proxy", () => {
     expect(query).toHaveBeenCalledWith(expect.objectContaining({ markdown, history: [], prompt: expect.stringContaining("500 rows") }));
     expect((await call("draft", { annotations: [{ text: "Do not send" }], draftGeneration: 2 })).statusCode).toBe(204);
     expect((await call("draft", { annotations: [], draftGeneration: 1 })).statusCode).toBe(409);
+    expect((await call("ai/session", {})).statusCode).toBe(409);
+    expect(request).toHaveBeenCalledTimes(backend === "substrate" ? 2 : 0);
+    for (const args of request.mock.calls) {
+      expect(args).toEqual([expect.objectContaining({ method: "HEAD", path: "/api/plan" })]);
+    }
 
     viewer = 43;
-    expect((await call("ai/capabilities", undefined, 42)).statusCode).toBe(409);
-    expect((await call("ai/capabilities")).json().chat).toBeUndefined();
+    const capabilities = "ai/capabilities?planChat=1";
+    expect((await call(capabilities, undefined, 42)).statusCode).toBe(409);
+    expect((await call(capabilities)).json().chat).toBeUndefined();
     expect((await call("draft")).statusCode).toBe(204);
     expect((await call("ai/query", ask)).statusCode).toBe(409);
     viewer = 42;
-    const restored = await call("ai/capabilities");
+    expect((await call("ai/capabilities")).json()).toEqual({ available: false, providers: [] });
+    const restored = await call(capabilities);
     expect(restored.headers["cache-control"]).toBe("no-store");
     expect(restored.json().chat.turns).toMatchObject([{ prompt: ask.prompt, selection: ask.selection, answer: "Only after success." }]);
     expect((await call("draft")).body).toContain("Do not send");
@@ -964,11 +972,11 @@ describe("local Plannotator proxy", () => {
     const denied = await call("ai/query", ask);
     expect(denied.statusCode).toBe(409);
     expect(denied.body).not.toContain("Must not be released");
-    expect((await call("ai/capabilities")).statusCode).toBe(404);
+    expect((await call(capabilities)).statusCode).toBe(404);
     permitted = true;
-    expect((await call("ai/capabilities")).json().chat.turns).toHaveLength(1);
+    expect((await call(capabilities)).json().chat.turns).toHaveLength(1);
     expect((await call("ai/clear", { sessionId })).statusCode).toBe(200);
-    expect((await call("ai/capabilities")).json().chat).toBeUndefined();
+    expect((await call(capabilities)).json().chat).toBeUndefined();
     expect((await call("draft")).body).toContain("Do not send");
     expect(queue.enqueue).not.toHaveBeenCalled();
     expect((await store.getMergeRequestPlanArtifact(id))?.approvalStatus).toBe("PENDING");

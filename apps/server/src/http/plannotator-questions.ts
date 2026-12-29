@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { planHash } from "../plan-artifacts.ts";
+import type { NativePlanHandle } from "../runtime/substrate/plannotator-runtime.ts";
 import { hasReadScope, oauthUserFromRequest, type AuthenticatedGitLabUser } from "./gitlab-user-auth.ts";
 import { NATIVE_PLAN_ACTOR_HEADER } from "./native-plannotator-proxy.ts";
 import type { PlanArchiveRouteDeps } from "./plan-archive-routes.ts";
@@ -23,7 +24,7 @@ function question({ prompt, selection }: Pick<Turn, "prompt" | "selection">) {
 }
 
 // Mirror the pinned editor's generation guard, including tombstones for discarded drafts.
-function draft(request: FastifyRequest, reply: FastifyReply, state: EditorState) {
+async function draft(request: FastifyRequest, reply: FastifyReply, state: EditorState, actor?: NativePlanHandle) {
   if (request.method === "GET") {
     return state.draft ? reply.send(state.draft)
       : reply.header("Plannotator-Draft-Generation", state.generation).code(204).send();
@@ -42,6 +43,8 @@ function draft(request: FastifyRequest, reply: FastifyReply, state: EditorState)
     state.draft = data;
   }
   state.generation = generation;
+  // Only accepted edits extend the editor's idle lease. The draft itself stays on the server.
+  await actor?.request({ method: "HEAD", path: "/api/plan" }).catch(() => undefined);
   return reply.code(204).send();
 }
 
@@ -72,14 +75,15 @@ export function registerPrivatePlanEditor(app: FastifyInstance, deps: EditorDeps
       const { artifact, task, markdown } = context;
       if (artifact.projectId !== task.project.id || isPlanAnnotationPending(artifact) ||
           !await isCurrentPendingPlanArtifact(store, artifact) || planHash(markdown) !== artifact.planHash) return false;
+      let actor: NativePlanHandle | undefined;
       if (planActors?.project.id === task.project.id) {
         if (planActors.project.pathWithNamespace !== task.project.pathWithNamespace) return false;
-        const actor = await planActors.get({ gitlabUserId: viewer.id, projectId: task.project.id, artifactId, planHash: artifact.planHash });
+        actor = await planActors.get({ gitlabUserId: viewer.id, projectId: task.project.id, artifactId, planHash: artifact.planHash });
         if (!actor || request.headers[NATIVE_PLAN_ACTOR_HEADER] !== actor.actorUid) return false;
       } else if (request.headers["x-ci-agent-plan-viewer"] !== String(viewer.id) || !plannotatorProxy?.getSession(artifactId)) {
         return false;
       }
-      return context;
+      return { ...context, actor };
     };
     const context = await access(user);
     if (context === undefined) return reply.code(404).send();
@@ -95,9 +99,11 @@ export function registerPrivatePlanEditor(app: FastifyInstance, deps: EditorDeps
       editors.delete(key);
     }
     editors.set(key, state);
-    if (isDraft) return draft(request, reply, state);
+    if (isDraft) return draft(request, reply, state, context.actor);
     const { chat } = state;
     if (request.method === "GET" && operation === "capabilities") {
+      // Older editors persist chat under the shared CLI session in browser storage.
+      if ((request.query as { planChat?: string }).planChat !== "1") return reply.send({ available: false, providers: [] });
       return reply.send({ available: true, defaultProvider: "dev-agent",
         providers: [{ id: "dev-agent", name: "dev-agent", label: "Dev Agent", capabilities: {}, models: [] }],
         chat: chat && { sessionId: chat.sessionId, turns: chat.turns },
@@ -105,8 +111,8 @@ export function registerPrivatePlanEditor(app: FastifyInstance, deps: EditorDeps
     }
     if (request.method !== "POST") return reply.code(404).send();
     if (operation === "session") {
-      if (chat?.active) return reply.code(409).send({ error: "请先停止当前回答。" });
-      state.chat = { sessionId: randomUUID(), turns: [] };
+      if (chat?.active || chat?.turns.length) return reply.code(409).send({ error: "另一个页面已有对话，请刷新后继续。" });
+      state.chat ??= { sessionId: randomUUID(), turns: [] };
       return reply.send({ sessionId: state.chat.sessionId });
     }
     const data = request.body;
@@ -136,6 +142,10 @@ export function registerPrivatePlanEditor(app: FastifyInstance, deps: EditorDeps
     const cancel = () => controller.abort();
     reply.raw.once("close", cancel);
     try {
+      if (context.actor) {
+        const live = await context.actor.request({ method: "HEAD", path: "/api/plan", signal });
+        if (live.statusCode !== 200 || signal.aborted) throw new Error();
+      }
       const history = chat.turns.map(turn => ({ prompt: question(turn), answer: turn.answer }));
       const answer = await planQuestion({ user, project: task.project, markdown, prompt: input, history, signal });
       if (!answer || signal.aborted) throw new Error();

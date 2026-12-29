@@ -88,6 +88,7 @@ const answers = [
   "每批只处理 500 条，可以缩短单次事务的时间。失败后最多重跑一批。",
   "从上次保存的游标之后继续。数据和游标一起提交，所以中断时未提交的那一批会重新执行。",
   "用原命令重新启动回填。",
+  "每次最多重跑 500 条，已提交的批次会跳过。",
 ];
 const pending = Promise.withResolvers<AbortSignal>();
 const handle = { actorUid, request: channel.request, async stop() { active = false; await channel.stop(); } };
@@ -119,7 +120,7 @@ const app = await createEnforceServerApp({
       return undefined;
     }
     if (turns.length === 4) throw new Error("private model failure");
-    return answers[2];
+    return answers[turns.length - 3];
   },
   statusReporter: { async reportQueued() { return "synthetic"; } },
   plannotatorProxy: local ? localProxy : undefined,
@@ -256,6 +257,8 @@ try {
   mark("ask about selection");
   const composer = await select(excerpt);
   await composer.fill(question);
+  const screenshot = `${process.env.RUNNER_TEMP}/plan-ask-${local ? "docker" : "substrate"}`;
+  await popover.screenshot({ path: screenshot + "-selection.png", animations: "disabled" });
   const [session] = await Promise.all([api("ai/session"), popover.getByRole("button", { name: /问一问|Ask AI/i }).click()]);
   const chat = page.locator("[data-ai-message]");
   await chat.getByText(answers[0], { exact: true }).waitFor();
@@ -271,7 +274,9 @@ try {
   await chat.getByText(answers[1], { exact: true }).waitFor();
   assert.ok(turns[1].prompt.includes(followUp));
   assert.deepEqual(turns[1].history, [{ prompt: turns[0].prompt, answer: answers[0] }]);
-  await page.screenshot({ path: `${process.env.RUNNER_TEMP}/plan-ask-${local ? "docker" : "substrate"}.png`, animations: "disabled" });
+  await page.screenshot({ path: screenshot + ".png", animations: "disabled" });
+  await page.locator('aside[data-annotation-panel="true"]').filter({ has: page.getByPlaceholder(/针对计划/) })
+    .screenshot({ path: screenshot + "-chat.png", animations: "disabled" });
 
   mark("cancel, fail and retry");
   await ask(retry);
@@ -302,6 +307,15 @@ try {
   await chat.getByText(answers[0], { exact: true }).waitFor();
   await chat.getByText(answers[2], { exact: true }).waitFor();
   assert.equal(turns.length, 5, "reload must not generate another answer");
+  mark("continue the restored chat and clear it separately from annotations");
+  await ask("按之前选中的批次大小，最多重跑多少条？");
+  await chat.getByText(answers[3], { exact: true }).waitFor();
+  assert.deepEqual(turns[5].history, [0, 1, 4].map((turn, i) => ({ prompt: turns[turn].prompt, answer: answers[i] })));
+  assert.equal(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.startsWith("plannotator-ai-chat:editor:"))), false);
+  const [cleared] = await Promise.all([api("ai/clear"), page.locator("[data-ai-new-chat]").click()]);
+  assert.equal(cleared.status(), 200);
+  await chat.first().waitFor({ state: "hidden" });
+  assert.equal(turns.length, 6);
   await page.getByRole("button", { name: "收起问一问", exact: true }).click();
   assert.equal(await readFile(source, "utf8"), markdown);
   const current = await store.getLatestIssuePlanArtifact(project.id, 7);
@@ -354,7 +368,7 @@ try {
   assert.equal(enqueued.length, 1);
   if (!local) assert.equal(externalAnnotationRequests, 0);
   assert.equal(escaped.size, 0, JSON.stringify([...escaped]));
-  console.log("Real editor", local ? "local CLI" : "mTLS Actor", "pending archive, rejection, two annotations, revision and expiry passed", bytes);
+  console.log("Real editor", local ? "local CLI" : "mTLS Actor", "private chat, reload, follow-up, clear, two annotations, revision and expiry passed", bytes);
 } catch (error) {
   for (const context of browser.contexts()) for (const page of context.pages()) {
     console.error("Synthetic editor at failure", phase, await page.locator("body").innerText().catch(() => "unavailable"));
