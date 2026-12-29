@@ -109,7 +109,7 @@ try {
   ].join("\n");
   let cliEvidence: string[] = [];
   const evidence = await verifyToolScenario(backend, {
-    image, helmImage, pullCredential, network, installLint,
+    kind: "docker", image, helmImage, pullCredential, network, installLint,
     async disconnect() {
       // Both independent projects finish installing before the one synthetic feed goes away.
       cliEvidence = await verifyProjectRun(backend, { cli, image, pullCredential, network, installLint, signal,

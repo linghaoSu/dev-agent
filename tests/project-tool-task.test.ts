@@ -212,18 +212,20 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     expect(leases.size).toBe(0);
   });
 
-  it("reports a preparation deadline without claiming a command exit or a fallback attempt", async () => {
+  it.each([false, true])("reports only attempted environments on a preparation deadline (fallback reached: %s)", async fallback => {
     const { session, backend, run, log, leases } = setup(kind);
     const controller = new AbortController();
+    if (fallback) vi.mocked(backend.prepare).mockRejectedValueOnce(new Error("private primary details"));
     vi.mocked(backend.prepare).mockImplementationOnce(async () => {
       controller.abort(new DOMException("private timeout details", "TimeoutError"));
       throw new Error("private backend details");
     });
     const result = await session.run({ ...check, fallback: "compat" }, controller.signal);
-    const message = "未验证 go make go-lint 环境准备超时，命令未启动。";
+    const message = fallback ? "未验证 go 准备失败，compat make go-lint 环境准备超时，命令未启动。"
+      : "未验证 go make go-lint 环境准备超时，命令未启动。";
     expect(result).toEqual({ stdout: "", stderr: message + "\n", exitCode: 125 });
     expect(log.mock.calls).toEqual([["[project-run] " + message]]);
-    expect(backend.resolve).toHaveBeenCalledTimes(1);
+    expect(backend.resolve).toHaveBeenCalledTimes(fallback ? 2 : 1);
     expect(run).not.toHaveBeenCalled();
     await session.close();
     expect(leases.size).toBe(0);

@@ -272,7 +272,8 @@ export function createProjectToolTask(input: Execution) {
       }
       if (signal.aborted) {
         const reason = signal.reason?.name === "TimeoutError" ? "超时" : "已取消";
-        return fail(env.name + " " + label + " 环境准备" + reason + "，命令未启动。");
+        const prior = attempted.length > 1 ? attempted[0] + " 准备失败，" : "";
+        return fail(prior + env.name + " " + label + " 环境准备" + reason + "，命令未启动。");
       }
       if (env !== selected || !alternate) await log(env.name + " 准备失败。");
     }

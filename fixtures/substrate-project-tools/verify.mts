@@ -111,7 +111,7 @@ try {
   };
   process.env.FIXTURE_SECRET = "synthetic";
   const evidence = await verifyToolScenario(backend, {
-    image: registry + "/fixture/go:current", helmImage: registry + "/fixture/helm:current",
+    kind: "substrate", image: registry + "/fixture/go:current", helmImage: registry + "/fixture/helm:current",
     installLint: [
       "curl --fail --silent --max-time 30 http://" + host + ":8080/lint.deb -o /tmp/lint.deb",
       "dpkg -i /tmp/lint.deb",
