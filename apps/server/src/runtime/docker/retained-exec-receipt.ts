@@ -115,7 +115,7 @@ export function createRetainedExecReceipts(root: string, engine: RetainedExecEng
         retainedExecCommandHash([execution.ProcessConfig.entrypoint, ...execution.ProcessConfig.arguments]) !== binding.commandHash) {
       throw new Error("Retained exec Engine identity changed");
     }
-    if (execution.Running) return undefined;
+    if (execution.Running !== false) return undefined;
     if (!Number.isInteger(execution.ExitCode) || execution.ExitCode < 0 || execution.ExitCode > 255) {
       throw new Error("Retained exec exit is unconfirmed");
     }
@@ -124,6 +124,7 @@ export function createRetainedExecReceipts(root: string, engine: RetainedExecEng
 
   return {
     version,
+    inspectExit,
     /** Only the trusted observer that received complete attached Engine output may publish. */
     async publish(binding: RetainedExecBinding, output: ExecOutput, observedExitCode?: number,
       redactor?: Parameters<ObserveBoundRetainedExec>[1]): Promise<void> {

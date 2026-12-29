@@ -14,7 +14,7 @@ import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { reconcileRetainedDockerReportRetries } from "../apps/server/src/reconciliation.ts";
 import { createDockerCredentialProbeOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "../apps/server/src/runtime/docker/credential-reservation.ts";
-import { createDockerMrWorkspaceFence, lockDockerMrWorkspace } from "../apps/server/src/runtime/docker/mr-workspace-fence.ts";
+import { createDockerMrWorkspaceFence, lockDockerMrWorkspace, type DockerWriterStopped } from "../apps/server/src/runtime/docker/mr-workspace-fence.ts";
 import { authorizeSubstrateCodexModel } from "../apps/server/src/runtime/substrate/review-model-binding.ts";
 import { enforceLaunchGate } from "./helpers/enforce-fixture.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
@@ -138,6 +138,67 @@ integration("Native credential ownership in PostgreSQL", () => {
     expect(retry.release).toBeDefined();
     await retry.release!();
     expect(await first.axCredentialReservation.count()).toBe(0);
+  });
+
+  async function failedMrWriter(legacy = false) {
+    const store = new PrismaTaskStore(first);
+    const runOwner = randomUUID(), headSha = "a".repeat(40), containerName = "ci-agent-mr-1-22";
+    const task = await store.createTask({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", agent: "codex",
+      project: { id: 1, pathWithNamespace: "test/docker" }, mergeRequest: { iid: 22, sourceBranch: "feature", targetBranch: "main" },
+      containerId: containerName, workspacePath: root, headSha, generation: 1, payload: { approvedPlan: {} } });
+    await store.claimProcessTask({ taskId: task.id, runOwner, now: new Date().toISOString(),
+      claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "EXECUTING" });
+    expect(await createDockerMrWorkspaceFence(first)(task, runOwner)).toBeDefined();
+    const intent = { taskId: task.id, runOwner, headSha, containerName, workspacePath: root,
+      containerId: "d".repeat(64), imageId: "sha256:" + "e".repeat(64),
+      ...(!legacy && { serverPublishedMr: true as const, engineId: "fixture-engine", execId: "3".repeat(64), commandHash: "4".repeat(64) }) };
+    expect(await store.recordDockerRetainedExecution(intent)).toBe(true);
+    await store.updateTask(task.id, { status: legacy ? "FAILED" : "CANCELLED", completedAt: new Date().toISOString() });
+    return { store, intent, key: "docker-mr-worker:" + runOwner };
+  }
+
+  it.each([true, false])("unblocks the same MR review only after confirming the stopped writer (legacy=%s)", async legacy => {
+    const { store, intent } = await failedMrWriter(legacy);
+    const { task, owner } = await claimed("review", 22);
+    const fence = createDockerMrWorkspaceFence(second);
+    const probe = vi.fn<DockerWriterStopped>().mockResolvedValue(true);
+    await reconcileDockerCredentialReservations(second, probe);
+    expect(probe).not.toHaveBeenCalled(); // The original claim is still live.
+    await store.updateTask(intent.taskId, { runOwner: undefined, runClaimUntil: undefined });
+    probe.mockRejectedValueOnce(new Error("Engine offline")).mockResolvedValueOnce(false);
+    for (let i = 0; i < 2; i++) {
+      await reconcileDockerCredentialReservations(second, probe);
+      expect(await fence(task, owner)).toBeUndefined();
+    }
+    await reconcileDockerCredentialReservations(second, probe);
+    expect(probe).toHaveBeenCalledWith(intent);
+    const release = await fence(task, owner);
+    expect(release).toBeDefined();
+    await release!();
+    expect(await first.axCredentialReservation.count()).toBe(0);
+  });
+
+  it("rechecks the retained execution after probing Docker outside the MR lock", async () => {
+    const { store, intent, key } = await failedMrWriter(true);
+    await store.updateTask(intent.taskId, { runOwner: undefined, runClaimUntil: undefined });
+    await reconcileDockerCredentialReservations(second, async () => {
+      await first.task.update({ where: { id: intent.taskId }, data: {
+        dockerRetainedExecutionJson: { ...intent, containerId: "f".repeat(64) },
+      } });
+      return true;
+    });
+    expect(await first.axCredentialReservation.findUnique({ where: { key } })).not.toBeNull();
+  });
+
+  it("accepts a saved stop only for the bound implementation attempt", async () => {
+    const { store, intent, key } = await failedMrWriter();
+    await store.updateTask(intent.taskId, { runClaimUntil: new Date(0).toISOString() });
+    for (const owner of [randomUUID(), intent.runOwner]) {
+      await first.$executeRaw`UPDATE "Task" SET "payloadJson" = "payloadJson" || jsonb_build_object('mrStopped', ${owner}::text)
+        WHERE id = ${intent.taskId}`;
+      await reconcileDockerCredentialReservations(second);
+      expect(await first.axCredentialReservation.count({ where: { key } })).toBe(owner === intent.runOwner ? 0 : 1);
+    }
   });
 
   it("hands off a confirmed stopped MR writer once and retires it after a recovered publication", async () => {

@@ -31,6 +31,8 @@ on:
       - 'apps/server/src/worker-support/task-run-state.ts'
       - 'apps/server/src/task-control-runtime.ts'
       - 'apps/server/src/runtime/docker/task-runtime.ts'
+      - 'apps/server/src/runtime/docker/credential-reservation.ts'
+      - 'apps/server/src/runtime/docker/mr-workspace-fence.ts'
       - 'apps/server/src/runtime/docker/retained-exec-receipt.ts'
       - 'apps/server/src/runtime/docker/retained-exec-assembly.ts'
       - 'apps/server/src/runtime/docker/retained-exec-capture*.ts'
