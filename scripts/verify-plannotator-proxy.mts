@@ -54,8 +54,10 @@ const source = dir + "/source.md";
 const selections = ["先在灰度分区核对新旧字段。", "观察期内保留原字段，必要时切回。"];
 const comments = ["请补充灰度验收指标。", "哪些情况需要回滚？"];
 const excerpt = "每批回填 500 条，成功后保存游标。";
+const codeSample = "const batchSize = 500;";
 const markdown = [
   "# 历史订单回填计划", "## 灰度验证", selections[0], "## 分批回填", excerpt,
+  ["```typescript", codeSample, "```"].join("\n"),
   "按订单 ID 升序处理。数据写入与游标更新在同一事务中提交。", "## 观察与回退", selections[1],
 ].join("\n\n") + "\n";
 const planHash = createHash("sha256").update(markdown).digest("hex");
@@ -175,7 +177,7 @@ try {
     const url = new URL(route.request().url());
     // Promotional media is outside the plan transport; keep this scenario offline.
     if (route.request().method() === "GET" && announcementMedia.has(url.href)) return route.abort();
-    if (url.origin !== origin || url.pathname.startsWith("/api/")) {
+    if (url.origin !== origin || url.pathname.startsWith("/api/") || url.pathname.startsWith("/assets/")) {
       escaped.add(url.origin + url.pathname);
       return route.abort();
     }
@@ -209,6 +211,11 @@ try {
   mark("appearance choice");
   await page.getByRole("dialog").getByRole("button", { name: "Continue", exact: true }).click();
   await page.locator("[data-terminal-tools-announcement-dialog]").getByRole("button", { name: "Got it", exact: true }).click();
+  mark("highlight the plan's TypeScript example");
+  const code = page.locator("pre > code.pn-code.language-typescript").first();
+  await code.scrollIntoViewIfNeeded();
+  await code.locator('span[style*="color"]').first().waitFor();
+  assert.equal((await code.textContent())?.trim(), codeSample);
   if (!local) {
     mark("deny approval");
     await approve.click({ trial: true });
