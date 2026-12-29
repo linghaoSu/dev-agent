@@ -96,8 +96,17 @@ export async function verifyProjectRun(backend: ProjectToolBackend, input: {
           assert.match(report, /golangci-lint 1\.0 fixture sha256:[0-9a-f]{64}/);
           await input.disconnect();
           assert.equal(await invoke("--", "golangci-lint", "run"), "main.go ok\n");
-          await invoke("--env", "go", "--", "gofmt", "-w", "main.go");
+          await assert.rejects(invoke("--", "sh", "-ec", "touch /tmp/task-marker; fixture-fmt -l main.go"), { code: 127 });
+          const second = await invoke("install", "--env", "go", "--tool", "fixture-fmt",
+            "--version", "1.27", "--source", "base-image", "--", "/bin/sh", "-ec", [
+              "test ! -e /work/main.go; test ! -e /tmp/task-marker",
+              'test "$(golangci-lint version)" = 1.0',
+              'install -m 0755 "$(command -v gofmt)" /usr/local/bin/fixture-fmt',
+            ].join("\n"));
+          assert.match(second, /fixture-fmt 1\.27 base-image sha256:[0-9a-f]{64}/);
+          await invoke("--env", "go", "--", "fixture-fmt", "-w", "main.go");
         } else {
+          assert.equal(await invoke("--", "fixture-fmt", "-l", "main.go"), "");
           assert.equal(await invoke("--", "golangci-lint", "run"), "main.go ok\n");
           await invoke("--", "sh", "-ec", "rm main.go; touch generated");
           await assert.rejects(readFile(checkout + "/generated"), { code: "ENOENT" });
@@ -105,12 +114,15 @@ export async function verifyProjectRun(backend: ProjectToolBackend, input: {
           assert.ok(evidence.some(line => line.startsWith(id) && line.includes("缓存命中")));
         }
         const inventory = JSON.parse(await invoke("list")).environments[0].installed;
-        assert.deepEqual(inventory, [{ tool: "golangci-lint", version: "1.0", source: "fixture", digest: rows[0].installs[0].digest }]);
+        assert.equal(rows.length, 3);
+        assert.deepEqual(inventory, [
+          { tool: "golangci-lint", version: "1.0", source: "fixture", digest: rows[1].installs[0].digest },
+          { tool: "fixture-fmt", version: "1.27", source: "base-image", digest: rows[0].installs[1].digest },
+        ]);
         assert.equal(await readFile(path, "utf8"), formatted);
         assert.equal((await git("show", ":main.go")).stdout, staged);
-        assert.equal(rows.length, 2);
       } finally {
-        close();
+        await close();
         await task.close();
       }
     }

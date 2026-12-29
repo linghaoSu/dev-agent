@@ -148,9 +148,9 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
   type Actor = Awaited<ReturnType<typeof launch>>;
   const transient = new Map<string, { actor: Actor; taskId: string; writable: boolean; borrowed: boolean }>();
 
-  async function restored({ id, scope, signal }: ProjectToolReference, offline: boolean) {
+  async function restored({ id, scope, signal }: ProjectToolReference, offline: boolean, knownTemplate?: SubstrateMetadata) {
     const ref = { atespace, ...identity(id, scope) };
-    const template = await templateFor(scope, signal);
+    const template = knownTemplate ?? await templateFor(scope, signal);
     if (template.uid !== ref.templateUid) throw new Error("Project tool template changed");
     const source = assertTag(await control.getTag(ref, signal), ref, template.uid);
     return { actor: await launch(template, signal, offline, source), proof: marker(source) };
@@ -201,42 +201,67 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
         throw new Error("Project tool registry manifest unavailable");
       }
     },
-    async prepare({ baseId, scope, script, verify, tools = [], signal }) {
+    async prepare({ baseId, scope, script, verify, tools = [], signal, parent }) {
       if (baseId !== pinned(scope.image, scope.baseDigest)) throw new Error("Project tool base changed");
       const template = await templateFor(scope, signal);
       const tagRef = { atespace, name: prefix(scope) + randomBytes(16).toString("hex") };
       const proof = marker(tagRef);
-      const producer = await launch(template, signal, false);
-      let missReason = "ROOTFS 快照不可用，已在本次任务重新预热";
-      try {
-        const bytes = await producer.channel.warm(proof, script, signal);
+      const fullScript = parent?.fullScript ?? script;
+      let producer: Actor | undefined;
+      let inheritedBytes = 0;
+      if (parent) {
+        const previous = { ...scope, version: parent.version };
+        identity(parent.id, previous);
+        if (transient.has(parent.id) || !Number.isSafeInteger(parent.bytes) || parent.bytes < 0) {
+          throw new Error("Invalid project tool parent");
+        }
         try {
-          const saved = await control.checkpointActor(producer.metadata, signal);
+          // Clone only a leased private Tag, never the active task Actor.
+          // The host consumes the predecessor proof before installing the delta.
+          const copy = await restored({ id: parent.id, scope: previous, signal }, false, template);
+          producer = copy.actor;
+          inheritedBytes = parent.bytes + await producer.channel.warm(proof, script, signal, copy.proof);
+          if (!Number.isSafeInteger(inheritedBytes)) throw new Error("Invalid project tool footprint");
+        } catch {
+          await producer?.close();
+          signal.throwIfAborted();
+          producer = undefined;
+        }
+      }
+      const rebuilt = Boolean(parent && !producer);
+      const source = producer ?? await launch(template, signal, false);
+      let missReason = "ROOTFS 快照不可用，已在本次任务重新预热";
+      let attemptedCopy = false;
+      try {
+        const bytes = producer ? inheritedBytes : await source.channel.warm(proof, fullScript, signal);
+        try {
+          const saved = await control.checkpointActor(source.metadata, signal);
           const current = saved.status.snapshots?.find(s => s.generation === saved.status.lastAssignedGeneration);
           if (current?.fidelity !== rootfs) throw new Error("ROOTFS checkpoint unavailable");
+          attemptedCopy = true;
           const tag = await control.createPrivateRootfsTag(tagRef, saved.metadata, template.uid, signal);
           const id = [tagRef.name, tag.metadata.uid, template.uid].join(":");
           missReason = "ROOTFS 恢复验证失败，已在本次任务重新预热";
           const digests = await coldVerify({ id, scope, signal }, verify, tools);
-          return { id, bytes, digests };
+          return { id, bytes, digests, ...(rebuilt && { missReason: "父版本恢复失败，已从基础镜像重新预热" }) };
         } catch {
           // A rejected copy can still exist remotely. Only delete this exact
           // producer's uniquely named copy, using its native UID and revision.
           const bounded = cleanup();
-          const failed = await control.getTag(tagRef, bounded);
-          if (failed?.sourceActor.name === producer.metadata.name && failed.sourceActor.atespace === atespace &&
-              (!failed.status?.sourceActorUid || failed.status.sourceActorUid === producer.metadata.uid)) {
+          const failed = attemptedCopy ? await control.getTag(tagRef, bounded) : undefined;
+          if (failed?.sourceActor.name === source.metadata.name && failed.sourceActor.atespace === atespace &&
+              (!failed.status?.sourceActorUid || failed.status.sourceActorUid === source.metadata.uid)) {
             await control.deleteTag(failed.metadata, bounded);
           }
           signal.throwIfAborted();
         }
-      } finally { await producer.close(); }
+      } finally { await source.close(); }
 
       // VOLUME and failed restores are never published. Rebuild in a fresh
       // private Actor and hold it only for the task that requested the tools.
       const actor = await launch(template, signal, false);
       try {
-        const bytes = await actor.channel.warm(proof, script, signal);
+        const bytes = await actor.channel.warm(proof, fullScript, signal);
         const digests = await actor.channel.verify(proof, verify, tools, signal);
         const id = [tagRef.name, actor.metadata.uid, template.uid].join(":");
         transient.set(id, { actor, taskId: scope.taskId, writable: scope.writable, borrowed: false });
@@ -250,7 +275,7 @@ export function createSubstrateProjectTools(options: Options): ProjectToolBacken
       if (transient.has(ref.id)) return false;
       try {
         const actual = await coldVerify(ref, verify, tools);
-        return isDeepStrictEqual(actual, digests ?? {});
+        return !digests || isDeepStrictEqual(actual, digests);
       } catch {
         ref.signal.throwIfAborted();
         return false;

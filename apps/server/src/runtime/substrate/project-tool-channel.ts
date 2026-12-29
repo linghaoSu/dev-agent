@@ -75,8 +75,8 @@ export function projectToolChannel(endpoint: SessionActorEndpoint, actor: Substr
         }
       }
     },
-    async warm(marker: string, script: string, signal: AbortSignal) {
-      const { bytes } = await call<{ bytes: number }>("warm", { marker, script }, signal);
+    async warm(marker: string, script: string, signal: AbortSignal, parentMarker?: string) {
+      const { bytes } = await call<{ bytes: number }>("warm", { marker, script, parentMarker }, signal);
       if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid project tool footprint");
       return bytes;
     },

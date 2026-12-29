@@ -646,7 +646,7 @@ try {
     }
   } finally {
     testApis?.close();
-    closeProjectTools?.();
+    await closeProjectTools?.();
     activityReader?.stop();
     const previewDone = stopPreview?.().catch(() => undefined);
     await seal?.close();

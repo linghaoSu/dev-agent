@@ -90,12 +90,14 @@ const additionalReviewsSchema = z.array(reviewOptions.pick({
   : Boolean(route.gitlabCredentialUri) && route.largeReviewScratch === undefined, "Pack checkout excludes GitLab credentials, indexes and external previews. Large checkout requires a pack source.")).max(64);
 
 const absoluteFile = z.string().refine(path => isAbsolute(path) && !/[\0\r\n]/.test(path));
-const sessionOptions = z.object({
+const routerOptions = z.object({
   routerOrigin: z.string().refine(origin => {
     const url = URL.parse(origin);
     return url?.protocol === "https:" && url.origin === origin;
   }),
   routerCaFile: absoluteFile, routerCertFile: absoluteFile, routerKeyFile: absoluteFile,
+}).strict();
+const sessionOptions = routerOptions.extend({
   capabilityKeyFile: absoluteFile,
   turnSelection: z.object({ sessionImage: pinnedImage }).strict().optional(),
   images: sessionImages,
@@ -104,20 +106,21 @@ const sessionOptions = z.object({
 export type SubstrateAdditionalReview = z.infer<typeof additionalReviewsSchema>[number];
 export type SubstrateSessionOptions = z.infer<typeof sessionOptions>;
 
-export async function readSubstrateSessionRouter(settings: SubstrateSessionOptions) {
-  async function readEndpoint() {
-    try {
-      const [ca, cert, key] = await Promise.all([
-        readFile(settings.routerCaFile), readFile(settings.routerCertFile),
-        settings.routerKeyFile === settings.routerCertFile ? undefined : readFile(settings.routerKeyFile),
-      ]);
-      if (!ca.length || !cert.length || key?.length === 0) throw new Error("Invalid Session TLS files");
-      return { origin: settings.routerOrigin, tls: { ca, cert, key: key ?? cert } };
-    } catch {
-      throw new Error("Substrate Session router credentials could not be loaded");
-    }
+export async function readSubstrateRouterEndpoint(settings: z.infer<typeof routerOptions>) {
+  try {
+    const [ca, cert, key] = await Promise.all([
+      readFile(settings.routerCaFile), readFile(settings.routerCertFile),
+      settings.routerKeyFile === settings.routerCertFile ? undefined : readFile(settings.routerKeyFile),
+    ]);
+    if (!ca.length || !cert.length || key?.length === 0) throw new Error("Invalid router TLS files");
+    return { origin: settings.routerOrigin, tls: { ca, cert, key: key ?? cert } };
+  } catch {
+    throw new Error("Substrate router credentials could not be loaded");
   }
+}
 
+export async function readSubstrateSessionRouter(settings: SubstrateSessionOptions) {
+  const readEndpoint = () => readSubstrateRouterEndpoint(settings);
   try {
     // Validate on startup, then load projected certificates again for each new channel.
     const [capabilitySecret] = await Promise.all([readFile(settings.capabilityKeyFile), readEndpoint()]);
@@ -164,7 +167,8 @@ export type SubstrateViewHoverOptions = z.infer<typeof viewHoverOptions>;
 
 export function parseSubstrateDeploymentConfig(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
-  const { review, additionalReviews, scopedMrImplementation, session, dependencyScan, viewDiff, viewHover, ...cleanup } = value as Record<string, unknown>;
+  const { review, additionalReviews, scopedMrImplementation, session, projectToolRouter,
+    dependencyScan, viewDiff, viewHover, ...cleanup } = value as Record<string, unknown>;
   const selectedReview = review === undefined ? undefined : reviewOptions.parse(review);
   if ((selectedReview?.approvedMrImplementation || selectedReview?.approvedIssueImplementation)
     && selectedReview.model.provider !== "codex-native-oauth") {
@@ -234,6 +238,7 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
     ...(scoped ? { scopedMrImplementation: scoped } : {}),
     ...(selectedReview ? { review: selectedReview } : {}),
     ...(selectedSession ? { session: selectedSession } : {}),
+    ...(projectToolRouter === undefined ? {} : { projectToolRouter: routerOptions.parse(projectToolRouter) }),
     ...(dependencyScan === undefined ? {} : { dependencyScan: dependencyScanOptions.parse(dependencyScan) }),
     ...(viewDiff === undefined ? {} : { viewDiff: viewDiffOptions.parse(viewDiff) }),
     ...(viewHover === undefined ? {} : { viewHover: viewHoverOptions.parse(viewHover) }),

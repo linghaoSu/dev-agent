@@ -144,3 +144,29 @@ func TestHostBindsActorBeforeAcceptingCommands(t *testing.T) {
 		t.Fatal("host accepted a mismatched actor, capability or unverified command")
 	}
 }
+
+func TestRootfsProofRotatesOnUpgradeAndIsConsumedBeforeWorkspace(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "proof")
+	parent, child := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	controllerForClone := func() *controller { return &controller{markerFile: path} }
+	if _, err := controllerForClone().call(ctx, "warm", packet{Marker: parent}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controllerForClone().call(ctx, "warm", packet{Marker: child, ParentMarker: strings.Repeat("c", 64)}); err == nil {
+		t.Fatal("accepted a different parent")
+	}
+	if _, err := controllerForClone().call(ctx, "warm", packet{Marker: child, ParentMarker: parent}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controllerForClone().call(ctx, "verify", packet{Marker: parent}); err == nil {
+		t.Fatal("upgraded layer still has the parent proof")
+	}
+	opened := controllerForClone()
+	if _, err := opened.call(ctx, "verify", packet{Marker: child}); err != nil || !opened.verified {
+		t.Fatal("could not open child")
+	}
+	if _, err := controllerForClone().call(ctx, "warm", packet{Marker: parent, ParentMarker: child}); err == nil {
+		t.Fatal("a snapshot of a workspace Actor was accepted as an install source")
+	}
+}

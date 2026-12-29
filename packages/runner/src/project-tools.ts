@@ -64,7 +64,8 @@ export interface ProjectToolReference {
 export interface ProjectToolBackend {
   resolve(input: { image: string; pullCredential?: ProjectToolPullCredential; signal: AbortSignal }):
     Promise<{ digest: string; baseId: string }>;
-  prepare(input: { baseId: string; scope: ProjectToolScope; script: string; verify: string; tools?: string[]; signal: AbortSignal }):
+  prepare(input: { baseId: string; scope: ProjectToolScope; script: string; verify: string; tools?: string[]; signal: AbortSignal;
+    parent?: { id: string; version: string; bytes: number; fullScript: string } }):
     Promise<ProjectToolArtifact>;
   verify(input: ProjectToolReference & { verify: string; tools?: string[]; digests?: Record<string, string> }): Promise<boolean>;
   open(input: ProjectToolReference): Promise<ProjectToolSession>;

@@ -132,7 +132,7 @@ integration.each(["docker", "substrate"] as const)("Project tool cache on %s", b
       cache.publish(partition, "base", [], lease(install.tool), version(install.tool, [install]))));
     expect(outcomes.filter(Boolean)).toHaveLength(1);
     const winner = installs[outcomes.indexOf(true)];
-    expect(await cache.list("base")).toEqual([{ id: winner.tool, artifact: "artifact-" + winner.tool, installs: [winner] }]);
+    expect(await cache.list("base")).toEqual([{ id: winner.tool, artifact: "artifact-" + winner.tool, bytes: 10, installs: [winner] }]);
     expect(await db.projectToolLease.count()).toBe(1);
 
     expect(await cache.publish(partition, "base", [winner.tool], lease("merged"), version("merged", installs))).toBe(true);

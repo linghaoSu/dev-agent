@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -13,12 +14,11 @@ import (
 	"time"
 )
 
-const markerFile = "/.dev-agent-rootfs"
-
 type packet struct {
-	ActorUID string `json:"actorUid"`
-	Marker   string `json:"marker"`
-	Script   string `json:"script"`
+	ActorUID     string `json:"actorUid"`
+	Marker       string `json:"marker"`
+	ParentMarker string `json:"parentMarker,omitempty"`
+	Script       string `json:"script"`
 	verification
 	request
 }
@@ -27,6 +27,7 @@ type packet struct {
 // controller binds the ephemeral capability before running any project code.
 type controller struct {
 	uid        string
+	markerFile string
 	lock       sync.Mutex
 	capability string
 	warmed     bool
@@ -68,6 +69,24 @@ func freeBytes() int64 {
 	return int64(fs.Bfree) * fs.Bsize
 }
 
+// Consume the proof before any project verification or execution. A later
+// snapshot of a workspace Actor can never masquerade as a clean parent.
+func (c *controller) consumeMarker(expected string) error {
+	if len(expected) != 64 {
+		return invalid
+	}
+	f, err := os.OpenFile(c.markerFile, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 65))
+	if err != nil || string(data) != expected {
+		return invalid
+	}
+	return os.Remove(c.markerFile)
+}
+
 func (c *controller) call(ctx context.Context, op string, p packet) (any, error) {
 	switch op {
 	case "ready":
@@ -77,13 +96,20 @@ func (c *controller) call(ctx context.Context, op string, p packet) (any, error)
 			return nil, invalid
 		}
 		c.warmed = true
+		if p.ParentMarker != "" {
+			if p.ParentMarker == p.Marker || c.consumeMarker(p.ParentMarker) != nil {
+				return nil, invalid
+			}
+		} else if _, err := os.Lstat(c.markerFile); !os.IsNotExist(err) {
+			return nil, invalid
+		}
 		before := freeBytes()
 		if err := script(ctx, "/", p.Script, true); err != nil {
 			return nil, err
 		}
 		// This proof lives outside volumes. An unnoticed cold fallback or
 		// a VOLUME restore cannot satisfy it, even for an empty warmup.
-		f, err := os.OpenFile(markerFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
+		f, err := os.OpenFile(c.markerFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 		if err != nil {
 			return nil, err
 		}
@@ -91,8 +117,7 @@ func (c *controller) call(ctx context.Context, op string, p packet) (any, error)
 		closeErr := f.Close()
 		return map[string]int64{"bytes": max(1, before-freeBytes())}, errors.Join(err, closeErr)
 	case "verify":
-		marker, err := os.ReadFile(markerFile)
-		if err != nil || len(p.Marker) != 64 || string(marker) != p.Marker || c.verified {
+		if c.verified || c.consumeMarker(p.Marker) != nil {
 			return nil, invalid
 		}
 		proof, err := verify(ctx, p.verification)
@@ -113,7 +138,7 @@ func serve(ctx context.Context) error {
 	}
 	server := &http.Server{
 		Addr:              "0.0.0.0:80",
-		Handler:           &controller{uid: strings.TrimSpace(string(raw))},
+		Handler:           &controller{uid: strings.TrimSpace(string(raw)), markerFile: "/.dev-agent-rootfs"},
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       2 * time.Minute,
 		IdleTimeout:       time.Minute,

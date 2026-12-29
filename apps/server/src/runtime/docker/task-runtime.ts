@@ -270,14 +270,18 @@ export function createDockerTaskRuntime(
     const mount = await toolMount(retained?.containerName ?? runOwner);
     const name = randomBytes(16).toString("hex") + ".sock";
     const close = await serveProjectTools(path.join(mount.source, name),
-      (body, signal) => tools.run(task.id, runOwner, "docker", body, signal));
+      (body, signal) => tools.run(task.id, runOwner, "docker", body, signal)).catch(() => undefined);
     try {
+      if (!close) {
+        await store.addLog(task.id, "system", "[project-run] 未验证 项目工具通信不可用。");
+        return await runtime.startTask(input);
+      }
       return await runtime.startTask({ ...input, options: {
         ...options, env: { ...options.env, CI_AGENT_PROJECT_TOOL_SOCKET: destination + "/" + name },
         ...(!retained && { volumeMounts: [...(options.volumeMounts ?? []), mount] }),
       } });
     } finally {
-      close();
+      await close?.();
       if (!retained) await rmdir(mount.source).catch(() => undefined);
     }
   } };

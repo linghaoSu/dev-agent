@@ -1,6 +1,8 @@
 import { once } from "node:events";
-import { chmod } from "node:fs/promises";
+import { constants } from "node:fs";
+import { chmod, open } from "node:fs/promises";
 import { createServer } from "node:http";
+import { basename, dirname } from "node:path";
 
 export const projectToolLimit = 48 * 1024 * 1024;
 
@@ -30,16 +32,23 @@ export async function serveProjectTools(path: string, send: (body: unknown, sign
       busy = false;
     }
   });
-  server.listen(path);
-  await once(server, "listening");
+  // Use the same short Linux bind path as the task browser for deep workspace roots.
+  const dir = process.platform === "linux" && Buffer.byteLength(path) >= 108
+    ? await open(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) : undefined;
+  const bindPath = dir ? "/proc/self/fd/" + dir.fd + "/" + basename(path) : path;
+  const close = async () => {
+    const done = new Promise<void>(resolve => server.close(() => resolve()));
+    server.closeAllConnections();
+    await done;
+    await dir?.close();
+  };
   try {
-    await chmod(path, 0o666);
+    server.listen(bindPath);
+    await once(server, "listening");
+    await chmod(bindPath, 0o666);
+    return close;
   } catch (err) {
-    server.close();
+    await close();
     throw err;
   }
-  return () => {
-    server.close();
-    server.closeAllConnections();
-  };
 }

@@ -51,6 +51,11 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
 const recipe = ({ tool, version, source, argv }: ToolRecipe): ToolRecipe => ({ tool, version, source, argv });
 const same = (a: ToolRecipe[], b: ToolRecipe[]) => hash(a.map(recipe)) === hash(b.map(recipe));
+const probe = (tools: string[]) =>
+  ["set -e", ...tools.map(name => "command -v " + quote(name) + " >/dev/null"), ":"].join("\n");
+const installScript = (tools: ToolRecipe[], prewarm = "") =>
+  ["set -e", prewarm, ...tools.map(i => i.argv.map(quote).join(" ")), ":"].join("\n");
+class ChangedToolError extends Error {}
 
 export function chooseInstalls(versions: { installs: ToolRecipe[] }[], preferred: Record<string, string>, add?: ToolRecipe) {
   const chosen = new Map<string, ToolRecipe>();
@@ -61,7 +66,7 @@ export function chooseInstalls(versions: { installs: ToolRecipe[] }[], preferred
       chosen.set(install.tool, recipe(install));
     }
   }
-  if (add) chosen.set(add.tool, recipe(add));
+  if (add && chosen.get(add.tool)?.version !== add.version) chosen.set(add.tool, recipe(add));
   return [...chosen.values()];
 }
 
@@ -87,38 +92,52 @@ export function createProjectToolTask(input: Execution) {
     const base = { projectId: task.project.id, taskId: task.id, environment: env.name, writable, image: env.image,
       baseDigest: pinned.digest, dockerNetwork: input.dockerNetwork, pullCredential: pullCredential || undefined };
     const family = hash([partition, input.platform, env.name, env.image, pinned.digest, env.prewarm, env.pullCredentialId]);
-    const preferred = { ...use, ...settings.tools };
+    const preferred = { ...use, ...(add && { [add.tool]: add.version }), ...settings.tools };
     if (add && Object.hasOwn(preferred, add.tool) && preferred[add.tool] !== add.version) throw new Error("Pinned version");
+    const expected = new Map<string, string>();
     let retry: ToolRecipe[] | undefined;
     for (let attempt = 0; attempt < 4; attempt++) {
       signal.throwIfAborted();
       const versions = await cache.list(family);
-      const desired = chooseInstalls([...(retry ? [{ installs: retry }] : []),
-        ...versions, ...(current ? [current.version] : [])], preferred, add);
-      if (desired.length > 64 || Object.entries(use ?? {}).some(([k, v]) => !desired.some(t => t.tool === k && t.version === v))) {
+      const known = [...(current ? [current.version] : []), ...versions];
+      for (const row of known) {
+        for (const i of row.installs) expected.set(i.tool + "=" + i.version, i.digest);
+      }
+      const desired = chooseInstalls([...(retry ? [{ installs: retry }] : []), ...known], preferred, add);
+      if (desired.length > 64 || Object.keys(use ?? {}).some(k => !desired.some(t => t.tool === k && t.version === preferred[k]))) {
         throw new Error("Requested tool version unavailable");
       }
       if (current && same(current.version.installs, desired)) return current;
       const tools = desired.map(t => t.tool);
-      const verify = ["set -e", ...tools.map(name => "command -v " + quote(name) + " >/dev/null"), ":"].join("\n");
+      const verify = probe(tools);
       const lease: ToolLease = { id: randomUUID(), taskId: task.id, runOwner: input.runOwner };
-      const hit = !retry && versions.find(row => same(row.installs, desired));
-      const scope: ProjectToolScope = { ...base, version: hit ? hit.id : randomBytes(32).toString("hex") };
-      let version: ToolVersion;
-      let temporary = false;
-      let reason = retry ? "恢复失败，已重新预热" : "新版本";
-      if (hit) {
-        if (!await cache.acquire(partition, hit.id, lease)) continue;
-        const digests = Object.fromEntries(hit.installs.map(i => [i.tool, i.digest]));
-        if (!await backend.verify({ id: hit.artifact, scope, signal, tools, verify, digests }).catch(() => false)) {
+      // Never rebuild a previously verified prefix from its network sources just to add a tool.
+      const prior = !retry && versions.filter(row => row.installs.length <= desired.length &&
+        same(row.installs, desired.slice(0, row.installs.length))).sort((a, b) => b.installs.length - a.installs.length)[0];
+      const hit = prior && prior.installs.length === desired.length;
+      if (prior) {
+        if (!await cache.acquire(partition, prior.id, lease)) continue;
+        const names = prior.installs.map(i => i.tool);
+        const digests = Object.fromEntries(prior.installs.map(i => [i.tool, i.digest]));
+        if (!await backend.verify({ id: prior.artifact, scope: { ...base, version: prior.id }, signal,
+          tools: names, verify: probe(names), digests }).catch(() => false)) {
           await cache.release(lease, !signal.aborted);
           retry = desired;
           continue;
         }
-        version = hit;
+      }
+      const scope: ProjectToolScope = { ...base, version: hit ? prior.id : randomBytes(32).toString("hex") };
+      let version: ToolVersion;
+      let temporary = false;
+      let reason = retry ? "恢复失败，已重新预热" : "新版本";
+      if (hit) {
+        version = prior;
       } else {
-        const script = ["set -e", env.prewarm, ...desired.map(i => i.argv.map(quote).join(" ")), ":"].join("\n");
-        const artifact = await backend.prepare({ baseId: pinned.baseId, scope, script, verify, signal, tools });
+        const fullScript = installScript(desired, env.prewarm);
+        const parent = prior ? { id: prior.artifact, version: prior.id, bytes: prior.bytes, fullScript } : undefined;
+        const script = prior ? installScript(desired.slice(prior.installs.length)) : fullScript;
+        const artifact = await backend.prepare({ baseId: pinned.baseId, scope, script, verify, signal, tools, parent })
+          .finally(async () => { if (prior) await cache.release(lease); });
         temporary = !!artifact.temporary;
         if (artifact.missReason) reason = artifact.missReason;
         let kept = false;
@@ -126,12 +145,14 @@ export function createProjectToolTask(input: Execution) {
           const installs = desired.map(i => {
             const digest = artifact.digests?.[i.tool];
             if (!digest || !/^[0-9a-f]{64}$/.test(digest)) throw new Error("Tool digest unavailable");
+            const original = expected.get(i.tool + "=" + i.version);
+            if (original && digest !== original) throw new ChangedToolError();
             return { ...i, digest };
           });
-          version = { id: scope.version, artifact: artifact.id, installs };
+          version = { id: scope.version, artifact: artifact.id, bytes: artifact.bytes, installs };
           signal.throwIfAborted();
           if (!temporary && !await cache.publish(partition, family, versions.map(v => v.id), lease, {
-            ...version, image: env.image, environment: env.name, baseDigest: pinned.digest, bytes: artifact.bytes,
+            ...version, image: env.image, environment: env.name, baseDigest: pinned.digest,
           })) { retry = undefined; continue; }
           kept = true;
         } finally {
@@ -189,8 +210,11 @@ export function createProjectToolTask(input: Execution) {
       try {
         const ready = await obtain(selected, signal, undefined, recipe(cmd));
         const installed = ready.version.installs.find(t => t.tool === cmd.tool)!;
-        return { stdout: [cmd.tool, cmd.version, cmd.source, "sha256:" + installed.digest].join(" ") + "\n", stderr: "", exitCode: 0 };
-      } catch { return fail(selected.name + " 安装或验证失败，请检查软件源与版本。"); }
+        return { stdout: [cmd.tool, installed.version, installed.source, "sha256:" + installed.digest].join(" ") + "\n", stderr: "", exitCode: 0 };
+      } catch (err) {
+        return fail(selected.name + (err instanceof ChangedToolError ? " 补装改变了已有版本的内容，已丢弃本次结果。"
+          : " 安装或验证失败，请检查软件源与版本。"));
+      }
     }
     const alternate = settings.environments.find(env => env !== selected && env.name === (cmd.fallback ?? cmd.argv[0]));
     const command = cmd.argv[0].split("/").pop() || "command";

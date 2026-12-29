@@ -182,6 +182,25 @@ services:
 
 Provision `config.json` in the mounted directory with a pull-only credential in `auths["registry.example.invalid"].auth`. Keep the directory outside task workspaces and images. On Substrate, grant the nodes pull access separately. A Maintainer of project 42 can bind `team-pull` to images under `registry.example.invalid/team`. The console shows the ID and repository prefix only.
 
+### Substrate tool router
+
+Update the Manager and Runner image digests together. Each enabled review route needs an `images.codex` image containing `/usr/local/bin/project-tool-host`. The task Runner must provide `project-run`, and its Manager must support the project tool socket.
+
+To use tools without interactive Sessions, merge the following top-level field into the [Substrate deployment configuration](./substrate-external) alongside `review`. This mTLS router needs no Session images or capability key. When `projectToolRouter` is absent, tools use the configured Session router. Without either router, Substrate tools are unavailable.
+
+```json
+{
+  "projectToolRouter": {
+    "routerOrigin": "https://tools.example.invalid",
+    "routerCaFile": "/run/secrets/substrate/router-ca.pem",
+    "routerCertFile": "/run/secrets/substrate/router-client.pem",
+    "routerKeyFile": "/run/secrets/substrate/router-key.pem"
+  }
+}
+```
+
+Mount the files read-only on the Server. Use the HTTPS origin without a path and absolute paths inside the Server container. The Server checks that the configured files are readable at startup and reloads them for each new Actor channel. An explicit binding takes priority. Unreadable files block startup. Allow the router to reach the tool Actor on port 80 and grant the platform permission to create and delete private ROOTFS tags.
+
 ## Task browser {#task-browser}
 
 Task browsers use Playwright. For browser checks, [configure the Docker policy](./browser-preview) or a Playwright template on Substrate. Projects without a browser policy can still run static reviews. Configure the Docker browser HTTP proxy separately from model egress and the cluster gateway.

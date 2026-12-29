@@ -182,6 +182,25 @@ services:
 
 在挂载目录的 `config.json` 中为 `auths["registry.example.invalid"].auth` 配置仅有拉取权限的凭证。请将目录放在任务工作区之外，避免打入镜像。使用 Substrate 时还需单独为节点授予拉取权限。项目 42 的 Maintainer 可以为 `registry.example.invalid/team` 下的镜像绑定 `team-pull`。控制台只显示凭证 ID 和仓库前缀。
 
+### Substrate 工具路由
+
+请同步更新 Manager 和 Runner 镜像摘要。每条启用工具的评审路由都需要新版 `images.codex`，其中须包含 `/usr/local/bin/project-tool-host`。任务 Runner 须提供 `project-run`，对应的 Manager 须支持工具套接字。
+
+无需开启交互式 Session。将以下顶层字段与 `review` 并列写入 [Substrate 部署配置](./substrate-external)，仅需 mTLS 证书和密钥，无需配置 Session 镜像或能力密钥。省略 `projectToolRouter` 时复用已配置的 Session 路由。两者都没有时，Substrate 工具环境不可用。
+
+```json
+{
+  "projectToolRouter": {
+    "routerOrigin": "https://tools.example.invalid",
+    "routerCaFile": "/run/secrets/substrate/router-ca.pem",
+    "routerCertFile": "/run/secrets/substrate/router-client.pem",
+    "routerKeyFile": "/run/secrets/substrate/router-key.pem"
+  }
+}
+```
+
+请把凭证文件只读挂载到 Server。路由地址填写不带路径的 HTTPS 源，文件路径填写容器内绝对路径。Server 启动时检查文件可读性，每次为新 Actor 建立通道时重新读取。独立配置优先，指定的文件不可读时会阻止启动。请确保路由能访问工具 Actor 的 80 端口，并为平台授予创建和删除私有 ROOTFS 标签的权限。
+
 ## 任务浏览器 {#task-browser}
 
 任务浏览器统一使用 Playwright。需要页面验证时，请[配置 Docker 浏览器策略](./browser-preview)或 Substrate 的 Playwright 模板。没有浏览器策略的项目仍可执行静态审查。Docker 浏览器的 HTTP 正向代理与模型出口代理、集群出口网关各自配置。

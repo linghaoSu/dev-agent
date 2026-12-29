@@ -6,7 +6,7 @@ export type ToolPartition = { projectId: number; backend: "docker" | "substrate"
 export type ToolLease = { id: string; taskId: string; runOwner: string };
 export type ToolRecipe = { tool: string; source: string; version: string; argv: string[] };
 export type ToolInstall = ToolRecipe & { digest: string };
-export type ToolVersion = { id: string; artifact: string; installs: ToolInstall[] };
+export type ToolVersion = { id: string; artifact: string; bytes: number; installs: ToolInstall[] };
 export type ToolBudget = { maxBytes: number; idleDays: number };
 
 /** Keep DB critical sections short. All pulls, builds and artifact removals happen outside the transaction. */
@@ -20,9 +20,9 @@ export function createProjectToolCache(db: PrismaClient, key: Buffer | undefined
   return {
     async list(family: string): Promise<ToolVersion[]> {
       const rows = await db.projectToolVersion.findMany({ where: { family, retired: false },
-        select: { id: true, artifact: true, inventory: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] });
-      return rows.map(({ id, artifact, inventory }) => ({
-        id, artifact, installs: inventory ? JSON.parse(decrypt(inventory, key, Buffer.from(family + id))) as ToolInstall[] : [],
+        select: { id: true, artifact: true, bytes: true, inventory: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] });
+      return rows.map(({ id, artifact, bytes, inventory }) => ({
+        id, artifact, bytes: Number(bytes), installs: inventory ? JSON.parse(decrypt(inventory, key, Buffer.from(family + id))) as ToolInstall[] : [],
       }));
     },
 
@@ -38,7 +38,7 @@ export function createProjectToolCache(db: PrismaClient, key: Buffer | undefined
     },
 
     async publish(partition: ToolPartition, family: string, observed: string[], lease: ToolLease,
-      value: ToolVersion & Pick<ProjectToolScope, "environment" | "image" | "baseDigest"> & { bytes: number }) {
+      value: ToolVersion & Pick<ProjectToolScope, "environment" | "image" | "baseDigest">) {
       const { installs, ...row } = value;
       const inventory = installs.length ? encrypt(JSON.stringify(installs), key, Buffer.from(family + row.id)) : null;
       return locked(partition, async tx => {

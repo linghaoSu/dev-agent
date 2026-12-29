@@ -143,17 +143,19 @@ export function createDockerProjectTools(hostExecutable = "/usr/local/bin/projec
       }
       return { digest, baseId: base.Id };
     },
-    async prepare({ baseId, scope, script, verify, tools, signal }) {
+    async prepare({ baseId, scope, parent, script, verify, tools, signal }) {
       if (!digestPattern.test(baseId) || !/^[0-9a-f]{64}$/.test(scope.version)) throw new Error("Invalid Docker tool base");
-      const base = await inspect(baseId, signal);
+      // Derive only from a published, verified image. Never commit a running task's filesystem.
+      const base = parent
+        ? await ownedImage({ id: parent.id, scope: { ...scope, version: parent.version }, signal })
+        : await inspect(byDigest(scope.image, scope.baseDigest), signal);
       const owner = environmentKey(scope);
-      if (!base || Object.keys(base.Config.Volumes ?? {}).length ||
-          (base.Config.Labels?.[ownerLabel] !== owner && (await inspect(byDigest(scope.image, scope.baseDigest), signal))?.Id !== baseId)) {
+      if (!base || (!parent && base.Id !== baseId) || Object.keys(base.Config.Volumes ?? {}).length) {
         throw new Error("Docker tool base does not belong to this environment");
       }
       const name = "project-tool-warm-" + randomUUID();
       const tag = toolTag + randomUUID();
-      const args = ["run", "-i", "--name", name, ...isolation(scope.dockerNetwork, true), "--entrypoint", "/bin/sh", baseId, "-e", "-s"];
+      const args = ["run", "-i", "--name", name, ...isolation(scope.dockerNetwork, true), "--entrypoint", "/bin/sh", base.Id, "-e", "-s"];
       try {
         let id: string;
         try {

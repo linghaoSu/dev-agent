@@ -58,6 +58,9 @@ try {
   await assert.rejects(backend.prepare({ ...blank, verify: "exit 1" }));
   const candidate = await backend.prepare(blank);
   const ref = { id: candidate.id, scope, signal };
+  const parent = { id: candidate.id, version: scope.version, bytes: candidate.bytes, fullScript: blank.script };
+  await assert.rejects(backend.prepare({ ...blank, parent, scope: { ...scope, projectId: 102 } }), /ownership mismatch/);
+  await assert.rejects(backend.prepare({ ...blank, parent: { ...parent, version: "0".repeat(64) } }), /ownership mismatch/);
   const session = await backend.open(ref);
   try {
     await assert.rejects(backend.remove(ref), /in use/);

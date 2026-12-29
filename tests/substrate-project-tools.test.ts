@@ -28,6 +28,7 @@ function fixture(opts: { fidelity?: number; loseRoot?: boolean; failCheckpoint?:
   const markers = new Map<string, string>();
   const launches: { source?: string; uid: string; rules: readonly SubstrateEgressRule[] }[] = [];
   const warms: string[] = [];
+  const scripts: string[] = [];
   const calls: (ProjectToolRun & { uid: string })[] = [];
   const deletedTags: string[] = [];
   const control: Parameters<typeof createSubstrateProjectTools>[0]["control"] = {
@@ -85,8 +86,9 @@ function fixture(opts: { fidelity?: number; loseRoot?: boolean; failCheckpoint?:
   };
   vi.mocked(projectToolChannel).mockImplementation((_endpoint, actor) => ({
     async ready() {},
-    async warm(marker, script) {
-      expect(script).toBe(input.script);
+    async warm(marker, script, _signal, previous) {
+      if (markers.get(actor.uid) !== previous) throw new Error("missing parent ROOTFS proof");
+      scripts.push(script);
       warms.push(actor.uid);
       markers.set(actor.uid, marker);
       return 4096;
@@ -112,7 +114,7 @@ function fixture(opts: { fidelity?: number; loseRoot?: boolean; failCheckpoint?:
       replaceHeaders: [{ header: "Authorization", credentialUri: "fixture-secret" }],
     } } }],
   });
-  return { backend, templates, actors, tags, launches, warms, calls, deletedTags };
+  return { backend, templates, actors, tags, launches, warms, calls, deletedTags, scripts };
 }
 
 describe("Substrate project tool environments", () => {
@@ -187,6 +189,45 @@ describe("Substrate project tool environments", () => {
       await backend.remove(ref);
       expect(actors.size).toBe(0);
     });
+
+  it("warms only the delta on a clean parent clone, counts both layers and leaves the parent reusable", async () => {
+    const { backend, tags, launches, scripts } = fixture();
+    const first = await backend.prepare(input);
+    const parent = { id: first.id, version: scope.version, bytes: first.bytes, fullScript: "install-all" };
+    const child = { ...scope, version: "c".repeat(64) };
+    const second = await backend.prepare({ ...input, scope: child, parent, script: "install-delta" });
+    expect(scripts).toEqual([input.script, "install-delta"]);
+    expect(second.bytes).toBe(first.bytes + 4096);
+    expect(launches[2].source).toBe(first.id.split(":")[0]);
+    expect(launches[3].source).toBe(second.id.split(":")[0]);
+    expect(launches[3].rules).toEqual([]);
+    expect(tags.size).toBe(2);
+    await backend.remove({ id: second.id, scope: child, signal });
+    expect(await backend.verify({ id: first.id, scope, signal, tools, verify, digests })).toBe(true);
+  });
+
+  it("rebuilds the full recipe on a broken parent or a downgraded child snapshot", async () => {
+    const settings = { fidelity: 2 };
+    const { backend, tags, scripts, actors } = fixture(settings);
+    const first = await backend.prepare(input);
+    const parent = { id: first.id, version: scope.version, bytes: first.bytes, fullScript: "install-all" };
+    const child = { ...scope, version: "c".repeat(64) };
+    const childInput = { ...input, scope: child, parent, script: "install-delta" };
+    settings.fidelity = 1;
+    const temporary = await backend.prepare(childInput);
+    expect(temporary.temporary).toBe(true);
+    expect(scripts).toEqual([input.script, "install-delta", "install-all"]);
+    await backend.remove({ id: temporary.id, scope: child, signal });
+    expect(actors.size).toBe(0);
+    expect(tags.size).toBe(1);
+    settings.fidelity = 2;
+    await backend.remove({ id: first.id, scope, signal });
+    const rebuilt = await backend.prepare(childInput);
+    expect(rebuilt.missReason).toContain("父版本");
+    expect(rebuilt.bytes).toBe(4096);
+    expect(scripts.at(-1)).toBe("install-all");
+    await expect(backend.prepare({ ...childInput, scope: { ...child, projectId: 99 } })).rejects.toThrow("ownership");
+  });
 
   it("rejects a changed project, base, environment, credentials, script version, tool digest, fidelity or native identity", async () => {
     const { backend, tags, actors } = fixture();

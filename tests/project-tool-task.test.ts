@@ -139,6 +139,28 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     await fresh.close();
   });
 
+  it("extends a clean cached image and refuses to replace an existing tool under the same version", async () => {
+    const { session, backend, leases } = setup(kind);
+    await session.run(install("3"), signal);
+    const changed = { ...install("3"), source: "other", argv: ["replace"] };
+    expect((await session.run(changed, signal)).stdout).toContain("3 fixture");
+    expect(backend.prepare).toHaveBeenCalledTimes(1);
+    const extra = { ...install("1"), tool: "fmt", argv: ["install", "fmt"] };
+    vi.mocked(backend.prepare).mockResolvedValueOnce({ id: "unsafe", bytes: 20,
+      digests: { helm: "d".repeat(64), fmt: "e".repeat(64) } });
+    expect((await session.run(extra, signal)).stderr).toContain("补装改变了已有版本");
+    expect(backend.remove).toHaveBeenCalledWith(expect.objectContaining({ id: "unsafe" }));
+    expect(leases.size).toBe(1);
+    expect((await session.run(extra, signal)).exitCode).toBe(0);
+    const last = vi.mocked(backend.prepare).mock.calls.at(-1)![0];
+    expect(last.parent?.fullScript).toContain("helm-3");
+    expect(last.script).toContain("fmt");
+    expect(last.script).not.toContain("helm-3");
+    expect(last.tools).toEqual(["helm", "fmt"]);
+    await session.close();
+    expect(leases.size).toBe(0);
+  });
+
   it("uses another approved compatible environment only before dispatch, and reports incomplete checks", async () => {
     const { session, backend, run, log } = setup(kind);
     const helm = { ...check, argv: ["helm", "lint", "./chart"], env: "helm", fallback: "compat" };
