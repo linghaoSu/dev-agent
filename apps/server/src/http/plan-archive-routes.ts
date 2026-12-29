@@ -16,6 +16,7 @@ import { approvalForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
 import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { isCurrentPlanArtifact, proxyLocalPlannotator } from "./plannotator-proxy.ts";
 import { proxyNativePlannotator } from "./native-plannotator-proxy.ts";
+import { registerPrivatePlanEditor } from "./plannotator-questions.ts";
 import { DEVELOPER_ACCESS, REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
 
 export interface PlanArchiveRouteDeps {
@@ -25,15 +26,17 @@ export interface PlanArchiveRouteDeps {
   gitlabClient: ServerAppDependencies["gitlabClient"];
   statusReporter: ServerAppDependencies["statusReporter"];
   launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
-  userAuth: Pick<GitLabUserAuth, "enabled" | "hasProjectAccess">;
+  userAuth: Pick<GitLabUserAuth, "enabled" | "authenticate" | "hasProjectAccess">;
+  planQuestion?: ServerAppDependencies["planQuestion"];
   plannotatorProxy: ServerAppDependencies["plannotatorProxy"];
   planActors?: ServerAppDependencies["planActors"];
   hasProjectAccess: RouteAccess["hasProjectAccess"];
 }
 
 export function registerPlanArchiveRoutes(fastify: FastifyInstance, {
-  config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, planActors, hasProjectAccess,
+  config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, planActors, planQuestion, hasProjectAccess,
 }: PlanArchiveRouteDeps): void {
+  registerPrivatePlanEditor(fastify, { store, userAuth, plannotatorProxy, planActors, planQuestion });
   const executePlanArchiveAction = async (
     artifactId: string,
     body: PlanArchiveActionBody,

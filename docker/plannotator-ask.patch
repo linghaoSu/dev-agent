@@ -1,0 +1,274 @@
+--- a/packages/editor/App.tsx
++++ b/packages/editor/App.tsx
+@@ -94,6 +94,5 @@
+ import { getDefaultNotesApp } from '@plannotator/ui/utils/defaultNotesApp';
+ import { agentSwitchTargetLabel, getAgentSwitchDefaults, getAgentSwitchSettings, getEffectiveAgentName } from '@plannotator/ui/utils/agentSwitch';
+-import { adoptServerSession, currentServerSession, noteServerSessionMismatch, withServerSession, withServerSessionQuery } from '@plannotator/ui/utils/serverSession';
+-import { aiChatStorageKey } from '@plannotator/ui/utils/aiChatPersistence';
++import { adoptServerSession, noteServerSessionMismatch, withServerSession, withServerSessionQuery } from '@plannotator/ui/utils/serverSession';
+ import { assertSendOk, decisionSendSignal, PLAN_REVISED_CODE, refusalCode, throwUnreachable } from '@plannotator/ui/utils/sendFailure';
+ import { SharedEventSource } from '@plannotator/ui/utils/sharedEventSource';
+@@ -131,5 +130,4 @@
+   markAskSessionAnnouncementSeen,
+ } from '@plannotator/ui/utils/askSessionAnnouncement';
+-import { askSessionSetupHint } from '@plannotator/ui/utils/askSessionSetupHint';
+ import { useFirstRunAnnouncementWindow } from '@plannotator/ui/hooks/useFirstRunAnnouncementWindow';
+ import { AgentToolAnnouncementDialog } from '@plannotator/ui/components/AgentToolAnnouncementDialog';
+@@ -4116,5 +4114,5 @@
+
+     let cancelled = false;
+-    fetch('/api/ai/capabilities')
++    fetch('/api/ai/capabilities?planChat=1')
+       .then(res => res.ok ? res.json() : null)
+       .then(data => {
+@@ -4122,4 +4120,5 @@
+         if (data?.available) {
+           const providers = data.providers ?? [];
++          if (data.chat) aiChat.restorePlanChat(data.chat);
+           setAiAvailable(true);
+           setAiProviders(providers);
+@@ -5601,7 +5600,8 @@
+
+   const aiChat = useAIChat({
+-    storageKey: isLoading ? null : aiChatStorageKey(currentServerSession(), 'editor'),
++    // The CLI session is shared. Only the authenticated server may restore a transcript.
++    storageKey: null,
+     context: aiContext,
+-    providerId: aiConfig.providerId,
++    providerId: 'dev-agent',
+     model: aiConfig.model,
+     reasoningEffort: aiConfig.reasoningEffort,
+@@ -5621,4 +5621,5 @@
+     sessionId: aiSessionId,
+   } = aiChat;
++  const [clearingChat, setClearingChat] = useState(false);
+   const canUseAI = aiAvailable && aiContext !== null;
+   const askScopeFromContext = useCallback(
+@@ -5688,4 +5689,5 @@
+
+   const handleAskAI = useCallback((question: string, context?: CommentAskAIContext): boolean => {
++    if (clearingChat) return false;
+     if (!canUseAI) {
+       toast.error('Ask AI is unavailable');
+@@ -5720,9 +5722,10 @@
+     askScopeFromContext,
+     canUseAI,
++    clearingChat,
+     openAIChat,
+   ]);
+
+   const handleAskGeneralAI = useCallback((question: string) => {
+-    handleAskAI(question, { kind: 'general', label: aiDocumentMode ? 'Document' : 'Plan', sourcePath: aiDocumentPath });
++    handleAskAI(question, { kind: 'general', label: '计划全文', sourcePath: aiDocumentPath });
+   }, [aiDocumentMode, aiDocumentPath, handleAskAI]);
+
+@@ -7285,5 +7288,5 @@
+     <DocumentAIChatPanel
+       messages={aiMessages}
+-      isCreatingSession={aiIsCreatingSession}
++      isCreatingSession={aiIsCreatingSession || clearingChat}
+       isStreaming={aiIsStreaming}
+       onAskGeneral={handleAskGeneralAI}
+@@ -7297,6 +7300,20 @@
+         onSessionAskAction: handleSessionAskAction,
+       })}
+-      askSessionSetupHint={askSessionSetupHint(origin, aiProviders)}
+-      onNewChat={startNewAIChat}
++      hideProviderBar
++      onRetry={retryAI}
++      onNewChat={async () => {
++        if (!aiSessionId) { startNewAIChat(); return; }
++        setClearingChat(true);
++        try {
++          const cleared = await fetch('/api/ai/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' },
++            body: JSON.stringify({ sessionId: aiSessionId }) });
++          if (!cleared.ok) throw new Error();
++          startNewAIChat();
++        } catch {
++          toast.error('未能新建对话，原对话已保留。请刷新后重试。');
++        } finally {
++          setClearingChat(false);
++        }
++      }}
+     />
+   );
+@@ -8011,5 +8028,5 @@
+                     <SparklesIcon className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
+                     <h2 className="text-xs font-medium text-foreground">
+-                      AI
++                      问一问
+                     </h2>
+                     {aiMessages.length > 0 && (
+--- a/packages/editor/components/AppHeader.tsx
++++ b/packages/editor/components/AppHeader.tsx
+@@ -481,8 +481,8 @@
+                 : 'text-muted-foreground hover:text-foreground hover:bg-muted'
+             }`}
+-            title={isAIChatOpen ? 'Hide AI chat' : 'Show AI chat'}
+-            aria-label={isAIChatOpen ? 'Hide AI chat' : 'Show AI chat'}
++            title={isAIChatOpen ? '收起问一问' : '问一问'}
++            aria-label={isAIChatOpen ? '收起问一问' : '问一问'}
+           >
+-            <SparklesIcon className="w-4 h-4" />
++            <SparklesIcon className="inline-block w-4 h-4" /> 问一问
+             {aiHasMessages && !isAIChatOpen && (
+               <span className="absolute top-0 right-0 w-1.5 h-1.5 rounded-full bg-primary" />
+--- a/packages/ui/components/CommentPopover.tsx
++++ b/packages/ui/components/CommentPopover.tsx
+@@ -1206,5 +1206,5 @@
+               <button type="button" className="pn-cbox-tool pn-cbox-word" onClick={handleAskAI} disabled={!canAskAI} title={canAskAI ? 'Ask AI this question' : 'Type a question to ask AI'}>
+                 <SparklesIcon className="w-3.5 h-3.5" />
+-                {askAILabel ?? 'Ask AI'}
++                {askAILabel ?? '问一问'}
+               </button>
+             )}
+@@ -1381,5 +1381,5 @@
+                 >
+                   <SparklesIcon className="w-3 h-3" />
+-                  {askAILabel ?? 'Ask AI'}
++                  {askAILabel ?? '问一问'}
+                 </button>
+               )}
+@@ -1555,5 +1555,5 @@
+             >
+               <SparklesIcon className="w-3 h-3" />
+-              {askAILabel ?? 'Ask AI'}
++              {askAILabel ?? '问一问'}
+             </button>
+           )}
+--- a/packages/ui/components/ai/DocumentAIChatPanel.tsx
++++ b/packages/ui/components/ai/DocumentAIChatPanel.tsx
+@@ -15,4 +15,5 @@
+   isStreaming: boolean;
+   onAskGeneral?: (question: string) => void;
++  onRetry?: (id: string) => void;
+   /** Stop the in-flight answer. When provided, the input shows a Stop button while streaming. */
+   onStop?: () => void;
+@@ -73,4 +74,5 @@
+   isStreaming,
+   onAskGeneral,
++  onRetry,
+   onStop,
+   permissionRequests = [],
+@@ -133,5 +135,5 @@
+               <p className="text-xs">
+                 {onAskGeneral ? (
+-                  <>Select text and click <strong>Ask AI</strong>, or ask a general question below.</>
++                  <>选中文字后点「问一问」，也可以直接问整份计划。</>
+                 ) : (
+                   <>Select text and click <strong>Ask AI</strong>.</>
+@@ -151,4 +153,5 @@
+               key={entry.question.id}
+               entry={entry}
++              onRetry={isStreaming || isCreatingSession ? undefined : onRetry}
+               canInterrupt={!listenOnly}
+               onSessionAskAction={onSessionAskAction}
+@@ -183,4 +186,7 @@
+       />}
+
++      {onAskGeneral && onRetry && (
++        <p className="px-3 py-2 text-xs text-muted-foreground">仅自己可见。提问不会提交反馈或重新生成计划。</p>
++      )}
+       {onAskGeneral && (
+         <GeneralInput
+@@ -200,7 +206,8 @@
+ const DocumentQAPair = memo<{
+   entry: AIChatEntry;
++  onRetry?: (id: string) => void;
+   onSessionAskAction?: (questionId: string, action: SessionAskAction) => void;
+   canInterrupt?: boolean;
+-}>(({ entry, onSessionAskAction, canInterrupt }) => {
++}>(({ entry, onSessionAskAction, canInterrupt, onRetry }) => {
+   const { question, response } = entry;
+   const renderedResponse = useMemo(
+@@ -217,8 +224,8 @@
+             {scope?.kind === 'selection' && (
+               <span className="text-[9px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-primary/10 text-primary">
+-                selection
++                选段
+               </span>
+             )}
+-            {scope?.label && (
++            {scope?.label && scope.label !== 'Selected text' && (
+               <span className="text-[10px] text-muted-foreground truncate">
+                 {scope.label}
+@@ -257,7 +264,10 @@
+         ) : response.isStreaming ? (
+           <span className="text-xs text-muted-foreground">
+-            <span className="ai-streaming-cursor" /> Thinking...
++            <span className="ai-streaming-cursor" /> 正在回答…
+           </span>
+         ) : null}
++        {onRetry && !response.isStreaming && !response.text && (
++          <button type="button" className="text-xs text-primary" onClick={() => onRetry(question.id)}>重试</button>
++        )}
+         {!response.error && <SessionAskNote response={response} />}
+       </div>
+@@ -333,5 +343,6 @@
+           value={value}
+           onChange={(event) => onChange(event.target.value)}
+-          placeholder="Ask about this document..."
++          aria-label="问一问"
++          placeholder="针对计划全文或接着上文提问…"
+           rows={1}
+           className="flex-1 px-2.5 py-1.5 bg-muted rounded-md text-xs text-foreground placeholder:text-muted-foreground/50 resize-none focus:outline-none focus:ring-1 focus:ring-primary/50 leading-relaxed"
+@@ -349,6 +360,6 @@
+             onClick={onStop}
+             className="p-1.5 mb-px rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors flex-shrink-0"
+-            title={observationOnly ? 'Stop listening; the question keeps running in the session' : 'Stop generating'}
+-            aria-label={observationOnly ? 'Stop listening' : 'Stop generating'}
++            title={observationOnly ? 'Stop listening; the question keeps running in the session' : '停止生成'}
++            aria-label={observationOnly ? 'Stop listening' : '停止生成'}
+           >
+             {observationOnly && <span className="text-[10px] mr-1">Stop listening</span>}
+@@ -363,5 +374,5 @@
+             className="p-1.5 mb-px rounded-md text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors flex-shrink-0"
+             title={`Send (${submitHint})`}
+-            aria-label="Send AI question"
++            aria-label="发送问题"
+           >
+             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+--- a/packages/ui/hooks/useAIChat.ts
++++ b/packages/ui/hooks/useAIChat.ts
+@@ -343,5 +343,5 @@
+     setIsCreatingSession(true);
+     try {
+-      const res = await wire().session(providerOverride ? {
++      const res = await wire().session(providerId === 'dev-agent' ? {} : providerOverride ? {
+         context,
+         providerId: providerOverride,
+@@ -486,5 +486,7 @@
+         }
+       };
+-      const sendQuery = (sessionId: string) => wire().query({
++      const sendQuery = (sessionId: string) => wire().query(providerId === 'dev-agent' ? {
++        sessionId, prompt: params.prompt, selection: params.scope?.text,
++      } : {
+         sessionId,
+         prompt: fullPrompt,
+@@ -815,4 +817,14 @@
+   return {
+     thread,
++    restorePlanChat(chat: { sessionId: string; turns: Array<{ prompt: string; selection?: string; answer: string; createdAt: number }> }) {
++      if (threadRef.current.messages.length || abortRef.current) return;
++      const messages = chat.turns.map(({ prompt, selection, answer, createdAt }): AIChatEntry => {
++        const id = generateId('ai-question');
++        const scope = selection ? { kind: 'selection' as const, text: selection } : undefined;
++        return { question: { id, prompt, scope, createdAt },
++          response: { questionId: id, text: answer, createdAt, isStreaming: false } };
++      });
++      setThread({ ...createThread(threadTitle), sessionId: chat.sessionId, messages });
++    },
+     messages: thread.messages,
+     isCreatingSession,
+--- a/packages/ui/components/ai/NewChatButton.tsx
++++ b/packages/ui/components/ai/NewChatButton.tsx
+@@ -25,6 +25,6 @@
+       }
+     : {
+-        label: 'New chat',
+-        title: 'Clear this chat and start a fresh AI session',
++        label: '新建对话',
++        title: '清空本次对话，保留计划批注',
+       };
+ }

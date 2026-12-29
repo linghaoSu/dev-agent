@@ -46,6 +46,7 @@ export class LocalPlannotatorProxy {
         ...process.env,
         PLANNOTATOR_REMOTE: "0",
         PLANNOTATOR_SHARE: "disabled",
+        PLANNOTATOR_AI: "disabled",
         PLANNOTATOR_BROWSER: "none",
         PLANNOTATOR_PORT: String(port),
       },

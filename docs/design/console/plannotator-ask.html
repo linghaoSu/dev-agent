@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- Dev Agent / Open Design / Plannotator-Ask-Desktop. Synthetic review screen, no network. -->
+<html lang="zh-CN"><meta charset="utf-8"><title>Plannotator · 问一问</title>
+<style>
+:root{color-scheme:dark;--bg:#0d0e12;--panel:#16171d;--line:#2f323c;--t1:#e8eaee;--t2:#a8adbb;--ac:#aeb9ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t1);font:15px/1.75 system-ui,"PingFang SC",sans-serif;min-width:1060px}
+header,footer,.bar,.row{display:flex;align-items:center;gap:12px}header,footer{height:60px;padding:0 26px;background:var(--panel)}
+header,.bar{border-bottom:1px solid var(--line)}footer{border-top:1px solid var(--line)}.grow{flex:1}
+small,.sub,.bar,footer{color:var(--t2);font-size:13px}.brand{font-weight:660;font-size:17px;letter-spacing:-.4px}
+.logo,.ask{color:var(--ac)}.logo{font-size:23px}i{font-style:normal;background:#292e47;color:var(--ac);padding:4px 10px;border-radius:6px;font-size:14px}
+main{display:grid;grid-template-columns:1fr 390px;min-height:604px;height:calc(100vh - 120px)}
+article{padding:44px 7%;width:min(100%,935px);margin:auto;align-self:start;position:relative}
+h1,h2,p{margin:0}h1{font-size:29px;letter-spacing:-.7px;margin-bottom:8px}h2{font-size:18px;margin:32px 0 8px}
+code,pre{font:14px/1.75 ui-monospace,monospace;color:#cdd4f7}pre{border:1px solid var(--line);background:var(--panel);padding:14px 18px;border-radius:7px}
+mark{background:#343d60;color:#f6f7ff;padding:3px 1px}u{text-decoration-color:#daa057;text-underline-offset:4px;text-decoration-thickness:2px}
+.pop{position:relative;margin:13px 0 0 22px;background:#1b1d24;border:1px solid #454956;padding:12px 16px 10px;border-radius:9px;box-shadow:0 15px 36px #0005;width:355px}.pop .row{justify-content:end;font-size:13px;margin-top:11px}
+aside{background:#111218;border-left:1px solid var(--line);display:flex;flex-direction:column}.bar{height:52px;padding:0 21px;font-size:14px}
+.chat{padding:20px;line-height:1.7;font-size:14px}.q{background:#212430;border-radius:9px;padding:12px 14px;margin:0 0 12px;font-weight:550}.ref{display:block;border-left:2px solid #97a4ee;padding-left:10px;color:#c8cee4;font-size:12px;margin-bottom:9px;font-weight:400}
+.chat p{margin:0 2px 24px}.chat b{font-weight:600;color:#c7cefc}
+.compose{margin:0 17px 16px;color:var(--t2);font-size:13px}.input{margin-top:9px;padding:12px 14px;border:1px solid #424859;border-radius:9px;background:var(--panel)}.send{font-size:19px}
+footer span,.save{border:1px solid #434654;border-radius:6px;padding:5px 13px}.save{padding:2px 8px}.primary{background:#a9b5f8;color:#151824;font-weight:600;border:0}
+</style>
+<header><strong class="brand"><span class="logo">▱</span> Plannotator</strong><small> /　rollout-plan.md</small><div class="grow"></div><small>批注　2</small><i>✧ 问一问</i></header>
+<main>
+<article><div class="sub">Issue #24　 /　 版本 3　 /　 待审批</div>
+<h1>为订单补齐配送区域</h1>
+<p>根据订单地址回填区域编码。历史订单分批处理，新订单随写入更新。</p>
+<h2>1. 准备数据</h2><p>先为订单表新增可空字段 <code>region_code</code>，<u>保留旧的地址字段</u>。</p>
+<h2>2. 分批回填</h2><p>按订单编号递增读取。<mark>每批回填 500 条，成功后保存游标。</mark></p>
+<div class="pop">为什么分批？<div class="row"><span class="ask">✧ 问一问</span><span class="save">Save</span></div></div>
+<h2>3. 核对与回滚</h2><p>核对各区域的订单数量。<u>出现差异时暂停回填</u>，保留已完成批次的游标。</p>
+</article>
+<aside><div class="bar"><strong class="ask">✧　问一问</strong><div class="grow"></div>＋ 新对话</div>
+<div class="chat"><div class="q"><span class="ref">每批回填 500 条，成功后保存游标。</span>为什么分批？</div>
+<p>分批可以缩短单次写入的时间。中途失败时，只需重试尚未完成的批次。计划没有说明为什么选 <b>500 条</b>，需要结合写入耗时来验证。</p>
+<div class="q">中断后从哪里继续？</div>
+<p>从<b>最后一次成功保存的游标</b>继续。假如游标是 <code>1500</code>，就从订单编号大于 <code>1500</code> 的记录开始。计划还没有说明写入成功但保存游标失败时如何避免重复处理。</p></div>
+<div class="grow"></div>
+<div class="compose">仅自己可见。提问不会提交反馈或重新生成计划。<div class="input row">针对计划全文或接着上文提问…<div class="grow"></div><b class="send ask">↑</b></div></div>
+</aside></main>
+<footer>2 条批注<div class="grow"></div><span>Send Feedback</span><span class="primary">Approve</span></footer>
+</html>

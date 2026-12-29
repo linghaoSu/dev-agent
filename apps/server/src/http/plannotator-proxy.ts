@@ -1,6 +1,7 @@
 import { isPlannotatorAssetPath, rewritePlannotatorAssets } from "../plannotator-assets.ts";
 import { IssuePlanActionResult, PlanArchiveActionBody, PlanArtifact, isMergeRequestPlanArtifact, parsePlannotatorNativeAction, renderPlanArchiveReply } from "./plan-archive.ts";
 import { messageFromError } from "./task-enqueue.ts";
+import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
 import { Readable } from "node:stream";
 import type { AppConfig } from "../config.ts";
 import type { LocalPlannotatorProxy, LocalPlannotatorSession } from "../local-plannotator.ts";
@@ -55,8 +56,9 @@ export async function proxyLocalPlannotator(
   }
   const contentType = response.headers.get("content-type") ?? "";
   if (contentType.includes("text/html")) {
-    const html = injectPlannotatorProxyScript(await response.text(), artifactId);
+    const html = injectPlannotatorProxyScript(await response.text(), artifactId, undefined, oauthUserFromRequest(request)?.id);
     return reply
+      .header("cache-control", "no-store")
       .code(response.status)
       .type(contentType)
       .send(html);
@@ -298,7 +300,7 @@ export function shouldForwardResponseHeader(key: string): boolean {
 }
 
 export function injectPlannotatorProxyScript(html: string, artifactId: string,
-  native?: { nonce: string; actorUid: string }): string {
+  native?: { nonce: string; actorUid: string }, viewerId?: number): string {
   const prefix = `/web/plannotator/${escapeScriptString(artifactId)}`;
   const script = [
     native ? `<script nonce="${escapeScriptString(native.nonce)}">` : "<script>",
@@ -314,17 +316,18 @@ export function injectPlannotatorProxyScript(html: string, artifactId: string,
     "    return value;",
     "  };",
     "  const originalFetch = window.fetch.bind(window);",
-    ...(native ? [
+    ...(native || viewerId !== undefined ? [
       "  window.fetch = async (input, init) => {",
       // The native editor omits external collaboration. Keep the pinned
       // client's fallback poll local while preserving its unsupported status.
-      "    if (input === '/api/external-annotations' && init === undefined) return new Response(null, { status: 404 });",
+      ...(native ? ["    if (input === '/api/external-annotations' && init === undefined) return new Response(null, { status: 404 });"] : []),
       "    const original = input instanceof Request ? new URL(input.url) : new URL(input, location.href);",
       "    const next = rewrite(original);",
       "    if (next === original) return originalFetch(input, init);",
       "    const request = input instanceof Request ? new Request(next, input) : new Request(next);",
       "    const headers = new Headers(init?.headers ?? request.headers);",
-      `    headers.set("x-ci-agent-plan-actor", "${escapeScriptString(native.actorUid)}");`,
+      native ? `    headers.set("x-ci-agent-plan-actor", "${escapeScriptString(native.actorUid)}");`
+        : `    if (original.pathname.startsWith('/api/ai/') || original.pathname === '/api/draft') headers.set("x-ci-agent-plan-viewer", "${viewerId}");`,
       "    const result = await originalFetch(request, { ...init, headers });",
       "    if ((init?.method ?? request.method) === 'POST' && next.pathname === prefix + '/api/approve' && !result.ok) {",
       "      throw new Error('Approval was not accepted');",

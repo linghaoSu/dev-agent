@@ -6,6 +6,7 @@ on:
       - '.github/workflows/substrate-plannotator.yml'
       - '.github/workflows/substrate-addon-image.yml'
       - 'docker/server-with-plannotator.Dockerfile'
+      - 'docker/plannotator-ask.patch'
       - 'docker/substrate-plannotator.mjs'
       - 'scripts/verify-substrate-plannotator.mjs'
       - 'scripts/publish-substrate-addon-image.sh'
@@ -44,7 +45,14 @@ jobs:
           cache: pnpm
       - name: Open a pending plan through the real proxy and Chromium
         run: |
+          bash scripts/github-install-ubuntu-packages.sh --no-install-recommends fonts-noto-cjk
           pnpm install --frozen-lockfile
           pnpm --filter @ci-agent/server prisma:generate
           npm ci --prefix docker/playwright-runtime --ignore-scripts --no-audit --no-fund
           bash scripts/verify-plannotator-proxy.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plannotator-ask
+          path: ${{ runner.temp }}/plan-ask-*.png
+          if-no-files-found: error
+          retention-days: 7

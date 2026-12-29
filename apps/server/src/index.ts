@@ -470,6 +470,7 @@ const reviewIntake = config.substrateActorJwtIssuer
     })
   : undefined;
 const app = await createServerApp({
+  planQuestion: privateReviewQuestions.planQuestion,
   ...(reviewIntake?.frames && { nativePreviewFrames: (task: Task) =>
     previewOriginFor?.(task) === "http://127.0.0.1:4173" ? reviewIntake.frames : undefined }),
   ...(privateReviewQuestions.worker ? { privateReviewQuestions: {

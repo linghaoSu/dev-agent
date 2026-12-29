@@ -160,10 +160,8 @@ export function privateQuestionRequest(model: string, prompt: string, images: Re
   return { model, store: false, input: images?.length || directions.length ? messages : prompt };
 }
 
-// Keep the public workflow and the runner's single-use grant unchanged. The host
-// can continue a private response only on a complete, standalone read request.
-export async function reviewResponse(stream: ReadableStream<Uint8Array>, sse: boolean, next: NextQuestionPrompt, signal: AbortSignal,
-  jsonOutput = false) {
+export async function readQuestionResponse(stream: ReadableStream<Uint8Array>, sse: boolean, signal: AbortSignal):
+  Promise<{ wire: Buffer; text?: string; message?: unknown }> {
   const wire = await readUpTo(stream, 1024 * 1024, signal);
   if (!wire) throw new Error("Review response too large");
   signal.throwIfAborted();
@@ -189,7 +187,18 @@ export async function reviewResponse(stream: ReadableStream<Uint8Array>, sse: bo
   const message = messages?.length === 1 ? messages[0] : undefined;
   if (response?.status === "completed" && message?.type === "message" && message.role === "assistant" &&
       message.content?.length === 1 && message.content[0]?.type === "output_text" && typeof message.content[0].text === "string") {
-    const prompt = await next(message.content[0].text, signal);
+    return { wire, text: message.content[0].text, message };
+  }
+  return { wire };
+}
+
+// Keep the public workflow and the runner's single-use grant unchanged. The host
+// can continue a private response only on a complete, standalone read request.
+export async function reviewResponse(stream: ReadableStream<Uint8Array>, sse: boolean, next: NextQuestionPrompt, signal: AbortSignal,
+  jsonOutput = false) {
+  const { wire, text, message } = await readQuestionResponse(stream, sse, signal);
+  if (text !== undefined) {
+    const prompt = await next(text, signal);
     if (prompt) return { prompt };
     if (jsonOutput) return { stream: Response.json({ status: "completed", output: [message] }).body! };
   }

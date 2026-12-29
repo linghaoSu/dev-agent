@@ -12,6 +12,7 @@ ARG TARGETARCH
 ENV COREPACK_NPM_REGISTRY=${NPM_REGISTRY}
 ENV NODE_ENV=production
 ENV PLANNOTATOR_HOME=/opt/plannotator
+COPY docker/plannotator-ask.patch /tmp/plannotator-ask.patch
 
 RUN sed -i "s|dl-cdn.alpinelinux.org|${ALPINE_REPOSITORY_HOST}|g" /etc/apk/repositories \
   && apk add --no-cache bash build-base ca-certificates curl gcompat git python3 unzip \
@@ -50,6 +51,7 @@ RUN set -eux; \
   mkdir -p "$PLANNOTATOR_HOME"; \
   tar -xzf "$plannotator_source_tmp/source.tar.gz" --strip-components=1 -C "$PLANNOTATOR_HOME"; \
   cd "$PLANNOTATOR_HOME"; \
+  git apply /tmp/plannotator-ask.patch; \
   plannotator_npm_registry="${NPM_REGISTRY}"; \
   /usr/local/bin/bun install --frozen-lockfile --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry" || { \
     rm -rf "$PLANNOTATOR_HOME/node_modules"; \

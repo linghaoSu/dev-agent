@@ -1,5 +1,5 @@
 // Hosted-only integration. Real Fastify, native Actor or local CLI, and browser.
-// Only the private router, GitLab membership, queue and plan store are local fixtures.
+// The private router, GitLab, model, queue and plan store are local fixtures.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { chmod, readFile, writeFile } from "node:fs/promises";
@@ -51,9 +51,13 @@ const project = { id: 123, pathWithNamespace: "fixture/desk" };
 const artifactId = randomUUID();
 const prefix = "/web/plannotator/" + artifactId;
 const source = dir + "/source.md";
-const selections = ["Review the database rollout", "Check the recovery window"];
-const comments = ["Name the migration owner", "Describe rollback conditions"];
-const markdown = ["# Release checklist", ...selections].join("\n\n") + "\n";
+const selections = ["先在灰度分区核对新旧字段。", "观察期内保留原字段，必要时切回。"];
+const comments = ["请补充灰度验收指标。", "哪些情况需要回滚？"];
+const excerpt = "每批回填 500 条，成功后保存游标。";
+const markdown = [
+  "# 历史订单回填计划", "## 灰度验证", selections[0], "## 分批回填", excerpt,
+  "按订单 ID 升序处理。数据写入与游标更新在同一事务中提交。", "## 观察与回退", selections[1],
+].join("\n\n") + "\n";
 const planHash = createHash("sha256").update(markdown).digest("hex");
 await writeFile(source, markdown);
 if (local) await chmod(source, 0o444);
@@ -75,6 +79,18 @@ let level = 20;
 let online = false;
 let active = false;
 const enqueued: string[] = [];
+let notes = 0;
+const turns: { prompt: string; history: readonly { prompt: string; answer: string }[] }[] = [];
+const question = "为什么分批？";
+const followUp = "中断后从哪里继续？";
+const retry = "怎样重试？";
+const answers = [
+  "每批只处理 500 条，可以缩短单次事务的时间。失败后最多重跑一批。",
+  "从上次保存的游标之后继续。数据和游标一起提交，所以中断时未提交的那一批会重新执行。",
+  "用原命令重新启动回填。",
+  "每次最多重跑 500 条，已提交的批次会跳过。",
+];
+const pending = Promise.withResolvers<AbortSignal>();
 const handle = { actorUid, request: channel.request, async stop() { active = false; await channel.stop(); } };
 const matches = scope => scope.gitlabUserId === owner.id && scope.artifactId === artifactId &&
   scope.projectId === project.id && scope.planHash === planHash;
@@ -91,7 +107,21 @@ const app = await createEnforceServerApp({
   store, queue: { async enqueue(id) { enqueued.push(id); }, async enqueueReportRetry() {}, start() {}, async close() {} },
   userAuth: { enabled: true, async authenticate() { return owner; }, async authenticateUserId() { return owner; },
     async hasProjectAccess(user, id, required) { return user.id === owner.id && id === project.id && required <= level; } },
-  runner: {}, gitlabClient: { async createIssueNote() { return { id: 7 }; } },
+  runner: {}, gitlabClient: { async createIssueNote() { notes++; return { id: 7 }; } },
+  async planQuestion({ user, project: scope, markdown: plan, prompt, history, signal }) {
+    assert.equal(user.id, owner.id);
+    assert.equal(scope.id, project.id);
+    assert.equal(plan, markdown);
+    turns.push({ prompt, history: [...history] });
+    if (turns.length <= 2) return answers[turns.length - 1];
+    if (turns.length === 3) {
+      pending.resolve(signal);
+      await once(signal, "abort");
+      return undefined;
+    }
+    if (turns.length === 4) throw new Error("private model failure");
+    return answers[turns.length - 3];
+  },
   statusReporter: { async reportQueued() { return "synthetic"; } },
   plannotatorProxy: local ? localProxy : undefined,
   planActors: local ? undefined : {
@@ -190,8 +220,14 @@ try {
     assert.equal((await store.getIssuePlanArtifact(artifactId))?.approvalStatus, "PENDING");
   }
 
-  for (const [index, text] of selections.entries()) {
-    mark("comment " + index);
+  mark("open as developer");
+  level = 30;
+  // The pinned editor shows a separate promotional dialog on the second visit.
+  await page.context().addCookies([{ name: "plannotator-announce-inbox-seen", value: "1", url: origin }]);
+  const [capabilities] = await Promise.all([api("ai/capabilities"), page.reload()]);
+  assert.equal((await capabilities.json()).available, true);
+  const popover = page.locator("[data-comment-popover]");
+  async function select(text: string) {
     const block = page.getByText(text, { exact: true }).first();
     await block.scrollIntoViewIfNeeded();
     const box = await block.evaluate(element => {
@@ -205,11 +241,92 @@ try {
     await page.mouse.move(box.x + box.width - 1, box.y, { steps: 12 });
     await page.mouse.up();
     await page.locator('button[title="Comment"]:visible').first().click();
-    const editor = page.locator('[data-comment-popover] textarea');
+    return popover.locator("textarea");
+  }
+  const saved = page.waitForResponse(r => new URL(r.url()).pathname === prefix + "/api/draft" &&
+    r.request().method() === "POST" && r.request().postDataJSON().annotations.length === 2);
+  for (const [index, text] of selections.entries()) {
+    mark("comment " + index);
+    const editor = await select(text);
     await editor.fill(comments[index]);
     await editor.press("Control+Enter");
     await editor.waitFor({ state: "hidden" });
   }
+  assert.ok((await saved).ok());
+
+  mark("ask about selection");
+  const composer = await select(excerpt);
+  await composer.fill(question);
+  const screenshot = `${process.env.RUNNER_TEMP}/plan-ask-${local ? "docker" : "substrate"}`;
+  await popover.screenshot({ path: screenshot + "-selection.png", animations: "disabled" });
+  const [session] = await Promise.all([api("ai/session"), popover.getByRole("button", { name: /问一问|Ask AI/i }).click()]);
+  const chat = page.locator("[data-ai-message]");
+  await chat.getByText(answers[0], { exact: true }).waitFor();
+  assert.ok(turns[0].prompt.includes(excerpt) && turns[0].prompt.includes(question));
+  assert.deepEqual(turns[0].history, []);
+  const ask = async (text: string) => {
+    const input = page.getByPlaceholder(/Ask about|针对计划/);
+    await input.fill(text);
+    await input.press("Control+Enter");
+  };
+  mark("ask a follow-up");
+  await ask(followUp);
+  await chat.getByText(answers[1], { exact: true }).waitFor();
+  assert.ok(turns[1].prompt.includes(followUp));
+  assert.deepEqual(turns[1].history, [{ prompt: turns[0].prompt, answer: answers[0] }]);
+  await page.screenshot({ path: screenshot + ".png", animations: "disabled" });
+  await page.locator('aside[data-annotation-panel="true"]').filter({ has: page.getByPlaceholder(/针对计划/) })
+    .screenshot({ path: screenshot + "-chat.png", animations: "disabled" });
+
+  mark("cancel, fail and retry");
+  await ask(retry);
+  const signal = await pending.promise;
+  await Promise.all([api("ai/abort"), page.getByRole("button", { name: /Stop generating|停止生成/ }).click()]);
+  assert.ok(signal.aborted);
+  const [failed] = await Promise.all([api("ai/query"), ask(retry)]);
+  assert.equal(failed.status(), 502);
+  await chat.getByText("暂时无法回答，请重试。", { exact: true }).waitFor();
+  const [retried] = await Promise.all([api("ai/query"), chat.getByRole("button", { name: "重试" }).last().click()]);
+  await chat.getByText(answers[2], { exact: true }).waitFor();
+  assert.deepEqual(turns[4].history, turns[2].history);
+  mark("reject reporter replay");
+  level = 20;
+  for (const response of [session, retried]) {
+    const path = new URL(response.url()).pathname.slice(prefix.length);
+    assert.equal(await page.evaluate(async ({ path, body }) => (await fetch(path, {
+      method: "POST", headers: { "content-type": "application/json" }, body,
+    })).status, { path, body: response.request().postData() }), 404);
+  }
+  assert.equal(turns.length, 5);
+
+  mark("restore original annotations");
+  level = 30;
+  await page.reload();
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  await page.getByRole("button", { name: "问一问", exact: true }).first().click();
+  await chat.getByText(answers[0], { exact: true }).waitFor();
+  await chat.getByText(answers[2], { exact: true }).waitFor();
+  assert.equal(turns.length, 5, "reload must not generate another answer");
+  mark("continue the restored chat and clear it separately from annotations");
+  await ask("按之前选中的批次大小，最多重跑多少条？");
+  await chat.getByText(answers[3], { exact: true }).waitFor();
+  assert.deepEqual(turns[5].history, [0, 1, 4].map((turn, i) => ({ prompt: turns[turn].prompt, answer: answers[i] })));
+  assert.equal(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.startsWith("plannotator-ai-chat:editor:"))), false);
+  const [cleared] = await Promise.all([api("ai/clear"), page.locator("[data-ai-new-chat]").click()]);
+  assert.equal(cleared.status(), 200);
+  await chat.first().waitFor({ state: "hidden" });
+  assert.equal(turns.length, 6);
+  await page.getByRole("button", { name: "收起问一问", exact: true }).click();
+  assert.equal(await readFile(source, "utf8"), markdown);
+  const current = await store.getLatestIssuePlanArtifact(project.id, 7);
+  assert.equal(current?.id, artifactId);
+  assert.equal(current.planHash, planHash);
+  assert.equal(current.approvalStatus, "PENDING");
+  assert.deepEqual(await store.listIssuePlanActions(project.id, 7), []);
+  assert.equal((await store.listTasks()).length, 1);
+  assert.equal(enqueued.length, 0);
+  assert.equal(notes, 0);
+  level = 20;
   mark("deny feedback");
   const send = page.getByRole("button", { name: "Send Feedback", exact: true }).first();
   await send.click({ trial: true });
@@ -236,6 +353,7 @@ try {
   const [action] = await store.listIssuePlanActions(project.id, 7);
   assert.equal(action.artifactId, artifactId);
   assert.equal(action.actorGitLabUserId, owner.id);
+  assert.ok(!action.feedback.includes(question) && !action.feedback.includes(answers[0]));
   for (const comment of comments) {
     assert.ok(revision?.command.feedback.includes(comment));
     assert.ok(action.feedback.includes(comment));
@@ -250,7 +368,7 @@ try {
   assert.equal(enqueued.length, 1);
   if (!local) assert.equal(externalAnnotationRequests, 0);
   assert.equal(escaped.size, 0, JSON.stringify([...escaped]));
-  console.log("Real editor", local ? "local CLI" : "mTLS Actor", "pending archive, rejection, two annotations, revision and expiry passed", bytes);
+  console.log("Real editor", local ? "local CLI" : "mTLS Actor", "private chat, reload, follow-up, clear, two annotations, revision and expiry passed", bytes);
 } catch (error) {
   for (const context of browser.contexts()) for (const page of context.pages()) {
     console.error("Synthetic editor at failure", phase, await page.locator("body").innerText().catch(() => "unavailable"));

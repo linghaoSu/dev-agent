@@ -901,6 +901,91 @@ describe("local Plannotator proxy", () => {
     }
   });
 
+  it.each(["docker", "substrate"])("keeps MR plan questions private and read-only on %s", async backend => {
+    const store = new InMemoryStore();
+    const project = { id: 123, pathWithNamespace: "sample/project" };
+    const mr = { iid: 45, title: "Rollout", sourceBranch: "feature", targetBranch: "main" };
+    const task = await store.createTask({ trigger: "MR_FIX_PLAN", project, mergeRequest: mr, agent: "codex",
+      headSha: "head-sha", generation: 1, payload: { object_kind: "merge_request" } });
+    const dir = await mkdtemp(join(tmpdir(), "plan-ask-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const markdown = "# Migration\n\nSave the cursor after every 500 rows.";
+    const sourcePath = join(dir, "plan.md");
+    await writeFile(sourcePath, markdown);
+    const id = randomUUID();
+    const artifact = { id, taskId: task.id, projectId: project.id, mergeRequestIid: mr.iid, headSha: "head-sha",
+      generation: 1, sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch, sourcePath, planHash: planHash(markdown),
+      sourceTokenHash: "fixture", publicSourceUrl: "https://ci-agent.example/plan", plannotatorUrl: "https://ci-agent.example/editor" };
+    await store.createMergeRequestPlanArtifact(artifact);
+    let viewer = 42;
+    let permitted = true;
+    const userAuth = {
+      enabled: true, authenticate: async () => ({ id: viewer, scopes: ["read_api"] }),
+      hasProjectAccess: async () => permitted,
+    } as unknown as GitLabUserAuth;
+    const query = vi.fn(async () => "Only after success.");
+    const request = vi.fn(async () => ({ statusCode: 200, contentType: "application/json", body: Buffer.alloc(0) }));
+    const actor = (uid: number) => ({ actorUid: "actor-" + uid, request, stop: vi.fn() });
+    const queue = { ...createQueue(), enqueue: vi.fn(async () => undefined) };
+    const app = await createEnforceServerApp({
+      config: createConfig(), store, queue, runner: {} as DockerAgentRunner, userAuth, planQuestion: query,
+      ...(backend === "substrate" ? { planActors: { project, ensure: vi.fn(), get: async scope => actor(scope.gitlabUserId),
+        close: async () => undefined } } : { plannotatorProxy: { getSession: () => ({ artifactId: id }) } as unknown as LocalPlannotatorProxy }),
+    });
+    onTestFinished(async () => { await app.close(); });
+    const call = (path: string, payload?: object, owner = viewer, origin = "https://ci-agent.example") => app.inject({
+      method: payload ? "POST" : "GET", url: `/web/plannotator/${id}/api/${path}`, payload,
+      headers: { origin, "x-ci-agent-plan-viewer": String(owner), "x-ci-agent-plan-actor": actor(owner).actorUid },
+    });
+
+    expect((await call("ai/session", {}, viewer, "https://unrelated.example")).statusCode).toBe(403);
+    expect((await call("approve", {})).statusCode).toBe(403);
+    const { sessionId } = (await call("ai/session", { context: { plan: "forged" } })).json();
+    const ask = { sessionId, prompt: "When do we save?", selection: "500 rows", contextUpdate: "private annotation" };
+    const answer = await call("ai/query", ask);
+    expect(answer.statusCode).toBe(200);
+    expect(answer.body).toContain("Only after success.");
+    expect(query).toHaveBeenCalledWith(expect.objectContaining({ markdown, history: [], prompt: expect.stringContaining("500 rows") }));
+    expect((await call("draft", { annotations: [{ text: "Do not send" }], draftGeneration: 2 })).statusCode).toBe(204);
+    expect((await call("draft", { annotations: [], draftGeneration: 1 })).statusCode).toBe(409);
+    expect((await call("ai/session", {})).statusCode).toBe(409);
+    expect(request).toHaveBeenCalledTimes(backend === "substrate" ? 2 : 0);
+    for (const args of request.mock.calls) {
+      expect(args).toEqual([expect.objectContaining({ method: "HEAD", path: "/api/plan" })]);
+    }
+
+    viewer = 43;
+    const capabilities = "ai/capabilities?planChat=1";
+    expect((await call(capabilities, undefined, 42)).statusCode).toBe(409);
+    expect((await call(capabilities)).json().chat).toBeUndefined();
+    expect((await call("draft")).statusCode).toBe(204);
+    expect((await call("ai/query", ask)).statusCode).toBe(409);
+    viewer = 42;
+    expect((await call("ai/capabilities")).json()).toEqual({ available: false, providers: [] });
+    const restored = await call(capabilities);
+    expect(restored.headers["cache-control"]).toBe("no-store");
+    expect(restored.json().chat.turns).toMatchObject([{ prompt: ask.prompt, selection: ask.selection, answer: "Only after success." }]);
+    expect((await call("draft")).body).toContain("Do not send");
+    expect(query).toHaveBeenCalledTimes(1);
+
+    query.mockImplementationOnce(async () => { permitted = false; return "Must not be released"; });
+    const denied = await call("ai/query", ask);
+    expect(denied.statusCode).toBe(409);
+    expect(denied.body).not.toContain("Must not be released");
+    expect((await call(capabilities)).statusCode).toBe(404);
+    permitted = true;
+    expect((await call(capabilities)).json().chat.turns).toHaveLength(1);
+    expect((await call("ai/clear", { sessionId })).statusCode).toBe(200);
+    expect((await call(capabilities)).json().chat).toBeUndefined();
+    expect((await call("draft")).body).toContain("Do not send");
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    expect((await store.getMergeRequestPlanArtifact(id))?.approvalStatus).toBe("PENDING");
+    await store.supersedeMergeRequestPlanArtifact(id);
+    expect((await call("ai/query", ask)).statusCode).toBe(409);
+    expect((await call("draft")).statusCode).toBe(409);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
   it("isolates native approval pages by viewer and opening while preserving selected plan text in feedback", async () => {
     const store = new InMemoryStore();
     const queue = { ...createQueue(), enqueue: vi.fn(async () => undefined) };

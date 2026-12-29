@@ -1,12 +1,11 @@
 import type { Task } from "@ci-agent/shared";
 import { isPinnedSubstrateReview, savedRunnerRoute } from "../../../runner-route.ts";
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
 
 import type { GitLabAccessPort } from "../../../ports/gitlab-access.ts";
 import type { TaskEnqueuePort } from "../../../ports/task-enqueue.ts";
 import type { CredentialResolution } from "../../../credential-resolver.ts";
-import { groupPathFromProjectPath, resolveRunPreference, type PreferenceResolverStore } from "../../../preference-resolver.ts";
+import type { PreferenceResolverStore } from "../../../preference-resolver.ts";
 import { resolvePromptLanguage, type PromptLanguageStore } from "../../../prompt-language.ts";
 import type { AskScope, ReviewViewQuestionStore } from "../ask-store.ts";
 import type { postgresSubstrateQuestions } from "../substrate-question-postgres.ts";
@@ -15,6 +14,7 @@ import type { DockerPrivateQuestionLaunch, PrivateQuestionRoute, ReviewViewAskSe
 import { maxQuestionImages, type ReviewQuestionImage } from "../../../review-question-images.ts";
 import { maxFragments } from "../../../review-question-fragment.ts";
 import { reviewViewQuestionService } from "../question-service.ts";
+import { privateQuestionProvider } from "../question-api-key.ts";
 
 interface CredentialQuestionAdmission {
   preferences: PreferenceResolverStore & PromptLanguageStore;
@@ -129,22 +129,8 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
     try {
       if (admission.available && !await admission.available()) return;
       const chosen = await admission.resolveProjectCredential(scope, route);
-      if (!chosen.ok) return;
-      const credential = {
-        credentialId: chosen.credentialId, credentialBindingId: chosen.bindingId,
-        credentialOwnerGitlabUserId: chosen.ownerGitlabUserId,
-      };
-      if (admission.allowNativeOAuth && chosen.method === "oauth") {
-        return { admission, model: CODEX_EVIDENCE_MODEL, ...credential, oauth: true as const };
-      }
-      if (chosen.method !== "apikey") return;
-      const { model } = await resolveRunPreference({
-        store: admission.preferences,
-        explicit: { agent: "codex" },
-        scope: { projectId: String(route.project.id), groupPath: groupPathFromProjectPath(route.project.pathWithNamespace) },
-      });
-      if (!model || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model)) return;
-      return { admission, model, ...credential, oauth: false };
+      const provider = await privateQuestionProvider(chosen, admission.preferences, route.project, admission.allowNativeOAuth);
+      if (provider) return { admission, ...provider };
     } catch {
       return undefined;
     }

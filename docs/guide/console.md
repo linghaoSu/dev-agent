@@ -194,6 +194,14 @@ All plans waiting for `/plan approve`: Issue implementation plans and MR fix pla
 - **GitLab target**: jumps to the corresponding Issue / MR.
 - **Archive and close**: neither approves nor sends feedback, just removes it from the to-do list; the Plannotator page is no longer restored. A plan can still be regenerated later.
 
+### Ask about a pending plan
+
+On deployments with plan chat, sign in with GitLab as a project Developer or higher. Open **问一问** to ask about the whole plan. To ask about a passage, select it, choose **Comment**, type your question and choose **问一问**. For example, select “Backfill 500 rows at a time,” ask why the work is batched, then ask where it resumes after an interruption.
+
+Only you can see the conversation. Questions leave the plan, annotations and approval state unchanged and do not post to GitLab. Choose **Send Feedback** when you want a revision.
+
+After reloading, reopen **问一问** to read recent answers without calling the model again. Choose **Restore** to recover annotations separately. **新建对话** clears only the chat. The server keeps up to eight exchanges per viewer and plan version. Chat and unsent drafts expire after 30 idle minutes, on eviction or when the server restarts.
+
 ## Skill packages
 
 Open `/skills/new` to register a package. A package named `new` has its own detail page at `/skills/package/new`. Other packages keep their existing links.
