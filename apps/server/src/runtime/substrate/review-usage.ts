@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
+import { REVIEW_VIEW_COMPARE_TOKEN_PHASE } from "@ci-agent/shared";
 
 const MAX_FRAME_LENGTH = 4 * 1024 * 1024;
 const terminalStatuses = new Set(["completed", "incomplete", "failed", "cancelled"]);
@@ -158,19 +159,23 @@ export function observeReviewModelUsage<T extends Uint8Array>(
 
 export async function writeReviewModelUsage(
   db: Pick<PrismaClient, "task" | "tokenUsageEvent">,
-  binding: { taskId: string; model: string; project: { id: number; pathWithNamespace: string } },
+  binding: { taskId: string; runId: string; model: string; project: { id: number; pathWithNamespace: string } },
   usage: ReviewModelUsage,
 ): Promise<void> {
   const task = await db.task.findUnique({ where: { id: binding.taskId }, select: {
-    id: true, projectId: true, projectPath: true, agent: true, triggerActorJson: true,
+    id: true, projectId: true, projectPath: true, agent: true, trigger: true, triggerActorJson: true,
   } });
   if (!task || task.agent !== "codex" || task.projectId !== binding.project.id ||
       task.projectPath !== binding.project.pathWithNamespace) return;
   const username = record(task.triggerActorJson)?.username;
+  // The shared stream parser also runs in clients without a Prisma runtime.
+  const compare = task.trigger === "MR_REVIEW_VIEW" &&
+    binding.runId === (await import("./review-receipt.ts")).substrateViewRoundRunId(task.id, "compare");
   // TokenUsageEvent has a unique (logId, frameIndex); no raw provider response or new ledger is needed.
   const logId = "substrate-responses-" + createHash("sha256").update(JSON.stringify([task.id, usage.responseId])).digest("hex");
   await db.tokenUsageEvent.createMany({ skipDuplicates: true, data: {
     logId, frameIndex: 0, taskId: task.id, projectId: task.projectId, projectPath: task.projectPath, agent: task.agent,
+    source: binding.runId, ...(compare && { phase: REVIEW_VIEW_COMPARE_TOKEN_PHASE }),
     ...(typeof username === "string" ? { triggerActorUsername: username } : {}),
     model: usage.model ?? binding.model, timestamp: new Date(),
     inputTokens: BigInt(usage.inputTokens), outputTokens: BigInt(usage.outputTokens),

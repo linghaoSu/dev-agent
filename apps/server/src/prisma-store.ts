@@ -6953,8 +6953,31 @@ async function ingestPrismaTokenUsage(
     })));
   }
 
-  const created = events.length > 0
-    ? await tx.tokenUsageEvent.createMany({ data: events, skipDuplicates: true })
+  // A completed round summarizes several responses. If one gateway write was
+  // missed, bill only the remainder of that same round.
+  let billable = events;
+  if (events.length && task.agent === "codex" && isPinnedSubstrateReview({ payload: task.payloadJson }) &&
+      ["MR_REVIEW_VIEW", "MR_REVIEW_VIEW_COMPARE", "PROFILE_HARVEST"].includes(task.trigger)) {
+    const paid = await tx.$queryRaw<Array<{ source: string; input: bigint; output: bigint; cached: bigint; total: bigint }>>(Prisma.sql`
+      SELECT source, SUM("inputTokens")::bigint AS input, SUM("outputTokens")::bigint AS output,
+        SUM("cachedInputTokens")::bigint AS cached, SUM("totalTokens")::bigint AS total
+      FROM "TokenUsageEvent"
+      WHERE "taskId" = ${task.id} AND "logId" LIKE 'substrate-responses-%' AND source IS NOT NULL
+      GROUP BY source`);
+    const runs = new Map(paid.map(row => [row.source, row]));
+    billable = events.flatMap(event => {
+      const prior = event.source && runs.get(event.source);
+      if (!prior) return [event];
+      const inputTokens = BigInt(event.inputTokens) - prior.input;
+      const outputTokens = BigInt(event.outputTokens) - prior.output;
+      const cachedInputTokens = BigInt(event.cachedInputTokens) - prior.cached;
+      const totalTokens = BigInt(event.totalTokens) - prior.total;
+      if (totalTokens <= 0n || inputTokens < 0n || outputTokens < 0n || cachedInputTokens < 0n || cachedInputTokens > inputTokens) return [];
+      return [{ ...event, inputTokens, outputTokens, cachedInputTokens, totalTokens }];
+    });
+  }
+  const created = billable.length > 0
+    ? await tx.tokenUsageEvent.createMany({ data: billable, skipDuplicates: true })
     : { count: 0 };
   await tx.tokenUsageIngestState.upsert({
     where: { taskId: task.id },
