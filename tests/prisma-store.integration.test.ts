@@ -50,7 +50,7 @@ import { hoverPreparedCacheKey, SubstrateHoverPreparedCache } from "../apps/serv
 import { SubstrateViewPrewarmReceipts } from "../apps/server/src/runtime/substrate/view-prewarm-receipt.ts";
 import { SubstrateViewHoverReceipts } from "../apps/server/src/runtime/substrate/view-hover-receipt.ts";
 import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult, supportsGoHover } from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
-import { SubstrateReviewReceipts, substrateViewRoundRunId } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+import { SubstrateReviewReceipts, substrateViewRoundRunId, type SubstrateReviewResult } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { SubstrateViewDiffReceipts } from "../apps/server/src/runtime/substrate/view-diff-receipt.ts";
 import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
 import { createNativePlaywrightPreview } from "../apps/server/src/runtime/substrate/browser-preview.ts";
@@ -61,7 +61,7 @@ import { applyReviewAutoResolve, resolvedDiscussionsOfLogs } from "../apps/serve
 import { reconcileOpenMergeRequestLifecycles, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
 import type { AuditAction, CreateTaskInput } from "../apps/server/src/store.ts";
 import type { DiffSnapshot, Task } from "../packages/shared/src/index.ts";
-import { createTaskRedactor } from "../packages/shared/src/index.ts";
+import { createTaskRedactor, parseAgentTokenUsage } from "../packages/shared/src/index.ts";
 import { defineDependencyStoreContract } from "./helpers/dependency-store-contract.ts";
 import type { LatestHeadTaskStore } from "./helpers/task-store-contract.ts";
 import { defineProfileStoreContract } from "./helpers/profile-store-contract.ts";
@@ -934,9 +934,17 @@ describePrisma("Substrate review intake receipts", () => {
       return { rawBody, signature };
     };
     const notice = { targetSha, status: "profile-draft", draft: '{"items":[]}' } as const;
-    const proposal = { targetSha, status: "profile-harvest", draft: '{"candidates":[]}' } as const;
+    const usage = { input_tokens: 21, cached_input_tokens: 4, output_tokens: 8 };
+    const proposal = { targetSha, status: "profile-harvest", draft: '{"candidates":[]}', usage,
+      activity: { steps: [{ tool: "git status", status: "completed" }], truncated: true, usage },
+    } satisfies SubstrateReviewResult;
     expect(await receipts.recordResult(task.id, actor, notice, transport(notice))).toBe("conflict");
     expect(await receipts.recordResult(task.id, actor, proposal, transport(proposal))).toBe("accepted");
+    expect(await receipts.result(task.id, task.id)).toEqual(proposal);
+    await tasks.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", usage, thread_id: task.id }));
+    const logs = await tasks.getLogs(task.id);
+    expect(logs.map(log => log.id)).toEqual(expect.arrayContaining([`review:${task.id}:0:done`, `review:${task.id}:limit`]));
+    expect(parseAgentTokenUsage(logs).total.totalTokens).toBe(29);
   });
 
   it("only discovers a notice reference with the live Actor, project, branch and source MR", async () => {
@@ -4171,7 +4179,7 @@ describePrisma("PrismaTaskStore", () => {
     const task = await store.createTask(input);
     await store.updateTask(task.id, { status: "CANCELLED" });
 
-    const binding = { taskId: task.id, model: "bound-model", project: input.project };
+    const binding = { taskId: task.id, runId: task.id, model: "bound-model", project: input.project };
     const usage = { responseId: "resp_first", model: "actual-model", inputTokens: 18, outputTokens: 6, cachedInputTokens: 3, totalTokens: 24 };
     await Promise.all([writeReviewModelUsage(prisma, binding, usage), writeReviewModelUsage(prisma, binding, usage)]);
     await writeReviewModelUsage(prisma, binding, { ...usage, responseId: "resp_second", model: undefined });
@@ -4186,6 +4194,43 @@ describePrisma("PrismaTaskStore", () => {
       model, inputTokens: 18, outputTokens: 6, cachedInputTokens: 3, totalTokens: 24,
     }))));
   });
+
+  it.each(["MR_REVIEW_VIEW", "MR_REVIEW_VIEW_COMPARE", "PROFILE_HARVEST"] as const)(
+    "keeps the native %s transcript without billing the same gateway run twice", async trigger => {
+      const prisma = await freshPrismaClient();
+      const store = new PrismaTaskStore(prisma);
+      const { project, mergeRequest } = createReviewInput();
+      const task = await store.createTask({ trigger, agent: "codex", project, payload: { runnerSubstrateReview: true },
+        ...(trigger !== "PROFILE_HARVEST" && { mergeRequest }) });
+      const view = trigger === "MR_REVIEW_VIEW";
+      const runId = view ? substrateViewRoundRunId(task.id, "compare") : task.id;
+      const binding = { taskId: task.id, runId, model: "bound-model", project };
+      const usage = { responseId: "resp_native", inputTokens: 21, outputTokens: 8, cachedInputTokens: 4, totalTokens: 29 };
+      await Promise.all([writeReviewModelUsage(prisma, binding, usage), writeReviewModelUsage(prisma, binding, usage)]);
+      const frame = JSON.stringify({ type: "turn.completed", thread_id: runId,
+        usage: { input_tokens: 21, cached_input_tokens: 4, output_tokens: 8 } });
+      await store.addLog(task.id, "stdout", frame);
+      expect(await store.getLogs(task.id)).toMatchObject([{ stream: "stdout", message: frame }]);
+      const events = () => store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z");
+      expect(await events()).toMatchObject([{ taskId: task.id, source: runId, model: binding.model, inputTokens: 21,
+        outputTokens: 8, cachedInputTokens: 4, totalTokens: 29, ...(view && { phase: "review_view_compare" }) }]);
+
+      if (view) {
+        const initial = substrateViewRoundRunId(task.id, "initial");
+        await store.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", thread_id: initial,
+          usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2 } }));
+        const rows = await events();
+        expect(rows.find(row => row.source === initial)?.totalTokens).toBe(12);
+        expect(rows.reduce((total, row) => total + row.totalTokens, 0)).toBe(41);
+      } else if (trigger === "PROFILE_HARVEST") {
+        const { recordEmbeddingUsage } = await import("../apps/server/src/modules/project-profile/embedding-client.ts");
+        await recordEmbeddingUsage(store, task.id, { model: "fixture-embedding", promptTokens: 7 });
+        const rows = await events();
+        expect(rows.find(row => row.phase === "profile_embedding")).toMatchObject({ model: "fixture-embedding", totalTokens: 7 });
+        expect(rows.reduce((total, row) => total + row.totalTokens, 0)).toBe(36);
+      }
+    },
+  );
 
   /**
    * The backfill replays a task's whole log history, so it hits the same

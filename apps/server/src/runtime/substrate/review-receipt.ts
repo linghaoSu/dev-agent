@@ -835,7 +835,11 @@ export class SubstrateReviewReceipts {
       if (result.status === "completed" && result.review.resolvedDiscussions?.length
         && row.trigger !== "MR_UPDATED_REVIEW") return "conflict";
       if (row.result !== null) return isDeepStrictEqual(row.result, storedResult) ? "accepted" : "conflict";
-      if (activity) await appendActivity(tx, row.taskId, runId, activity);
+      if (activity) {
+        // The Worker renders top-level usage as turn.completed. Keep the signed receipt intact.
+        const transcript = "usage" in result && result.usage ? { ...activity, usage: undefined } : activity;
+        await appendActivity(tx, row.taskId, runId, transcript);
+      }
       if (declineReason) await tx.agentLog.create({ data: {
         taskId: row.taskId, stream: "system", message: `Agent 报告未完成实施（${implementationDeclineReasons[declineReason]}）`,
       } });

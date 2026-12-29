@@ -6925,8 +6925,21 @@ async function ingestPrismaTokenUsage(
     })));
   }
 
-  const created = events.length > 0
-    ? await tx.tokenUsageEvent.createMany({ data: events, skipDuplicates: true })
+  // The gateway records each response before forwarding it. The runner's final
+  // turn is a summary of that run, not another charge. Other rounds and
+  // embeddings in the same task can still have their own usage.
+  let billable = events;
+  if (events.length && task.agent === "codex" && isPinnedSubstrateReview({ payload: task.payloadJson }) &&
+      ["MR_REVIEW_VIEW", "MR_REVIEW_VIEW_COMPARE", "PROFILE_HARVEST"].includes(task.trigger)) {
+    const paid = await tx.tokenUsageEvent.findMany({
+      where: { taskId: task.id, logId: { startsWith: "substrate-responses-" }, source: { not: null } },
+      select: { source: true }, distinct: ["source"],
+    });
+    const runs = new Set(paid.map(row => row.source));
+    billable = events.filter(event => !event.source || !runs.has(event.source));
+  }
+  const created = billable.length > 0
+    ? await tx.tokenUsageEvent.createMany({ data: billable, skipDuplicates: true })
     : { count: 0 };
   await tx.tokenUsageIngestState.upsert({
     where: { taskId: task.id },

@@ -1657,7 +1657,7 @@ export class Worker {
       throw new Error("A native view round requires the review-view orchestrator");
     } else if (result.status === "explained" || result.status === "profile-harvest") {
       if (result.usage) {
-        const usage = JSON.stringify({ type: "turn.completed", usage: result.usage });
+        const usage = JSON.stringify({ type: "turn.completed", usage: result.usage, thread_id: task.id });
         if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === usage)) {
           await this.store.addLog(task.id, "stdout", usage);
         }
