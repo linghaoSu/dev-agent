@@ -9,7 +9,6 @@ import { promisify } from "node:util";
 import { createDockerProjectTools } from "../../packages/runner/src/docker-project-tools.ts";
 import { ProjectToolNotStartedError } from "../../packages/runner/src/project-tools.ts";
 import { verifyToolScenario } from "../project-tools/scenario.mts";
-import { verifyProjectRun } from "./cli.mts";
 
 const [, , registry, host, cli] = process.argv;
 assert.match(registry, /^127\.0\.0\.1:\d+$/);
@@ -107,14 +106,9 @@ try {
     "dpkg -i /tmp/lint.deb",
     "rm /tmp/lint.deb",
   ].join("\n");
-  let cliEvidence: string[] = [];
-  const evidence = await verifyToolScenario(backend, {
+  const { evidence, cliEvidence } = await verifyToolScenario(backend, {
     kind: "docker", cli, image, helmImage, pullCredential, network, installLint,
-    async disconnect() {
-      // Both independent projects finish installing before the one synthetic feed goes away.
-      cliEvidence = await verifyProjectRun(backend, { cli, image, pullCredential, network, installLint, signal,
-        async disconnect() { await docker("rm", "-f", "tool-feed"); } });
-    },
+    async disconnect() { await docker("rm", "-f", "tool-feed"); },
   });
   await docker("tag", registry + "/fixture/helm:current", registry + "/fixture/go:current");
   await docker("push", registry + "/fixture/go:current");

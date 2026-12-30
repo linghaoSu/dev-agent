@@ -1,20 +1,20 @@
-// Exercise the production CLI, socket, task orchestration and Docker backend together.
+// Exercise the production CLI, socket, task orchestration and each real backend together.
 // Only persistence and the project binding are in memory. No GitLab account is involved.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import type { ProjectToolCache } from "../../apps/server/src/runtime/project-tool-cache.ts";
+import type { ProjectToolCache, ToolInstall } from "../../apps/server/src/runtime/project-tool-cache.ts";
 import { createProjectToolTask } from "../../apps/server/src/runtime/project-tool-task.ts";
 import { serveProjectTools } from "../../docker/substrate-review/project-tool-socket.ts";
-import type { ProjectToolBackend } from "../../packages/runner/src/project-tools.ts";
+import type { ProjectToolBackend, ProjectToolPullCredential } from "../../packages/runner/src/project-tools.ts";
 
 const exec = promisify(execFile);
 type Execution = Parameters<typeof createProjectToolTask>[0];
 
 export async function verifyProjectRun(backend: ProjectToolBackend, input: {
-  cli: string; image: string; installLint: string; network: string; signal: AbortSignal;
-  pullCredential: { id: string; dockerConfigDir: string }; disconnect(): Promise<void>;
+  kind: Execution["kind"]; cli: string; image: string; installLint: string; network?: string; signal: AbortSignal;
+  pullCredential?: ProjectToolPullCredential; disconnect(): Promise<void>;
 }) {
   const rows: Parameters<ProjectToolCache["publish"]>[4][] = [];
   const leases = new Set<string>();
@@ -64,17 +64,18 @@ export async function verifyProjectRun(backend: ProjectToolBackend, input: {
       const id = writable ? "MR-A" : "MR-B";
       const task = createProjectToolTask({
         task: { id, project: { id: projectId }, trigger: writable ? "MR_AUTO_FIX" : "MR_ASSIGNED_REVIEW" } as Execution["task"],
-        platform: "linux/amd64", kind: "docker", runOwner: id, backend, cache, signal,
+        platform: "linux/amd64", kind: input.kind, runOwner: id, backend, cache, signal,
         dockerNetwork: writable ? input.network : "none",
         settings: {
-          environments: [{ name: "go", image, pullCredentialId: pullCredential.id,
+          environments: [{ name: "go", image, pullCredentialId: pullCredential?.id,
             prewarm: "test ! -e /work/main.go", initialize: "test -f main.go" }],
           candidates: [{ image, isDefault: true, jobs: ["lint"] }],
           defaultEnvironment: "go", discovery: "available", maxBytes: 10 * 1024 ** 3, idleDays: 1,
         },
         async credentials(project, ref, name) {
+          assert.ok(pullCredential?.dockerConfigDir);
           assert.deepEqual([project, ref, name], [projectId, image, pullCredential.id]);
-          return { ...pullCredential, projectId, repositoryPrefix: image.split("/go:")[0] };
+          return { id: name, dockerConfigDir: pullCredential.dockerConfigDir, projectId, repositoryPrefix: image.split("/go:")[0] };
         },
         async log(message) { evidence.push(id + " " + message); },
       });
@@ -95,6 +96,7 @@ export async function verifyProjectRun(backend: ProjectToolBackend, input: {
           const report = await invoke("install", "--env", "go", "--tool", "golangci-lint",
             "--version", "1.0", "--source", "fixture", "--", "/bin/sh", "-ec", input.installLint);
           assert.match(report, /golangci-lint 1\.0 fixture sha256:[0-9a-f]{64}/);
+          evidence.push(id + " [project-run install] " + report.trim());
           await input.disconnect();
           assert.equal(await invoke("--", "golangci-lint", "run"), "main.go ok\n");
           await assert.rejects(invoke("--", "sh", "-ec", "touch /tmp/task-marker; fixture-fmt -l main.go"), { code: 127 });
@@ -105,6 +107,7 @@ export async function verifyProjectRun(backend: ProjectToolBackend, input: {
               'install -m 0755 "$(command -v gofmt)" /usr/local/bin/fixture-fmt',
             ].join("\n"));
           assert.match(second, /fixture-fmt 1\.27 base-image sha256:[0-9a-f]{64}/);
+          evidence.push(id + " [project-run install] " + second.trim());
           await invoke("--env", "go", "--", "fixture-fmt", "-w", "main.go");
         } else {
           assert.equal(await invoke("--", "fixture-fmt", "-l", "main.go"), "");
@@ -114,18 +117,28 @@ export async function verifyProjectRun(backend: ProjectToolBackend, input: {
           assert.equal(await invoke("--", "cat", "main.go"), formatted);
           assert.ok(evidence.some(line => line.startsWith(id) && line.includes("缓存命中")));
         }
-        const inventory = JSON.parse(await invoke("list")).environments[0].installed;
+        const inventory: Omit<ToolInstall, "argv">[] = JSON.parse(await invoke("list")).environments[0].installed;
         assert.equal(rows.length, 3);
         assert.deepEqual(inventory, [
           { tool: "golangci-lint", version: "1.0", source: "fixture", digest: rows[1].installs[0].digest },
           { tool: "fixture-fmt", version: "1.27", source: "base-image", digest: rows[0].installs[1].digest },
         ]);
+        // Compare both the installing and the offline reader's inventory with the files they actually run.
+        const hashes = await invoke("--", "sha256sum", "/usr/local/bin/golangci-lint", "/usr/local/bin/fixture-fmt");
+        assert.equal(hashes, inventory.map(({ tool, digest }) => digest + "  /usr/local/bin/" + tool + "\n").join(""));
+        for (const { tool, version, source, digest } of inventory) {
+          const receipt = [tool, version, source, "sha256:" + digest].join(" ");
+          assert.ok(evidence.includes(id + " [project-run] go " + receipt));
+          if (writable) assert.ok(evidence.includes(id + " [project-run install] " + receipt));
+        }
+        evidence.push(id + " [project-run list] " + JSON.stringify(inventory), id + " [sha256sum] " + hashes.trim());
         assert.equal(await readFile(path, "utf8"), formatted);
         assert.equal((await git("show", ":main.go")).stdout, staged);
       } finally {
         await close();
         await task.close();
       }
+      assert.equal(leases.size, 0);
     }
     return evidence;
   } finally {

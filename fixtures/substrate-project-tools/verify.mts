@@ -119,7 +119,7 @@ try {
     return { digest: result.digest, baseId: result.baseId.replace(httpsRegistry, registry) };
   };
   process.env.FIXTURE_SECRET = "synthetic";
-  const evidence = await verifyToolScenario(backend, {
+  const { evidence, cliEvidence } = await verifyToolScenario(backend, {
     kind: "substrate", cli: process.argv[3], image: registry + "/fixture/go:current", helmImage: registry + "/fixture/helm:current",
     dropNextRootfsTag() { control.dropNextTag = true; },
     installLint: [
@@ -135,11 +135,11 @@ try {
       emit({ event: "source-removed", snapshots: snapshots.length });
     },
   });
-  assert.equal(snapshots.length, 5); // Two lost copies, then the three reusable layers.
+  assert.equal(snapshots.length, 8); // Two lost copies, three reusable layers and three CLI versions.
   assert.ok(offline >= 6, "expected offline publication and reuse checks");
   await control.confirmRemoval();
   const receipt = { backend: "Substrate", revision: SUBSTRATE_REVISION, sandbox: "gVisor", transport: "router mTLS",
-    snapshots, offlineVerifications: offline, actorCount: native.actors.length, allActorsAndTagsRemoved: true, evidence };
+    snapshots, offlineVerifications: offline, actorCount: native.actors.length, allActorsAndTagsRemoved: true, evidence, cliEvidence };
   await writeFile(RUNNER_TEMP + "/tool-receipt/substrate-project-tools.json", JSON.stringify(receipt, null, 2));
   emit({ event: "verified", snapshots: snapshots.length, offline, actors: native.actors.length });
 } finally {

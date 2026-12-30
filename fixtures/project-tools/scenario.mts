@@ -8,6 +8,7 @@ import { serveProjectTools } from "../../docker/substrate-review/project-tool-so
 import { createProjectToolTask } from "../../apps/server/src/runtime/project-tool-task.ts";
 import type { ProjectToolBackend, ProjectToolPullCredential, ProjectToolReference, ProjectToolSession } from "../../packages/runner/src/project-tools.ts";
 import { verifyCacheCollection } from "./cache-collection.mts";
+import { verifyProjectRun } from "./cli.mts";
 
 type Execution = Parameters<typeof createProjectToolTask>[0];
 
@@ -381,7 +382,10 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     const installed = await prepare("go", input.image, firstLayer + "\n" + input.installLint, verify, tools, first);
     assert.match(installed.digests?.["golangci-lint"] ?? "", /^[a-f0-9]{64}$/);
     await verifyPreparation(first, "idle-cancel", installed);
-    await input.disconnect();
+    // Both projects install before the feed is removed. The native fixture also
+    // closes its registry, so use the immutable image for the offline reader.
+    const cliEvidence = await verifyProjectRun(backend, { ...input, signal,
+      image: input.kind === "substrate" ? input.image.replace(/:current$/, "@" + first.scope.baseDigest) : input.image });
     await withTool(installed, "MR-A", async session => {
       const failed = await session.run({ ...initial, argv: check, initialize });
       assert.equal(failed.exitCode, 1);
@@ -419,7 +423,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     // Leave the final daemon / Control check independent of emergency cleanup.
     artifacts = artifacts.filter(ref => !collection.removed.includes(ref.id));
     evidence.push(collection);
-    return evidence;
+    return { evidence, cliEvidence };
   } finally {
     for (const ref of artifacts.reverse()) await backend.remove({ ...ref, signal: AbortSignal.timeout(30_000) });
   }
