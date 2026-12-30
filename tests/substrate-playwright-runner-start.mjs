@@ -122,7 +122,7 @@ try {
   }
   assert.equal((await withEnv({ key: "ok" }, "invalid")).status, 409);
   assert.equal((await withEnv({ key: "", TEST_TOKEN: "ok" })).status, issue ? 409 : 425);
-  for (let i = 0; i < 5; i++) await probeStart("missing", 425, 1);
+  for (let i = 0; i < 5; i++) await probeStart("missing", 425, 0);
   mkdirSync(dir, { recursive: true });
   peer.listen(socket);
   await once(peer, "listening");

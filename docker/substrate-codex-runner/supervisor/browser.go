@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"time"
 )
@@ -23,6 +24,11 @@ func (r *Runner) ConfigureBrowser(capabilityFile string) error {
 }
 
 func browserReady() bool {
+	// The owner publishes ready.json only after Chromium starts. Until then
+	// there is no socket for the CLI to probe.
+	if _, err := os.Lstat(browserCapabilityPath); errors.Is(err, os.ErrNotExist) {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/usr/local/bin/ci-agent-playwright", "status")
