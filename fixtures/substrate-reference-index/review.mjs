@@ -8,6 +8,7 @@ import { gzipSync, gunzipSync } from "node:zlib";
 import { buildBundledCodeIndex, buildCodeIndex } from "../ci-agent-code-index.mjs";
 import { CodeIndexStore, CODE_INDEX_VERSION } from "./services/code-index/code-index.js";
 import { codeImpactProvider } from "./services/code-index/code-impact.js";
+import { indexReferenceList, indexSymbolFor } from "./modules/review-view/references.js";
 import { decideIncrementalReview, incrementalReviewStatement } from "./review-incremental.js";
 import { readSubstrateIncrementalGit } from "./runtime/substrate/review-incremental-git.js";
 
@@ -60,6 +61,7 @@ function seed(cwd, large) {
   change(1);
   const current = commit("regression");
   cases.push([large ? "multiple-packages" : "small", previous, current, "incremental"]);
+  const versions = [];
   if (!large) {
     const unchanged = commit("empty change");
     renameSync(join(cwd, "src/fees.ts"), join(cwd, "src/moved.ts"));
@@ -73,6 +75,15 @@ function seed(cwd, large) {
     cases.push(["empty-repo", base, empty, "没有改动"], ["no-change", current, unchanged, "没有改动"],
       ["rename", unchanged, moved, "重命名"], ["obsolete-index", previous, current, "没有代码索引"],
       ["script-caller", legacy, gap, "未覆盖 src/legacy.cjs"]);
+
+    git(cwd, "branch", "review", current);
+    git(cwd, "switch", "-qc", "topic", "review");
+    const caller = "src/fees.ts";
+    write(caller, "// topic\n" + readFileSync(join(cwd, caller), "utf8").replace("amount();", "amount(); // moved"));
+    versions.push(["review", current, 3], ["topic", commit("move call"), 4]);
+    git(cwd, "rm", "-q", caller);
+    versions.push(["topic", commit("delete caller"), null]);
+    git(cwd, "switch", "-q", "main");
   } else {
     // Keep the original eight commit pairs intact. These changes compile cleanly.
     write("tsconfig.json", JSON.stringify({ compilerOptions: {
@@ -101,7 +112,7 @@ function seed(cwd, large) {
       }
     }
   }
-  return { base, modules, cases };
+  return { base, modules, cases, versions };
 }
 
 // Independent oracle for the seeded defects. Ask the compiler for diagnostics
@@ -148,7 +159,7 @@ export async function reviewCases(mode, root, compiler) {
   const facts = [], measurements = [];
   for (const large of [false, true]) {
     const cwd = join(root, large ? "large" : "small");
-    const { base, modules, cases } = seed(cwd, large);
+    const { base, modules, cases, versions } = seed(cwd, large);
     const built = new Map();
     const snapshot = (sha, previous) => {
       if (built.has(sha)) return built.get(sha);
@@ -199,6 +210,30 @@ export async function reviewCases(mode, root, compiler) {
         writeFileSync(storage.file(1, previous), gzipSync(JSON.stringify(stale)));
         assert.equal(await storage.has(1, previous), false);
       } else await storage.publishNewTransferred(1, previous, old.index, 128 << 20);
+      const references = [];
+      if (name === "small") {
+        // Read both saved revisions after the topic tip no longer contains the caller.
+        const path = "src/fees.ts";
+        assert.equal(git(cwd, "ls-tree", "--name-only", "topic", "--", path), "");
+        let prior = current;
+        for (const [, sha] of versions.slice(1)) {
+          prior = snapshot(sha, prior);
+          await storage.publishNewTransferred(1, sha, prior.index, 128 << 20);
+        }
+        for (const [branch, sha, line] of versions) {
+          const index = await storage.load(1, sha);
+          assert.equal(index.headSha, sha);
+          assert.equal(await storage.load(2, sha), undefined);
+          assert.equal(index.hasFile(path), line !== null);
+          const symbol = indexSymbolFor(index, { path: "packages/fees/index.ts", line: 1 });
+          assert.equal(symbol, "packages/fees/index.ts#amount");
+          const refs = indexReferenceList(index, symbol);
+          assert.deepEqual(refs, line ? [{ path, line, in: "receipt" }] : []);
+          const source = line ? git(cwd, "show", sha + ":" + path).split("\n")[line - 1].trim() : null;
+          assert.equal(source, line ? "const zero: 0 = amount();" + (line === 4 ? " // moved" : "") : null);
+          references.push({ branch, sha, symbol, refs, source });
+        }
+      }
       const impact = codeImpactProvider(storage);
       const input = { config, task: { trigger: "MR_UPDATED_REVIEW", headSha: head }, cwd, baseSha: base,
         previous: { headSha: previous, findings: scenario ? [] : [
@@ -257,7 +292,8 @@ export async function reviewCases(mode, root, compiler) {
         const row = { name, previous, head, mode: decision.kind, reason: decision.reason,
           tracked: current.tracked, typeScriptFiles: current.files.length,
           ...(scenario && { index: scenario.index, fullFiles: current.files, before, fullReason: full.reason }),
-          selected: narrowed ? selected : "all", changedRanges: scope?.files, calls: scope?.affected, baseline, found };
+          selected: narrowed ? selected : "all", changedRanges: scope?.files, calls: scope?.affected, baseline, found,
+          ...(references.length && { references }) };
         if (first) assert.deepEqual(row, first);
         else { first = row; facts.push(row); }
         measurements.push({ name, round, fullDecisionMs, fullCheckMs, decisionMs, selectedCheckMs });
