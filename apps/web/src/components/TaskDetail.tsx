@@ -231,6 +231,7 @@ export function TaskDetail({
   const taskTitle = getTaskTitle(selectedTask) ?? selectedTask.project.pathWithNamespace;
   const run = provenanceTask ?? selectedTask;
   const readOnlyPlanning = run.command?.kind === "issue-plan";
+  const approvedPlan = run.approvedIssuePlan ?? run.approvedMrPlan;
   const canCancel = canWrite && !stale && !isTerminalStatus(run.status) && cancelPhase !== "denied"
     && (!taskWaitReason(run) || selectedDetail?.queueWait?.canCancel === true);
   const published = run.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && run.payload !== null &&
@@ -398,9 +399,9 @@ export function TaskDetail({
         </dl>
         {selectedDetail?.readOnlyPlan && <ReadOnlyIssuePlan key={selectedDetail.readOnlyPlan.id}
           plan={selectedDetail.readOnlyPlan} canArchive={Boolean(canWrite && !stale)} en={en} refresh={onSessionChange} />}
-        {run.approvedMrPlan && <div className="detail-plan">
-          <a href={run.approvedMrPlan.archivePath} target="_blank" rel="noreferrer" title={run.approvedMrPlan.planHash}>
-            {en ? "Approved plan" : "已批准计划"} · {run.approvedMrPlan.planHash.slice(0, 8)}
+        {approvedPlan && <div className="detail-plan">
+          <a href={approvedPlan.archivePath} target="_blank" rel="noreferrer" title={approvedPlan.planHash}>
+            {en ? "Approved plan" : "已批准计划"} · {approvedPlan.planHash.slice(0, 8)}
           </a>
           {run.approvalActor && <span>{en ? "Approved by" : "批准人"} @{run.approvalActor.username}</span>}
           {recovery && <span>

@@ -131,7 +131,7 @@ const checkLayout = String.raw`
     const render = async (trigger, agent, payload = {}, detail = {}, extraDetail = {}) => {
       const task = { id: trigger + agent, agent, trigger, status: "FAILED", payload, ...detail,
         createdAt: "2026-12-03T00:00:00Z", project: { id: 1, pathWithNamespace: "fixture/project" },
-        ...(trigger === "ISSUE_ASSIGNED_PLAN" ? { issue: { iid: 205, title: "Plan change" } }
+        ...(trigger.startsWith("ISSUE_") ? { issue: { iid: 205, title: "Plan change" } }
           : { mergeRequest: { iid: 205, title: "Review change" } }) };
       root.render(<CodingAgentAddons.Provider value={addons}>
         <TaskDetail detail={{ task, logs: [], skills: [], auditEvents: [], ...extraDetail }} logs={[]}
@@ -186,6 +186,15 @@ const checkLayout = String.raw`
           Boolean(fixture.querySelector(".detail-plan button")) === archived)
         throw Error("Read-only plan lost its archive link or exposed an obsolete action");
     }
+    await render("ISSUE_PLAN_APPROVED_IMPLEMENTATION", "codex", {
+      approvedPlan: { publicSourceUrl: "https://example.org/source.md?token=fixture" },
+    }, {
+      approvedIssuePlan: { artifactId: "issue-v1", planHash: "b".repeat(64), archivePath: "/web/plans/issue-v1" },
+    });
+    const archive = fixture.querySelector('.detail-plan a[href="/web/plans/issue-v1"]');
+    if (!archive?.textContent.includes("已批准计划 · bbbbbbbb") || archive.target !== "_blank" ||
+        fixture.innerHTML.includes("token=fixture") || fixture.querySelector(".mr-workspace-mode, .detail-plan button"))
+      throw Error("Missing approved Issue archive or unexpected MR controls");
     const trigger = "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
     await render(trigger, "codex", {}, { approvedMrPlan: { planHash: "e".repeat(64), archivePath: "/web/plans/v1" } });
     const mode = fixture.querySelector(".mr-workspace-mode");
