@@ -16,6 +16,9 @@ on:
       - 'docker/substrate-playwright-*'
       - 'docker/substrate-review/actor-io.mjs'
       - 'docker/substrate-review/browser-*.mjs'
+      - 'docker/substrate-review/manager-preview.mjs'
+      - 'apps/server/src/runtime/substrate/browser-preview*.ts'
+      - 'tests/substrate-latest-playwright-preview.test.ts'
   workflow_dispatch:
 
 permissions:
@@ -36,6 +39,15 @@ jobs:
           persist-credentials: false
       - name: Distinguish browser allowlist denials from upstream failures
         run: node --test fixtures/substrate-playwright/api-policy.test.mjs
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ci-agent/server prisma:generate
+      - name: Check signed live preview intake
+        run: pnpm exec vitest run tests/substrate-latest-playwright-preview.test.ts
       - name: Prepare pinned source and screenshot fixture
         run: |
           mkdir -p substrate "$RUNNER_TEMP/playwright-receipt"

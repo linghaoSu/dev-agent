@@ -23,15 +23,18 @@ const reporter = { "x-viewer": "7", origin, "sec-fetch-site": "same-origin" };
 
 afterEach(() => vi.useRealTimers());
 
-async function fixture() {
+async function fixture(review = false) {
   const app = Fastify();
   const store = new InMemoryStore();
   const config = loadConfig({ PUBLIC_BASE_URL: origin });
-  const task = await store.createTask({ trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", agent: "codex",
-    project: { id: 17, pathWithNamespace: "example/project" }, issue: { iid: 1, title: "Preview example" }, headSha: targetSha, payload: {} });
+  const task = await store.createTask({ agent: "codex",
+    ...(review ? { trigger: "MR_UPDATED_REVIEW" as const, mergeRequest: { iid: 1, sourceBranch: "topic", targetBranch: "main" } }
+      : { trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION" as const, issue: { iid: 1, title: "Preview example" } }),
+    project: { id: 17, pathWithNamespace: "example/project" }, headSha: targetSha, payload: {} });
   const runId = task.id;
   const lease = { taskId: task.id, generation: 1, runOwner: "first-owner" };
-  let binding = { ...lease, running: true, targetSha, managerKey: publicKey };
+  let binding = { ...lease, running: true, targetSha, managerKey: publicKey,
+    ...(review && { testApiRequester: { projectId: task.project.id, gitlabUserId: 7 } }) };
   let active = true;
   let authenticated = true;
   let managerKeyBound = false;
@@ -78,7 +81,7 @@ async function fixture() {
     return app.inject({ method: "PUT", url: args.url ?? parent + "/browser-preview", payload: signed.rawBody,
       headers: { ...requestHeaders, "x-dev-agent-manager-signature": signed.signature, ...args.headers } });
   };
-  return { app, store, task, lease, source: preview.source, runId, parent, frameUrl, pageUrl, base, bind, put, proof, findBinding,
+  return { app, store, task, lease, preview, source: preview.source, runId, parent, frameUrl, pageUrl, base, bind, put, proof, findBinding,
     changeOwner: async () => {
       binding = { ...binding, runOwner: "replacement-owner" };
       await store.updateTask(task.id, { runOwner: binding.runOwner });
@@ -86,6 +89,16 @@ async function fixture() {
     leave: () => { active = false; }, revokeActor: () => { authenticated = false; },
   };
 }
+
+it("accepts signed preview API denials during a live review without disturbing its current frame", async () => {
+  const f = await fixture(true);
+  const { jpegBase64: _jpeg, ...common } = f.base;
+  const report = { ...common, kind: "test-api-denials", sequence: 2, origins: ["https://blocked.example.invalid"] };
+  expect((await f.put({ ...f.base, sequence: 1 })).statusCode).toBe(204);
+  expect((await f.put(report)).statusCode).toBe(204);
+  expect((await f.put(report)).statusCode).toBe(409);
+  expect((await f.source.latestFrame(f.lease, new AbortController().signal))?.jpeg).toEqual(jpeg);
+});
 
 it("serves only a scoped signed latest frame to a same-origin project Reporter", async () => {
   const f = await fixture();
