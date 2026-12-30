@@ -53,7 +53,7 @@ export function canUseProjectTools(task: Task) {
 
 export const projectToolInstructions = [
   "Use project-run list to see confirmed environments, CI jobs, project pins and cached COMMAND=VERSION choices for environments already opened.",
-  "Run project-run --env NAME [--fallback COMPATIBLE_NAME] -- COMMAND ARG... at the repository root. Use the environment matching the CI job. Without a job, prefer the project default, then the CI default, then match the command. Supply a confirmed compatible fallback when one exists.",
+  "Run project-run [--env NAME] [--fallback COMPATIBLE_NAME] -- COMMAND ARG... at the repository root. Use --env to match the CI job. Without --env, project-run prefers the project default, then the CI default, then a confirmed environment named after the command. Supply a confirmed compatible fallback when one exists.",
   "Cold setup can take up to 10 minutes before the command starts. Allow time for setup and execution. Wait for the original process instead of starting a duplicate.",
   "The tool sees the current project files. Only authorized implementation tasks retain project edits. Do not pass secrets or use this to publish changes.",
   "If a tool is missing, first confirm its absence in the selected environment. Install it without asking for approval via project-run install --env NAME --tool COMMAND --version VERSION --source SOURCE -- INSTALLER ARG... . Use an allowed package source without credentials. This runs in a clean image without the project. Respect project pins. Select a saved version with --use COMMAND=VERSION.",
@@ -255,7 +255,8 @@ export function createProjectToolTask(input: Execution) {
     const parameters = cmd.op === "install" ? [cmd.tool, cmd.version, cmd.source, ...cmd.argv]
       : cmd.op === "prepare" ? [cmd.tool ?? ""] : cmd.argv;
     if (parameters.some(value => redactor.redact(value) !== value)) return fail("工具参数不得包含密钥。");
-    const initial = cmd.env ?? settings.defaultEnvironment;
+    const commandMatch = cmd.op === "run" ? cmd.argv[0] : cmd.op === "prepare" ? cmd.tool : undefined;
+    const initial = cmd.env ?? settings.defaultEnvironment ?? commandMatch;
     const selected = settings.environments.find(env => env.name === initial);
     if (cmd.op === "install") {
       if (!selected) return fail("请选择已确认的工具环境。");
@@ -278,8 +279,7 @@ export function createProjectToolTask(input: Execution) {
     }
     const defaultFallback = !cmd.env && initial !== ciDefaultEnvironment ? ciDefaultEnvironment : undefined;
     const argv = cmd.op === "prepare" ? [cmd.tool ?? "tool"] : cmd.argv;
-    const alternate = settings.environments.find(env => env !== selected && env.name === (cmd.fallback ?? defaultFallback ??
-      (cmd.op === "prepare" ? cmd.tool : argv[0])));
+    const alternate = settings.environments.find(env => env !== selected && env.name === (cmd.fallback ?? defaultFallback ?? commandMatch));
     const command = argv[0].split("/").pop() || "command";
     const target = /^(make|go|helm|npm|pnpm|yarn|cargo|dotnet)$/.test(command) && /^[a-zA-Z][a-zA-Z0-9_.-]{0,62}$/.test(argv[1] ?? "")
       ? " " + argv[1] : "";
