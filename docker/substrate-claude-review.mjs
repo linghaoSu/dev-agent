@@ -25,11 +25,7 @@ if (issuePlan) {
 }
 const child = spawn(addon ? "/usr/local/bin/dev-agent-addon" : "/usr/local/bin/claude", args, {
   stdio: ["inherit", "pipe", "inherit"],
-  ...(issuePlan && {
-    uid: 1000, gid: 1000,
-    // The immutable checkout is owned by root. Git still needs to inspect it as the planner.
-    env: { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "/workspace" },
-  }),
+  ...(issuePlan && { uid: 1000, gid: 1000 }),
 });
 const stopped = once(child, "close");
 void stopped.catch(() => {});

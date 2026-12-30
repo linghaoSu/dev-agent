@@ -232,6 +232,8 @@ export interface ResolveCredentialInput {
   onlyBindingId?: string;
   /** A retained task may reuse its original grant only while it remains an eligible candidate. */
   retainedBindingId?: string;
+  /** Explicit AGY Issue plans require the account login, even when the same addon also accepts keys for reviews. */
+  requireAgyOAuth?: boolean;
   /** Settings-only deterministic lookup: ignore weighted/quota shuffling during preview. */
   ignoreDistribution?: boolean;
   agentAuthManagerUsers?: readonly string[];
@@ -472,10 +474,14 @@ export async function resolveCredential(input: ResolveCredentialInput | LiveCred
     .filter(binding => !addonCredentialIssue(input, binding.credential));
   const currentNow = now();
   const depleted: CredentialBindingWithCredential[] = [];
-  const matchesRetained = (binding: CredentialBindingWithCredential) =>
-    input.retainedBindingId === undefined || binding.id === input.retainedBindingId;
+  // Filter the existing routes after fallback expansion so personal and shared
+  // pools, suspension and retained binding eligibility stay authoritative.
+  const matchesRequest = (binding: CredentialBindingWithCredential) =>
+    (input.retainedBindingId === undefined || binding.id === input.retainedBindingId) &&
+    (!input.requireAgyOAuth || (binding.credential.agent === "addon-agy" && binding.credential.method === "oauth" &&
+      binding.credential.addonLoginMethod === "interactive"));
   const candidates = credentialCandidatesForAgent(bindings, input.agent, input.onlyBindingId, depleted, currentNow)
-    .filter((binding) => matchesRetained(binding) && (input.onlyBindingId === undefined || binding.id === input.onlyBindingId));
+    .filter((binding) => matchesRequest(binding) && (input.onlyBindingId === undefined || binding.id === input.onlyBindingId));
 
   const explicitId = actorless ? undefined : input.explicitCredentialId;
   if (actorless && input.explicitCredentialId !== undefined) {
@@ -579,7 +585,7 @@ export async function resolveCredential(input: ResolveCredentialInput | LiveCred
   // delay a healthy fallback or disclose quota status after losing access.
   if (depleted.length && input.onlyBindingId === undefined && aggregateDenied(context.exclusions).reason === "no_binding") {
     for (const binding of depleted) {
-      if (!matchesRetained(binding)) continue;
+      if (!matchesRequest(binding)) continue;
       if (await evaluateCandidate(context, binding) === "ok") {
         context.exclusions.push(exclusionOf(binding, "quota_exhausted"));
         const reset = quotaRetryAt(binding.quota, {

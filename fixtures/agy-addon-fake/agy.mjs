@@ -55,10 +55,17 @@ if (planning) {
   assert.equal(args.filter(value => value === "--mode").length, 1);
   assert(!args.includes("accept-edits"));
   assert(!args.includes("agy-default"));
-  if (process.env.CI_AGENT_AGY_OAUTH === "1" && existsSync(".git")) {
-    // Use the supervisor's exported safe.directory as the actual native planner.
-    assert.equal(process.getuid(), 1000);
+  const index = Number(process.env.GIT_CONFIG_COUNT) - 1;
+  assert.equal(process.env["GIT_CONFIG_KEY_" + index], "safe.directory");
+  assert.equal(process.env["GIT_CONFIG_VALUE_" + index], process.cwd());
+  if (existsSync(".git")) {
+    if (process.env.CI_AGENT_AGY_OAUTH === "1") assert.equal(process.getuid(), 1000);
     assert.match(execFileSync("git", ["rev-parse", "--verify", "HEAD"], { encoding: "utf8" }).trim(), /^[a-f0-9]{40}$/);
+  } else {
+    // Unit fixtures supply the existing hook configuration and no checkout.
+    assert.equal(index, 1);
+    assert.equal(process.env.GIT_CONFIG_KEY_0, "core.hooksPath");
+    assert.equal(process.env.GIT_CONFIG_VALUE_0, ".git/ci-agent-hooks");
   }
   // One process per isolated home and one input frame per planning process.
   writeFileSync(join(process.env.HOME, ".fixture-plan-started"), "", { flag: "wx" });

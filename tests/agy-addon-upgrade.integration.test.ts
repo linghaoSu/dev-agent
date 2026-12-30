@@ -50,9 +50,7 @@ async function run(target: "auth" | "docker" | "docker-gateway" | "substrate" | 
     ...(socket ? ["-v", socket + ":/run/model.sock:ro", "-v", workspace + ":/fixture:ro"] : []),
     ...(target === "docker-issue-plan" ? ["-v", workspace + ":/workspace:ro", "-e", "GIT_OPTIONAL_LOCKS=0"] : []),
     image, "-ec", [
-      'if [ "$2" = docker-issue-plan ]; then',
-      '  test "$(git -c safe.directory=/workspace rev-parse HEAD)" = "$1"',
-      'elif [ "$2" != auth ]; then',
+      'if [ "$2" != auth ] && [ "$2" != docker-issue-plan ]; then',
       '  cp -a /fixture/. /workspace',
       '  test "$(git -c safe.directory=/workspace rev-parse HEAD)" = "$1"',
       '  chown -R node:node /workspace',

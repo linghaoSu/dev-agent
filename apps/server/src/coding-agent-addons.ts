@@ -181,6 +181,8 @@ function addonOperation(trigger: TriggerType): AddonOperation | undefined {
 
 const operationLabels = { review: "评审", implementation: "实施", session: "交互会话" };
 
+export const agyIssueLoginRequired = "AGY 只读 Issue 规划需要绑定已验证的 Google 交互登录凭证。";
+
 // Only the explicit comment opts in. Keep label-driven planning and approvals on their existing routes.
 export function isAgyIssuePlan(task: Pick<Task, "trigger" | "command"> & { agent?: AgentName }): boolean {
   return task.trigger === "ISSUE_ASSIGNED_PLAN" && task.agent === "addon-agy" &&

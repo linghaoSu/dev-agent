@@ -157,7 +157,8 @@ it.each(["Docker key", "Docker OAuth", "Substrate key", "Substrate OAuth"])(
     const native = backend.startsWith("Substrate");
     const account = backend.endsWith("OAuth");
     if (!native && account) writeFileSync(join(auth, "auth.json"), JSON.stringify({ agyOAuth: oauth() }));
-    const env = { DEV_AGENT_AGY_ISSUE_PLAN: "1", ...(native && supervisor),
+    const env = { DEV_AGENT_AGY_ISSUE_PLAN: "1", GIT_CONFIG_KEY_0: "core.hooksPath",
+      GIT_CONFIG_VALUE_0: ".git/ci-agent-hooks", ...(native && supervisor),
       ...(native && account && { CI_AGENT_AGY_OAUTH: "1", FAKE_AGY_OAUTH: oauth() }) };
     const plan = "# Sum plan\n\nInspect sum.js, add the two arguments and run the arithmetic tests.";
     for (const content of ["Plan the sum.js fix", "JSON plan"]) {

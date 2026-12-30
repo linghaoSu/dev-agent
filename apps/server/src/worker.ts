@@ -1,7 +1,7 @@
 import { credentialServerDir } from "./credential-dirs.ts";
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { groupPathsOf } from "./credential-resolver.ts";
-import { addonCredentialIssue, addonOperationRefusal, agyPatchRole, codingAgentAddon, isAgyIssuePlan, substrateAddonGateway, usesDockerGeminiReview } from "./coding-agent-addons.ts";
+import { addonCredentialIssue, addonOperationRefusal, agyIssueLoginRequired, agyPatchRole, codingAgentAddon, isAgyIssuePlan, substrateAddonGateway, usesDockerGeminiReview } from "./coding-agent-addons.ts";
 import { agyPatchInstructions, isAgyPatchTask, parseAgyPatch, renderAgyPatchPlan, requireAgyPatchTask, withAgyPatchTree } from "./agy-mr-patch.ts";
 import { readAddonApiKey, readAddonAuth } from "./credential-storage.ts";
 import { randomUUID } from "node:crypto";
@@ -1062,7 +1062,7 @@ export class Worker {
       const interactive = task.status === "RUNNING" && admitted.substrateReview
         ? providerResolvedFromTask(runningTask)?.gateway === "agy-native-oauth"
         : credentialScopeOutcome?.kind === "allowed" && credentialScopeOutcome.resolution.method === "oauth";
-      if (!interactive) throw new Error("AGY 只读 Issue 规划需要绑定已验证的 Google 交互登录凭证。");
+      if (!interactive) throw new Error(agyIssueLoginRequired);
     }
     if (!admitted.substrateReview && runningTask.agent === "addon-agy" &&
         (runningTask.trigger === "SLASH_REVIEW" || runningTask.trigger === "MR_ASSIGNED_REVIEW")) {

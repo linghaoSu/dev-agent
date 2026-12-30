@@ -62,7 +62,10 @@ server.on("request", async (req, res) => {
 async function addon(args) {
   const child = spawn("/usr/local/bin/dev-agent-addon", args, {
     env: { ...process.env, ...(!dockerGateway && { DEV_AGENT_AUTH_DIR: "/run/credentials" }),
-      ...(proposal && { DEV_AGENT_AGY_PROPOSAL: "1" }), ...(issuePlan && { DEV_AGENT_AGY_ISSUE_PLAN: "1" }) },
+      ...(proposal && { DEV_AGENT_AGY_PROPOSAL: "1" }),
+      ...(issuePlan && { DEV_AGENT_AGY_ISSUE_PLAN: "1", FIXTURE_REVISION: process.argv[2],
+        NODE_OPTIONS: "--import=/fixtures/agy-addon/verify-plan-git.mjs", GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: ".git/ci-agent-hooks" }) },
     stdio: ["pipe", "pipe", "inherit"], timeout: 45000,
   });
   let data = "";
@@ -100,7 +103,7 @@ try {
     } else assert.deepEqual(JSON.parse(result), JSON.parse(answer));
   }
   if (proposal || issuePlan) {
-    assert.equal(execFileSync("git", ["-c", "safe.directory=/workspace", "status", "--porcelain"], { encoding: "utf8" }), "");
+    if (proposal) assert.equal(execFileSync("git", ["-c", "safe.directory=/workspace", "status", "--porcelain"], { encoding: "utf8" }), "");
     assert.equal(readFileSync("sum.js", "utf8"), readFileSync("/fixture/sum.js", "utf8"));
   }
   assert.deepEqual(calls, edit ? ["POST", "POST", "POST"] : proposal || issuePlan ? ["POST", "POST"] : [probe ? "GET" : "POST"]);

@@ -3999,7 +3999,10 @@ describe("webhook async preparation", () => {
     const launchGate = createTaskLaunchGate({ config, store, gitlab, cache, runnerSupport: createAddonRunnerSupport(config, dispatcher) });
     const gitlabClient = { getMergeRequest: vi.fn(), getProjectMemberAccessLevel: vi.fn(async () => 20),
       createIssueNote: vi.fn(async () => ({ id: 999 })) };
-    const app = await createServerApp({ config, store, queue, gitlabClient, runner: {} as DockerAgentRunner, launchGate });
+    config.plannotatorExecutable = "fixture-plannotator";
+    const plannotatorProxy = { getSession: vi.fn(), startAnnotation: vi.fn(), stop: vi.fn() };
+    const app = await createServerApp({ config, store, queue, gitlabClient, runner: {} as DockerAgentRunner, launchGate,
+      plannotatorProxy: plannotatorProxy as unknown as Parameters<typeof createServerAppBase>[0]["plannotatorProxy"] });
     const send = async (payload: GitLabWebhookPayload) => {
       const response = await app.inject({ method: "POST", url: "/gitlab/webhook", payload });
       expect(response.statusCode).toBe(200);
@@ -4041,7 +4044,7 @@ describe("webhook async preparation", () => {
       await store.updateTask(again.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
       const artifact = await store.createIssuePlanArtifact({ taskId: again.id, projectId: 123, issueIid: 7,
         planHash: "plan-hash", sourcePath: "/synthetic/plan.md", sourceTokenHash: "fixture",
-        publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/review" });
+        publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/review", plannotatorJson: { readOnly: true } });
       expect(await send(issuePlanNotePayload(note))).toMatchObject({ status: "ignored", reason: "plan_artifact_exists" });
       expect(await send(issuePlanNotePayload("/plan status"))).toMatchObject({ status: "reported" });
       expect(gitlabClient.createIssueNote).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -4061,6 +4064,8 @@ describe("webhook async preparation", () => {
       const page = await app.inject({ method: "GET", url: archive });
       expect(page.body).toContain("AGY 只读计划");
       expect(page.body).not.toMatch(/Approve Plan|Send Feedback|id="approve"|id="revise"|PENDING|example\.test\/review/);
+      expect((await app.inject({ method: "GET", url: "/web/plannotator/" + artifact.id + "/" })).body).toContain("AGY 只读计划");
+      expect(plannotatorProxy.startAnnotation).not.toHaveBeenCalled();
       expect((await app.inject({ method: "POST", url: archive + "/actions", payload: { action: "approve" } })).statusCode).toBe(409);
       expect((await app.inject({ method: "POST", url: "/api/approvals/" + artifact.id + "/archive" })).statusCode).toBe(204);
       expect(await details()).toMatchObject({ readOnlyPlan: { archiveUrl: config.publicBaseUrl + archive, archived: true, canArchive: false } });

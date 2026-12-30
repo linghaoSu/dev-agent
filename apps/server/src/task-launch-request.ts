@@ -19,6 +19,7 @@
 
 import type { AgentName, ActorIdentity, IssueRef, MergeRequestRef, ProjectRef, Task, TriggerType } from "@ci-agent/shared";
 
+import { agyIssueLoginRequired, isAgyIssuePlan } from "./coding-agent-addons.ts";
 import type { AppConfig } from "./config.ts";
 import { credentialDeniedNoteText, quotaExhaustedMessage } from "./credential-attribution.ts";
 import { credentialCandidatesForAgent } from "./credential-system-fallback.ts";
@@ -323,6 +324,7 @@ function memoKeyOf(intent: LaunchIntent): string {
     intent.triggerActor?.gitlabUserId ?? "-",
     intent.explicit.credentialId ?? "-",
     intent.lockAgent === true ? "locked" : "open",
+    isAgyIssuePlan(intent) ? "agy-issue" : "default",
   ].join("|");
 }
 
@@ -467,6 +469,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
     // recovered DB drains slowly).
     const raced = await withTimeout(resolveCredential({
       agent: effective,
+      requireAgyOAuth: isAgyIssuePlan(intent),
       codingAgentAddons: deps.config.codingAgentAddons,
       projectId: intent.project.id,
       projectPath: intent.project.pathWithNamespace,
@@ -560,6 +563,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
 
     const credentialPromise = resolveCredential({
       agent: intent.agent,
+      requireAgyOAuth: isAgyIssuePlan(intent),
       codingAgentAddons: deps.config.codingAgentAddons,
       projectId: intent.project.id,
       projectPath: intent.project.pathWithNamespace,
@@ -787,8 +791,8 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
       const cached = memoTtlMs > 0 ? memo.get(memoKey) : undefined;
       let resolution = cached && now() - cached.at < memoTtlMs ? cached.resolution : undefined;
       const preference = resolution ? undefined : await preferredRun(intent);
-      // The memo key deliberately omits the operation and context. Check them
-      // every time, against the same agent the credential lookup will use.
+      // Only the credential requirement is memoized. Recheck each operation
+      // and context against the same agent the credential lookup will use.
       const effective = resolution
         ? ("denied" in resolution ? resolution.denied : resolution).preResolved.agent
         : preference?.agent ?? intent.agent;
@@ -839,7 +843,8 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
         return { admit: true, payload: { providerPreResolved: denied.preResolved } };
       }
 
-      const noteText = denied.reason === "quota_exhausted" ? quotaExhaustedMessage(denied.quotaRetryAt) : credentialDeniedNoteText();
+      const noteText = denied.reason === "quota_exhausted" ? quotaExhaustedMessage(denied.quotaRetryAt)
+        : denied.reason === "no_binding" && isAgyIssuePlan(intent) ? agyIssueLoginRequired : credentialDeniedNoteText();
       const blockedTaskId = await recordDenied(intent, denied, noteText);
       return {
         admit: false,

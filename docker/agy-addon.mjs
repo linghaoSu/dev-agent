@@ -134,8 +134,15 @@ function launch(env, secrets) {
     const content = readFileSync(0, "utf8");
     if (!content.trim()) throw new Error();
     // An Issue plan is the final answer. Keep the planning turn read-only on both backends.
-    if (process.env.DEV_AGENT_AGY_ISSUE_PLAN === "1") flags.push("--mode", "plan");
-    else if ((process.env.DEV_AGENT_AUTH_DIR || reviewGateway) && process.env.DEV_AGENT_AGY_PROPOSAL !== "1") flags.push("--mode", "accept-edits");
+    if (process.env.DEV_AGENT_AGY_ISSUE_PLAN === "1") {
+      flags.push("--mode", "plan");
+      // The read-only checkout can have a different owner on both runners.
+      // Append the actual working directory without replacing core.hooksPath.
+      const index = Number(env.GIT_CONFIG_COUNT ?? 0);
+      env["GIT_CONFIG_KEY_" + index] = "safe.directory";
+      env["GIT_CONFIG_VALUE_" + index] = process.cwd();
+      env.GIT_CONFIG_COUNT = String(index + 1);
+    } else if ((process.env.DEV_AGENT_AUTH_DIR || reviewGateway) && process.env.DEV_AGENT_AGY_PROPOSAL !== "1") flags.push("--mode", "accept-edits");
     flags.push("--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json");
     io = {
       stdio: ["pipe", "pipe", "ignore"], encoding: "utf8", maxBuffer: 16 * 1024 * 1024, killSignal: "SIGKILL",

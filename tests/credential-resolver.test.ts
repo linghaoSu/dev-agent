@@ -250,6 +250,29 @@ describe("resolveCredential explicit selection", () => {
 });
 
 describe("resolveCredential static filtering", () => {
+  it("filters AGY Issue plans after authorized fallback expansion and ignores unrelated quota failures", async () => {
+    const agent = "addon-agy";
+    const input = { agent, requireAgyOAuth: true, codingAgentAddons: [{ id: agent, displayName: "AGY",
+      login: ["apikey", "interactive"], image: "example.test/agy@sha256:" + "a".repeat(64) }] } satisfies Partial<ResolveCredentialInput>;
+    const row = (id: string, method: "apikey" | "oauth", addonLoginMethod?: string): CredentialBindingWithCredential => {
+      const grant = binding({ id, method, targetKind: "project", targetRef: "9" });
+      return { ...grant, runnerAgent: agent, credential: { ...grant.credential, agent, addonLoginMethod } };
+    };
+    const key = row("key", "apikey");
+    const account = row("account", "oauth", "interactive");
+    const suspended = { ...account, suspendedFor: [agent] };
+    const linked = { ...key, fallbackIds: [account.id] };
+    const app = harness({ bindings: [linked, suspended] });
+    expect(await app.resolve(input)).toMatchObject({ ok: true, bindingId: account.id });
+    expect(await app.resolve({ ...input, explicitCredentialId: key.credentialId })).toMatchObject({ ok: false, reason: "explicit_not_allowed" });
+    expect(await app.resolve({ ...input, retainedBindingId: key.id })).toMatchObject({ ok: false, reason: "no_binding" });
+    const unrelated = harness({ bindings: [{ ...key, exhausted: true }, suspended, row("legacy", "oauth")] });
+    expect(await unrelated.resolve(input)).toMatchObject({ ok: false, reason: "no_binding" });
+    expect(unrelated.getUser).not.toHaveBeenCalled();
+    expect(await harness({ bindings: [{ ...account, exhausted: true }] }).resolve(input))
+      .toMatchObject({ ok: false, reason: "quota_exhausted" });
+  });
+
   it("retains only an eligible binding without reshuffling new requests or bypassing quota and suspension", async () => {
     const project = { targetKind: "project", targetRef: "9", runnerAgent: "claude" } as const;
     const saved = binding({ ...project, id: "a" });

@@ -164,7 +164,6 @@ export function registerPlanArchiveRoutes(fastify: FastifyInstance, {
       if (!context || !(await hasProjectAccess(request, context.task.project.id, minimumAccessLevel))) {
         return reply.code(404).send({ error: "Plan artifact not found" });
       }
-      if (isAgyIssuePlan(context.task)) return renderPlanArchiveReply(reply, store, config, artifactId);
       if (planActors?.project.id === context.task.project.id) {
         const operator = oauthUserFromRequest(request);
         if (!operator || planActors.project.pathWithNamespace !== context.task.project.pathWithNamespace ||
