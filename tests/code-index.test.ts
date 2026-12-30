@@ -71,6 +71,13 @@ describe("CodeIndex queries (§18.5)", () => {
     expect(index.hasFile("src/ui.ts")).toBe(true);
   });
 
+  it("matches per-line lookups across nested declarations, gaps and both hunk boundaries", () => {
+    for (const file of ["src/service.ts", "src/store.ts", "src/other.ts"]) {
+      const expected = Array.from({ length: 7 }, (_, i) => index.symbolAt(file, i + 3)?.id).filter(Boolean);
+      expect([...index.symbolIdsInRange(file, 3, 9)]).toEqual(expected);
+    }
+  });
+
   it("lists the edges written on a line and filters by kind", () => {
     expect(index.edgesAt("src/service.ts", 6).map((edge) => edge.to)).toEqual(["src/store.ts#Store.save"]);
     expect(index.outgoing("src/service.ts#Service.save", ["type"]).map((edge) => edge.to)).toEqual(["src/store.ts#Store"]);
