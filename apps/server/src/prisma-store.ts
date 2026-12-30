@@ -4425,9 +4425,18 @@ export class PrismaTaskStore implements TaskStore {
     return row ? contextSnapshotFromRow(row) : undefined;
   }
 
-  async createIssuePlanArtifact(input: CreateIssuePlanArtifactInput): Promise<IssuePlanArtifact> {
+  createIssuePlanArtifact(input: CreateIssuePlanArtifactInput): Promise<IssuePlanArtifact>;
+  createIssuePlanArtifact(input: CreateIssuePlanArtifactInput, liveRunOwner: string): Promise<IssuePlanArtifact | undefined>;
+  async createIssuePlanArtifact(input: CreateIssuePlanArtifactInput, liveRunOwner?: string): Promise<IssuePlanArtifact | undefined> {
     return this.withSerializableRetry(() =>
       this.prisma.$transaction(async (tx) => {
+        if (liveRunOwner !== undefined) {
+          const [owned] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+            SELECT id FROM "Task" WHERE id = ${input.taskId} AND status = 'RUNNING' AND "runOwner" = ${liveRunOwner}
+              AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') FOR UPDATE
+          `);
+          if (!owned) return undefined;
+        }
         const now = new Date();
         await tx.issuePlanArtifact.updateMany({
           where: {

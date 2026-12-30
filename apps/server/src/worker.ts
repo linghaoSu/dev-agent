@@ -118,7 +118,7 @@ import type { ResolvedRunPreference } from "./preference-resolver.ts";
 import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withClaudeApiKeyGateway, withCodexApiKeyGateway, withCodexOAuthGateway, withDockerGeminiReview } from "./provider-config.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint, reviewViewRunnerEvents } from "./runner-failure-hint.ts";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { claimQueuedStatusNoteCreation, drainStatusNoteWork, ensurePublicQuestionStatusNote, ensureSingleStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote, waitForRunningStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, ClaimProcessTaskInput, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
 import { isMergeRequestWritingTask, isNoPlanTask, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
@@ -3062,7 +3062,7 @@ export class Worker {
         if (isIssuePlanTask(runnableTask) && (this.config.plannotatorExecutable || isAgyIssuePlan(runnableTask))) {
           const freshnessCheckedTask = await this.annotateStaleIssueContext(runnableTask, runOwner);
           if (!hasStaleIssueContextWarning(freshnessCheckedTask)) {
-            await this.publishIssuePlanArtifact(freshnessCheckedTask);
+            await this.publishIssuePlanArtifact(freshnessCheckedTask, runOwner);
           }
         }
         await this.discardIssueWorkspaceBeforeWriteback(runnableTask, runOwner, runnerAbortController.signal);
@@ -5044,7 +5044,7 @@ export class Worker {
     }
   }
 
-  private async publishIssuePlanArtifact(task: Task): Promise<void> {
+  private async publishIssuePlanArtifact(task: Task, runOwner: string): Promise<void> {
     const executable = this.config.plannotatorExecutable;
     const readOnly = isAgyIssuePlan(task);
     if (!task.issue) {
@@ -5094,7 +5094,12 @@ export class Worker {
       publicSourceUrl,
       plannotatorUrl: readOnly ? archiveUrl : publicSourceUrl,
       plannotatorJson: readOnly ? { readOnly: true } : { pending: true },
-    });
+    }, runOwner);
+    if (!artifact) {
+      // The fresh UUID directory was never published. Leave all existing archives untouched.
+      await rm(path.dirname(source.sourcePath), { recursive: true, force: true });
+      throw new Error("Task no longer has a live worker claim for Issue plan publication");
+    }
     if (readOnly || !executable) {
       await this.store.addLog(task.id, "system", `Plan archive ready: ${archiveUrl} (plan hash ${hash})`);
       return;

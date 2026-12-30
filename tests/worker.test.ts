@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:https";
 import { promisify } from "node:util";
 import { GitLabClient } from "../packages/gitlab/src/index.ts";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -212,14 +212,18 @@ describe("Worker", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it.each(["docker", "substrate", "reclaimed", "key"] as const)("runs an explicit read-only AGY Issue plan with an account (%s)", async backend => {
+  it.each([
+    "docker", "substrate", "reclaimed", "key", "docker-cancel", "substrate-cancel",
+  ] as const)("runs an explicit read-only AGY Issue plan with an account (%s)", async backend => {
     const root = await mkdtemp(path.join(tmpdir(), "agy-issue-"));
+    const artifactDir = path.join(root, "plans");
     try {
       const agent = "addon-agy";
       const headSha = "b".repeat(40);
       const store = new InMemoryStore();
       const issue = { iid: 7, title: "Plan CSV export" };
-      const native = backend === "substrate" || backend === "reclaimed";
+      const native = backend.startsWith("substrate") || backend === "reclaimed";
+      const cancelAtPublication = backend.endsWith("-cancel");
       const credentialId = await seedEnforceCredential(store, { agent, method: backend === "key" ? "apikey" : "oauth",
         addonLoginMethod: backend === "key" ? undefined : "interactive" });
       const binding = await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
@@ -243,7 +247,7 @@ describe("Worker", () => {
       const prepareIssue = vi.fn(async () => ({ workspacePath: root, headSha }));
       const worker = await createEnforceWorker(store, { ...createConfig(), credentialsRoot: root,
         publicBaseUrl: "https://ci-agent.example", plannotatorExecutable: "plannotator", plannotatorMode: "local",
-        plannotatorArtifactDir: root, codingAgentAddons: [{ id: agent, displayName: "AGY", operations: ["review"],
+        plannotatorArtifactDir: artifactDir, codingAgentAddons: [{ id: agent, displayName: "AGY", operations: ["review"],
           login: ["apikey", "interactive"], image: "example.org/agy@sha256:" + "a".repeat(64),
           substrateGeminiImage: "example.org/agy-review@sha256:" + "b".repeat(64) }],
       }, { executePrompt, checkAuth: vi.fn(async () => 0) } as unknown as DockerAgentRunner, undefined, {
@@ -258,7 +262,11 @@ describe("Worker", () => {
             issue: { ...issue, state: "opened", description: "Include headers." }, notes: [],
             contextFetchedAt: "2026-12-11T00:00:00Z", maxItems: 10, maxBytes: 1000, includedBytes: 0,
             truncated: false, omittedItemCount: 0, redaction: { applied: false, rules: [] },
-          }), hasNewerRelevantIssueNote: async () => false,
+          }),
+          hasNewerRelevantIssueNote: async () => {
+            if (cancelAtPublication) await cancelTaskIfActive(task.id, store);
+            return false;
+          },
         },
         plannotatorProxy: {
           startAnnotation: async () => ({ url: "https://ci-agent.example/plan", json: {} }),
@@ -268,7 +276,13 @@ describe("Worker", () => {
       const saved = (await store.getTask(task.id))!;
       const plan = await store.getIssuePlanArtifactForTask(task.id);
       expect(dispatch).toHaveBeenCalledTimes(native ? 1 : 0);
-      expect(executePrompt).toHaveBeenCalledTimes(backend === "docker" ? 1 : 0);
+      expect(executePrompt).toHaveBeenCalledTimes(backend.startsWith("docker") ? 1 : 0);
+      if (cancelAtPublication) {
+        expect(saved.status, saved.errorMessage).toBe("CANCELLED");
+        expect(plan).toBeUndefined();
+        expect(await readdir(artifactDir)).toEqual([]);
+        return;
+      }
       if (backend === "key") {
         expect(saved.errorMessage).toContain("Google");
         expect(plan).toBeUndefined();

@@ -2551,6 +2551,8 @@ export interface PlanArtifactStore {
   tryCreateApprovedMrRetry(input: CreateTaskInput, expected: MergeRequestPlanArtifact): Promise<CreateTaskResult | undefined>;
   tryCreatePlanRevisionTask(input: PlanRevisionTaskInput, expected: PendingPlanVersion): Promise<CreateTaskResult | undefined>;
   createIssuePlanArtifact(input: CreateIssuePlanArtifactInput): Promise<IssuePlanArtifact>;
+  /** A worker must still own the run when it replaces a pending plan. */
+  createIssuePlanArtifact(input: CreateIssuePlanArtifactInput, liveRunOwner: string): Promise<IssuePlanArtifact | undefined>;
   getIssuePlanArtifact(id: string): Promise<IssuePlanArtifact | undefined>;
   getIssuePlanArtifactForTask(taskId: string): Promise<IssuePlanArtifact | undefined>;
   getIssuePlanArtifactForSourceToken(id: string, sourceTokenHash: string): Promise<IssuePlanArtifact | undefined>;
@@ -5426,8 +5428,12 @@ export class InMemoryStore implements TaskStore {
       .sort((a, b) => b.contextFetchedAt.localeCompare(a.contextFetchedAt))[0];
   }
 
-  async createIssuePlanArtifact(input: CreateIssuePlanArtifactInput): Promise<IssuePlanArtifact> {
-    this.requireTask(input.taskId);
+  createIssuePlanArtifact(input: CreateIssuePlanArtifactInput): Promise<IssuePlanArtifact>;
+  createIssuePlanArtifact(input: CreateIssuePlanArtifactInput, liveRunOwner: string): Promise<IssuePlanArtifact | undefined>;
+  async createIssuePlanArtifact(input: CreateIssuePlanArtifactInput, liveRunOwner?: string): Promise<IssuePlanArtifact | undefined> {
+    const task = this.requireTask(input.taskId);
+    if (liveRunOwner !== undefined && (task.status !== "RUNNING" || task.runOwner !== liveRunOwner ||
+        !(Date.parse(task.runClaimUntil ?? "") > Date.now()))) return undefined;
     const now = new Date().toISOString();
     for (const artifact of this.issuePlanArtifacts.values()) {
       if (
