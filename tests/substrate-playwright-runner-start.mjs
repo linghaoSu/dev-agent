@@ -122,7 +122,9 @@ try {
   }
   assert.equal((await withEnv({ key: "ok" }, "invalid")).status, 409);
   assert.equal((await withEnv({ key: "", TEST_TOKEN: "ok" })).status, issue ? 409 : 425);
-  for (let i = 0; i < 5; i++) await probeStart("missing", 425, 0);
+  assert(["baseline", "optimized"].includes(process.env.READINESS_VARIANT));
+  const expectedMissing = process.env.READINESS_VARIANT === "baseline" ? 1 : 0;
+  for (let i = 0; i < 5; i++) await probeStart("missing", 425, expectedMissing);
   mkdirSync(dir, { recursive: true });
   peer.listen(socket);
   await once(peer, "listening");
@@ -134,6 +136,7 @@ try {
     chmodSync(path, mode);
   }
   await probeStart("inactive", 425, 1);
+  for (let i = 0; i < 5; i++) await probeStart("warmInactive", 425, 1);
   active = true;
   const accepted = await probeStart("active", 202, 1);
   const receipt = await accepted.json();
@@ -142,7 +145,9 @@ try {
   assert.equal(receipt.promptDigest, createHash("sha256").update(start.prompt).digest("hex"));
   assert.equal(receipt.implementation, start.implementation);
   await probeStart("duplicate", 200, 0);
-  console.log("Browser readiness probes", JSON.stringify({ task: process.argv[2], store: mode ?? "none", probes }));
+  const statNs = Number(execFileSync("/tmp/stat-probe", { encoding: "utf8" }).trim());
+  assert(statNs > 0);
+  console.log("Browser readiness probes", JSON.stringify({ task: process.argv[2], store: mode ?? "none", probes, statNs }));
   assert.equal((await put({ ...start, implementation: !issue })).status, 409);
   if (restored) {
     let page;

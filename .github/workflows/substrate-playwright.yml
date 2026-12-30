@@ -121,6 +121,13 @@ jobs:
           git worktree add --detach "$before" 3e9a9ed223e1bd04842da7f99bc3b6987f71ceab
           docker build --build-arg CODEX_CLI_VERSION --target substrate-codex-playwright-client -f "$before/docker/substrate-codex-runner.Dockerfile" -t dev-agent-codex:baseline "$before"
           docker build --build-arg CODEX_CLI_VERSION --target substrate-codex-playwright-client -f docker/substrate-codex-runner.Dockerfile -t dev-agent-codex:browser-contract -t dev-agent-codex:optimized .
+          docker build --network none --output "type=local,dest=$RUNNER_TEMP/probes" -f - fixtures/substrate-playwright/stat-probe <<'DOCKERFILE'
+          FROM golang:1.27-bookworm AS probe
+          COPY main.go /src/main.go
+          RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /stat-probe /src/main.go
+          FROM scratch
+          COPY --from=probe /stat-probe /stat-probe
+          DOCKERFILE
           docker run --rm --network none --pull never --user node --entrypoint bash dev-agent-codex:browser-contract -ec '
             cd "$(mktemp -d)"
             echo "{\"packageManager\":\"pnpm@10.30.0\",\"scripts\":{\"verify\":\"node --version\"}}" > package.json
@@ -137,21 +144,21 @@ jobs:
               if (((round + index) % 2 == 0)); then order=(optimized baseline); fi
               index=$((index+1))
               for variant in "${order[@]}"; do
-                src="$PWD"
-                if [[ "$variant" == baseline ]]; then src="$before"; fi
                 echo "Browser readiness pair $round $variant"
                 docker run --rm --network none --pull never --entrypoint node \
+                  -e READINESS_VARIANT="$variant" \
+                  -v "$RUNNER_TEMP/probes/stat-probe:/tmp/stat-probe:ro" \
                   -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
-                  -v "$src/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
-                  -v "$src/tests/substrate-playwright-offline.mjs:/tmp/substrate-playwright-offline.mjs:ro" \
-                  -v "$src/apps/server/src/review-dependency-probe.ts:/tmp/probe.mts:ro" \
+                  -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
+                  -v "$PWD/tests/substrate-playwright-offline.mjs:/tmp/substrate-playwright-offline.mjs:ro" \
+                  -v "$PWD/apps/server/src/review-dependency-probe.ts:/tmp/probe.mts:ro" \
                   "dev-agent-codex:$variant" /tmp/start.mjs "${args[@]}" | tee "$RUNNER_TEMP/one-probe.log"
                 sed -n 's/^Browser readiness probes //p' "$RUNNER_TEMP/one-probe.log" |
                   jq -ec --arg variant "$variant" --argjson round "$round" '. + {variant:$variant,round:$round}' >> "$RUNNER_TEMP/readiness.jsonl"
               done
             done
           done
-          jq -es 'length == 64 and all(.[]; (.probes | length) == 8)' "$RUNNER_TEMP/readiness.jsonl"
+          jq -es 'length == 64 and all(.[]; (.probes | length) == 13 and .statNs > 0)' "$RUNNER_TEMP/readiness.jsonl"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: paired-browser-readiness
