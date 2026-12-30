@@ -302,6 +302,15 @@ describe("private Substrate evidence-only Responses authority", () => {
     expect(f.refusal.mock.calls).toEqual(diagnostic ? [[diagnostic]] : []);
   });
 
+  it.each(["oauth", "apikey"] as const)("distinguishes explicit model denial from a generic %s refusal", async method => {
+    const f = await fixture(method);
+    f.fetch.mockResolvedValueOnce(Response.json({ error: {
+      message: "You do not have access to this model. Private provider detail",
+    } }, { status: 403 }));
+    expect(await f.send()).toBeUndefined();
+    expect(f.record.mock.calls).toEqual([["model_access"]]);
+  });
+
   it.each(["timeout", "cancel"])("distinguishes a model deadline from caller cancellation (%s)", async mode => {
     const f = await fixture("apikey");
     f.fetch.mockImplementationOnce(async () => {

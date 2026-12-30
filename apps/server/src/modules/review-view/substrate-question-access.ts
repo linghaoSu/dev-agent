@@ -164,7 +164,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
           else if (response.status >= 500) failure = "upstream_server";
           else if (!response.ok) failure = "upstream_request";
           else failure = !response.body ? "body_missing" : "mime";
-          rejected = questionModelFailure(response, oauth);
+          rejected = await questionModelFailure(response, oauth, signal);
           await response.body?.cancel().catch(() => undefined);
           return;
         }
