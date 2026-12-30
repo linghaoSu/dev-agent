@@ -450,6 +450,8 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         const list = await app.inject({ method: "GET", url, headers: { viewer: "31" } });
         expect(list.json().questions).toMatchObject([{ status: "FAILED", answer: null, failureReason: rejection.reason,
           question: payload.question, fileId: payload.fileId, position: { headSha } }]);
+        // The shared project credential belongs to the maintainer, not this question's author.
+        expect(list.json().questions[0]).not.toHaveProperty("loginLabel");
         expect(list.body).not.toContain("synthetic-private-detail");
         return;
       }

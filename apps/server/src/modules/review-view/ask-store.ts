@@ -1,15 +1,24 @@
+import { reviewModelFailure } from "@ci-agent/shared";
 import type { RetentionRule } from "../../ports/settings-retention.ts";
 import type { ReviewViewAskSelection } from "./ask-selection.ts";
+import { readUpTo } from "./review-file.ts";
 
 export type AskScope = { viewId: string; projectId: number; gitlabUserId: number };
 export type AskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
-export type QuestionFailureReason = "timeout" | "model_http" | "model_auth" | "model_key" | "model_limit";
+export type QuestionFailureReason = "timeout" | "model_http" | "model_auth" | "model_key" | "model_limit" | "model_access";
 
 /** Only the relay's actual model response can diagnose credentials or rate limits. */
-export function questionModelFailure(response: Response, oauth: boolean): QuestionFailureReason | undefined {
+export async function questionModelFailure(response: Response, oauth: boolean, signal: AbortSignal): Promise<QuestionFailureReason | undefined> {
   if (response.redirected || response.status < 400 || response.status >= 600) return;
   if (response.status === 401) return oauth ? "model_auth" : "model_key";
   if (response.status === 429) return "model_limit";
+  // A bare 403 or 404 says nothing about model entitlement. Keep provider text inside the relay.
+  if ((response.status === 403 || response.status === 404) && response.headers.get("content-type")?.startsWith("application/json")) {
+    try {
+      const body = await readUpTo(response.body, 4096, signal);
+      if (body && reviewModelFailure(JSON.parse(body.toString("utf8"))?.error?.message) === "model-access") return "model_access";
+    } catch { /* Keep the generic HTTP reason for unreadable responses. */ }
+  }
   return "model_http";
 }
 
@@ -30,6 +39,7 @@ export interface VisibleQuestion {
   waitingReason?: "project_capacity";
   admissionFailed?: boolean;
   failureReason?: QuestionFailureReason | null;
+  loginLabel?: string | null;
   canFollowUp?: boolean;
   canSteer?: boolean;
   id: string;
