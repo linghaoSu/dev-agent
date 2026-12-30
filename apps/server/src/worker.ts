@@ -299,7 +299,7 @@ export interface WorkerPreparationDependencies {
     | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
-  enqueueTask?: TaskQueueAdapter["enqueue"];
+  enqueueTask?: (taskId: string, options?: { delayMs?: number; projectSlotHandoff?: true }) => Promise<void>;
   /**
    * The capability modules' review result input hooks and the platform ports handed to them (ports/review-lifecycle.ts,
    * 1.2 M8a). index.ts passes the review view's hooks from the composition root and the process's one set of ports;

@@ -42,7 +42,7 @@ const workerEnqueueTaskParameterIsNotAny: WorkerEnqueueTaskParameterIsNotAny = t
 void workerEnqueueTaskParameterIsNotAny;
 type WorkerEnqueueTaskHasExpectedParameters = IsEqual<WorkerEnqueueTaskParameters, [
   taskId: string,
-  options?: { delayMs?: number },
+  options?: { delayMs?: number; projectSlotHandoff?: true },
 ]>;
 const workerEnqueueTaskHasExpectedParameters: WorkerEnqueueTaskHasExpectedParameters = true;
 void workerEnqueueTaskHasExpectedParameters;
@@ -59,7 +59,7 @@ type WorkerEnqueueTaskReturnsPromiseVoid = WorkerEnqueueTaskReturn extends Promi
   : false;
 const workerEnqueueTaskReturnsPromiseVoid: WorkerEnqueueTaskReturnsPromiseVoid = true;
 void workerEnqueueTaskReturnsPromiseVoid;
-type ExpectedWorkerEnqueueTask = (taskId: string, options?: { delayMs?: number }) => Promise<void>;
+type ExpectedWorkerEnqueueTask = (taskId: string, options?: { delayMs?: number; projectSlotHandoff?: true }) => Promise<void>;
 type WorkerEnqueueTaskHasExactSignature = WorkerEnqueueTask extends ExpectedWorkerEnqueueTask
   ? ExpectedWorkerEnqueueTask extends WorkerEnqueueTask ? true : false
   : false;
