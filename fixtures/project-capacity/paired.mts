@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { setTimeout as sleep } from "node:timers/promises";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig } from "../../apps/server/src/config.ts";
@@ -300,8 +301,10 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
     } else await running(sibling);
 
     // Same note ID, MR number and SHA, but in an independent project.
-    const other = (await note(1, 22, 22)).taskId;
+    const [request, concurrent] = await Promise.all([note(1, 22, 22), capped ? undefined : note(2, 23, 22)]);
+    const other = request.taskId;
     assert.notEqual(other, first);
+    let concurrentReview;
     let queuedCancellation: { requestedMs: number; acknowledgedMs: number } | undefined;
     if (queued) {
       await done(other);
@@ -314,8 +317,25 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
     } else {
       // Both consumers are inside the first project until a real cancellation.
       await sleep(300);
-      assert.equal((await store.getTask(other))?.status, "PENDING");
       assert.equal(active.size, 2);
+      assert(concurrent && concurrent.taskId === other);
+      assert.notEqual(Boolean(request.deduped), Boolean(concurrent.deduped));
+      const pending = await store.getTask(other);
+      assert.equal(pending?.status, "PENDING");
+      const triggerUserId = pending?.triggerActor?.gitlabUserId;
+      assert.equal(triggerUserId, request.deduped ? 23 : 22);
+      const events = await store.listAuditEvents({ actions: ["gitlab_note"], projectId: 22, taskId: other });
+      const requesters = events.map(row => row.actor?.gitlabUserId).sort();
+      assert.deepEqual(requesters, [22, 23]);
+      const { Queue } = createRequire(new URL("../../apps/server/package.json", import.meta.url))("bullmq");
+      const inspector = new Queue(name, { connection: { host: "127.0.0.1", port: Number(new URL(redisUrl!).port) } });
+      try {
+        const waiting = await inspector.getWaiting();
+        assert.equal(waiting.length, 1);
+        assert.equal(waiting[0].id, other);
+        assert.equal(waiting[0].data.taskId, other);
+        concurrentReview = { taskId: other, triggerUserId, requesters, waitingJobs: waiting.length };
+      } finally { await inspector.close(); }
     }
     assert.equal((await store.getTask(first))?.status, "RUNNING");
     if (capped) {
@@ -373,7 +393,7 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
     const handoff = { requestedMs, claimReleasedMs, blockedRetryMs, removedMs, acknowledgedMs, slotHistory, nextId,
       nextDispatchMs: next.dispatchMs, nextLiveMs: next.liveMs, requestToReleaseMs: claimReleasedMs - requestedMs,
       releaseToRemovalMs: removedMs - claimReleasedMs, removalToNextLiveMs: next.liveMs - removedMs };
-    return { ...metadata, peakLargeProject: peak, reviewers, pendingReviewers, timings, queuedCancellation, handoff,
+    return { ...metadata, peakLargeProject: peak, reviewers, pendingReviewers, concurrentReview, timings, queuedCancellation, handoff,
       otherCompletedBeforeCancellation: capped };
   } finally {
     closing = true;
