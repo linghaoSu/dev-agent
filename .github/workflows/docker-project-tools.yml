@@ -17,6 +17,12 @@ on:
       - 'apps/server/src/runtime/project-tool*.ts'
       - 'pnpm-lock.yaml'
   workflow_dispatch:
+    inputs:
+      scenario:
+        description: Select the isolated workload
+        type: choice
+        options: [project-tools, preparation-deadline]
+        default: project-tools
 
 permissions:
   contents: read
@@ -80,6 +86,7 @@ jobs:
       - name: Reproduce, correct, recheck and reuse offline
         shell: bash
         env:
+          VERIFY_TOOL_DEADLINE: ${{ inputs.scenario == 'preparation-deadline' }}
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/project_tools_fixture
         run: |
           pnpm --filter @ci-agent/server prisma:generate

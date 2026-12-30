@@ -24,7 +24,7 @@ on:
       scenario:
         description: Select the isolated workload
         type: choice
-        options: [project-tools, vue-definition]
+        options: [project-tools, vue-definition, preparation-deadline]
         default: project-tools
 
 permissions:
@@ -81,7 +81,7 @@ jobs:
           if [[ -d "$RUNNER_TEMP/vue-definition" ]]; then
             sha256sum fixtures/vue-definition/* fixtures/substrate-reference-index/prepare.mjs > "$RUNNER_TEMP/tool-receipt/fixture.sha256"
           else
-            sha256sum fixtures/project-tools/{scenario.mts,cache-collection.mts,package.sh} > "$RUNNER_TEMP/tool-receipt/fixture.sha256"
+            sha256sum fixtures/project-tools/{scenario.mts,wait.mts,cache-collection.mts,package.sh} > "$RUNNER_TEMP/tool-receipt/fixture.sha256"
           fi
           curl -fsSL --retry 3 --max-time 180 \
             "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
@@ -104,8 +104,9 @@ jobs:
           go run ./cmd/ate-setup --kind deploy demo counter
       - name: Reproduce, correct, recheck and reuse real ROOTFS Tags without the feed
         if: inputs.scenario != 'vue-definition'
-        timeout-minutes: 14
+        timeout-minutes: ${{ inputs.scenario == 'preparation-deadline' && 20 || 14 }}
         env:
+          VERIFY_TOOL_DEADLINE: ${{ inputs.scenario == 'preparation-deadline' }}
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/project_tools_fixture
         run: |
           pnpm --filter @ci-agent/server prisma:generate

@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { createDockerProjectTools } from "../../packages/runner/src/docker-project-tools.ts";
 import { ProjectToolNotStartedError } from "../../packages/runner/src/project-tools.ts";
 import { verifyToolScenario } from "../project-tools/scenario.mts";
+import { verifyToolWait } from "../project-tools/wait.mts";
 import { verifyProjectRun } from "./cli.mts";
 
 const [, , registry, host, cli] = process.argv;
@@ -108,7 +109,14 @@ try {
     "rm /tmp/lint.deb",
   ].join("\n");
   let cliEvidence: string[] = [];
-  const evidence = await verifyToolScenario(backend, {
+  const evidence = process.env.VERIFY_TOOL_DEADLINE === "true" ? await verifyToolWait(backend, {
+    kind: "docker", cli, image, pullCredential,
+    async inspect(name, uid) {
+      const { stdout } = await docker("container", "inspect", "-f", "{{.Name}} {{.State.Status}}", uid);
+      assert.equal(stdout.trim(), "/" + name + " running");
+      return { container: uid, status: "running" };
+    },
+  }) : await verifyToolScenario(backend, {
     kind: "docker", cli, image, helmImage, pullCredential, network, installLint,
     async disconnect() {
       // Both independent projects finish installing before the one synthetic feed goes away.
