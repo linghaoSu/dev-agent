@@ -398,6 +398,7 @@ export function App() {
       await archiveApproval(approval.id);
       await refreshApprovals();
     } catch (archiveError) {
+      if (archiveError instanceof ApiError && archiveError.status === 409) await refreshApprovals();
       if (authRef.current?.user.id !== viewerId || handleUnauthorized(archiveError)) return;
       setApprovalsError(archiveError instanceof Error ? archiveError.message : String(archiveError));
     }
@@ -605,6 +606,7 @@ export function App() {
     setCancellation(current => current === request ? { id: task.id, phase } : current);
     if (selectedIdRef.current === task.id) observeTask();
     void refreshTasks();
+    if (phase === "accepted") void refreshApprovals();
   };
 
   const visibleApprovals = useMemo(

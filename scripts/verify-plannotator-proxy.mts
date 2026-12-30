@@ -267,7 +267,13 @@ try {
     }
     return route.continue();
   });
-  const root = origin + prefix + "/";
+  const pendingReviewUrls = async () => {
+    const response = await app.inject({ url: "/api/approvals" });
+    assert.equal(response.statusCode, 200);
+    return response.json<{ approvals: { links: { plannotatorUrl: string } }[] }>().approvals.map(item => item.links.plannotatorUrl);
+  };
+  const [root] = await pendingReviewUrls();
+  assert.equal(root, origin + prefix + "/");
   if (!native) {
     mark("pending archive");
     const archive = await page.goto(root);
@@ -530,6 +536,7 @@ try {
   await page.goto(origin + archivePath);
   await page.getByRole("button", { name: "Approve Plan", exact: true }).click();
   await page.getByText("APPROVED", { exact: true }).waitFor();
+  assert.deepEqual(await pendingReviewUrls(), []);
   const implementation = await store.getTask(enqueued[1]);
   assert.equal(implementation?.trigger, "ISSUE_PLAN_APPROVED_IMPLEMENTATION");
   assert.equal(implementation.statusNoteId, "synthetic");
@@ -556,6 +563,13 @@ try {
   assert.equal(enqueued.length, 2);
   assert.equal(turns.length, 6);
   console.log("Approved Issue", transport ?? "loopback", "queued, running and final notes, task detail and original archive passed after a later revision");
+  level = 30;
+  const archive = (id: string) => app.inject({ method: "POST", url: "/api/approvals/" + id + "/archive" });
+  assert.equal((await archive(approved.id)).statusCode, 409);
+  assert.deepEqual(await pendingReviewUrls(), [origin + "/web/plannotator/" + latest.id + "/"]);
+  assert.equal((await archive(latest.id)).statusCode, 204);
+  assert.deepEqual(await pendingReviewUrls(), []);
+  console.log("Pending plans", transport ?? "loopback", "opened from the list, approved, kept the revision on conflict and archived");
   assert.equal(externalAnnotationRequests, 0);
   assert.equal(escaped.size, 0, JSON.stringify([...escaped]));
   console.log("Real editor", transport ?? "loopback", "private chat, reload, follow-up, clear, two annotations, revision and expiry passed", bytes);

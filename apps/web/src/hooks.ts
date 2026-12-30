@@ -111,7 +111,10 @@ export function startPoller<T>({ intervalMs, load, onData, onError, isHidden, la
   };
 
   const onVisibilityChange = () => {
-    if (!hidden()) {
+    if (hidden()) {
+      // A pre-hide read must not block or overwrite the snapshot on return.
+      inFlight = undefined;
+    } else {
       void tick();
     }
   };
