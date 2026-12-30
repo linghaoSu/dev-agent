@@ -34,8 +34,8 @@ const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/
       assert.equal(req.headers.cookie, undefined);
       const group = probes;
       if (++group.requests === 1) {
-        // Keep the anonymous read open until both task contexts have joined.
-        void group.release.promise.then(() => res.writeHead(group.status, {
+        // Hold the first response until the scenario releases it.
+        void group.release.promise.then(() => group.disconnect ? res.destroy() : res.writeHead(group.status, {
           "content-type": "text/html", ...group.headers,
         }).end('<meta name="ci-commit-sha" content="' + served + '">'));
         return;
@@ -79,7 +79,7 @@ const pool = idlePreviewBrowser(async () => {
   browser = await chromium.launch({ channel: "chromium", chromiumSandbox: false });
   return browser;
 }, 1000);
-const verifier = previewServer({
+const contexts = {
   // Only the loopback fixture uses a self-signed certificate.
   async newContext(options) {
     const context = await pool.newContext({ ...options, ignoreHTTPSErrors: true });
@@ -90,7 +90,8 @@ const verifier = previewServer({
     }
     return context;
   },
-}, { 17: {
+};
+const projects = { 17: {
   previewUrl: origin + "/site-{iid}", paths: ["/auth/", "/api/"],
   async login(page) {
     assert.deepEqual(await page.context().cookies(), []);
@@ -205,7 +206,9 @@ const verifier = previewServer({
   async compare(_page, _state, response) {
     return { fieldsMatch: (await response.json())[0] === "synthetic", empty: false };
   },
-} });
+} };
+// Same host, paths and checks. Only the project ID differs.
+const verifier = previewServer(contexts, { ...projects, 23: projects[21] });
 async function failedRefresh(page) {
   const failed = await page.evaluate(() => fetch("/api/items", { headers: { "x-synthetic-refresh": "1" } })
     .then(() => false, () => true));
@@ -220,6 +223,7 @@ function verify(projectId = 17, stage, binding = {}, signal, step) {
       let body = "";
       for await (const chunk of res) body += chunk;
       latestProof = JSON.parse(res.headers["x-preview-proof"] ?? "{}");
+      probes?.proofs.set(binding.taskId, latestProof);
       latestTimings = JSON.parse(res.headers["x-preview-timings"] ?? "{}");
       resolve([res.statusCode, body, ...(stage ? [res.headers["x-preview-stage"]] : [])]);
     });
@@ -247,8 +251,9 @@ function assertTimings(steps, failed, timeout = false) {
   assert.equal(latestProof.pageMs, page.length ? page.reduce((sum, step) => sum + expected[step + "Ms"], 0) : null);
 }
 
-async function pair({ status = 200, headers, second, cancel = [], deny = false } = {}) {
-  const group = probes = { release: Promise.withResolvers(), authorizations: new Map(), status, headers,
+const revisionChecks = {};
+async function pair(name, expected, { status = 200, headers, second, cancel = [], deny, serial, disconnect } = {}) {
+  const group = probes = { release: Promise.withResolvers(), authorizations: new Map(), proofs: new Map(), status, headers, disconnect,
     opened: 0, closed: 0, requests: 0, api: 0, live: 0 };
   const deadline = AbortSignal.timeout(15_000);
   const until = async ready => {
@@ -259,18 +264,22 @@ async function pair({ status = 200, headers, second, cancel = [], deny = false }
   };
   const initialLogins = login;
   const controllers = [new AbortController(), new AbortController()];
-  const run = index => verify(21, false, { taskId: "task-" + index, ...(index && second) }, controllers[index].signal)
+  const run = index => verify(21, false, { taskId: name + index, ...(index && second) }, controllers[index].signal)
     .catch(error => { assert.equal(error.name, "AbortError"); return [0, ""]; });
   try {
     const first = run(0);
     await until(() => group.requests === 1);
+    if (serial) {
+      group.release.resolve();
+      await first;
+    }
     if (deny) assert.deepEqual(await verify(21, true, { taskId: "denied" }), [422, "", "binding"]);
     const next = run(1);
     await until(() => group.opened === 2);
     assert.equal(group.authorizations.size, deny ? 3 : 2);
     for (const index of cancel) {
       controllers[index].abort();
-      await until(() => group.authorizations.get("task-" + index).aborted);
+      await until(() => group.authorizations.get(name + index).aborted);
     }
     if (cancel.length === 2) await until(() => group.closed === 2);
     group.release.resolve();
@@ -281,14 +290,52 @@ async function pair({ status = 200, headers, second, cancel = [], deny = false }
     assert.equal(group.live, ready);
     assert.equal(group.api, ready);
     assert.equal(group.opened, 2);
-    return [group.requests, ...responses.map(([code]) => code)];
+    assert.deepEqual([group.requests, ...responses.map(([code]) => code)], expected, name);
+    const tasks = responses.map(([code, body], index) => {
+      const proof = group.proofs.get(name + index);
+      if (!code) {
+        assert.equal(proof, undefined);
+        return { cancelled: true };
+      }
+      if (code === 200) {
+        assert.deepEqual(JSON.parse(body), { sha, count: 1 });
+        assert.equal(proof.versionMatch, true);
+        assert.equal(proof.fieldsMatch, true);
+      } else {
+        assert.equal(body, "");
+        assert.equal(proof.fieldsMatch, undefined);
+      }
+      return { code, reason: proof.reason, versionMatch: proof.versionMatch, fieldsMatch: proof.fieldsMatch };
+    });
+    revisionChecks[name] = { requests: group.requests, logins: login - initialLogins, live: group.live, api: group.api, tasks };
   } finally {
     group.release.resolve();
     probes = undefined;
   }
 }
 
-try {
+async function checkRevisions() {
+  served = sha;
+  redirect = "/shell-9";
+  await pair("serial", [2, 200, 200], { serial: true });
+  await pair("parallel", [1, 200, 200]);
+  await pair("deniedCaller", [1, 200, 200], { deny: true });
+  await pair("pending", [1, 202, 202], { status: 202 });
+  await pair("differentProject", [2, 200, 200], { second: { projectId: 23 } });
+  await pair("differentCommit", [2, 200, 202], { second: { sha: "c".repeat(40) } });
+  await pair("differentBranch", [2, 200, 200], { second: { sourceBranch: "another" } });
+  await pair("cookie", [2, 202, 200], { status: 202, headers: { "set-cookie": "probe=one; Secure; Path=/" } });
+  await pair("private", [2, 202, 200], { status: 202, headers: { "cache-control": "private" } });
+  await pair("redirect", [2, 422, 200], { status: 302, headers: { location: "/auth/start" } });
+  await pair("cancelFirst", [1, 0, 200], { cancel: [0] });
+  await pair("cancelSecond", [1, 200, 0], { cancel: [1] });
+  await pair("cancelBoth", [1, 0, 0], { cancel: [0, 1] });
+  await pair("upstreamUnavailable", [2, 422, 200], { status: 503 });
+  await pair("disconnect", [2, 422, 200], { disconnect: true });
+  await pair("afterDisconnect", [1, 200, 200]);
+}
+
+async function checkPreviews() {
   assert.deepEqual(await verify(19, true, { sourceBranch: "wrong" }), [422, "", "binding"]);
   assertTimings(["binding"], "binding");
   assert.deepEqual(await verify(19, true, { taskId: "task-two" }), [422, "", "binding"]);
@@ -352,17 +399,7 @@ try {
   requestAfterLogin = false;
   assert.deepEqual(await verify(21, true), [422, "", "api"]);
   requestAfterLogin = true;
-  assert.deepEqual(await pair({ deny: true }), [1, 200, 200]);
-  assert.deepEqual(await pair({ status: 202 }), [1, 202, 202]);
-  assert.deepEqual(await pair({ second: { sha: "c".repeat(40) } }), [2, 200, 202]);
-  assert.deepEqual(await pair({ second: { sourceBranch: "another" } }), [2, 200, 200]);
-  assert.deepEqual(await pair({ status: 202, headers: { "set-cookie": "probe=one; Secure; Path=/" } }), [2, 202, 200]);
-  assert.deepEqual(await pair({ status: 202, headers: { "cache-control": "private" } }), [2, 202, 200]);
-  assert.deepEqual(await pair({ status: 302, headers: { location: "/auth/start" } }), [2, 422, 200]);
-  assert.deepEqual(await pair({ cancel: [0] }), [1, 0, 200]);
-  assert.deepEqual(await pair({ cancel: [1] }), [1, 200, 0]);
-  assert.deepEqual(await pair({ cancel: [0, 1] }), [1, 0, 0]);
-  assert.deepEqual(await pair(), [1, 200, 200]);
+  await checkRevisions();
   redirect = "/auth/landing";
   assert.deepEqual(await verify(21), ok);
   assertTimings([...compared, "reload"]);
@@ -430,6 +467,15 @@ try {
   await closed;
   assert.deepEqual(await verify(19), ok);
   assert.equal(launches, before + 1);
+}
+
+try {
+  if (process.argv[2] === "--revisions") {
+    await checkRevisions();
+    console.log(JSON.stringify(revisionChecks));
+  } else {
+    await checkPreviews();
+  }
 } finally {
   verifier.close();
   site.close();
