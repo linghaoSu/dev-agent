@@ -33,7 +33,7 @@ type Settings = Awaited<ReturnType<ProjectTools["forTask"]>>;
 type Command = z.infer<typeof request>;
 type Preparation = {
   ticket: string; command: Extract<Command, { op: "prepare" }>; stop: AbortController;
-  result: Promise<ProjectToolResult>; budget: AbortSignal; idle?: NodeJS.Timeout;
+  result: Promise<ProjectToolResult>; budget: AbortSignal; idle?: NodeJS.Timeout; resume?: () => void;
 };
 type Reply = ProjectToolResult & { ticket?: string; ready?: boolean };
 type Prepared = { version: ToolVersion; available: string[]; session: ProjectToolSession; initialized: boolean; close(): Promise<void> };
@@ -203,11 +203,25 @@ export function createProjectToolTask(input: Execution) {
       const ready: Prepared = { version, available, session, initialized: false, async close() {
         try { await session.close(); } finally { await release(false); }
       } };
-      // A cancelled prepare can return to its caller before open settles. Its
-      // late session must not replace the task's active version or keep a lease.
-      if (signal.aborted && preparing?.budget === signal) {
-        await ready.close();
-        signal.throwIfAborted();
+      if (preparing?.budget === signal) {
+        const job = preparing;
+        // Between polls the client may have gone away. Keep the previous
+        // version active until another wait arrives or the idle timer cancels.
+        if (job.idle && !signal.aborted) {
+          await new Promise<void>(resolve => {
+            const resume = () => {
+              signal.removeEventListener("abort", resume);
+              job.resume = undefined;
+              resolve();
+            };
+            job.resume = resume;
+            signal.addEventListener("abort", resume, { once: true });
+          });
+        }
+        if (signal.aborted) {
+          await ready.close();
+          signal.throwIfAborted();
+        }
       }
       resources.set(env.name, ready);
       await current?.close();
@@ -305,6 +319,7 @@ export function createProjectToolTask(input: Execution) {
   // environment survives a wait, never a queued command or project snapshot.
   async function waitForEnvironment(job: Preparation, client: AbortSignal): Promise<Reply> {
     clearTimeout(job.idle);
+    job.idle = undefined;
     const signal = AbortSignal.any([client, job.budget]);
     let wake!: () => void;
     const poll = new Promise<undefined>(resolve => { wake = () => resolve(undefined); });
@@ -315,7 +330,10 @@ export function createProjectToolTask(input: Execution) {
       void job.result.finally(() => { if (preparing === job) preparing = undefined; });
     };
     if (signal.aborted) cancel();
-    else signal.addEventListener("abort", cancel, { once: true });
+    else {
+      signal.addEventListener("abort", cancel, { once: true });
+      job.resume?.();
+    }
     const timer = setTimeout(wake, 45_000);
     try {
       const result = await Promise.race([job.result, poll]);
