@@ -1,4 +1,5 @@
 import { autoFixFromTaskPayload } from "../auto-fix-payload.ts";
+import { personalTaskChanged } from "../personal-task-status.ts";
 import { isAgyPatchTask, readApprovedAgyPatch } from "../agy-mr-patch.ts";
 import { isAgyIssuePlan } from "../coding-agent-addons.ts";
 import { planHash } from "../plan-artifacts.ts";
@@ -187,6 +188,7 @@ async function acceptedRerun(input: RerunDeps, task: Task, created: boolean): Pr
       detail: `Re-triggered from task ${input.sourceTask.id}`,
     }).catch(() => console.warn("Could not record rerun requester", { taskId: task.id }));
   }
+  personalTaskChanged(input.store, task.id);
   if (created) await enqueueWithQueuedStatusNote(task.id, input.queue, input.store, input.statusReporter);
   return { statusCode: 200, body: { status, taskId: task.id, deduped: !created } };
 }

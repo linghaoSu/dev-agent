@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { personalTaskChanged } from "./personal-task-status.ts";
 import { GitLabRequestError } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
 import { isRetiredTerminalTurnQuestion, publicMrQuestionFromTask } from "./review-question/public-task.ts";
@@ -427,6 +428,7 @@ export function scheduleTerminalStatusNoteUpdate(
   enqueueReportRetry?: (taskId: string, delayMs: number) => Promise<void>,
   options: StatusNoteWritebackOptions = {},
 ): Promise<void> {
+  personalTaskChanged(store, taskId);
   return trackStatusNoteWork(store, taskId, scheduleTerminalStatusNoteUpdateWork(
     taskId, status, fallbackReason, store, statusReporter, enqueueReportRetry, options,
   ));

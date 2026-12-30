@@ -71,6 +71,16 @@ export type TaskStatus =
   | "COMPLETED_WITH_POLICY_VIOLATION"
   | "BLOCKED_CREDENTIAL_SCOPE";
 
+/** Current status for the signed-in requester, derived from the retained task and its request records. */
+export interface PersonalTaskStatus {
+  taskId: string;
+  project: string;
+  phase: "queued" | "running" | "action_required" | "succeeded" | "failed" | "cancelled";
+  status: TaskStatus;
+  actionSince?: string;
+  url: string;
+}
+
 export type ReportStatus =
   | "PENDING"
   | "SENDING"

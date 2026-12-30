@@ -1,4 +1,5 @@
 import { credentialServerDir } from "./credential-dirs.ts";
+import { personalTaskChanged } from "./personal-task-status.ts";
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { groupPathsOf } from "./credential-resolver.ts";
 import { addonCredentialIssue, addonOperationRefusal, agyIssueLoginRequired, agyPatchRole, codingAgentAddon, isAgyIssuePlan, substrateAddonGateway, usesDockerGeminiReview } from "./coding-agent-addons.ts";
@@ -799,7 +800,11 @@ export class Worker {
     const controller = new AbortController();
     const work = this.processTaskOwned(taskId, controller);
     this.activeWork.add(work);
-    const finished = () => { this.activeWork.delete(work); this.nativeObservers.delete(controller); };
+    const finished = () => {
+      this.activeWork.delete(work);
+      this.nativeObservers.delete(controller);
+      personalTaskChanged(this.store, taskId);
+    };
     void work.then(finished, finished);
     return work;
   }
@@ -990,6 +995,7 @@ export class Worker {
       }
       return undefined;
     }
+    personalTaskChanged(this.store, runningTask.id);
     if (projectCapacityWaitAttempts(task)) {
       await this.store.addLog(task.id, "system", "Project capacity available. Task claimed.").catch(() => undefined);
     }

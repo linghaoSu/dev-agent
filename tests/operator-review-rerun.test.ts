@@ -76,8 +76,8 @@ describe("operator review rerun API", () => {
     vi.mocked(queue.enqueue).mockImplementation(async taskId => { atDispatch.push(await actors(taskId)); });
     const post = (action: string, payload = {}) => app.inject({ method: "POST", url: `/api/tasks/${source.id}/${action}`,
       headers: { origin: config.publicBaseUrl }, payload });
-    const requesters = async (taskId: string) =>
-      (await app.inject({ method: "GET", url: `/api/tasks/${taskId}` })).json().requesterGitLabUserIds;
+    const detail = async (taskId: string) =>
+      (await app.inject({ method: "GET", url: `/api/tasks/${taskId}` })).json();
     try {
       const first = await post("review");
       expect(first.statusCode, first.body).toBe(200);
@@ -89,7 +89,15 @@ describe("operator review rerun API", () => {
       expect(await actors(taskId)).toEqual([7, 8]);
       expect(await actors(source.id)).toEqual([]);
       expect(atDispatch).toEqual([[7]]);
+      expect((await detail(taskId)).personalStatus).toMatchObject({ phase: "queued", taskId });
+      const actionSince = new Date().toISOString();
+      await store.updateTask(taskId, { awaitingActorOauthSince: actionSince, awaitingActorOauthUserId: 7 });
+      expect((await detail(taskId)).personalStatus.phase).toBe("queued");
+      id = 7;
+      expect((await detail(taskId)).personalStatus).toMatchObject({ phase: "action_required", actionSince });
+      id = 8;
       await store.updateTask(taskId, { status: "RUNNING" });
+      expect((await detail(taskId)).personalStatus.phase).toBe("running");
       expect((await post("review")).json()).toMatchObject({ taskId, status: "running", deduped: true });
       id = 12;
       expect((await post("rerun")).json()).toMatchObject({ taskId, status: "running", deduped: true });
@@ -99,8 +107,14 @@ describe("operator review rerun API", () => {
       expect(rejected.json().taskId).toBe(taskId);
       await store.createAuditEvent({ projectId: 123, taskId: source.id, action: "rerun", source: "console",
         result: "200", actor: { gitlabUserId: 10, username: "legacy" } });
-      expect(await requesters(source.id)).toEqual([]);
-      expect(await requesters(taskId)).toEqual([7, 8, 12]);
+      expect((await detail(source.id)).requesterGitLabUserIds).toEqual([]);
+      expect((await detail(taskId)).requesterGitLabUserIds).toEqual([7, 8, 12]);
+      expect(await detail(taskId)).not.toHaveProperty("personalStatus");
+      id = 6;
+      expect(await detail(taskId)).not.toHaveProperty("personalStatus");
+      id = 12;
+      await store.updateTask(taskId, { status: "CANCELLED" });
+      expect((await detail(taskId)).personalStatus.phase).toBe("cancelled");
       expect(created).toMatchObject({ triggerActor: { gitlabUserId: 7 }, approvalActor: { gitlabUserId: 6 } });
       expect(queue.enqueue).toHaveBeenCalledOnce();
     } finally { await app.close(); }

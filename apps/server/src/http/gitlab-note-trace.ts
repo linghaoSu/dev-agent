@@ -2,6 +2,7 @@ import { eventKind, getNoteBody, gitLabWebhookNoteId } from "@ci-agent/gitlab";
 import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 import type { FastifyInstance } from "fastify";
 import type { TaskStore } from "../store.ts";
+import { personalTaskChanged } from "../personal-task-status.ts";
 import type { RouteAccess } from "./route-access.ts";
 import { REPORTER_ACCESS } from "./route-access.ts";
 
@@ -62,7 +63,7 @@ function noteOutcomeReason(outcome: string, reason: unknown, payload: GitLabWebh
 export async function traceGitLabNote(
   reply: WebhookReply,
   payload: GitLabWebhookPayload,
-  store: Pick<TaskStore, "createAuditEvent">,
+  store: TaskStore,
   config: { botUsername: string; ignoredUsers: string[] },
   log: Pick<FastifyInstance["log"], "warn">,
   replay = false,
@@ -86,6 +87,7 @@ export async function traceGitLabNote(
     code(statusCode) { reply.code(statusCode); return traced; },
     async verifiedRequester(taskId, created) {
       await record(created ? "queued" : "duplicate", taskId, databaseId(payload.user?.id));
+      personalTaskChanged(store, taskId);
       recorded = true;
     },
     matched: command => record(`matched:${command.kind === "plan" ? `plan_${command.action}` : command.kind}`),

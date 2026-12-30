@@ -16,6 +16,7 @@ import type { NativePlanActors } from "./runtime/substrate/plannotator-runtime.t
 import { SessionManager } from "./session.ts";
 import type { TaskStore } from "./store.ts";
 import { REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS, type StatusReporter } from "./status-note.ts";
+import { watchPersonalTasks, type PersonalTaskDelivery } from "./personal-task-status.ts";
 
 /**
  * Every GitLab webhook arm below answers a delivery that GitLab abandons at
@@ -163,6 +164,7 @@ export interface ServerAppDependencies {
     }): Promise<GitLabMergeRequestDetails | undefined>;
   };
   statusReporter?: StatusReporter;
+  personalTaskDelivery?: PersonalTaskDelivery;
   sessions?: SessionManager;
   plannotatorProxy?: LocalPlannotatorProxy;
   planQuestion?: PlanQuestion;
@@ -278,6 +280,7 @@ export async function createServerApp({
   skillResolver,
   gitlabClient,
   statusReporter,
+  personalTaskDelivery,
   sessions = new SessionManager(store, config, runner),
   plannotatorProxy,
   planQuestion,
@@ -325,6 +328,10 @@ export async function createServerApp({
     throw new Error("Native Plannotator requires GitLab user OAuth");
   }
   const fastify = Fastify({ logger: true });
+  if (personalTaskDelivery) {
+    const stop = watchPersonalTasks(store, personalTaskDelivery);
+    fastify.addHook("onClose", async () => { stop(); });
+  }
   if (dockerCredentialProbeOwner) {
     const defaultErrorHandler = fastify.errorHandler;
     fastify.setErrorHandler((error, request, reply) => {

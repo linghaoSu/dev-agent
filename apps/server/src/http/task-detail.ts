@@ -1,4 +1,5 @@
 import { nativePlaywrightPreviewUrl } from "./playwright-preview.ts";
+import { personalTaskStatus } from "../personal-task-status.ts";
 import { isPinnedSubstrateReview } from "../runner-route.ts";
 import { isAgyIssuePlan } from "../coding-agent-addons.ts";
 import { buildPlanArchiveUrl } from "./plan-archive.ts";
@@ -62,6 +63,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       return reply.code(400).send({ error: "expectedBackend must be docker or substrate" });
     }
     const events = await store.listAuditEvents({ taskId });
+    const requesterGitLabUserIds = taskRequesterGitLabUserIds(task, events);
     const execution = taskExecutionEvidence(task, events);
     const native = isPinnedSubstrateReview(task);
     if (expectedBackend && verifiedExecutionBackend(task, execution) !== expectedBackend) {
@@ -142,7 +144,8 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       ...(browserRecordingPending && { browserRecordingPending: true }),
       browserPreviewUrl: preview,
       ...(preview ? { browserPreviewStatus: "ready" } : {}),
-      requesterGitLabUserIds: taskRequesterGitLabUserIds(task, events),
+      requesterGitLabUserIds,
+      personalStatus: personalTaskStatus(task, requesterGitLabUserIds, user?.id, config.publicBaseUrl),
       auditEvents: events
         .filter(event => event.action !== "model_dispatch")
         .filter(event => !ownedTerminal || !event.action.startsWith("session_") ||

@@ -210,6 +210,7 @@ export interface TaskDetail {
   auditEvents: AuditEvent[];
   /** Verified comment requesters and console rerunners, deduplicated per task. */
   requesterGitLabUserIds?: number[];
+  personalStatus?: import("@ci-agent/shared").PersonalTaskStatus;
   /** Ordinals whose text is still retained; the rest have aged out. */
   promptBlocksAvailable?: number[];
   skills: SkillSummary[];
