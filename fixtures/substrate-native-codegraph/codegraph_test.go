@@ -24,6 +24,7 @@ type codegraphReceipt struct {
 	Mode           string
 	SHA            string
 	Requests       int
+	Cases          []string
 	Discovered     bool
 	Advertised     bool
 	Called         bool
@@ -150,6 +151,9 @@ func TestSubstrateNativeCodeGraph(t *testing.T) {
 		t.Fatalf("expected four Codex launch receipts, got %d", len(receipts))
 	}
 	on, off := receipts[0], receipts[1]
+	if len(off.Cases) > 0 {
+		t.Logf("Native Actor %s Codex verified Worker inputs: %v", actor.GetMetadata().GetUid(), off.Cases)
+	}
 	if !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(on.SHA) || on.SHA != off.SHA ||
 		on.SHA != os.Getenv("DOCKER_CODEGRAPH_FIXTURE_SHA") ||
 		on.Mode != "enabled" || !on.Advertised || !on.Called || !on.SourceProof || on.Requests != 2+boolCount(on.Discovered) || on.ExitCode != 0 ||
