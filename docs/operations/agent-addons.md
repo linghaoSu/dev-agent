@@ -179,7 +179,7 @@ Keep `"login":["apikey"]` on older images. Update both the Docker and native Sub
 2. Bind the credential to `addon-agy` in the project or group. With Google sign-in, the CLI selects the account default model. For a key, specify an available Gemini API model ID such as `gemini-3.8-flash`. Set effort separately, for example `high`.
 3. Comment `/review --agent addon-agy` on a test MR. Check the backend, model and actual review result in task details.
 
-By default Docker mounts the selected account for batch tasks and interactive terminals. Batch tasks use `accept-edits`. Operations requiring further approvals may be unavailable.
+By default Docker mounts the selected account for batch tasks and interactive terminals. Read-only Issue plans use `plan` mode. Ordinary batch reviews use `accept-edits`. Operations requiring further approvals may be unavailable.
 
 To use the gateway for Docker assigned reviews and `/review` with API keys, set `"dockerGeminiReview": true` on `addon-agy` and restart the server and workers together. Pull the pinned Docker image with label `io.dev-agent.agy-review-gateway=1` on each worker, including any pilot image. Set an explicit Gemini model. The runner must reach `/proxy/gemini` under `PROVIDER_PROXY_BASE_URL` or `PUBLIC_BASE_URL`. It receives a task token without the account directory. The server checks the running task, original binding and model on each request. An unsupported image, missing model or token issuance failure stops the review. Keep the option unset for legacy images. Independent credential verification, terminals and other Docker tasks still use the selected account directly.
 
@@ -191,7 +191,9 @@ With Google sign-in the CLI connects directly to Google. The native Actor uses i
 
 Enable interactive login, reviews and plan viewing. Bind a verified AGY account to the project. The primary Substrate project also needs `allowIssuePlan`, native planning and the AGY review image. Keep the existing project default agent.
 
-Comment `/plan --agent addon-agy Trace the export code and list verification steps` on a new Issue. Both backends use a read-only checkout. Verify the account, backend, commit and plan content in the task before archiving. This command creates only an initial plan. It cannot trigger implementation. Retry failures from the console.
+Comment `/plan --agent addon-agy Trace the export code and list verification steps` on a new Issue. Both backends use a read-only checkout. When a project has both an account and an API key, this command selects only an interactive account.
+
+Open the read-only plan in the task details. Verify the account, backend, commit and plan content before archiving. The plan stays out of the approvals list and cannot be revised or approved for implementation. If execution fails before a plan is saved, choose **Rerun** on the original task. Repeating the comment does not launch another task.
 
 #### Open an AGY terminal from an initial review
 
@@ -250,7 +252,7 @@ Use the [isolated addon workflow](https://github.com/linghaoSu/dev-agent/blob/ma
 | Verify the Docker account | Start the selected credential's login session. The adapter writes its account file and verification runs automatically. | The fixture creates a credential through the API and verifies it with `auth check`. In the console, enter the key and choose **Verify**. |
 | Check the native review | Use `substrateAnthropicImage`. The adapter must produce an `apiKey` for that gateway. | Use `substrateGeminiImage`. The fixture checks the selected Gemini model and gateway request. |
 
-The AGY job uses the packaged CLI and synthetic Google endpoints in an offline container. It verifies sign-in, restoring the profile in a new home, refreshing it and rejecting revoked access. Real-account acceptance still requires the same task on both backends.
+The AGY job uses the packaged CLI and synthetic Google endpoints in an offline container. It verifies sign-in, restoring the profile in a new home, refreshing it and rejecting revoked access. A manual run of the addon workflow also starts an isolated gVisor cluster. Docker and native Substrate use the same synthetic account to read files at the same commit. The job compares their read-only plans and checks Actor and lease cleanup. Real-account acceptance still requires the same task on both backends.
 
 The AGY job also opens the packaged CLI in Docker WebTTY and in the native Session image with networking disabled. It checks that another user or invalid session cannot attach, reconnecting preserves the CLI process, and closing removes the temporary home. These checks send no model prompt.
 

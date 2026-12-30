@@ -165,7 +165,7 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 2. 将该凭证绑定到项目或群组的 `addon-agy`。Google 登录由 CLI 按账号选择默认模型。使用密钥时指定该密钥可访问的 Gemini API 模型 ID，例如 `gemini-3.8-flash`。推理强度单独填写，例如 `high`。
 3. 在测试 MR 上评论 `/review --agent addon-agy`。检查任务详情的执行后端、模型和实际评审结果。
 
-Docker 默认在批量任务和交互终端中挂载所选账号目录。批量任务使用 `accept-edits`，需要额外批准的操作可能无法执行。
+Docker 默认在批量任务和交互终端中挂载所选账号目录。只读 Issue 规划使用 `plan` 模式，普通批量评审使用 `accept-edits`。需要额外批准的操作可能无法执行。
 
 如需为 Docker 上使用 API Key 的指派评审和 `/review` 启用任务网关，在 `addon-agy` 条目中设置 `"dockerGeminiReview": true`，同步重启服务端和 Worker。在每台 Worker 拉取带 `io.dev-agent.agy-review-gateway=1` 标签的固定 Docker 镜像，包括试点镜像。明确指定 Gemini 模型。容器需能访问 `PROVIDER_PROXY_BASE_URL` 或 `PUBLIC_BASE_URL` 下的 `/proxy/gemini`。评审容器只拿到模型任务令牌，不挂载模型账号目录。服务端按请求核对运行中的任务、原绑定和模型。镜像不支持、缺少模型或签发失败时，评审停止。旧镜像请省略此选项。独立凭证验证、终端及其他 Docker 任务仍直接使用所选账号。
 
@@ -177,7 +177,9 @@ Docker 默认在批量任务和交互终端中挂载所选账号目录。批量�
 
 启用交互登录、评审和计划查看服务。为项目绑定已验证的 AGY 账号。在原生 Substrate 主项目还需启用 `allowIssuePlan`，配置原生规划与 AGY 评审镜像。项目默认 Agent 可保持不变。
 
-在新 Issue 评论 `/plan --agent addon-agy 分析导出代码并列出验证步骤`。两个后端都使用只读工作区。核对任务所用账号、后端、提交和计划正文，再归档计划。这条命令只生成首份计划，不能触发实施。需要重试时从控制台重试原任务。
+在新 Issue 评论 `/plan --agent addon-agy 分析导出代码并列出验证步骤`。两个后端都使用只读工作区。同一项目同时绑定账号和 API Key 时，此命令只选择交互账号。
+
+在任务详情中打开只读计划，核对账号、后端、提交和计划正文后即可归档。计划不会进入待审批列表，不能修订或批准实施。若执行失败且未生成计划，请在原任务点击「重跑」。重复发送评论不会启动新任务。
 
 #### 从 AGY 首评进入终端
 
@@ -251,7 +253,7 @@ HTTP 2xx、401、404 或 405 仅说明 HTTPS 可达。失败时核对 DNS、证�
 | 验证 Docker 账号 | 启动指定凭证的登录会话。适配器写入账号文件后自动验证。 | 演练通过 API 创建合成凭证并执行 `auth check`。实际使用时，在控制台输入密钥并选择「验证」。 |
 | 核对原生评审 | 配置 `substrateAnthropicImage`。适配器须生成可供该网关使用的 `apiKey`。 | 配置 `substrateGeminiImage`。演练会检查所选 Gemini 模型和网关请求。 |
 
-AGY 作业在断网容器中用官方 CLI 和模拟的 Google 接口完成登录，检查在新主目录中恢复账号、刷新及拒绝已撤销的授权。真实账号仍需在两个后端分别运行同一项任务。
+AGY 作业在断网容器中用官方 CLI 和模拟的 Google 接口完成登录，检查在新主目录中恢复账号、刷新及拒绝已撤销的授权。手动运行扩展工作流还会启动隔离的 gVisor 集群。Docker 和原生 Substrate 用同一份合成授权读取同一提交的文件，比较只读计划并核对实例及租约清理。真实账号仍需在两个后端分别运行同一项任务。
 
 AGY 作业还会禁用网络，分别通过 Docker WebTTY 和原生会话镜像打开 CLI。检查其他用户或错误会话无法接入、重连后仍使用原进程，以及关闭后专用临时主目录被移除。这些检查不会向模型发送提示词。
 

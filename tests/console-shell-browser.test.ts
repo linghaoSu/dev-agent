@@ -43,6 +43,8 @@ const responses = {
   "/api/auth/gitlab/me": {
     user: { id: 42, username: "alice", profileUrl: "https://gitlab.example.com/alice" },
     canWrite: manager, canManageAgentAuth: manager, skillRegistryEnabled: skillsEnabled,
+    codingAgentAddons: location.pathname === "/skills" && !lifecycle
+      ? [{ id: "addon-agy", displayName: "Google Antigravity CLI", login: ["apikey", "interactive"] }] : [],
     docsUrl: "https://example.com/docs",
   },
   "/api/approvals": { approvals: [] },
@@ -434,6 +436,27 @@ try {
         "Personal credential did not query the selected dates");
       document.querySelector(".cred-audit-drawer .auth-confirm-foot button").click();
       await waitFor(() => !usage(), "Personal credential history stayed open");
+      document.querySelector('[data-testid="cred-new"]').click();
+      await waitFor(() => document.querySelector('[data-testid="cred-dialog"]')?.open, "New credential dialog did not open");
+      const form = document.querySelector('[data-testid="cred-dialog"]');
+      const source = form.querySelector('[data-testid="cred-source-select"]');
+      source.value = "addon-agy";
+      source.dispatchEvent(new Event("change", { bubbles: true }));
+      const method = label => [...form.querySelectorAll('[aria-label="凭证类型"] button')].find(button => button.textContent === label);
+      await waitFor(() => form.querySelector('input[type="password"]')?.placeholder.includes("Gemini API Key"), "AGY key input missing");
+      check(source.selectedOptions[0]?.textContent === "Google Antigravity CLI · addon-agy" &&
+        method("API Key")?.disabled === false && method("登录产物 JSON")?.disabled && method("交互式登录")?.disabled === false,
+        "AGY should offer API Key and interactive login only");
+      method("交互式登录").click();
+      await waitFor(() => form.querySelector('[data-testid="cred-interactive-note"]')?.textContent.includes("Google 授权链接"),
+        "Selecting AGY interactive login did not show the Google authorization instructions");
+      const name = form.querySelector('input[type="text"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(name, "agy-demo");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitFor(() => method("交互式登录").getAttribute("aria-pressed") === "true" &&
+        form.querySelector('.auth-confirm-foot .btn-primary:not(:disabled)')?.textContent === "保存并登录" &&
+        !form.querySelector('input[type="password"], textarea'), "AGY interactive login still requires credential material");
+      await capture("credentials-agy-interactive-light");
     }
   }
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
