@@ -34,6 +34,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Distinguish browser allowlist denials from upstream failures
+        run: node --test fixtures/substrate-playwright/api-policy.test.mjs
       - name: Prepare pinned source and screenshot fixture
         run: |
           mkdir -p substrate "$RUNNER_TEMP/playwright-receipt"
