@@ -3449,7 +3449,11 @@ describePrisma("private review view questions", () => {
     const active = (await submitFollowUp(first.questionId))!;
     expect(await submitFollowUp(active.questionId)).toBeUndefined();
     const activeRun = randomUUID();
-    expect(await native.claim(active.taskId, "active-owner", expiresAt, activeRun)).toBe(true);
+    const capacity = { limit: 1, excludedTriggers: [], attempts: 1, retryAt: expiresAt.toISOString() };
+    expect(await native.claim(active.taskId, "active-owner", expiresAt, activeRun, capacity)).toBe(true);
+    await runs.reserve({ actor: { atespace: "ci", name: "active-question" }, runId: activeRun, taskId: active.taskId,
+      targetSha: headSha, planHash: "test", templateVersion: "test", actorTemplate: { atespace: "ci", name: "question-template" } });
+    await runs.compareAndSet(activeRun, 0, { state: "running", actorUid: randomUUID() });
     expect(await cancel(peer, active.questionId)).toBe(false);
     expect(await native.live(active.taskId, "active-owner", activeRun, headSha)).toBe(true);
     expect(await cancel(viewer, active.questionId)).toBe(true);
@@ -3461,6 +3465,8 @@ describePrisma("private review view questions", () => {
       selection: expect.objectContaining({ replyToQuestionId: first.questionId }),
     }));
     const guided = (await submitFollowUp(active.questionId))!;
+    expect(await native.claim(guided.taskId, "blocked", expiresAt, randomUUID(), capacity)).toBe("deferred");
+    await runs.compareAndSet(activeRun, 1, { state: "released" });
     expect(await cancel(viewer, guided.questionId)).toBe(true);
     expect(await native.claim(guided.taskId, "late", expiresAt, randomUUID())).toBe(false);
     {
@@ -3484,7 +3490,7 @@ describePrisma("private review view questions", () => {
       expect(await storedImages()).toBeNull();
     }
     const other = (await submit(randomUUID()))!;
-    expect(await native.claim(other.taskId, "other", expiresAt, randomUUID())).toBe(true);
+    expect(await native.claim(other.taskId, "other", expiresAt, randomUUID(), capacity)).toBe(true);
     expect(await native.fail(other.taskId, "wrong")).toBe(false);
     expect(await native.fail(other.taskId, "other")).toBe(true);
     expect((await store.getTask(other.taskId))?.status).toBe("FAILED");

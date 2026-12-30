@@ -526,6 +526,13 @@ export function privateQuestionCancellation(db: Pick<PrismaClient, "$executeRaw"
     )
     UPDATE "Task" t SET status = CASE WHEN stopped.reap THEN t.status ELSE 'CANCELLED' END,
       "completedAt" = CASE WHEN NOT COALESCE(stopped.reap, false) THEN clock_timestamp() AT TIME ZONE 'UTC' END,
+      -- The native dispatcher has no public Worker finalizer. The slot follows
+      -- only its bound, unreleased Actor and never outlives the original claim.
+      "payloadJson" = CASE WHEN t.status = 'RUNNING' AND t."substrateReviewRunId" IS NOT NULL
+        AND t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb
+        THEN jsonb_set(t."payloadJson", '{projectCapacityWait}', jsonb_build_object(
+          'taskId', t.id, 'stoppingUntil', (extract(epoch FROM t."runClaimUntil") * 1000)::bigint))
+        ELSE t."payloadJson" END,
       "runOwner" = CASE WHEN stopped.reap THEN t."runOwner" END,
       "runClaimUntil" = CASE WHEN stopped.reap THEN clock_timestamp() AT TIME ZONE 'UTC' END, "workerPhase" = NULL
     FROM stopped WHERE stopped."taskId" = t.id`)) === 1;
