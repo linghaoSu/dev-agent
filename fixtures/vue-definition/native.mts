@@ -33,12 +33,13 @@ export async function nativeRunner(image: string) {
       { name: "identity", mountPath: "/run/identity" }] }],
   });
 
-  const stores = reviewStores(control, template.metadata, image);
+  const stores = reviewStores(control, template.metadata, image, remove);
 
-  async function remove(kind: "Tag" | "ActorTemplate", name: string) {
+  async function remove(kind: "Tag" | "ActorTemplate", name: string, expectedUid?: string) {
     const signal = AbortSignal.timeout(45_000);
     const read = () => control[`get${kind}`](ref(name), signal);
     const live = await read();
+    if (expectedUid) assert.equal(live?.metadata.uid, expectedUid);
     if (live) await control[`delete${kind}`](live.metadata, signal);
     while (await read()) await delay(250, undefined, { signal });
   }
@@ -98,7 +99,7 @@ export async function nativeRunner(image: string) {
     },
     release: stores.release,
     async close() {
-      try { return await stores.retire(remove); }
+      try { return await stores.retire(); }
       finally {
         try { await remove("ActorTemplate", template.metadata.name); }
         finally { router.destroy(); control.close(); }

@@ -8,14 +8,16 @@ import { PrismaActorRunStore } from "../../apps/server/src/runtime/substrate/act
 import { SubstrateActorService } from "../../apps/server/src/runtime/substrate/actor-service.ts";
 import { SubstrateHoverPreparedCache } from "../../apps/server/src/runtime/substrate/hover-prepared-cache.ts";
 import { SubstrateHoverCachePublisher } from "../../apps/server/src/runtime/substrate/hover-cache-publisher.ts";
+import { SubstrateReviewDispatcher } from "../../apps/server/src/runtime/substrate/review-dispatch.ts";
+import { SubstrateReviewReceipts } from "../../apps/server/src/runtime/substrate/review-receipt.ts";
 import { waitForReviewStore } from "../../apps/server/src/runtime/substrate/review-store-consumer.ts";
 import { reviewStoreFor } from "../../apps/server/src/runtime/substrate/review-store-runtime.ts";
 import { SubstrateViewPrewarmReceipts } from "../../apps/server/src/runtime/substrate/view-prewarm-receipt.ts";
 
-export function reviewStores(control, template, image) {
+export function reviewStores(control, template, image, remove) {
   assert.match(process.env.DATABASE_URL ?? "", /^postgresql:\/\/postgres:fixture@127\.0\.0\.1:\d+\/project_tools_fixture$/);
   const db = new PrismaClient();
-  const tasks = new PrismaTaskStore(db), actors = new SubstrateActorService(new PrismaActorRunStore(db), control);
+  const tasks = new PrismaTaskStore(db), runs = new PrismaActorRunStore(db), actors = new SubstrateActorService(runs, control);
   const cache = new SubstrateHoverPreparedCache(db), publisher = new SubstrateHoverCachePublisher(cache, control);
   const origin = "https://git.example.test", project = { id: 7, pathWithNamespace: "fixture/vue" };
   const receipts = new SubstrateViewPrewarmReceipts(db, origin);
@@ -31,9 +33,55 @@ export function reviewStores(control, template, image) {
     viewHoverOrigin: "https://review.example.test", gitlabReadCredentialUri: "ate-secret://provider/example/read",
     vueRegistry: "https://127.0.0.1:9443/", durableVueCache: { preparerDigest: image.split("@sha256:")[1] } }, atespace, origin);
 
+  let removedTagUid;
+  async function startAfterLoss(row, task, plan, signal) {
+    const { iid, headSha, baseSha } = row;
+    const { sourceCache, actorTemplate, templateVersion, rules } = plan;
+    assert.equal(sourceCache.uid, removedTagUid);
+    const reviewReceipts = new SubstrateReviewReceipts(db);
+    row.plans = [];
+    const dispatcher = new SubstrateReviewDispatcher({
+      project, gitlabOrigin: origin, actors, runs, receipts: reviewReceipts, usesPlaywright: () => true,
+      gitlab: {
+        getProject: async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace }),
+        getMergeRequest: async () => ({ iid, state: "opened", project_id: project.id, source_project_id: project.id,
+          source_branch: "topic", target_branch: "main", diff_refs: { head_sha: headSha, base_sha: baseSha } }),
+      },
+      async plan(_task, prior, _signal, claim) {
+        assert.equal(prior, undefined);
+        row.plans.push(claim ? "prepared" : "ordinary");
+        return { atespace, actorTemplate, templateVersion, rules, ...(claim && { sourceCache }) };
+      },
+    });
+    // Stop observing once the real Actor runs. The Vue guest serves the
+    // workload below, so no model result or Manager receipt is manufactured.
+    const started = new AbortController();
+    await assert.rejects(dispatcher.dispatch(task, row.id, async () => "Fixture review", async () => {},
+      AbortSignal.any([signal, started.signal]), undefined, undefined, undefined, undefined,
+      async waiting => { if (!waiting) started.abort(); }), { name: "AbortError" });
+    signal.throwIfAborted();
+    assert(started.signal.aborted);
+    assert.deepEqual(row.plans, ["prepared", "ordinary"]);
+    const run = await runs.get(task.id);
+    assert.equal(run?.progress.state, "running");
+    assert.equal(run.sourceCache, undefined);
+    assert.equal(await db.substrateActorRun.count({ where: { taskId: task.id } }), 1);
+    const input = await reviewReceipts.input({ ...run.actor, uid: run.progress.actorUid }, task.id);
+    assert.equal(input?.targetSha, headSha);
+    return run;
+  }
+
   async function start(row, signal) {
     const { iid, generation, headSha, baseSha, repeat: warm } = row;
     const refs = { headSha, baseSha, startSha: baseSha };
+    if (row.lostTag) {
+      const { sourceRunId, uid } = row.lostTag;
+      const entry = await db.substrateHoverCache.findFirstOrThrow({ where: { atespace, templateUid,
+        sourceRunId, tagUid: uid, state: "ready", borrowers: { none: { state: { not: "released" } } } } });
+      // Drop only this fixture's third Tag, leaving the ready PG row untouched.
+      await remove("Tag", entry.tagName, uid);
+      removedTagUid = uid;
+    }
     const lifecycle = { projectId: project.id, mergeRequestIid: iid, headSha, containerId: "", workspacePath: "" };
     if (!warm) {
       if (generation === 2) await tasks.upsertMergeRequestLifecycle({ ...lifecycle, generation: 1, status: "CLOSED" });
@@ -41,9 +89,10 @@ export function reviewStores(control, template, image) {
     }
     const context = { project, generation, headSha, agent: "codex", mergeRequest: { iid, sourceBranch: "topic", targetBranch: "main" } };
     const live = { status: "RUNNING", runOwner: row.id, runClaimUntil: new Date(Date.now() + 600_000).toISOString() };
-    const review = await tasks.createTask({ ...context, trigger: "SLASH_REVIEW", dedupeSuffix: row.id,
+    const { task: review, created } = await tasks.tryCreateTask({ ...context, trigger: "SLASH_REVIEW", dedupeSuffix: row.id,
       payload: { runnerSubstrateReview: true, substrateVisualVerification: "enabled",
         providerResolved: { actual: "custom", gateway: "codex-native-oauth", model: "fixture", credentialId: "fixture" } } });
+    assert(created, "a fixture review must never reuse an existing task");
     const parent = await tasks.updateTask(review.id, live);
     const policy = recipe(parent);
     assert(policy);
@@ -68,7 +117,7 @@ export function reviewStores(control, template, image) {
     }
     const plan = { runId: row.runId, taskId: claim.taskId, sourceCache, atespace, actorTemplate: template,
       targetSha: headSha, templateVersion: policy.imageDigest, rules: [] };
-    let run = await actors.start(plan, signal);
+    let run = row.lostTag ? await startAfterLoss(row, parent, plan, signal) : await actors.start(plan, signal);
     while (run.progress.state === "starting") {
       await delay(250, undefined, { signal });
       run = await actors.start(plan, signal);
@@ -77,8 +126,9 @@ export function reviewStores(control, template, image) {
     const actor = await control.getActor(run.actor, signal);
     assert(actor?.metadata.uid && actor.metadata.uid === run.progress.actorUid);
     row.cacheHit = Boolean(run.sourceCache);
-    assert.equal(row.cacheHit, warm);
-    return { actor, sourceCache, digest, async finish(prewarm) {
+    assert.equal(row.cacheHit, warm && !row.lostTag);
+    if (row.lostTag) assert(!actor.sourceTag);
+    return { actor, sourceCache: row.lostTag ? undefined : sourceCache, digest, async finish(prewarm) {
       if (!warm) {
         const { imageDigest, preparerDigest, networkDigest } = policy;
         const { runId } = run;
@@ -93,7 +143,7 @@ export function reviewStores(control, template, image) {
         row.savedTag = source.uid;
         await tasks.updateTask(claim.taskId, { status: "COMPLETED" });
       }
-      await tasks.updateTask(review.id, { status: "COMPLETED" });
+      await tasks.updateTask(review.id, { status: row.lostTag ? "CANCELLED" : "COMPLETED" });
     } };
   }
 
@@ -107,17 +157,15 @@ export function reviewStores(control, template, image) {
     row.actorRemoved = true;
   }
 
-  async function retire(remove) {
+  async function retire() {
     try {
       const entries = await db.substrateHoverCache.findMany({ where: { atespace } });
       for (const entry of entries) {
         // Advance only the retirement cutoff, after all three stores coexisted.
         const tag = await cache.beginRetirement(entry.key, new Date("2099-01-01"));
-        if (entry.tagUid) {
-          assert(tag, "a live borrower still owns the Tag");
-          assert.equal((await control.getTag(tag))?.metadata.uid, tag.uid);
-        }
-        await remove("Tag", entry.tagName);
+        if (entry.tagUid) assert(tag, "a live borrower still owns the Tag");
+        if (tag && tag.uid === removedTagUid) assert.equal(await control.getTag(tag), undefined);
+        else await remove("Tag", entry.tagName, tag?.uid);
         if (tag) assert(await cache.confirmRetirement(entry.key, tag.uid));
       }
       return await db.substrateHoverCache.count({ where: { atespace, state: "retired" } });

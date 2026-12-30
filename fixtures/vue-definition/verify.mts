@@ -117,7 +117,7 @@ async function measure(record) {
     record.installs = record.events.filter(e => e.phase === "install").length;
     record.extractions = record.events.filter(e => e.phase === "extract").length;
     if (!native) record.cacheHit = record.installs === 0;
-    assert.equal(record.cacheHit, native ? record.repeat : record.round > 1 || record.repeat);
+    assert.equal(record.cacheHit, native ? record.repeat && !record.lostTag : record.round > 1 || record.repeat);
     assert.equal(record.installs, native ? 2 : record.cacheHit ? 0 : 1);
     assert.equal(record.extractions, native ? 2 : 1);
     assert.equal(record.archives > 0, !record.cacheHit);
@@ -137,6 +137,9 @@ async function measure(record) {
 
 const rows = [];
 const file = join(out, backend + ".json");
+const sample = (round, iid, generation, repeat, id) => ({ backend, round, iid, generation, repeat, id,
+  imageId, image, revision: process.env.GITHUB_SHA, baseSha, headSha, lock, input: { path: newPath, line: 4, col: 10 },
+  archives: 0, events: [], ...(!native && { removedContainers: [] }) });
 let retired = 0;
 try {
   if (!native) assert.deepEqual(await listCacheUnits(cacheRoot), []);
@@ -144,8 +147,7 @@ try {
   for (const [index, [iid, generation]] of [[3, 1], [4, 1], [4, 2]].entries()) {
     for (const repeat of [false, true]) {
       const id = "vue-pair-" + (index + 1) + (repeat ? "-repeat" : "-first");
-      const row = { backend, round: index + 1, iid, generation, repeat, id, imageId, image, revision: process.env.GITHUB_SHA,
-        baseSha, headSha, lock, input: { path: newPath, line: 4, col: 10 }, archives: 0, events: [], ...(!native && { removedContainers: [] }) };
+      const row = sample(index + 1, iid, generation, repeat, id);
       rows.push(row);
       try {
         await measure(row);
@@ -168,6 +170,23 @@ try {
     assert.equal(new Set(rows.map(row => row.dependencyDigest)).size, 1);
     assert.equal(new Set(rows.filter(row => row.savedTag).map(row => row.savedTag)).size, 3);
     assert(rows.every(row => row.actorRemoved));
+
+    const producer = rows.at(-2), previous = rows.at(-1);
+    assert(producer.runId && producer.savedTag && producer.savedTag === previous.restoredTag);
+    const recovery = { ...sample(previous.round, previous.iid, previous.generation, true, "vue-pair-3-lost"),
+      lostTag: { sourceRunId: producer.runId, uid: producer.savedTag } };
+    try {
+      await measure(recovery);
+      assert(!rows.some(row => row.runId === recovery.runId || row.actorUid === recovery.actorUid));
+      assert.equal(recovery.dependencyDigest, previous.dependencyDigest);
+      assert.deepEqual(facts([recovery]), facts(dockerRows.slice(-1)));
+      recovery.passed = true;
+    } finally {
+      rows.push(recovery);
+      await native.release(recovery);
+      writeFileSync(file, JSON.stringify(rows, null, 2));
+    }
+    assert(recovery.actorRemoved);
   }
 } finally {
   if (native) retired = await native.close();
@@ -180,5 +199,6 @@ if (native) assert.equal(retired, 3);
 for (const row of rows) row.cacheRemoved = true;
 writeFileSync(file, JSON.stringify(rows, null, 2));
 console.log(JSON.stringify({ backend, definitions: rows.length, cacheHits: rows.filter(row => row.cacheHit).length,
+  missingTagFallbacks: rows.filter(row => row.lostTag && row.passed).length,
   runsWithDownloads: rows.filter(row => row.archives > 0).length, retiredTags: retired,
   removed: rows.reduce((total, row) => total + (native ? Number(row.actorRemoved) : row.removedContainers.length), 0) }));
