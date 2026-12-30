@@ -182,9 +182,9 @@ function launchGateFor(store: InMemoryStore, gitlab = gitlabStub()) {
 it("separates AGY Issue account preflight, worker resolution and attribution from a cached Key review", async () => {
   const store = new InMemoryStore();
   const agent = "addon-agy";
-  const deps = gateDeps(store, createCredentialResolverCache());
-  deps.config.codingAgentAddons = [{ id: agent, displayName: "AGY", login: ["apikey", "interactive"],
-    image: "example.test/agy@sha256:" + "a".repeat(64) }];
+  const config = baseConfig({ codingAgentAddons: [{ id: agent, displayName: "AGY", login: ["apikey", "interactive"],
+    image: "example.test/agy@sha256:" + "a".repeat(64) }] });
+  const deps = { ...gateDeps(store, createCredentialResolverCache()), config };
   for (const method of ["oauth", "apikey"] as const) {
     const credential = await store.createCredential({ id: method, agent, method, label: method,
       ...(method === "oauth" && { addonLoginMethod: "interactive" }), ownerGitlabUserId: 7, ownerUsername: "alice" });
@@ -192,7 +192,7 @@ it("separates AGY Issue account preflight, worker resolution and attribution fro
       boundAt: method === "oauth" ? "2026-01-01T00:00:00Z" : "2026-01-02T00:00:00Z",
       targetKind: "project", targetRef: String(PROJECT_ID), boundByUserId: 7 });
   }
-  const gate = createTaskLaunchGate({ store, gitlab: deps.gitlab, cache: deps.cache, config: deps.config });
+  const gate = createTaskLaunchGate({ store, gitlab: deps.gitlab, cache: deps.cache, config });
   const review: LaunchIntent = { ...launchIntent(), agent, trigger: "SLASH_REVIEW", explicit: { agent } };
   const plan: LaunchIntent = { ...review, trigger: "ISSUE_ASSIGNED_PLAN", issue: { iid: 1, title: "Fix sum" },
     mergeRequest: undefined, headSha: undefined, command: { kind: "issue-plan", agent } };
