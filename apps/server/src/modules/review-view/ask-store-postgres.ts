@@ -107,6 +107,7 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
             WHEN 'private_question_model_key' THEN 'model_key'
             WHEN 'private_question_model_limit' THEN 'model_limit'
             WHEN 'private_question_model_http' THEN 'model_http' END AS "failureReason",
+          t."payloadJson"->>'rateLimitRetryAt' AS "rateLimitRetryAt",
           (t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb
             OR t."payloadJson"->>'runnerRoute' = 'docker') AS "canFollowUp",
           COALESCE(q.status = 'PENDING' AND t.status = 'RUNNING' AND t."runClaimUntil" > ${now}

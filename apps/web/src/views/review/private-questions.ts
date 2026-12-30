@@ -60,6 +60,7 @@ export type ReviewQuestion = {
   waitingReason?: "project_capacity";
   admissionFailed?: boolean;
   failureReason?: "timeout" | "model_http" | "model_auth" | "model_key" | "model_limit";
+  rateLimitRetryAt?: string;
   question: string;
   replyToQuestionId?: string | null;
   canFollowUp?: boolean;

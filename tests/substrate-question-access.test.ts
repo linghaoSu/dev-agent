@@ -290,16 +290,29 @@ describe("private Substrate evidence-only Responses authority", () => {
     });
 
   it.each([
+    ["oauth", 429, "model_limit", "upstream_limit"],
     ["oauth", 404, "model_http", "upstream_request"],
     ["oauth", 403, "model_http", "upstream_auth"],
     ["apikey", 503, "model_http", undefined],
     ["apikey", 401, "model_key", undefined],
   ] as const)("records only the fixed category for a rejected %s model request (%i)", async (method, status, reason, diagnostic) => {
     const f = await fixture(method);
-    f.fetch.mockResolvedValueOnce(new Response("private model detail", { status }));
+    f.fetch.mockResolvedValueOnce(new Response("private model detail", { status, headers: { "retry-after": status === 429 ? "unknown" : "5" } }));
     expect(await f.send()).toBeUndefined();
     expect(f.record.mock.calls).toEqual([[reason]]);
     expect(f.refusal.mock.calls).toEqual(diagnostic ? [[diagnostic]] : []);
+  });
+
+  it("keeps safe 429 advice without retrying a consumed private request", async () => {
+    const f = await fixture("oauth");
+    const retryAt = new Date(Date.now() + 60_000).toUTCString();
+    f.getAuthorization.mockResolvedValue({ bearer: "synthetic-access", accountId: "87231" });
+    f.fetch.mockResolvedValueOnce(new Response("private detail", {
+      status: 429, headers: { "retry-after": retryAt, "retry-after-ms": "87231" },
+    }));
+    expect(await f.send()).toBeUndefined();
+    expect(f.record.mock.calls).toEqual([[{ modelFailure: "model_limit", rateLimitRetryAt: new Date(retryAt).toISOString() }]]);
+    expect(f.fetch).toHaveBeenCalledTimes(1);
   });
 
   it.each(["timeout", "cancel"])("distinguishes a model deadline from caller cancellation (%s)", async mode => {

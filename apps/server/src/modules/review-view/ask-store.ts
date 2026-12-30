@@ -1,15 +1,21 @@
+import { rateLimitRetryAt, upstreamErrorRedactor } from "../../model-retry.ts";
 import type { RetentionRule } from "../../ports/settings-retention.ts";
 import type { ReviewViewAskSelection } from "./ask-selection.ts";
 
 export type AskScope = { viewId: string; projectId: number; gitlabUserId: number };
 export type AskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 export type QuestionFailureReason = "timeout" | "model_http" | "model_auth" | "model_key" | "model_limit";
+export type QuestionFailure = QuestionFailureReason | { modelFailure: "model_limit"; rateLimitRetryAt: string };
 
 /** Only the relay's actual model response can diagnose credentials or rate limits. */
-export function questionModelFailure(response: Response, oauth: boolean): QuestionFailureReason | undefined {
+export function questionModelFailure(response: Response, oauth: boolean, request: Headers): QuestionFailure | undefined {
   if (response.redirected || response.status < 400 || response.status >= 600) return;
   if (response.status === 401) return oauth ? "model_auth" : "model_key";
-  if (response.status === 429) return "model_limit";
+  if (response.status === 429) {
+    const key = request.get("authorization")?.replace(/^Bearer /i, "") ?? "";
+    const retryAt = rateLimitRetryAt(response.headers, upstreamErrorRedactor(key, request.get("chatgpt-account-id") ?? undefined));
+    return retryAt ? { modelFailure: "model_limit", rateLimitRetryAt: retryAt } : "model_limit";
+  }
   return "model_http";
 }
 
@@ -30,6 +36,7 @@ export interface VisibleQuestion {
   waitingReason?: "project_capacity";
   admissionFailed?: boolean;
   failureReason?: QuestionFailureReason | null;
+  rateLimitRetryAt?: string | null;
   canFollowUp?: boolean;
   canSteer?: boolean;
   id: string;
