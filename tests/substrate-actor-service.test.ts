@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { SubstrateActorService, type ActorRunPlan } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import type { ActorRun, ActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
+import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import type { Task } from "../packages/shared/src/index.ts";
 import {
   loadSubstrateControlServiceDefinition, SubstrateControlError, type SubstrateActor, type SubstrateControlClient, type SubstrateEgressPolicy,
 } from "../packages/runner/src/substrate/control.ts";
@@ -82,6 +84,39 @@ function fixture() {
 }
 
 describe("Substrate Actor service", () => {
+  it("starts one ordinary review when a selected cache Tag is physically missing before reservation", async () => {
+    const { store, control } = fixture();
+    const getTag = vi.fn(async () => undefined);
+    const actors = new SubstrateActorService(store, { ...control, getTag });
+    const project = { id: 42, pathWithNamespace: "sample/visual" };
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40);
+    const task = { id: plan.taskId, project, agent: "codex", trigger: "SLASH_REVIEW", headSha, generation: 1,
+      mergeRequest: { iid: 3, sourceBranch: "topic", targetBranch: "main" }, payload: { substrateVisualVerification: "enabled" } } as Task;
+    const sourceCache = { atespace: plan.atespace, name: "lost-tag", uid: "lost-uid", cacheKey: "prepared" };
+    const review = new SubstrateReviewDispatcher({
+      project, gitlabOrigin: "https://git.example.test", runs: store, actors,
+      gitlab: { getProject: vi.fn(), getMergeRequest: async () => ({ iid: 3, state: "opened", project_id: project.id,
+        source_project_id: project.id, target_branch: "main", diff_refs: { base_sha: baseSha, head_sha: headSha } }) },
+      receipts: {
+        stageInput: vi.fn(),
+        stagedInput: async () => ({ targetSha: headSha, baseSha, targetBranch: "main", prompt: "Review",
+          repositoryUrl: "https://git.example.test/sample/visual.git", browserArtifactsVersion: 1 }),
+        result: async () => control.resumeActor.mock.calls.length
+          ? { targetSha: headSha, status: "completed", review: { comments: [] } } : undefined,
+      },
+      plan: async (_task, _prior, _signal, claim) => ({ atespace: plan.atespace, rules: plan.rules,
+        actorTemplate: plan.actorTemplate, templateVersion: plan.templateVersion,
+        ...(claim && { sourceCache, actorTemplate: { atespace: plan.atespace, name: "prepared" } }) }),
+    });
+    await expect(review.dispatch(task, "owner", vi.fn(), async () => {}, new AbortController().signal))
+      .resolves.toMatchObject({ status: "completed" });
+    expect(getTag).toHaveBeenCalledTimes(1);
+    expect(control.createActor).toHaveBeenCalledTimes(1);
+    expect(control.createActor.mock.calls[0]![0].actorTemplate).toEqual(plan.actorTemplate);
+    expect(control.createActor.mock.calls[0]![0].sourceTag).toBeUndefined();
+    expect(control.resumeActor).toHaveBeenCalledTimes(1);
+  });
+
   it("rotates the policy before resuming a clean stateless handoff and recovers a lost policy response", async () => {
     const { store, control, service, simulateSuspend } = fixture();
     const running = await service.start({ ...plan, reviewScope: "owner" });
