@@ -182,9 +182,9 @@ function renderPreview(taskId: string, nonce: string): string {
   function resume() {
     if (document.hidden || polling || ended) return;
     polling = new AbortController();
-    update(polling.signal);
+    update(polling.signal, true);
   }
-  async function update(signal) {
+  async function update(signal, first = false, nextPollAt) {
     let message = "Waiting for a frame";
     try {
       const response = await fetch(${frameUrl}, {
@@ -198,6 +198,12 @@ function renderPreview(taskId: string, nonce: string): string {
         ended = true;
         clearFrame();
         status.textContent = "Preview ended or access expired";
+        return;
+      }
+      // If the first read missed a frame, check once at the publisher's cadence.
+      // Keep the original one-second deadline even if this extra read is slow.
+      if (first && response.status === 204) {
+        timer = setTimeout(update, 500, signal, false, performance.now() + 1000);
         return;
       }
       if (jpeg) {
@@ -215,7 +221,8 @@ function renderPreview(taskId: string, nonce: string): string {
       clearFrame();
     }
     if (status.textContent !== message) status.textContent = message;
-    timer = setTimeout(update, 1000, signal);
+    const delay = nextPollAt === undefined ? 1000 : Math.max(0, nextPollAt - performance.now());
+    timer = setTimeout(update, delay, signal);
   }
   document.addEventListener("visibilitychange", () => document.hidden ? pause() : resume());
   window.addEventListener("pagehide", pause);

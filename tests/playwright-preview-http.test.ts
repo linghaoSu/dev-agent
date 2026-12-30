@@ -80,32 +80,43 @@ const previewDriver = String.raw`
   canvas.width = canvas.height = 4;
   const context = canvas.getContext("2d");
   const timers = new Set(), late = Promise.withResolvers();
-  let hidden = false, reads = 0, previous;
+  let hidden = false, reads = 0, previous, now = 0;
   Object.defineProperty(document, "hidden", { get: () => hidden });
+  Object.defineProperty(performance, "now", { value: () => now });
   function hide(value) {
     hidden = value;
     document.dispatchEvent(new Event("visibilitychange"));
     window.dispatchEvent(new Event(value ? "pagehide" : "pageshow"));
   }
   window.setTimeout = (fn, ms, ...args) => {
-    if (ms !== 1000) throw Error("Unexpected preview cadence");
-    const tick = () => { timers.delete(tick); fn(...args); };
+    const tick = expected => {
+      if (expected !== ms) throw Error("Unexpected preview delay " + ms + " after request " + reads);
+      now += ms;
+      timers.delete(tick);
+      fn(...args);
+    };
     timers.add(tick);
     return tick;
   };
   window.clearTimeout = tick => timers.delete(tick);
   window.fetch = async (url, options) => {
     const index = ++reads;
-    context.fillStyle = index < 3 ? "red" : "lime";
+    context.fillStyle = index < 4 ? "red" : "lime";
     context.fillRect(0, 0, 4, 4);
     const response = await send(url, { ...options, headers: { "x-fixture-jpeg": canvas.toDataURL("image/jpeg").split(",")[1] } });
-    if (index === 2) {
+    if (index === 3) {
       const blob = await response.blob();
       response.blob = () => { previous = options.signal; return late.promise.then(() => blob); };
     }
+    if (index === 5) now += 80; // The midpoint read consumes part of the remaining half-second.
     return response;
   };
   const wait = async ready => { while (!ready()) await new Promise(requestAnimationFrame); };
+  async function tick(ms) {
+    await wait(() => timers.size);
+    if (timers.size !== 1) throw Error("Overlapping preview timers");
+    [...timers][0](ms);
+  }
   async function visible(channel) {
     await wait(() => timers.size && !frame.hidden);
     await frame.decode();
@@ -114,28 +125,39 @@ const previewDriver = String.raw`
     if (timers.size !== 1 || context.getImageData(1, 1, 1, 1).data[channel] < 220) throw Error("Wrong preview frame");
   }
   async function exercise() {
+    await tick(500);
     await visible(0);
     hide(true);
-    if (timers.size || !frame.hidden || frame.hasAttribute("src") || reads !== 1) throw Error("Hidden preview still active");
+    if (timers.size || !frame.hidden || frame.hasAttribute("src") || reads !== 2) throw Error("Hidden preview still active");
     hide(false);
-    if (reads !== 2) throw Error("Expected one immediate request");
+    if (reads !== 3) throw Error("Expected one immediate request");
     await wait(() => previous);
     hide(true);
     hide(false);
-    if (reads !== 3 || !previous.aborted) throw Error("Pending request not replaced once");
+    if (reads !== 4 || !previous.aborted) throw Error("Pending request not replaced once");
+    await tick(500);
     await visible(1);
     const current = frame.src;
     late.resolve();
     await new Promise(requestAnimationFrame);
     if (frame.src !== current || timers.size !== 1) throw Error("Stale response resumed polling");
-    [...timers][0]();
+    await tick(420);
     await wait(() => timers.size);
-    if (reads !== 4 || !frame.hidden || frame.hasAttribute("src")) throw Error("Clear did not remove preview");
-    [...timers][0]();
+    if (reads !== 6 || !frame.hidden || frame.hasAttribute("src")) throw Error("Clear did not remove preview");
+    await tick(1000);
+    await wait(() => timers.size);
+    hide(true);
+    hide(false);
+    await wait(() => timers.size);
+    hide(true);
+    if (timers.size || reads !== 8) throw Error("Hidden preview kept midpoint read");
+    hide(false);
+    await tick(500);
+    await tick(500);
     await wait(() => document.getElementById("status").textContent === "Preview ended or access expired");
     hide(true);
     hide(false);
-    if (reads !== 5 || timers.size) throw Error("Ended preview restarted");
+    if (reads !== 11 || timers.size) throw Error("Ended preview restarted");
     return "ok";
   }
   window.addEventListener("load", () => exercise().catch(error => error.message)
@@ -165,8 +187,9 @@ describe("task-bound read-only Playwright preview", () => {
         if (req.url !== frameUrl) return res.writeHead(404).end();
         const index = ++reads;
         const bytes = Buffer.from(String(req.headers["x-fixture-jpeg"]), "base64");
-        latestFrame.mockImplementationOnce(async lease => index === 4 ? undefined : { ...lease, jpeg: bytes });
-        void app.inject({ url: frameUrl, headers: index === 5 ? {} : { cookie } }).then(result => {
+        // Red on the first midpoint and the delayed request, green on the resumed midpoint.
+        latestFrame.mockImplementationOnce(async lease => [2, 3, 5].includes(index) ? { ...lease, jpeg: bytes } : undefined);
+        void app.inject({ url: frameUrl, headers: index === 11 ? {} : { cookie } }).then(result => {
           res.writeHead(result.statusCode, { "content-type": result.headers["content-type"] ?? "text/plain" }).end(result.rawPayload);
         });
       });
@@ -179,8 +202,8 @@ describe("task-bound read-only Playwright preview", () => {
       const deadline = setTimeout(() => report("No browser receipt after " + reads + " requests"), 12_000);
       try {
         expect(await Promise.race([receipt, closed])).toBe("ok");
-        expect(reads).toBe(5);
-        expect(latestFrame).toHaveBeenCalledTimes(4);
+        expect(reads).toBe(11);
+        expect(latestFrame).toHaveBeenCalledTimes(10);
       } finally {
         clearTimeout(deadline);
         chrome.kill();
