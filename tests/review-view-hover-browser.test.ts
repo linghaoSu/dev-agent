@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { expect, it } from "vitest";
+import { navigationFiles, targetToken } from "../fixtures/substrate-reference-index/navigation.mts";
 import type { DiffFile, ReviewViewCompareResponse, ReviewViewVersion } from "../packages/shared/src/review-view.ts";
 
 import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
@@ -153,6 +154,11 @@ if (location.pathname === "/reviews/signed-out") {
   oldNotes.open = false;
   await wait(() => document.activeElement === startToken() && Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2,
     "closing the discussion displaced the restored token");
+  scroller().dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+  oldNotes.open = true;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2) throw new Error("return overrode user scrolling");
+  oldNotes.open = false;
   if (!targetRow()) throw new Error("visited definition lost its row on return");
   if (JSON.stringify(history.state).includes("target();")) throw new Error("source persisted in history");
   pressKey(startToken(), "ArrowRight", { altKey: true });
@@ -904,15 +910,13 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: [renamed] },
   };
   const position = { headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha };
-  const navFiles = ([["origin", "a.ts"], ["middle", "aa.ts"], ["destination", "b.ts"]] as const).map(([fileId, newPath], i): DiffFile => {
-    const count = i ? 160 : 96;
+  const navFiles = navigationFiles.map(({ fileId, newPath, lines }): DiffFile => {
+    const count = lines.length;
     const removed = fileId === "middle" ? [{ kind: "del" as const, oldLine: 1, text: "legacy();" }] : [];
     return { ...renamed, fileId, change: removed.length ? "modified" : "added", oldPath: removed.length ? newPath : null, newPath,
       additions: count, deletions: removed.length, oldLineCount: removed.length, newLineCount: count, hunks: [{
         hunkId: fileId + "-hunk", oldStart: removed.length, oldLines: removed.length, newStart: 1, newLines: count, header: "",
-        lines: [...removed, ...Array.from({ length: count }, (_, row) => ({ kind: "add" as const, newLine: row + 1,
-          text: !i && row === 0 ? "target();" : !i && row === 1 ? 'import "./b";' :
-            fileId === "destination" && row === 95 ? "function target() {}" : "const item" + row + " = " + row + ";" }))],
+        lines: [...removed, ...lines.map((text, row) => ({ kind: "add" as const, newLine: row + 1, text }))],
       }] };
   });
   const navigationView = { ...withoutIndex, capabilities: { ...base.capabilities, rebuildTypes: true }, view: { ...base.view, id: "jump-navigation", mergeRequestIid: 17, status: "READY" },
@@ -974,8 +978,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         hover: { diagnostics: [], tokens: [], oldTokens: [{ line: 1, col: 1, len: 6, hover: "function legacy(): void",
           def: { path: "src/api.ts", line: 1, side: "base" } }] } });
       if (url.pathname.endsWith("/files/origin")) return send({ hunks: navFiles[0]!.hunks,
-        hover: { diagnostics: [], tokens: [{ line: 1, col: 1, len: 6, hover: "function target(): void",
-          def: { fileId: "destination", path: "b.ts", line: 96 } },
+        hover: { diagnostics: [], tokens: [{ ...targetToken, def: { ...targetToken.def, fileId: "destination" } },
           { line: 2, col: 9, len: 3, hover: 'module "b.ts"', def: { fileId: "destination", path: "b.ts", line: 1, module: true } }] } });
       const file = url.searchParams.get("fileId"), token = url.searchParams.get("token");
       if (file === "middle" && token === "0" && url.searchParams.get("side") === "old") {

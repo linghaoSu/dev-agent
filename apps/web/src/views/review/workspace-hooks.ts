@@ -23,7 +23,7 @@ import type { ExpandedLine } from "./context-expand.ts";
 import type { ComposerState, GapComposerState } from "./DiffSection.tsx";
 import type { LazyLines } from "./hooks.ts";
 import { flashRow } from "./keylines.ts";
-import { jumpOffset } from "./layout.ts";
+import { jumpOffset, trackJumpPosition } from "./layout.ts";
 import { fileWithLines, lazyStatus } from "./lazy.ts";
 import { filePath, type ReviewIndex } from "./model.ts";
 import type { ReviewRoute } from "./navigation.ts";
@@ -335,21 +335,9 @@ export function useRouteTarget({
         main.scrollTop += target.getBoundingClientRect().top - main.getBoundingClientRect().top - 16 - jumpOffset(main, target);
       };
       align();
-      if (targetLine) flashRow(element);
-      // Late discussions and line wrapping can push a linked row below the viewport.
-      const content = targetLine && target.closest(".rv-main-inner");
-      if (!content) return;
-      const input = new AbortController();
-      const observer = new ResizeObserver(() => {
-        if (main.contains(target)) align();
-      });
-      stopTracking = () => {
-        observer.disconnect();
-        input.abort();
-      };
-      observer.observe(content);
-      for (const event of ["wheel", "pointerdown", "keydown"]) {
-        window.addEventListener(event, stopTracking, { passive: true, capture: true, signal: input.signal });
+      if (targetLine) {
+        flashRow(element);
+        stopTracking = trackJumpPosition(main, target, align);
       }
     });
     return () => {

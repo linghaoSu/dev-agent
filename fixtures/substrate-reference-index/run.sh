@@ -75,7 +75,7 @@ sed -nE 's/^.*synthetic review measurements=([A-Za-z0-9+\/=]+).*$/\1/p' "$out/gv
   base64 --decode | gzip -dc > "$out/gvisor-review.json"
 for backend in docker gvisor; do
   jq -Se 'select((.facts | length) == 8 and ([.measurements[] | select(.round)] | length) == 16)
-    | {compiler, facts}' "$out/$backend-review.json" > "$out/$backend-facts.json"
+    | {compiler, facts, navigation}' "$out/$backend-review.json" > "$out/$backend-facts.json"
 done
 diff -u "$out/docker-facts.json" "$out/gvisor-facts.json"
 
