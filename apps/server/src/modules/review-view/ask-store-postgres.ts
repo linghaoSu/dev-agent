@@ -100,6 +100,9 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
           s."conversationId" IS NOT NULL AS shared, q."gitlabUserId" <> ${scope.gitlabUserId} AS "readOnly",
           COALESCE(t.status = 'FAILED' AND t."startedAt" IS NULL, false) AS "admissionFailed",
           CASE t."errorMessage" WHEN 'private_question_timeout' THEN 'timeout'
+            WHEN 'private_question_model_auth' THEN 'model_auth'
+            WHEN 'private_question_model_key' THEN 'model_key'
+            WHEN 'private_question_model_limit' THEN 'model_limit'
             WHEN 'private_question_model_http' THEN 'model_http' END AS "failureReason",
           (t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb
             OR t."payloadJson"->>'runnerRoute' = 'docker') AS "canFollowUp",

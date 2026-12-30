@@ -3,6 +3,16 @@ import type { ReviewViewAskSelection } from "./ask-selection.ts";
 
 export type AskScope = { viewId: string; projectId: number; gitlabUserId: number };
 export type AskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+export type QuestionFailureReason = "timeout" | "model_http" | "model_auth" | "model_key" | "model_limit";
+
+/** Only the relay's actual model response can diagnose credentials or rate limits. */
+export function questionModelFailure(response: Response, oauth: boolean): QuestionFailureReason | undefined {
+  if (response.redirected || response.status < 400 || response.status >= 600) return;
+  if (response.status === 401) return oauth ? "model_auth" : "model_key";
+  if (response.status === 429) return "model_limit";
+  return "model_http";
+}
+
 export const questionPageSize = 50;
 export type AskWindow = {
   before?: string;
@@ -18,7 +28,7 @@ export interface VisibleQuestion {
   shared?: boolean;
   readOnly?: boolean;
   admissionFailed?: boolean;
-  failureReason?: "timeout" | "model_http" | null;
+  failureReason?: QuestionFailureReason | null;
   canFollowUp?: boolean;
   canSteer?: boolean;
   id: string;

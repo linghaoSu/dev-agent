@@ -10,6 +10,7 @@ import { substrateActorVerifier } from "../../runtime/substrate/review-intake.ts
 import { isManagerPublicKey, verifyPrivateQuestionProof } from "../../runtime/substrate/review-manager-proof.ts";
 import { substrateRunId } from "../../runtime/substrate/review-receipt.ts";
 import type { createLiveAnswerBridge } from "../../runtime/substrate/live-answer-bridge.ts";
+import type { QuestionFailureReason } from "./ask-store.ts";
 import type { createSubstrateQuestionAccess } from "./substrate-question-access.ts";
 import type { postgresSubstrateQuestions } from "./substrate-question-postgres.ts";
 
@@ -79,7 +80,7 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
         ...("kind" in binding ? [binding.signal] : [])]);
       const authenticated = async () => !signal.aborted && isDeepStrictEqual(actor, await verify(token, reply.raw));
       const current = async () => await authenticated() && isDeepStrictEqual(binding, await read(binding.runId)) && !signal.aborted;
-      const record = "kind" in binding ? undefined : (reason: "model_http" | "timeout") =>
+      const record = "kind" in binding ? undefined : (reason: QuestionFailureReason) =>
         store.recordModelFailure(binding, reason).catch(() => false);
       return { token, binding, signal, current, authenticated, record, body: decode(request.body) };
     }

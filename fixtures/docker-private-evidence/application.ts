@@ -244,9 +244,13 @@ export async function verifyPrivateQuestionApplication(input: ApplicationInput) 
       } };
     },
   };
-  let unavailable = false;
+  let rejection: 401 | 404 | 429 | undefined;
   let refusedCalls = 0;
   const fetchModel: typeof fetch = async (url, init) => {
+    if (rejection) {
+      refusedCalls++;
+      return Response.json({ error: { message: "synthetic-private-detail" } }, { status: rejection });
+    }
     if (String(url) === "https://chatgpt.com/backend-api/codex/responses") {
       assert.equal(init?.redirect, "error");
       const headers = new Headers(init?.headers);
@@ -267,9 +271,7 @@ export async function verifyPrivateQuestionApplication(input: ApplicationInput) 
       }
       return new Response(responseStream(answer, body.model), { headers: { "content-type": "text/event-stream" } });
     }
-    if (!unavailable) return input.modelUpstream(url, init);
-    refusedCalls++;
-    return Response.json({ error: { code: "model_not_found", message: "synthetic-private-detail" } }, { status: 404 });
+    return input.modelUpstream(url, init);
   };
   const composition = await composePrivateReviewQuestions({ db: database.db, userAuth, gitlab: ports.gitlab,
     docker: { config, store: tasks, modelUpstream: { fetch: fetchModel, redactionSecrets: [] },
@@ -386,8 +388,9 @@ export async function verifyPrivateQuestionApplication(input: ApplicationInput) 
     await database.assertNoTaskContext(secondTask, question);
     console.log("Docker private file reference, explicit history, encrypted image and owner isolation verified");
 
-    unavailable = true;
-    for (const isReply of [false, true]) {
+    const rejectModel = async (status: 401 | 404 | 429, reason: string, isReply = false) => {
+      rejection = status;
+      const before = refusedCalls;
       queued = Promise.withResolvers<string>();
       processed = Promise.withResolvers<string>();
       const failed = isReply ? await follow(owner) : await submit(owner, randomUUID());
@@ -397,16 +400,19 @@ export async function verifyPrivateQuestionApplication(input: ApplicationInput) 
       assert.equal(await processed.promise, failedTask);
       const row = (await read(owner)).questions.find((item: { id: string }) => item.id === failedId);
       assert.equal(row.status, "FAILED");
-      assert.equal(row.failureReason, "model_http");
+      assert.equal(row.failureReason, reason);
       assert.equal(row.replyToQuestionId, isReply ? id : undefined);
       assert.equal(row.answer, null);
       assert(!JSON.stringify(row).includes("synthetic-private-detail"));
       assert.equal((await read(owner + 1)).questions.some((item: { id: string }) => item.id === failedId), false);
       await database.assertNoTaskContext(failedTask, "synthetic-private-detail");
       await worker.processTask(failedTask);
-    }
-    unavailable = false;
-    assert.equal(refusedCalls, 2);
+      assert.equal(refusedCalls, before + 1);
+      rejection = undefined;
+    };
+    await rejectModel(404, "model_http");
+    await rejectModel(404, "model_http", true);
+    await rejectModel(429, "model_limit");
     console.log("Docker private model 404: initial and follow-up failed once, safe reason only");
 
     for (const state of ["temporarily_unavailable", "revoked"] as const) {
@@ -661,6 +667,8 @@ export async function verifyPrivateQuestionApplication(input: ApplicationInput) 
       assert.equal(input.responseCount(), legacyCalls);
       assert((await readFile(credentialFile)).equals(nativeAuth));
       await database.assertNoTaskContext(nativeTaskId, question);
+      await rejectModel(401, "model_auth");
+      console.log("Docker private model OAuth 401 and API key 429 returned distinct reasons without replay");
       queued = Promise.withResolvers<string>();
       processed = Promise.withResolvers<string>();
       beforeEnqueue = () => database.revokeOwnerCredential(owner);

@@ -4,6 +4,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 
 import type { PrivateReviewQuestionPromptInput, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import { isManagerPublicKey } from "../../runtime/substrate/review-manager-proof.ts";
+import type { QuestionFailureReason } from "./ask-store.ts";
 import { privateQuestionContext } from "./question-history.ts";
 import { claimPrivateQuestion, privateQuestionProducer, questionSql } from "./question-task-postgres.ts";
 import type { ProjectCapacity } from "../../project-capacity.ts";
@@ -151,8 +152,8 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
       )
       UPDATE "Task" task SET status = COALESCE(done.status,'FAILED')::"TaskStatus", "completedAt" = ${now},
         "errorMessage" = CASE
-          WHEN done.status = 'FAILED' AND done.failure = 'model_http' THEN 'private_question_model_http'
-          WHEN done.status = 'FAILED' AND done.failure = 'timeout' THEN 'private_question_timeout'
+          WHEN done.status = 'FAILED' AND done.failure IN ('model_http', 'model_auth', 'model_key', 'model_limit', 'timeout')
+            THEN 'private_question_' || done.failure
           ELSE task."errorMessage" END,
         "runOwner" = NULL, "runClaimUntil" = NULL, "workerPhase" = NULL
       FROM t LEFT JOIN done ON done."taskId" = t.id WHERE task.id = t.id
@@ -225,7 +226,7 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
       });
     },
     // Only the relay can record this observation. The signed result still decides the outcome.
-    recordModelFailure(binding: SubstrateQuestionBinding, reason: "model_http" | "timeout") {
+    recordModelFailure(binding: SubstrateQuestionBinding, reason: QuestionFailureReason) {
       return change({ ...binding, consumed: true }, async (tx, fresh) => {
         if (fresh.staged) return false;
         return (await tx.$executeRaw(Prisma.sql`UPDATE "ReviewViewQuestion"

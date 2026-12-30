@@ -289,12 +289,17 @@ describe("private Substrate evidence-only Responses authority", () => {
       expect(f.record).not.toHaveBeenCalled();
     });
 
-  it.each(["oauth", "apikey"] as const)("records only the fixed HTTP category for a rejected %s model request", async method => {
+  it.each([
+    ["oauth", 404, "model_http", "upstream_request"],
+    ["oauth", 403, "model_http", "upstream_auth"],
+    ["apikey", 503, "model_http", undefined],
+    ["apikey", 401, "model_key", undefined],
+  ] as const)("records only the fixed category for a rejected %s model request (%i)", async (method, status, reason, diagnostic) => {
     const f = await fixture(method);
-    f.fetch.mockResolvedValueOnce(new Response("private model detail", { status: method === "oauth" ? 404 : 503 }));
+    f.fetch.mockResolvedValueOnce(new Response("private model detail", { status }));
     expect(await f.send()).toBeUndefined();
-    expect(f.record.mock.calls).toEqual([["model_http"]]);
-    expect(f.refusal.mock.calls).toEqual(method === "oauth" ? [["upstream_request"]] : []);
+    expect(f.record.mock.calls).toEqual([[reason]]);
+    expect(f.refusal.mock.calls).toEqual(diagnostic ? [[diagnostic]] : []);
   });
 
   it.each(["timeout", "cancel"])("distinguishes a model deadline from caller cancellation (%s)", async mode => {
