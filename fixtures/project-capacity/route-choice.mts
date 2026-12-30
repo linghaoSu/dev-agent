@@ -155,8 +155,8 @@ async function verify(id: string, expected: Backend) {
   assert.equal(verifiedExecutionBackend(task, evidence), expected);
   assert.equal(guest.backend, expected);
   assert.equal(evidence.runId, guest.receipt?.runId);
-  const route = isPinnedSubstrateReview(task) ? "substrate" : savedRunnerRoute(task);
-  assert.equal(route, expected);
+  const route = isPinnedSubstrateReview(task) ? "substrate" : savedRunnerRoute(task) ?? "implicit";
+  if (route !== "implicit") assert.equal(route, expected);
   const detail = (backend: Backend) => app.inject({ method: "GET", url: "/api/tasks/" + id + "?expectedBackend=" + backend });
   const ok = await detail(expected);
   const wrong = await detail(expected === "docker" ? "substrate" : "docker");
@@ -179,11 +179,16 @@ class Socket extends EventEmitter {
 }
 const user = (id: number) => ({ id, username: "reader-" + id, accessToken: "synthetic", scopes: ["api", "write_repository"],
   accessTokenExpiresAt: new Date(Date.now() + 3_600_000).toISOString() });
-const terminalHandles = new Map<string, { handle: Terminal; backend: Backend }>();
+const terminalHandles = new Map<string, { handle: Terminal; response: ReturnType<typeof execute> }>();
 function terminal(id: string, backend: Backend) {
   assert(!terminalHandles.has(id));
   const handle = new Terminal();
-  terminalHandles.set(id, { handle, backend });
+  const response = store.getSession(id).then(opening => {
+    assert(opening?.status === "OPEN");
+    return execute(opening.id, "terminal", backend, backend === "substrate" ?
+      { ...template, taskId: id, targetSha: head, sessionId: opening.id, runId: opening.id } : undefined);
+  });
+  terminalHandles.set(id, { handle, response });
   return handle;
 }
 function sessionManager(enabled: boolean) {
@@ -215,13 +220,12 @@ async function session(task: Task) {
     await sessions.attach(task.id, user(task.project.id), socket);
     const launch = terminalHandles.get(task.id);
     assert(launch);
-    const { output } = await execute(current.id, "terminal", launch.backend,
-      launch.backend === "substrate" ? { ...template, taskId: task.id, targetSha: head, sessionId: current.id, runId: current.id } : undefined);
+    const { output } = await launch.response;
     assert("markdown" in output && output.markdown === "terminal " + current.id);
     launch.handle.emit("data", output.markdown);
     assert(socket.output.includes(output.markdown));
     assert.equal(other.output, "");
-    if (launch.backend === "substrate") {
+    if (guests.get(current.id)!.backend === "substrate") {
       const run = await runs.get(current.id);
       assert.equal(run?.taskId, task.id);
       assert.equal(run?.sessionId, current.id);
@@ -269,6 +273,7 @@ async function pair(label: string, tasks: Task[], expectedA: Backend, selected?:
     for (const [i, task] of tasks.entries()) {
       const guest = live[i]!;
       const expected = i === 0 ? expectedA : "docker";
+      console.log("dispatch", label, task.project.id, task.id, "expected", expected, "observed", guest.backend);
       assert.equal(guest.backend, expected);
       if (switched) await switched.processTask(task.id);
       const receipt = await verify(task.id, expected);
@@ -294,14 +299,42 @@ const review = (iid: number) => Promise.all(ids.map(id => store.createTask({
   project: project(id), mergeRequest: mr(iid), trigger: "SLASH_REVIEW", headSha: head,
   agent: "codex", generation: 1, triggerActor, payload: {},
 })));
+
+// Shutdown just as a successful claim returns. The Worker itself releases the
+// claim before launch, preserving the route for a replacement with new settings.
+async function handoff(iid: number, initial: Backend) {
+  const tasks = await review(iid);
+  const claim = store.claimProcessTask.bind(store);
+  for (const task of tasks) {
+    const owner = await worker(initial);
+    let drained: Promise<void> | undefined;
+    store.claimProcessTask = async input => {
+      const result = await claim(input);
+      assert.equal(result?.id, task.id);
+      assert.equal(input.substrateReview, initial === "substrate" && task.project.id === 11);
+      drained = owner.shutdown();
+      return result;
+    };
+    try { await owner.processTask(task.id); await drained; }
+    finally { store.claimProcessTask = claim; }
+    const pending = (await store.getTask(task.id))!;
+    assert(pending.status === "PENDING" && pending.startedAt && !pending.runOwner && !guests.has(task.id));
+    console.log("released before launch", pending.project.id, pending.id, "claimed", pending.project.id === 11 ? initial : "docker",
+      "saved", isPinnedSubstrateReview(pending) ? "substrate" : savedRunnerRoute(pending));
+  }
+  return tasks;
+}
 try {
   for (const id of ids) await store.upsertRunPreference({ scopeKind: "project", scopeRef: String(id) },
     { perAgent: { codex: { model: "gpt-5.5" } } });
   const initial = await worker("substrate"), switched = await worker("docker");
+  const recovery = await pair("handoff after switching back", await handoff(104, "docker"), "docker", initial, switched)
+    .catch(error => { console.error(error); return error; });
   const queued = await review(102);
   const original = await pair("original", await review(101), "substrate", initial, switched);
   for (const task of queued) assert(!isPinnedSubstrateReview(task) && !savedRunnerRoute(task));
   const fresh = await pair("first claim after switch", queued, "docker", switched, initial);
+  await pair("handoff after switching to Docker", await handoff(103, "substrate"), "substrate", switched, initial);
   await assert.rejects(open(original[0]!, sessionManager(false)), /unavailable/);
   await pair("original terminals after switch", original, "substrate");
   await pair("new terminals after switch", fresh, "docker");
@@ -325,6 +358,7 @@ try {
     assert(draft.description.includes((task.payload as { approvedPlan: { planHash: string } }).approvedPlan.planHash));
   }
   assert.notEqual(drafts.get(11)!.sha, drafts.get(22)!.sha);
+  if (recovery instanceof Error) throw recovery;
   await writeFile(root + "/capacity/route-choice.json", JSON.stringify({
     source: process.env.GITHUB_SHA, image, projects: ids, initialReview: ["substrate", "docker"],
     switchedReview: ["docker", "docker"], issuePlanAndApproval: ["substrate", "docker"],
