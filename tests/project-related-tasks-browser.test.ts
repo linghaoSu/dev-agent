@@ -118,7 +118,7 @@ async function captureQueue(profile: string, root: string | undefined, scenario:
           }))))` });
         const clip = (layout.result as { value?: object }).value;
         if (!clip) throw new Error("Missing task panel or clipped toolbar");
-        const capture = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true, clip });
+        const capture = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true, ...(scenario === "review" && { clip }) });
         await writeFile(path.join(root, "tasks", `${name}-${scenario}-overview.png`), Buffer.from(String(capture.data), "base64"));
       }
       return;
@@ -364,7 +364,9 @@ window.fetch = (input, options) => {
     if (visualScenario) {
       const runs = gallery[galleryGroups.findIndex((group) => group.key === key)] ?? [];
       return Promise.resolve(Response.json({ tasks: runs.map((task) => ({
-        task, ...(task === galleryReview ? {
+        task: task === galleryReviewOld && recordingState
+          ? { ...task, status: "CANCELLED", projectSlotHeld: projectSlot.state === "held" } : task,
+        ...(task === galleryReview ? {
           reviewView: { viewId: "fixture-view", viewTaskId: galleryView.id, status: "READY", viewTaskStatus: "COMPLETED" },
           viewTasks: [
             { task: galleryView, kind: "view", status: "READY", viewId: "fixture-view" },
@@ -957,6 +959,9 @@ try {
   const rowStatus = () => document.querySelector('[data-task-id="gallery-running"] .queue-object-meta')?.textContent;
   await waitFor(() => !notice(), "Queue did not recover after cancellation");
   if (!rowStatus()?.includes(detailStatus())) throw new Error("While held, list says " + rowStatus() + " but detail says " + detailStatus());
+  const olderRow = () => document.querySelector('[data-task-id="gallery-review-old"]');
+  refreshDetailPoll();
+  await waitFor(() => olderRow()?.querySelector("small")?.textContent === "正在取消", "Unselected cleanup missing from expanded group");
   await captureDetail("held");
   releaseCancel();
   releaseRunningRead();
@@ -977,6 +982,7 @@ try {
     "A held project slot stopped polling when the recording settled");
   if (detailStatus() !== "已取消") throw new Error("Detail did not reflect project slot release");
   if (!rowStatus()?.includes(detailStatus())) throw new Error("Selected list row kept the old held slot");
+  await waitFor(() => olderRow()?.title.includes("已取消") && !olderRow().querySelector("small"), "Expanded row kept a released slot");
   await captureDetail("released");
   if (cancelWrites !== 3) throw new Error("Checking project slot release repeated the cancellation");
   const finalReads = runningDetailReads;

@@ -11,6 +11,7 @@ import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/s
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { isPinnedSubstrateReview, projectCapacityWaitAttempts, savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import type { AgentRunner } from "../../packages/runner/src/agent-runner.ts";
+import { taskGroupKey } from "../../packages/shared/src/task-groups.ts";
 import type { ProjectSlot, QueueWaitAdvice, Task } from "../../packages/shared/src/types.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { limits, sandboxes } from "./sandboxes.mts";
@@ -274,7 +275,7 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
       return users;
     };
     const progress: (Pick<Task, "id" | "status" | "waitingReason" | "completedAt"> &
-      { observedMs: number; projectSlot?: ProjectSlot })[] = [];
+      { observedMs: number; projectSlot?: ProjectSlot; listStatus: Task["status"]; listSlotHeld: boolean })[] = [];
     const observe = async (id: string, status: Task["status"], reason?: Task["waitingReason"]) => {
       const response = await app!.inject({ method: "GET", url: "/api/tasks/" + id });
       assert.equal(response.statusCode, 200);
@@ -283,7 +284,14 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
       assert.equal(task.status, status);
       assert.equal(task.waitingReason, reason);
       assert.equal(Boolean(queueWait), Boolean(reason));
-      progress.push({ id, observedMs: elapsed(), status, waitingReason: task.waitingReason, completedAt: task.completedAt, projectSlot });
+      const group = await app!.inject({ method: "GET", url: "/api/task-groups/" + encodeURIComponent(taskGroupKey(task)) + "/tasks" });
+      assert.equal(group.statusCode, 200);
+      const listed = group.json<{ tasks: { task: Task }[] }>().tasks.find(row => row.task.id === id)?.task;
+      assert(listed && listed.status === status);
+      assert.equal(listed.waitingReason, reason);
+      assert.equal(Boolean(listed.projectSlotHeld), projectSlot?.state === "held");
+      progress.push({ id, observedMs: elapsed(), status, waitingReason: task.waitingReason, completedAt: task.completedAt,
+        projectSlot, listStatus: listed.status, listSlotHeld: Boolean(listed.projectSlotHeld) });
       return projectSlot;
     };
     const first = (await note(1, 7)).taskId;
