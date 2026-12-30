@@ -18,7 +18,7 @@ Open the credential's **使用历史** (usage history) and choose **用量明细
 
 Plan questions count toward the original task under the person who asked. Work started by approval counts toward the approver. Other work counts toward the person who triggered it. Totals cover recorded usage attributable to this credential in visible projects. The report lists historical tasks that cannot be split among multiple credentials separately.
 
-The task detail shows execution tokens only. It excludes plan questions. If the logs no longer contain usage samples, the detail shows recorded execution amounts labeled **执行账本** (execution ledger). Missing counts for individual requests remain unknown.
+The task detail shows execution tokens only. It excludes plan questions. For interrupted Codex requests, the last verified provider usage counts once. A new response after a failed attempt counts separately. If the logs omit an attempt or no longer contain usage samples, the detail shows recorded execution amounts labeled **执行账本** (execution ledger). Missing counts for individual requests remain unknown.
 
 To investigate a task, expand its execution record in project usage. It includes retained Codex Responses receipts across all dates. **Retries** count additional sends of the same request to the upstream service. **Authorization expired before dispatch** counts expirations detected by the gateway, even when renewal succeeded. A 401 alone does not establish expiry. **Unknown usage** counts responses without complete usage data. Missing counters appear as unrecorded. These counts do not add tokens to the ledger.
 

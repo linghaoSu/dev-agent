@@ -11,7 +11,8 @@ import { credentialAuditToStoreInput, credentialUsedAuditRecord } from "../apps/
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { registerCodexApiKeyGateway, registerSubstrateCodexGateway, SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from "../apps/server/src/http/gateway-proxy.ts";
 import { createProviderAssembly } from "../apps/server/src/http/provider-assembly.ts";
-import { modelRequestEvidence, modelRequestSummary, type ModelRequestReceipt } from "../apps/server/src/model-request.ts";
+import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
+import { modelRequestEvidence, modelRequestSummary, usageTaskRef, type ModelRequestReceipt } from "../apps/server/src/model-request.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { mergeProviderResolvedPayload } from "../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
@@ -585,7 +586,7 @@ integration("Native credential ownership in PostgreSQL", () => {
     } finally { await app.close(); }
   }, 15_000);
 
-  it.each(["docker", "substrate"] as const)("reports each %s task's usage once to the credential owner despite repeated use records", async backend => {
+  it.each(["docker", "substrate"] as const)("reports %s cancellation and failed attempts once despite repeated use records", async backend => {
     const store = new PrismaTaskStore(first);
     const reader = new PrismaTaskStore(second);
     const owner = await credentialsApp({ store: reader, projectAccess: () => 40 });
@@ -605,13 +606,34 @@ integration("Native credential ownership in PostgreSQL", () => {
       const reviewActor = (uid: string) => ({ atespace: "ci", name: "review-" + uid, uid });
       const tokens = createProxyTaskTokenService(store);
       const authorization = { bearer: "synthetic-upstream" };
+      const frame = (status: string, output: number | null) => `data: ${JSON.stringify({
+        type: "response." + status, response: { id: "resp_" + status, status, model,
+          usage: output === null ? null : { input_tokens: 8, output_tokens: output } },
+      })}\n\n`;
+      const guests = process.env.METER_GUEST_IMAGE
+        ? await (await import("../fixtures/metering/guests.mts")).meteringGuests(gateway, backend) : undefined;
+      const delta = 'data: {"type":"response.output_text.delta","delta":"partial-answer"}\n\n';
+      const replies = [frame("in_progress", 1) + frame("in_progress", 3).repeat(2) + delta,
+        frame("in_progress", null) + delta, frame("failed", 4).repeat(2), responseStream("answer", model), frame("incomplete", null)];
+      let upstreamCancellations = 0;
       const common = {
-        modelUpstream: { fetch: async () => new Response(responseStream("answer", model), { headers: { "content-type": "text/event-stream" } }) },
+        modelUpstream: { fetch: async () => {
+          const body = replies.shift();
+          if (!body) throw Error("Unexpected model attempt");
+          const bytes = new TextEncoder().encode(body);
+          return new Response(new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let i = 0; i < bytes.length; i += 37) controller.enqueue(bytes.slice(i, i + 37));
+              if (!guests || !body.endsWith(delta)) controller.close();
+            },
+            cancel() { upstreamCancellations++; },
+          }), { headers: { "content-type": "text/event-stream" } });
+        } },
         recordModelRequest: (receipt: ModelRequestReceipt) => store.recordModelRequest(receipt),
       };
       if (native) {
         await registerSubstrateCodexGateway(gateway, { ...common, authorize: authorizeSubstrateCodexModel({
-          project, store, receipts, verify: async token => reviewActor(token),
+          project, store, receipts, verify: guests?.verify ?? (async token => reviewActor(token)),
           getAuthorization: async () => authorization,
           recordUsage: (binding, usage) => writeReviewModelUsage(first, { ...binding, project: binding.project ?? project }, usage),
         }) });
@@ -619,15 +641,25 @@ integration("Native credential ownership in PostgreSQL", () => {
         await registerCodexApiKeyGateway(gateway, { ...common, store, config: { credentialsRoot: root },
           taskTokens: tokens, getNativeCodexOAuth: async () => authorization });
       }
+      await guests?.listen();
       const shanghaiDay = () => new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
       const from = shanghaiDay();
       const triggerActor = { gitlabUserId: 8, username: "bob" };
       const headSha = "a".repeat(40), planHash = "c".repeat(64), generation = 1;
+      const legacy = await store.createTask({ project: { id: 18, pathWithNamespace: "example/legacy" }, agent: "codex",
+        trigger: "SLASH_REVIEW", payload: {}, triggerActor, headSha });
+      await store.addLog(legacy.id, "stdout", JSON.stringify({ type: "turn.completed", thread_id: legacy.id,
+        usage: { input_tokens: 2, output_tokens: 1 } }));
+      await store.updateTask(legacy.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+      const history = () => second.tokenUsageEvent.findMany({ where: { taskId: legacy.id } });
+      const before = await history();
+      expect(before).toMatchObject([{ totalTokens: 3n }]);
       const expected = [];
-      for (const approvalActor of [undefined, { gitlabUserId: 9, username: "carol" }]) {
+      for (const mode of ["cancel", "unknown", "retry"] as const) {
+        const approvalActor = mode === "retry" ? { gitlabUserId: 9, username: "carol" } : undefined;
         const actor = approvalActor ?? triggerActor;
         await owner.signInAs({ id: actor.gitlabUserId, username: actor.username });
-        const mergeRequest = { iid: actor.gitlabUserId, sourceBranch: "feature", targetBranch: "main" };
+        const mergeRequest = { iid: 8 + expected.length, sourceBranch: "feature", targetBranch: "main" };
         const review = { agent: "codex" as const, project, mergeRequest, headSha, generation, triggerActor };
         let approvedPlan: { artifactId: string; planHash: string; approvalNoteId: string } | undefined;
         if (approvalActor) {
@@ -651,8 +683,7 @@ integration("Native credential ownership in PostgreSQL", () => {
         }
         await store.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
         const token = native ? randomUUID() : (await tokens.issue({ taskId: task.id, credentialId })).token;
-        if (native) {
-          const identity = reviewActor(token);
+        const bind = async (identity: ReturnType<typeof reviewActor>) => {
           expect(await receipts.stageInput(task.id, "owner", task.id, {
             targetSha: headSha, baseSha: headSha, targetBranch: mergeRequest.targetBranch, prompt: "Fixture review",
             repositoryUrl: "https://git.example.test/example/project.git",
@@ -664,40 +695,86 @@ integration("Native credential ownership in PostgreSQL", () => {
           expect(await runs.compareAndSet(task.id, 0, { state: "running", actorUid: identity.uid })).toBeDefined();
           const { publicKey } = generateKeyPairSync("ed25519");
           expect(await receipts.bindManagerKey(task.id, identity, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
-        }
+        };
         const used = credentialAuditToStoreInput(credentialUsedAuditRecord({ task, agent: "codex", credential }));
         await store.createAuditEvent(used);
         await store.createAuditEvent(used);
         const url = native ? SUBSTRATE_CODEX_GATEWAY_BASE_PATH + "/responses" : "/proxy/openai/" + credentialId + "/v1/responses";
-        const response = await gateway.inject({ method: "POST", url, headers: { authorization: "Bearer " + token },
-          payload: { model, input: "fixture", store: false, stream: true } });
-        expect(response.statusCode).toBe(200);
-        if (!native) await store.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", thread_id: task.id,
-          usage: { input_tokens: 10, output_tokens: 5, cached_input_tokens: 0 } }));
-        const requests = await reader.listAuditEvents({ taskId: task.id, actions: ["model_request"] });
-        expect(modelRequestEvidence(task, requests)).toMatchObject([
-          { gateway: native ? "substrate_actor" : "task_token", outcome: "processed", totalTokens: 15 },
-        ]);
-        expected.push({ taskId: task.id, actor });
+        const cancel = async () => {
+          expect(await cancelTaskIfActive(task.id, store, undefined, undefined, undefined, undefined, {
+            revokeProxyTaskTokens: async taskId => { await tokens.revoke({ taskId }); },
+          })).toBe(true);
+        };
+        let usage;
+        if (guests) {
+          usage = await guests.run(url, model, token, mode, bind, cancel);
+          if (!approvalActor) await vi.waitFor(async () => {
+            expect(upstreamCancellations).toBe(mode === "cancel" ? 1 : 2);
+            expect(await reader.listAuditEvents({ taskId: task.id, actions: ["model_request"] })).toHaveLength(1);
+            expect(await reader.listTaskUsageSamples(project.id, task.id)).toMatchObject(mode === "unknown" ? [] : [{ totalTokens: 11 }]);
+          }, { timeout: 5000 });
+        } else {
+          if (native) await bind(reviewActor(token));
+          for (const body of replies.slice(0, approvalActor ? 3 : 1)) {
+            const response = await gateway.inject({ method: "POST", url, headers: { authorization: "Bearer " + token },
+              payload: { model, input: "fixture", store: false, stream: true } });
+            expect(response.statusCode).toBe(200);
+            expect(response.body).toBe(body);
+          }
+          if (!approvalActor) await cancel();
+          else usage = { input_tokens: 10, output_tokens: 5 };
+        }
+        if (approvalActor) {
+          if (!native) await store.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", thread_id: task.id, usage }));
+          await store.updateTask(task.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+        }
+        const attempts = await owner.app.inject({ url: `/api/token-usage/tasks/${usageTaskRef(task)}?taskId=${task.id}`, headers: owner.headers });
+        expect(attempts.statusCode).toBe(200);
+        const summary = attempts.json();
+        expect(summary).toMatchObject({ status: approvalActor ? "COMPLETED" : "CANCELLED", retryCount: 0 });
+        const evidence: ReturnType<typeof modelRequestEvidence> = summary.requests;
+        expect(evidence.every(row => row.gateway === (native ? "substrate_actor" : "task_token"))).toBe(true);
+        const outcomes = evidence.map(row => [row.outcome, row.totalTokens]).sort();
+        expect(outcomes).toEqual(mode === "retry" ? [["processed", 12], ["processed", 15], ["usage_missing", null]]
+          : mode === "cancel" ? [["processed", 11]] : [["usage_missing", null]]);
+        const totalTokens = mode === "retry" ? 27 : mode === "cancel" ? 11 : null;
+        expected.push({ taskId: task.id, mode, actor, totalTokens, outcomes, status: summary.status });
       }
-      expect(await reader.listAuditEvents({ credentialId, actions: ["credential_used"] })).toHaveLength(4);
+      expect(replies).toEqual([]);
+      expect(await reader.listAuditEvents({ credentialId, actions: ["credential_used"] })).toHaveLength(6);
       const events = await reader.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z", { credentialId });
-      expect(events).toHaveLength(2);
+      expect(events.map(row => row.totalTokens).sort()).toEqual([11, 12, 15]);
       const to = shanghaiDay();
       const result = await owner.app.inject({ method: "GET", headers: owner.headers,
         url: `/api/credentials/${credentialId}/usage?from=${from}&to=${to}` });
       expect(result.statusCode).toBe(200);
       const report = result.json();
-      expect(report).toMatchObject({ from, to, totalTokens: 30, unallocatedTaskCount: 0 });
+      expect(report).toMatchObject({ from, to, totalTokens: 38, unallocatedTaskCount: 0 });
       expect(report.tasks).toHaveLength(2);
-      for (const { taskId, actor } of expected) {
-        expect(events).toContainEqual(expect.objectContaining({ taskId, credentialId, usageActorGitlabUserId: actor.gitlabUserId,
-          inputTokens: 10, outputTokens: 5, totalTokens: 15 }));
+      for (const { taskId, actor, totalTokens } of expected) {
+        const rows = events.filter(row => row.taskId === taskId);
+        const detail = await owner.app.inject({ url: "/api/tasks/" + taskId, headers: owner.headers });
+        expect(detail.statusCode).toBe(200);
+        if (totalTokens === null) {
+          expect(rows).toEqual([]);
+          expect(detail.json().tokenUsage.samples).toEqual([]);
+          expect(report.tasks).not.toContainEqual(expect.objectContaining({ taskId }));
+          continue;
+        }
+        expect(rows.every(row => row.credentialId === credentialId && row.usageActorGitlabUserId === actor.gitlabUserId)).toBe(true);
+        expect(rows.reduce((sum, row) => sum + row.totalTokens, 0)).toBe(totalTokens);
         expect(report.tasks).toContainEqual(expect.objectContaining({ taskId, actorUsername: actor.username,
-          projectPath: project.pathWithNamespace, totalTokens: 15, retained: true }));
+          projectPath: project.pathWithNamespace, totalTokens, retained: true }));
+        expect(detail.json().tokenUsage.total.totalTokens).toBe(totalTokens);
       }
+      const dashboard = await owner.app.inject({ url: `/api/token-usage?projectId=${project.id}&from=${from}&to=${to}`, headers: owner.headers });
+      expect(dashboard.json().period.total).toMatchObject({ inputTokens: 26, outputTokens: 12, totalTokens: 38 });
+      expect(await history()).toEqual(before);
+      await guests?.save({ upstreamCancellations, historicalRowUnchanged: true, tasks: expected,
+        ledger: events.map(e => e.totalTokens), credential: report.totalTokens,
+        unallocated: report.unallocatedTaskCount, project: dashboard.json().period.total, gatewayRetries: 0, clientRetries: 1 });
     } finally { await Promise.all([gateway.close(), owner.cleanup()]); }
-  });
+  }, process.env.METER_GUEST_IMAGE ? 300_000 : 15_000);
 
   it("does not replay an exchange when the response may have been lost", async () => {
     const store = new PrismaTaskStore(first);

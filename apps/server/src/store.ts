@@ -1,5 +1,5 @@
 import { exhausted } from "./credential-quota.ts";
-import { completedModelRequestDetail } from "./model-request.ts";
+import { completedModelRequestDetail, interruptedUsageEvent } from "./model-request.ts";
 import { projectCapacityDelay, projectStopPatch, type ProjectCapacity } from "./project-capacity.ts";
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import type { VisualRules } from "./review-visual-verification.ts";
@@ -3231,7 +3231,7 @@ export class InMemoryStore implements TaskStore {
     return event;
   }
 
-  async recordModelRequest(receipt: import("./model-request.ts").ModelRequestReceipt): Promise<void> {
+  async recordModelRequest({ interrupted, ...receipt }: import("./model-request.ts").ModelRequestReceipt): Promise<void> {
     const task = this.tasks.get(receipt.taskId);
     if (task?.agent !== "codex" || task.privateReviewQuestion) return;
     const prior = this.auditEvents.get(receipt.id);
@@ -3241,6 +3241,11 @@ export class InMemoryStore implements TaskStore {
       ...receipt, projectId: task.project.id, createdAt: prior?.createdAt ?? new Date().toISOString(),
       detail: prior ? completedModelRequestDetail(prior.detail, receipt.detail) : receipt.detail,
     });
+    if (interrupted) {
+      const event = interruptedUsageEvent(receipt, interrupted, task.project, task.triggerActor, task.approvalActor);
+      const id = event.logId + ":0";
+      if (!this.tokenUsageEvents.has(id)) this.tokenUsageEvents.set(id, { id, ...event });
+    }
   }
 
   async listAuditEvents(filter: AuditEventFilter): Promise<AuditEvent[]> {

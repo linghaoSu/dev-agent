@@ -77,11 +77,13 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const previousTaskId = runnerContextReuseFromPayload(task.payload)?.previous?.taskId;
     const baselineLogs = previousTaskId ? await store.getLogs(previousTaskId) : [];
     const visibleLogs = logsForOperatorApi(logs, operatorLogRedactor);
-    // Retention can remove usage frames, and a native run can end before its final activity.
-    // The ledger already contains increments, so never add them to the CLI samples.
-    const loggedUsage = parseAgentTokenUsage(logs, { baselineLogs });
-    const tokenUsage = loggedUsage.samples.length ? loggedUsage
-      : summarizeAgentTokenUsage(await store.listTaskUsageSamples(task.project.id, task.id));
+    // A successful retry can leave CLI samples without the failed attempt.
+    // Prefer the complete ledger in that case, never add both sources.
+    let tokenUsage = parseAgentTokenUsage(logs, { baselineLogs });
+    if (!tokenUsage.samples.length || events.some(row => row.action === "model_request" && row.result === "processed")) {
+      const ledger = summarizeAgentTokenUsage(await store.listTaskUsageSamples(task.project.id, task.id));
+      if (!tokenUsage.samples.length || ledger.total.totalTokens > tokenUsage.total.totalTokens) tokenUsage = ledger;
+    }
     const browserTaskDir = await resolveBrowserTaskArtifactDir(browserTaskArtifactDirCandidates(task, config));
     const browserArtifacts = await readBrowserArtifacts(browserTaskDir);
     const dockerTask = usesDockerPlaywright(config, task);

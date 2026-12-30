@@ -157,6 +157,8 @@ describe("bound Codex Responses evidence", () => {
           .toEqual(expect.arrayContaining([11, 9]));
         expect(attempts.filter(attempt => attempt.totalTokens === null).map(attempt => attempt.outcome).sort())
           .toEqual(["rejected", "unconfirmed", "usage_missing"]);
+        expect(await store.listTaskUsageSamples(task.project.id, task.id)).toMatchObject(lane === "docker"
+          ? [{ inputTokens: 8, outputTokens: 1, totalTokens: 9 }] : []);
 
         await store.updateTask(task.id, { status: "RUNNING", startedAt: new Date(1_000).toISOString() });
         expect(await read()).toMatchObject({ requestCount: 6, durationMs: null, resources: { queueSlotHeld: true } });
