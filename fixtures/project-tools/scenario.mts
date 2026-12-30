@@ -56,7 +56,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
   // transport deadline, PRs exercise the same continuation at the first poll.
   type Layer = Awaited<ReturnType<typeof prepare>>;
   async function verifyPreparation(first: Layer,
-    scenario: "cold" | "deadline" | "cancel" | "late-cancel" | "idle-cancel" | "fallback" | "missing", replacement?: Layer) {
+    scenario: "cold" | "deadline" | "cancel" | "late-cancel" | "idle-cancel" | "fallback" | "command" | "missing", replacement?: Layer) {
     const { projectId, environment, image, baseDigest, version, pullCredential } = first.scope;
     const taskId = "MR-" + scenario;
     const holdMs = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" ? 305_000 : 46_000;
@@ -86,6 +86,9 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     // Confirmed images can be withdrawn from a registry. These missing tags
     // exercise both real registry clients without changing the working tag.
     const environments = [confirmed];
+    if (scenario === "command") {
+      environments.push({ ...confirmed, name: "go-alt", image: image.replace(/:current$/, ":missing-go-alt") });
+    }
     if (scenario === "fallback") {
       for (const [name, base] of [["go-main", image], ["helm-main", input.helmImage], ["helm-alt", input.helmImage]] as const) {
         assert.match(base, /:current$/);
@@ -96,9 +99,10 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
       task: { id: taskId, project: { id: projectId }, trigger: "MR_ASSIGNED_REVIEW" } as Execution["task"],
       kind: input.kind, platform: "linux/amd64", runOwner: taskId, dockerNetwork: "none",
       signal: AbortSignal.any([signal, cancellation.signal]),
-      settings: { environments, candidates: [{ image, isDefault: true, jobs: ["go-lint"] }],
-        defaultEnvironment: scenario === "fallback" ? "go-main" : environment,
-        discovery: "available", maxBytes: 10 * 1024 ** 3, idleDays: 1 },
+      settings: { environments, maxBytes: 10 * 1024 ** 3, idleDays: 1, ...(scenario === "command"
+        ? { candidates: [], discovery: "unavailable" as const }
+        : { candidates: [{ image, isDefault: true, jobs: ["go-lint"] }], discovery: "available" as const,
+          defaultEnvironment: scenario === "fallback" ? "go-main" : environment }) },
       async credentials(project, ref, id) {
         assert.ok(pullCredential?.dockerConfigDir);
         assert.deepEqual([project, id], [projectId, pullCredential.id]);
@@ -265,6 +269,16 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
           }
           return;
         }
+        if (scenario === "command") {
+          // No project or CI default. An explicit backup must not displace the command match.
+          const result = await invoke("--fallback", "go-alt", "--", "go", "version");
+          assert.match(result.stdout, /^go version go/);
+          assert.equal(result.stderr, "[project-run] go go version exit=0\n");
+          assert.deepEqual(resolutions, ["go ready"]);
+          assert.deepEqual(requests.filter(op => op !== "wait"), ["prepare", "run"]);
+          assert.deepEqual(dispatched, ["go"]);
+          return;
+        }
         if (scenario === "fallback") {
           // No CI job: try the project default first and reuse the confirmed CI
           // default when that tag is gone. An explicit fallback is pinned too.
@@ -366,7 +380,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     await backend.remove(disposable);
     await verifyPreparation(disposable, "missing");
     const first = await prepare("go", input.image, warmGo, firstLayer);
-    for (const scenario of ["deadline", "cold", "cancel", "late-cancel", "fallback"] as const) await verifyPreparation(first, scenario);
+    for (const scenario of ["command", "deadline", "cold", "cancel", "late-cancel", "fallback"] as const) await verifyPreparation(first, scenario);
     const helm = await prepare("helm", input.helmImage, "helm version --short", "helm version --short");
     const initial = { files: original, writable: true, signal };
     await withTool(first, "MR-A", async session => {
