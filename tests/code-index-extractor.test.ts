@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import ts from "typescript";
 // @ts-expect-error -- plain ESM script shipped into the runner image (docker/), no type declarations
 import { buildBundledCodeIndex, buildCodeIndex, vueSyntacticRefs } from "../docker/ci-agent-code-index.mjs";
@@ -43,6 +43,32 @@ async function build(dir: string, out: string, previous?: string): Promise<{ sum
   const data = JSON.parse(gunzipSync(await readFile(out)).toString("utf8")) as CodeIndexData;
   return { summary, index: new CodeIndex(data, "head"), data };
 }
+
+it("reuses hashed sources in both programs and leaves BOM decoding to TypeScript", async () => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "code-index-reads-")));
+  const read = vi.spyOn(ts.sys, "readFile");
+  try {
+    await writeTree(dir, {
+      "tsconfig.json": JSON.stringify({ compilerOptions: { noLib: true, types: [] } }),
+      "src/use.ts": 'import { api } from "./api";\nexport function run() { api(); }',
+    }, []);
+    const api = path.join(dir, "src/api.ts");
+    await writeFile(api, "\uFEFFexport function api() {}", "utf16le");
+    const out = path.join(dir, "index.json.gz");
+    for (const extract of [buildCodeIndex, buildBundledCodeIndex]) {
+      read.mockClear();
+      extract({ dir, out, fallbackTypescript: repoRoot, expectedSources: ["src/api.ts", "src/use.ts"] });
+      const reads = read.mock.calls.map(([file]) => file);
+      expect(reads).toContain(api);
+      expect(reads).not.toContain(path.join(dir, "src/use.ts"));
+      const data = JSON.parse(gunzipSync(await readFile(out)).toString("utf8")) as CodeIndexData;
+      expect(data.files["src/use.ts"]!.edges).toContainEqual({ from: "src/use.ts#run", to: "src/api.ts#api", kind: "call", line: 2 });
+    }
+  } finally {
+    read.mockRestore();
+    await rm(dir, { force: true, recursive: true });
+  }
+});
 
 it("rejects an archived index when a local package cannot be resolved", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "code-index-local-package-"));
