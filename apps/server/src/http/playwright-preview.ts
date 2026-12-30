@@ -164,26 +164,44 @@ function renderPreview(taskId: string, nonce: string): string {
 <script nonce="${nonce}">
   const status = document.getElementById("status");
   const frame = document.getElementById("frame");
-  let frameUrl;
+  let frameUrl, timer, polling;
+  let ended = false;
   function clearFrame() {
     if (frameUrl) URL.revokeObjectURL(frameUrl);
     frameUrl = undefined;
     frame.removeAttribute("src");
     frame.hidden = true;
   }
-  async function update() {
+  function pause() {
+    clearTimeout(timer);
+    polling?.abort();
+    polling = undefined;
+    clearFrame();
+    if (!ended) status.textContent = "Waiting for a frame";
+  }
+  function resume() {
+    if (document.hidden || polling || ended) return;
+    polling = new AbortController();
+    update(polling.signal);
+  }
+  async function update(signal) {
     let message = "Waiting for a frame";
     try {
       const response = await fetch(${frameUrl}, {
-        mode: "same-origin", credentials: "same-origin", cache: "no-store", redirect: "error",
+        mode: "same-origin", credentials: "same-origin", cache: "no-store", redirect: "error", signal,
       });
+      const jpeg = response.status === 200 && response.headers.get("content-type") === "image/jpeg"
+        ? await response.blob() : undefined;
+      // A previous visit to the foreground may finish reading after we resume.
+      if (signal.aborted) return;
       if (response.status === 401 || response.status === 403 || response.status === 404) {
+        ended = true;
         clearFrame();
         status.textContent = "Preview ended or access expired";
         return;
       }
-      if (response.status === 200 && response.headers.get("content-type") === "image/jpeg") {
-        const nextUrl = URL.createObjectURL(await response.blob());
+      if (jpeg) {
+        const nextUrl = URL.createObjectURL(jpeg);
         if (frameUrl) URL.revokeObjectURL(frameUrl);
         frameUrl = nextUrl;
         frame.src = frameUrl;
@@ -193,12 +211,16 @@ function renderPreview(taskId: string, nonce: string): string {
         clearFrame();
       }
     } catch {
+      if (signal.aborted) return;
       clearFrame();
     }
     if (status.textContent !== message) status.textContent = message;
-    setTimeout(update, 1000);
+    timer = setTimeout(update, 1000, signal);
   }
-  update();
+  document.addEventListener("visibilitychange", () => document.hidden ? pause() : resume());
+  window.addEventListener("pagehide", pause);
+  window.addEventListener("pageshow", resume);
+  resume();
 </script>
 `;
 }

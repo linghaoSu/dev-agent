@@ -1,4 +1,7 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,7 +31,7 @@ const viewer = {
 // The HTTP route verifies the JPEG envelope, while decoding is the browser's job.
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]);
 
-async function fixture({ oauth = true, enabled = true, directIssue = false } = {}) {
+async function fixture({ oauth = true, enabled = true, directIssue = false, native = false } = {}) {
   const config = loadConfig({
     PUBLIC_BASE_URL: origin,
     ...(oauth ? {
@@ -40,9 +43,10 @@ async function fixture({ oauth = true, enabled = true, directIssue = false } = {
   const store = new InMemoryStore();
   const task = await store.createTask({
     project: { id: 123, pathWithNamespace: "group/project" },
-    ...(directIssue ? { trigger: "ISSUE_PLANNED_IMPLEMENTATION" as const, issue: { iid: 4 } }
+    ...(native ? { trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION" as const, issue: { iid: 4 } }
+      : directIssue ? { trigger: "ISSUE_PLANNED_IMPLEMENTATION" as const, issue: { iid: 4 } }
       : { trigger: "MR_ASSIGNED_REVIEW" as const, mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" } }),
-    agent: "codex", payload: {}, triggerActor: { gitlabUserId: 7, username: "initiator" },
+    agent: "codex", payload: native ? { runnerSubstrateReview: true } : {}, triggerActor: { gitlabUserId: 7, username: "initiator" },
   });
   await store.updateTask(task.id, {
     status: "RUNNING", generation: 3, runOwner: "current-worker",
@@ -56,7 +60,8 @@ async function fixture({ oauth = true, enabled = true, directIssue = false } = {
   const latestFrame = vi.fn<PlaywrightPreviewFrameSource["latestFrame"]>(async (lease) => ({ ...lease, jpeg }));
   const app = await createEnforceServerApp({
     config, store, userAuth, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter,
-    ...(enabled ? { playwrightPreviewFrames: { latestFrame } } : {}),
+    ...(native ? { nativePreviewFrames: () => ({ latestFrame, stillCurrent: () => true }) }
+      : enabled ? { playwrightPreviewFrames: { latestFrame } } : {}),
   });
   apps.push(app);
   return {
@@ -66,7 +71,125 @@ async function fixture({ oauth = true, enabled = true, directIssue = false } = {
   };
 }
 
+// Drive the actual page in Chromium. Control only visibility, poll ticks and
+// the completion of one old response body, without relying on wall-clock races.
+const previewDriver = String.raw`
+(() => {
+  const send = window.fetch.bind(window), frame = document.getElementById("frame");
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 4;
+  const context = canvas.getContext("2d");
+  const timers = new Set(), late = Promise.withResolvers();
+  let hidden = false, reads = 0, previous;
+  Object.defineProperty(document, "hidden", { get: () => hidden });
+  function hide(value) {
+    hidden = value;
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event(value ? "pagehide" : "pageshow"));
+  }
+  window.setTimeout = (fn, ms, ...args) => {
+    if (ms !== 1000) throw Error("Unexpected preview cadence");
+    const tick = () => { timers.delete(tick); fn(...args); };
+    timers.add(tick);
+    return tick;
+  };
+  window.clearTimeout = tick => timers.delete(tick);
+  window.fetch = async (url, options) => {
+    const index = ++reads;
+    context.fillStyle = index < 3 ? "red" : "lime";
+    context.fillRect(0, 0, 4, 4);
+    const response = await send(url, { ...options, headers: { "x-fixture-jpeg": canvas.toDataURL("image/jpeg").split(",")[1] } });
+    if (index === 2) {
+      const blob = await response.blob();
+      response.blob = () => { previous = options.signal; return late.promise.then(() => blob); };
+    }
+    return response;
+  };
+  const wait = async ready => { while (!ready()) await new Promise(requestAnimationFrame); };
+  async function visible(channel) {
+    await wait(() => timers.size && !frame.hidden);
+    await frame.decode();
+    context.clearRect(0, 0, 4, 4);
+    context.drawImage(frame, 0, 0);
+    if (timers.size !== 1 || context.getImageData(1, 1, 1, 1).data[channel] < 220) throw Error("Wrong preview frame");
+  }
+  async function exercise() {
+    await visible(0);
+    hide(true);
+    if (timers.size || !frame.hidden || frame.hasAttribute("src") || reads !== 1) throw Error("Hidden preview still active");
+    hide(false);
+    if (reads !== 2) throw Error("Expected one immediate request");
+    await wait(() => previous);
+    hide(true);
+    hide(false);
+    if (reads !== 3 || !previous.aborted) throw Error("Pending request not replaced once");
+    await visible(1);
+    const current = frame.src;
+    late.resolve();
+    await new Promise(requestAnimationFrame);
+    if (frame.src !== current || timers.size !== 1) throw Error("Stale response resumed polling");
+    [...timers][0]();
+    await wait(() => timers.size);
+    if (reads !== 4 || !frame.hidden || frame.hasAttribute("src")) throw Error("Clear did not remove preview");
+    [...timers][0]();
+    await wait(() => document.getElementById("status").textContent === "Preview ended or access expired");
+    hide(true);
+    hide(false);
+    if (reads !== 5 || timers.size) throw Error("Ended preview restarted");
+    return "ok";
+  }
+  window.addEventListener("load", () => exercise().catch(error => error.message)
+    .then(result => send("/receipt/" + encodeURIComponent(result))));
+})();
+`;
+
 describe("task-bound read-only Playwright preview", () => {
+  it.skipIf(!process.env.WEBTTY_TEST_CHROMIUM).each(["docker", "substrate"])(
+    "resumes the %s preview immediately without displaying an older frame", async backend => {
+      const { app, store, task, projectAccess, latestFrame, pageUrl, frameUrl } = await fixture({ native: backend === "substrate" });
+      projectAccess.mockResolvedValue(true);
+      if (backend === "docker") await store.updateTask(task.id, { payload: { dockerPlaywrightReview: task.id } });
+      const page = await app.inject({ url: pageUrl, headers: { cookie } });
+      expect(page.statusCode).toBe(200);
+      const profile = await mkdtemp(path.join(tmpdir(), "playwright-live-"));
+      let reads = 0, report!: (result: string) => void;
+      const receipt = new Promise<string>(resolve => { report = resolve; });
+      const server = createServer((req, res) => {
+        if (req.url === pageUrl) return res.writeHead(200, {
+          "content-type": "text/html", "content-security-policy": page.headers["content-security-policy"],
+        }).end(page.body.replace(/<script nonce="[^"]+">/, tag => tag + previewDriver));
+        if (req.url?.startsWith("/receipt/")) {
+          report(decodeURIComponent(req.url.slice("/receipt/".length)));
+          return res.end();
+        }
+        if (req.url !== frameUrl) return res.writeHead(404).end();
+        const index = ++reads;
+        const bytes = Buffer.from(String(req.headers["x-fixture-jpeg"]), "base64");
+        latestFrame.mockImplementationOnce(async lease => index === 4 ? undefined : { ...lease, jpeg: bytes });
+        void app.inject({ url: frameUrl, headers: index === 5 ? {} : { cookie } }).then(result => {
+          res.writeHead(result.statusCode, { "content-type": result.headers["content-type"] ?? "text/plain" }).end(result.rawPayload);
+        });
+      });
+      await once(server.listen(0, "127.0.0.1"), "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw Error("Preview fixture not listening");
+      const chrome = spawn(process.env.WEBTTY_TEST_CHROMIUM!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
+        "--user-data-dir=" + profile, "http://127.0.0.1:" + address.port + pageUrl], { stdio: "ignore" });
+      const closed = once(chrome, "close");
+      const deadline = setTimeout(() => report("No browser receipt after " + reads + " requests"), 12_000);
+      try {
+        expect(await Promise.race([receipt, closed])).toBe("ok");
+        expect(reads).toBe(5);
+        expect(latestFrame).toHaveBeenCalledTimes(4);
+      } finally {
+        clearTimeout(deadline);
+        chrome.kill();
+        await closed;
+        server.close();
+        await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+      }
+    });
+
   it("limits the Nginx preview upload to the signed PUT and Fastify byte ceiling", async () => {
     const nginx = await readFile(new URL("../apps/web/nginx.conf", import.meta.url), "utf8");
     const start = nginx.indexOf('location ~ "^/internal/substrate/runs/[a-zA-Z0-9_-]{1,128}/browser-preview$"');
