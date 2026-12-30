@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { exhausted } from "./credential-quota.ts";
-import { completedModelRequestDetail } from "./model-request.ts";
+import { completedModelRequestDetail, interruptedUsageEvent } from "./model-request.ts";
 import { LIMITED_RUN_PREFIX, projectCapacityDelay, projectStopPatch, runningProjectTasks } from "./project-capacity.ts";
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import { visualRules } from "./review-visual-verification.ts";
@@ -831,7 +831,7 @@ interface PrismaFindingOutcomeDelegate {
 
 export interface PrismaTaskStoreTransactionClient {
   credentialBinding?: PrismaCredentialBindingDelegate;
-  auditEvent: Pick<PrismaAuditEventDelegate, "create">;
+  auditEvent: PrismaAuditEventDelegate;
   $queryRaw: PrismaTaskStoreClient["$queryRaw"];
   agentSession: Pick<PrismaAgentSessionDelegate, "upsert" | "findUnique" | "updateMany" | "deleteMany">;
   task: PrismaTaskDelegate;
@@ -1038,21 +1038,31 @@ export class PrismaTaskStore implements TaskStore {
     }));
   }
 
-  async recordModelRequest(receipt: import("./model-request.ts").ModelRequestReceipt): Promise<void> {
+  async recordModelRequest({ interrupted, ...receipt }: import("./model-request.ts").ModelRequestReceipt): Promise<void> {
     const task = await this.prisma.task.findUnique({
-      where: { id: receipt.taskId }, select: { agent: true, privateReviewQuestion: true, projectId: true },
+      where: { id: receipt.taskId }, select: { agent: true, privateReviewQuestion: true, projectId: true,
+        ...(interrupted && { projectPath: true, triggerActorJson: true, approvalActorJson: true }) },
     });
     if (task?.agent !== "codex" || task.privateReviewQuestion) return;
-    const { count } = await this.prisma.auditEvent.createMany({ data: { ...receipt, projectId: task.projectId }, skipDuplicates: true });
-    // An interrupted stream can identify the response before a replay supplies its usage.
-    if (!count && receipt.result === "processed") {
+    const record = async (audit: PrismaAuditEventDelegate) => {
+      const { count } = await audit.createMany({ data: { ...receipt, projectId: task.projectId }, skipDuplicates: true });
+      if (count || receipt.result !== "processed") return count;
+      // An interrupted stream can identify the response before a replay supplies its usage.
       const where = { id: receipt.id, taskId: receipt.taskId, action: receipt.action, result: "usage_missing" };
-      const [prior] = await this.prisma.auditEvent.findMany({ where, select: { detail: true } });
-      if (!prior) return;
-      await this.prisma.auditEvent.updateMany({
+      const [prior] = await audit.findMany({ where, select: { detail: true } });
+      if (!prior) return 0;
+      return (await audit.updateMany({
         where, data: { result: receipt.result, detail: completedModelRequestDetail(prior.detail, receipt.detail) },
-      });
-    }
+      })).count;
+    };
+    if (!interrupted) { await record(this.prisma.auditEvent); return; }
+    // Only the first confirmed receipt may supply a missing CLI turn.
+    await this.prisma.$transaction(async tx => {
+      if (!await record(tx.auditEvent)) return;
+      const event = interruptedUsageEvent(receipt, interrupted, { id: task.projectId, pathWithNamespace: task.projectPath },
+        actorFromJson(task.triggerActorJson), actorFromJson(task.approvalActorJson));
+      await tx.tokenUsageEvent.createMany({ data: event, skipDuplicates: true });
+    });
   }
 
   async listAuditEvents(filter: AuditEventFilter): Promise<AuditEvent[]> {

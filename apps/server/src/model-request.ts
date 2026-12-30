@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Task } from "@ci-agent/shared";
+import type { ReviewModelUsage } from "./runtime/substrate/review-usage.ts";
 import type { AuditEvent } from "./store.ts";
 
 export type RequestOutcome = "processed" | "rejected" | "usage_missing" | "unconfirmed";
@@ -9,7 +10,21 @@ export type ModelRequestReceipt = {
   taskId: string;
   source: "system";
   detail: string;
+  /** Ledger-only fields for a task response without a CLI completion. */
+  interrupted?: Omit<ReviewModelUsage, "responseId"> & { credentialId: string };
 } & ({ action: "model_request"; result: RequestOutcome } | { action: "model_dispatch"; result: "observed" });
+
+export function interruptedUsageEvent(
+  receipt: ModelRequestReceipt, usage: NonNullable<ModelRequestReceipt["interrupted"]>,
+  project: Task["project"], trigger?: Task["triggerActor"], approval?: Task["approvalActor"],
+) {
+  return {
+    logId: "docker-responses-" + receipt.id, frameIndex: 0, taskId: receipt.taskId,
+    projectId: project.id, projectPath: project.pathWithNamespace, agent: "codex",
+    triggerActorUsername: trigger?.username, usageActorGitlabUserId: (approval ?? trigger)?.gitlabUserId,
+    timestamp: new Date().toISOString(), ...usage,
+  };
+}
 
 /** One confirmed Responses ID per task. A rejected or unconfirmed attempt
  * without a response ID has its own server-issued identity. Never persist IDs

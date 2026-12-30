@@ -29,7 +29,7 @@ export type ReviewUsageMiss = "no_terminal" | "invalid_json" | "invalid_response
   | "usage_missing" | "token_counts" | "total_mismatch" | "frame_limit";
 
 function modelUsage(text: string, sse: boolean, expectedEvent: string | undefined,
-  identify: (id: string) => void): ReviewModelUsage | { partial: ReviewModelUsage } | ReviewUsageMiss | undefined {
+  identify: (id: string) => void): { snapshot: ReviewModelUsage; progress: boolean; completed: boolean } | ReviewUsageMiss | undefined {
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return sse && text === "[DONE]" ? undefined : "invalid_json"; }
   const payload = record(parsed);
@@ -60,7 +60,7 @@ function modelUsage(text: string, sse: boolean, expectedEvent: string | undefine
   if (usage.total_tokens !== undefined && usage.total_tokens !== totalTokens) return "total_mismatch";
   const model = typeof result.model === "string" && modelId.test(result.model) ? result.model : undefined;
   const snapshot = { responseId: result.id, model, inputTokens, outputTokens, cachedInputTokens, totalTokens };
-  return progress ? { partial: snapshot } : snapshot;
+  return { snapshot, progress, completed: sse ? payload.type === "response.completed" : result.status === "completed" };
 }
 
 /** Syntax only. Consumers decide which events are safe to accept. */
@@ -73,7 +73,7 @@ export function strictResponseEvent(lines: string[]): string | undefined {
 /** Relay every original byte. A terminal snapshot supersedes any in-flight usage. */
 export function observeReviewModelUsage<T extends Uint8Array>(
   sse: boolean | "strict-sse",
-  recordUsage: (usage: ReviewModelUsage) => Promise<void>,
+  recordUsage: (usage: ReviewModelUsage, completed: boolean) => Promise<void>,
   onMiss?: (reason: ReviewUsageMiss, responseId?: string) => void | Promise<void>,
 ) {
   const decoder = new TextDecoder();
@@ -91,18 +91,18 @@ export function observeReviewModelUsage<T extends Uint8Array>(
   const accept = async (text: string, event?: string) => {
     const usage = modelUsage(text, Boolean(sse), event, id => { identified = id; });
     if (typeof usage === "string") reject(usage);
-    else if (usage && "partial" in usage) {
-      if (!observed) partial = usage.partial;
+    else if (usage?.progress) {
+      if (!observed) partial = usage.snapshot;
     } else if (usage) {
       observed = true;
       partial = undefined;
-      await recordUsage(usage);
+      await recordUsage(usage.snapshot, usage.completed);
     }
   };
   const finish = async () => {
     if (observed) return;
     observed = true;
-    if (partial) await recordUsage(partial);
+    if (partial) await recordUsage(partial, false);
     else await onMiss?.(firstMiss ?? "no_terminal", identified);
   };
   const ingest = async (text: string, flush = false) => {
