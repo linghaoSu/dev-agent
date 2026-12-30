@@ -5,6 +5,8 @@ import type { AgentRunner } from "../packages/runner/src/agent-runner.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { taskForOperatorApi } from "../apps/server/src/http/operator-api.ts";
+import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
+import { LIMITED_RUN_PREFIX } from "../apps/server/src/project-capacity.ts";
 import { createRouteAccess } from "../apps/server/src/http/route-access.ts";
 import { registerTaskDetailRoutes } from "../apps/server/src/http/task-detail.ts";
 import { estimateQueueWait } from "../apps/server/src/queue-wait.ts";
@@ -33,6 +35,33 @@ function samples(check = validation, fit = training) {
 afterEach(() => vi.restoreAllMocks());
 
 describe("project queue wait", () => {
+  it.each(["exit", "expiry"] as const)("keeps only the stopping execution's slot occupied until %s", async end => {
+    const store = new InMemoryStore();
+    const create = (dedupeSuffix: string) => store.createTask({
+      project: task.project, trigger: "SESSION_ASK", agent: "codex", payload: {}, dedupeSuffix,
+    });
+    const [active, free, next] = await Promise.all(["active", "free", "next"].map(create));
+    const owner = LIMITED_RUN_PREFIX + "owner";
+    const claim = (id: string, runOwner: string, at: number) => store.claimProcessTask({
+      taskId: id, runOwner, workerPhase: "EXECUTING", now: iso(at), claimUntil: iso(at + 10), substrateReview: false,
+      projectCapacity: { limit: 2, attempts: 1, excludedTriggers: [], retryAt: iso(at + 4) },
+    });
+    expect(await claim(active!.id, owner, 0)).toBeDefined();
+    expect(await cancelTaskIfActive(active!.id, store)).toBe(true);
+    const cancelled = taskForOperatorApi((await store.getTask(active!.id))!);
+    expect(cancelled.status).toBe("CANCELLED");
+    expect(cancelled.payload).not.toHaveProperty("projectCapacityWait");
+    expect(await claim(free!.id, "second", 1)).toBeDefined();
+    expect(await claim(next!.id, "third", 2)).toBeUndefined();
+    if (end === "exit") {
+      expect(await store.releaseCancelledProjectSlot(active!.id, owner, new Date(iso(3)))).toBe(next!.id);
+      expect(await claim(next!.id, "early", 3)).toBeDefined();
+    } else {
+      // The worker was lost. Its original lease ends while the other run is still live.
+      expect(await claim(next!.id, "recovered", 10)).toBeDefined();
+    }
+  });
+
   it.each(["docker", "substrate"])("keeps the same %s claim pending, then stops capacity retries on quota denial", async backend => {
     vi.useFakeTimers({ toFake: ["Date"], now });
     try {

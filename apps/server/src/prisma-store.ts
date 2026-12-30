@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { exhausted } from "./credential-quota.ts";
 import { completedModelRequestDetail } from "./model-request.ts";
-import { projectCapacityDelay, runningProjectTasks } from "./project-capacity.ts";
+import { LIMITED_RUN_PREFIX, projectCapacityDelay, projectStopPatch, runningProjectTasks } from "./project-capacity.ts";
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import { visualRules } from "./review-visual-verification.ts";
 import { cancelledUpload, reserveBrowserSeal } from "./runtime/substrate/browser-seal.ts";
@@ -1420,6 +1420,7 @@ export class PrismaTaskStore implements TaskStore {
           where: { id: task.id },
           data: taskPatchData({
             status: "CANCELLED",
+            ...projectStopPatch(task),
             completedAt: input.completedAt,
             ...(input.errorMessage ? { errorMessage: input.errorMessage } : {}),
             runOwner: undefined,
@@ -1703,8 +1704,15 @@ export class PrismaTaskStore implements TaskStore {
   private async cancelRunningTask(id: string, patch: UpdateTaskPatch, runOwner?: string) {
     const result = await this.prisma.$transaction(async tx => {
       await reserveBrowserSeal(tx, id, runOwner);
+      // Serialize with PREPARING -> EXECUTING and preserve concurrent payload changes.
+      const [slot] = await tx.$queryRaw<Array<{ runOwner: string; runClaimUntil: Date; workerPhase: Task["workerPhase"]; payloadJson: Prisma.JsonValue }>>(Prisma.sql`
+        SELECT "runOwner", "runClaimUntil", "workerPhase", "payloadJson" FROM "Task"
+        WHERE id = ${id} AND status = 'RUNNING' AND "runOwner" LIKE ${LIMITED_RUN_PREFIX + "%"}
+          AND "runClaimUntil" IS NOT NULL FOR UPDATE`);
       return tx.task.updateMany({ where: { id, status: "RUNNING", runOwner },
-        data: taskPatchData({ ...patch, runOwner: undefined, runClaimUntil: undefined, workerPhase: undefined }) });
+        data: taskPatchData({ ...patch, runOwner: undefined, runClaimUntil: undefined, workerPhase: undefined,
+          ...(slot && projectStopPatch({ id, status: "RUNNING", workerPhase: slot.workerPhase, runOwner: slot.runOwner,
+            runClaimUntil: slot.runClaimUntil.toISOString(), payload: patch.payload ?? slot.payloadJson })) }) });
     });
     return result.count ? this.getTask(id) : undefined;
   }
@@ -1851,9 +1859,7 @@ export class PrismaTaskStore implements TaskStore {
         if (capacity && row.status === "PENDING") {
           // Count and claim share a Serializable transaction across server
           // processes. A stale owner must reconcile before its run frees a slot.
-          const [running] = await tx.task.groupBy({ by: ["projectId"], _count: { _all: true },
-            where: runningProjectTasks(row.projectId, capacity) });
-          if ((running?._count._all ?? 0) >= capacity.limit) {
+          if (await runningProjectTasks(tx, row.projectId, capacity, Date.parse(input.now)) >= capacity.limit) {
             await tx.task.update({ where: { id: row.id },
               data: taskPatchData(projectCapacityDelay(row.id, row.payloadJson, capacity)) });
             return undefined;
@@ -1880,6 +1886,30 @@ export class PrismaTaskStore implements TaskStore {
         return taskFromRow(claimed);
       }, { isolationLevel: "Serializable" }),
     );
+  }
+
+  async releaseCancelledProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined> {
+    // Advance only the oldest matching project-capacity timer. Keep its attempt
+    // history and any earlier Docker authorization delay intact. A cancelled
+    // waiter or one already being claimed must not stall another release.
+    const [next] = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      WITH released AS (
+        UPDATE "Task" SET "payloadJson" = CASE WHEN "substrateReviewRunId" IS NULL
+          THEN "payloadJson" - 'projectCapacityWait' ELSE "payloadJson" #- '{projectCapacityWait,stoppingOwner}' END
+        WHERE id = ${taskId} AND status = 'CANCELLED'
+          AND "payloadJson"#>>'{projectCapacityWait,stoppingOwner}' = ${runOwner}
+        RETURNING "projectId"
+      )
+      UPDATE "Task" SET "processAfter" = ${now}, "payloadJson" =
+        jsonb_set("payloadJson", '{projectCapacityWait,retryAt}', to_jsonb(${now.toISOString()}::text))
+      WHERE id = (
+        SELECT t.id FROM "Task" t JOIN released r ON r."projectId" = t."projectId"
+        WHERE t.status = 'PENDING' AND t."processAfter" > ${now}
+          AND t."payloadJson"#>>'{projectCapacityWait,taskId}' = t.id
+          AND t."payloadJson"#>>'{projectCapacityWait,retryAt}' = to_char(t."processAfter", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        ORDER BY t."createdAt", t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
+      ) RETURNING id`);
+    return next?.id;
   }
 
   async listRecoverableProcessTasks(now: string): Promise<Task[]> {

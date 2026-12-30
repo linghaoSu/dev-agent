@@ -219,7 +219,7 @@ export async function claimPrivateQuestion(db: QuestionDb, taskId: string, capac
         AND "startedAt" IS NULL AND "runOwner" IS NULL AND "runClaimUntil" IS NULL
         AND ("processAfter" IS NULL OR "processAfter" <= (clock_timestamp() AT TIME ZONE 'UTC'))`);
     if (!row) return false;
-    const running = await tx.task.count({ where: runningProjectTasks(row.projectId, capacity) });
+    const running = await runningProjectTasks(tx, row.projectId, capacity);
     if (running < capacity.limit) return !!claim && (await tx.$executeRaw(claim)) === 1;
 
     // A Docker authorization retry can precede any number of capacity waits.

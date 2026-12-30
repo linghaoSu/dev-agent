@@ -36,6 +36,7 @@ import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession,
 import { assertReviewBrowserAllowed, resolveVisualReview, reviewBrowserOffAtClaim, visualReviewNote } from "./review-visual-verification.ts";
 import { pinVisualReview } from "./runtime/substrate/visual-review.ts";
 import { isPublicMergeRequestAsk, isPinnedSubstratePrivateQuestion, isPinnedSubstrateReview, isWaitingForSubstrateWorker, projectCapacityWaitAttempts, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
+import { LIMITED_RUN_PREFIX, PROCESS_TASK_CLAIM_TIMEOUT_MS } from "./project-capacity.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
 import type { SubstrateReviewGateway } from "./runtime/substrate/review-receipt.ts";
 import { nativeViewInputFiles, nativeViewInputsPath, nativeViewRoundRunner } from "./runtime/substrate/view-round-runner.ts";
@@ -210,7 +211,6 @@ const SUBSTRATE_DETACHED_RETRY_MS = 1_000;
 const SUBSTRATE_RECOVERY_RETRY_MS = 30_000;
 // Leave time to persist the next retry or the completed write after a slow GitLab call.
 export const WORKER_DRAIN_TIMEOUT_MS = REPORT_WRITEBACK_TIMEOUT_MS + 5_000;
-const PROCESS_TASK_CLAIM_TIMEOUT_MS = 30 * 60_000;
 /** How long a write task waits for its actor to complete OAuth before auto-cancelling. */
 const ACTOR_OAUTH_WAIT_MS = 15 * 60_000;
 const ACTOR_OAUTH_RETRY_MS = 30_000;
@@ -952,7 +952,7 @@ export class Worker {
     const projectCapacity = this.projectCapacity(task, now);
     const runningTask = await this.store.claimProcessTask({
       taskId: task.id,
-      runOwner: processTaskRunOwner(),
+      runOwner: (projectCapacity ? LIMITED_RUN_PREFIX : "") + processTaskRunOwner(),
       claimUntil: new Date(now.getTime() + PROCESS_TASK_CLAIM_TIMEOUT_MS).toISOString(),
       workerPhase: "PREPARING",
       preserveDockerRetainedPhase: retainedDocker,
@@ -3597,17 +3597,28 @@ export class Worker {
     } finally {
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
-      if (!state.dockerRetainedWorkspaceStopped && (state.dockerWorkspaceExitProof === "unconfirmed" || workspaceExecutionUnconfirmed ||
-          (workspaceExecutionStarted && !state.reviewViewSnapshot && runnerAbortController.signal.aborted && state.dockerWorkspaceExitProof !== "confirmed"))) {
-        state.releaseDockerMrWorkspace = undefined;
-      }
+      const unconfirmed = !state.dockerRetainedWorkspaceStopped && (state.dockerWorkspaceExitProof === "unconfirmed" || workspaceExecutionUnconfirmed ||
+        (workspaceExecutionStarted && !state.reviewViewSnapshot && runnerAbortController.signal.aborted && state.dockerWorkspaceExitProof !== "confirmed"));
+      if (unconfirmed) state.releaseDockerMrWorkspace = undefined;
       if (!admitted.substrateReview && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
         await this.dockerTaskRuntime.releaseTerminalReviewReceipt(taskId, runOwner).catch(() => undefined);
       }
       // finalizeRun returns true where the original finally body returned early; returning here keeps that early
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
       const finishedTask = activeRun?.executionTask ?? activeRun?.runnableTask ?? task;
-      if (await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat, finishedTask, runStartedAt)) return;
+      const suppress = await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat, finishedTask, runStartedAt);
+      if (runOwner.startsWith(LIMITED_RUN_PREFIX) && !unconfirmed) {
+        try {
+          const next = await this.store.releaseCancelledProjectSlot(taskId, runOwner, new Date());
+          // A positive delay advances a pending in-memory timer and gives BullMQ
+          // a distinct job ID even if the previous delivery has not yet returned.
+          if (next && !this.shuttingDown) await this.preparation.enqueueTask?.(next, { delayMs: 1 });
+        } catch {
+          // The saved expiry and the original retry timer survive lost notifications.
+          await this.store.addLog(taskId, "system", "Project capacity handoff deferred to reconciliation").catch(() => undefined);
+        }
+      }
+      if (suppress) return;
     }
   }
 

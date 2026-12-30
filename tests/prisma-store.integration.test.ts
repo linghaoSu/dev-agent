@@ -27,6 +27,7 @@ import { createRouteAccess } from "../apps/server/src/http/route-access.ts";
 import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
 import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
+import { LIMITED_RUN_PREFIX } from "../apps/server/src/project-capacity.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { attachReservedPlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
@@ -2830,6 +2831,53 @@ describePrisma("Cursor enum removal migration", () => {
 });
 
 describePrisma("process route and lease", () => {
+  it.each([false, true])("holds a cancelled worker's slot through exit and wakes exactly one waiter (native=%s)", async native => {
+    const db = await freshPrismaClient();
+    const first = new PrismaTaskStore(db);
+    const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
+    const active = await first.createTask(createReviewInput({ dedupeSuffix: "active" }));
+    const next = await first.createTask(createReviewInput({ dedupeSuffix: "next" }));
+    const other = await first.createTask(createReviewInput({ project: { id: 999, pathWithNamespace: "synthetic/other" } }));
+    const owner = LIMITED_RUN_PREFIX + "first";
+    const start = Date.now();
+    const claim = (taskId: string, runOwner: string, ms: number) => ({
+      taskId, runOwner, workerPhase: "EXECUTING" as const, substrateReview: native,
+      now: new Date(start + ms).toISOString(), claimUntil: new Date(start + ms + 60_000).toISOString(),
+      projectCapacity: { limit: 1, excludedTriggers: [], attempts: 1, retryAt: new Date(start + ms + 30_000).toISOString() },
+    });
+    expect(await first.claimProcessTask(claim(active.id, owner, 0))).toBeDefined();
+    if (native) {
+      await new PrismaActorRunStore(db).reserve({ taskId: active.id, runId: active.id,
+        actor: { atespace: "ci", name: "capacity-actor" }, actorTemplate: { atespace: "ci", name: "capacity" },
+        planHash: "plan", templateVersion: "v1", targetSha: "head" });
+      await db.substrateActorRun.update({ where: { runId: active.id }, data: { state: "cleanup" } });
+      await db.$executeRawUnsafe('UPDATE "Task" SET "substrateReviewRunId" = id WHERE id = $1', active.id);
+      expect((await first.cancelMergeRequestReviewTask({ taskId: active.id, completedAt: new Date().toISOString() })).cancelled).toBe(true);
+    } else {
+      expect(await cancelTaskIfActive(active.id, first)).toBe(true);
+    }
+    const cancelled = (await second.getTask(active.id))!;
+    expect(cancelled.runOwner).toBeUndefined();
+    expect(cancelled.runClaimUntil).toBeUndefined();
+    expect(await second.claimProcessTask(claim(next.id, "while-stopping", 10))).toBeUndefined();
+    expect(await second.claimProcessTask(claim(other.id, "other", 10))).toBeDefined();
+    const exit = new Date(start + 20);
+    expect(await second.releaseCancelledProjectSlot(active.id, "old-owner", exit)).toBeUndefined();
+    expect(await first.releaseCancelledProjectSlot(active.id, owner, exit)).toBe(next.id);
+    expect(await first.releaseCancelledProjectSlot(active.id, owner, exit)).toBeUndefined();
+    expect((await second.getTask(next.id))?.processAfter).toBe(exit.toISOString());
+    if (native) {
+      // The native observer has returned, but the reaper still owns the Actor.
+      expect(await second.claimProcessTask(claim(next.id, "during-cleanup", 20))).toBeUndefined();
+      await db.substrateActorRun.update({ where: { runId: active.id }, data: { state: "released" } });
+    }
+    const due = native ? 30_020 : 20;
+    const claims = await Promise.all([first.claimProcessTask(claim(next.id, "one", due)),
+      second.claimProcessTask(claim(next.id, "duplicate", due))]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect((await first.getTask(active.id))?.status).toBe("CANCELLED");
+  });
+
   it.each([false, true])("serializes project admission across workers and changes only an unclaimed route (native=%s)", async native => {
     const first = new PrismaTaskStore(await freshPrismaClient());
     const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));

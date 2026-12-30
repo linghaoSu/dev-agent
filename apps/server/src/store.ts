@@ -1,6 +1,6 @@
 import { exhausted } from "./credential-quota.ts";
 import { completedModelRequestDetail } from "./model-request.ts";
-import { projectCapacityDelay, type ProjectCapacity } from "./project-capacity.ts";
+import { projectCapacityDelay, projectStopPatch, type ProjectCapacity } from "./project-capacity.ts";
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import type { VisualRules } from "./review-visual-verification.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
@@ -10,7 +10,7 @@ import type { DockerLiveTurnNoteInput } from "./runtime/docker/live-question-not
 import { isDeepStrictEqual } from "node:util";
 import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
 import { publicMrQuestionDedupeSuffix, publicMrQuestionFromTask } from "./review-question/public-task.ts";
-import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, PROJECT_CAPACITY_WAIT_KEY, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
+import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, PROJECT_CAPACITY_WAIT_KEY, projectCapacityWaitAttempts, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
 import { isReportFailureStatus } from "./worker-support/report-status.ts";
 import { taskPromptLanguage } from "./prompt-language.ts";
 import { taskAddonVersion, type AddonVersionPin } from "./addon-pilot.ts";
@@ -2853,6 +2853,8 @@ export interface TaskQueueStore {
   checkpointRunnerExecution(input: CheckpointRunnerExecutionInput): Promise<Task | undefined>;
   claimStatusNoteCreation(id: string, reportClaim?: StatusNoteReportClaim): Promise<Task | undefined>;
   claimProcessTask(input: ClaimProcessTaskInput): Promise<Task | undefined>;
+  /** Return one delayed task made eligible by this cancelled execution's exit. */
+  releaseCancelledProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined>;
   listRecoverableProcessTasks(now: string): Promise<Task[]>;
   /** Every PENDING or RUNNING task, oldest first, whatever its claim (read-only; the startup warning about AX tasks left without AX reads it). */
   listUnfinishedTasks(): Promise<Task[]>;
@@ -3726,11 +3728,14 @@ export class InMemoryStore implements TaskStore {
     });
   }
 
-  async updateTask(id: string, patch: UpdateTaskPatch): Promise<Task> {
-    const task = this.requireTask(id);
-    const next = { ...task, ...patch };
-    this.tasks.set(id, next);
+  private applyTaskPatch(task: Task, patch: UpdateTaskPatch): Task {
+    const next = { ...task, ...patch, ...(patch.status === "CANCELLED" && projectStopPatch(task)) };
+    this.tasks.set(task.id, next);
     return next;
+  }
+
+  async updateTask(id: string, patch: UpdateTaskPatch): Promise<Task> {
+    return this.applyTaskPatch(this.requireTask(id), patch);
   }
 
   async updateTaskIfStatus(id: string, status: Task["status"], patch: UpdateTaskPatch): Promise<Task | undefined> {
@@ -3738,9 +3743,7 @@ export class InMemoryStore implements TaskStore {
     if (!task || task.status !== status) {
       return undefined;
     }
-    const next = { ...task, ...patch };
-    this.tasks.set(id, next);
-    return next;
+    return this.applyTaskPatch(task, patch);
   }
 
   async setTaskPayloadKeyIfStatus(input: SetTaskPayloadKeyIfStatusInput): Promise<Task | undefined> {
@@ -3775,9 +3778,7 @@ export class InMemoryStore implements TaskStore {
     if (!task || task.status !== status || task.runOwner !== runOwner) {
       return undefined;
     }
-    const next = { ...task, ...patch };
-    this.tasks.set(id, next);
-    return next;
+    return this.applyTaskPatch(task, patch);
   }
 
   async recordDockerRetainedExecution(input: DockerRetainedExecutionIntent): Promise<boolean> {
@@ -3840,9 +3841,11 @@ export class InMemoryStore implements TaskStore {
     if (!route) return undefined;
     const capacity = input.projectCapacity;
     if (capacity && task.status === "PENDING") {
-      const running = [...this.tasks.values()].filter(other =>
-        other.status === "RUNNING" && other.project.id === task.project.id &&
-        !capacity.excludedTriggers.includes(other.trigger));
+      const running = [...this.tasks.values()].filter(other => {
+        if (other.project.id !== task.project.id || capacity.excludedTriggers.includes(other.trigger)) return false;
+        const wait = (other.payload as Record<string, { stoppingUntil?: number }> | undefined)?.[PROJECT_CAPACITY_WAIT_KEY];
+        return other.status === "RUNNING" || (other.status === "CANCELLED" && (wait?.stoppingUntil ?? 0) > Date.parse(input.now));
+      });
       if (running.length >= capacity.limit) {
         this.tasks.set(task.id, { ...task, ...projectCapacityDelay(task.id, task.payload, capacity) });
         return undefined;
@@ -3864,6 +3867,24 @@ export class InMemoryStore implements TaskStore {
     };
     this.tasks.set(task.id, next);
     return next;
+  }
+
+  async releaseCancelledProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined> {
+    const task = this.tasks.get(taskId);
+    const payload = task?.payload as Record<string, { stoppingOwner?: string }> | undefined;
+    if (task?.status !== "CANCELLED" || payload?.[PROJECT_CAPACITY_WAIT_KEY]?.stoppingOwner !== runOwner) return;
+    const cleaned = { ...payload };
+    delete cleaned[PROJECT_CAPACITY_WAIT_KEY];
+    this.tasks.set(taskId, { ...task, payload: cleaned });
+    const retryAt = now.toISOString();
+    const waiting = [...this.tasks.values()].filter(row => row.project.id === task.project.id &&
+      projectCapacityWaitAttempts(row) && row.processAfter! > retryAt)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))[0];
+    if (!waiting) return;
+    const data = waiting.payload as Record<string, object>;
+    this.tasks.set(waiting.id, { ...waiting, processAfter: retryAt,
+      payload: { ...data, [PROJECT_CAPACITY_WAIT_KEY]: { ...data[PROJECT_CAPACITY_WAIT_KEY], retryAt } } });
+    return waiting.id;
   }
 
   async listRecoverableProcessTasks(now: string): Promise<Task[]> {

@@ -87,12 +87,15 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
     row.status === "PENDING" && !row.startedAt && !row.runOwner && projectCapacityWaitAttempts(row));
   const running = (id: string) => wait(id, "live guest", row => row.status === "RUNNING" && active.has(id));
   let claimReleasedMs: number | undefined;
+  let duringStop: (() => Promise<void>) | undefined;
+  let blockedRetryMs: number | undefined;
   const runner = {
     async cancelTask(id: string) {
       // cancelTaskIfActive has committed CANCELLED and cleared the run owner.
       claimReleasedMs = elapsed();
       const stop = active.get(id);
       assert(stop, "expected cancellation of a live guest");
+      await duringStop?.();
       stop(true);
       await wait(id, "guest removed", row => row.status === "CANCELLED" && observers.get(id)?.removed);
     },
@@ -312,6 +315,21 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
       assert.equal(active.size, 2);
     }
     assert.equal((await store.getTask(first))?.status, "RUNNING");
+    if (capped) {
+      // Force a real retry by the other consumer between revocation and guest
+      // exit. A fast teardown must not accidentally make the race pass.
+      duringStop = async () => {
+        const previous = projectCapacityWaitAttempts(await deferred(sibling));
+        await wait(sibling, "retry while stopping", row => {
+          assert.equal(row.status, "PENDING");
+          assert(!row.startedAt && !row.runOwner);
+          return projectCapacityWaitAttempts(row) > previous;
+        });
+        blockedRetryMs = elapsed();
+        assert(!observers.get(first)!.removed);
+        assert.deepEqual(dispatchOrder, [first, other]);
+      };
+    }
     const requestedMs = elapsed();
     assert(await cancelTaskIfActive(first, store, "Cancel live guest", queue, undefined, runner));
     const acknowledgedMs = elapsed();
@@ -338,8 +356,12 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
     const nextId = (capped ? [sibling, ...asks] : [other]).sort((a, b) =>
       observers.get(a)!.dispatchMs - observers.get(b)!.dispatchMs)[0]!;
     const next = observers.get(nextId)!;
+    if (capped) {
+      assert(blockedRetryMs !== undefined && claimReleasedMs <= blockedRetryMs && blockedRetryMs <= removedMs);
+      assert(next.dispatchMs >= removedMs);
+    }
     assert(next.dispatchMs >= requestedMs && next.liveMs >= next.dispatchMs);
-    const handoff = { requestedMs, claimReleasedMs, removedMs, acknowledgedMs, nextId,
+    const handoff = { requestedMs, claimReleasedMs, blockedRetryMs, removedMs, acknowledgedMs, nextId,
       nextDispatchMs: next.dispatchMs, nextLiveMs: next.liveMs, requestToReleaseMs: claimReleasedMs - requestedMs,
       releaseToRemovalMs: removedMs - claimReleasedMs, removalToNextLiveMs: next.liveMs - removedMs };
     return { ...metadata, peakLargeProject: peak, reviewers, pendingReviewers, timings, queuedCancellation, handoff,
