@@ -15,7 +15,7 @@ import type { AgentRunner } from "../../packages/runner/src/agent-runner.ts";
 import type { Task } from "../../packages/shared/src/types.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { limits, sandboxes } from "./sandboxes.mts";
-import { createWorkload, publishedQuestions, questionReaders } from "./workload.ts";
+import { createWorkload, publishedQuestions, questionReaders, triggerActor } from "./workload.ts";
 
 const { RUNNER_TEMP: root, REDIS_URL: redisUrl, CAPACITY_IMAGE: image } = process.env;
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -34,15 +34,23 @@ const store = stores[0]!;
 const pool = await sandboxes(backend, clients[0]!, image);
 const dockerPool = native ? await sandboxes("docker", clients[0]!, image) : pool;
 
-async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-to-substrate" | "substrate-to-docker") {
+function distribution(waits: number[]) {
+  waits.sort((a, b) => a - b);
+  // Nearest rank, as in queue.mts. On these small samples P95 is the maximum.
+  const p = (fraction: number) => waits[Math.ceil(waits.length * fraction) - 1];
+  return { samples: waits.length, p50Ms: p(.5), p95Ms: p(.95), maxMs: waits.at(-1) };
+}
+
+async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-to-substrate" | "substrate-to-docker",
+  sample?: { round: number; cancel: boolean; iid: number }) {
   const capped = mode !== "baseline";
   const interleaved = mode === "interleaved";
   const from = mode === "docker-to-substrate" ? "docker" : backend;
   const to = mode === "substrate-to-docker" ? "docker" : backend;
   const switching = from !== to;
   const holdMs = [450, 20] as const;
-  const iid = switching ? (from === "docker" ? 50_000 : 60_000)
-    : (native ? 40_000 : 30_000) + (interleaved ? 200 : capped ? 100 : 0);
+  const iid = sample?.iid ?? (switching ? (from === "docker" ? 50_000 : 60_000)
+    : (native ? 40_000 : 30_000) + (interleaved ? 200 : capped ? 100 : 0));
   const name = "paired-" + randomUUID();
   const originalFetch = globalThis.fetch;
   // Both consumers are in this process. Time cancellation, teardown and handoff
@@ -77,7 +85,8 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
     for (;;) {
       if (errors.length) throw errors[0];
       const row = await store.getTask(id);
-      assert(row && ["RUNNING", "PENDING", "COMPLETED", "CANCELLED"].includes(row.status) && !deadline.aborted,
+      const outcome = stage === "fairness outcome" && row?.completedAt;
+      assert(row && (outcome || ["RUNNING", "PENDING", "COMPLETED", "CANCELLED"].includes(row.status)) && !deadline.aborted,
         [backend, stage, id, row?.status, row?.workerPhase, row?.reportStatus, row?.errorMessage].join(" "));
       if (predicate(row)) return row;
       await sleep(40);
@@ -178,6 +187,66 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
     };
     const metadata = { source: process.env.GITHUB_SHA, backend, image, limits, consumers: 2,
       execution: "synthetic workload in a fresh sandbox", store: "postgresql", queue: "redis", projectLimit: capped ? 1 : null };
+    const ask = async (offset: number) => {
+      const input = question(iid + offset);
+      const { task, created } = await store.tryCreateTask(input);
+      assert(created);
+      assert.equal(task.triggerActor?.gitlabUserId, triggerActor.gitlabUserId);
+      assert.equal((await store.tryCreateTask(input)).task.id, task.id);
+      await enqueueWithQueuedStatusNote(task.id, queue, store, reporter);
+      return task.id;
+    };
+    if (sample) {
+      const submittedMs = elapsed();
+      const long = (await note(1, 7)).taskId;
+      await running(long);
+      const arrivals = [{ id: long, role: "long", atMs: submittedMs }];
+      const start = elapsed();
+      const order = ["ask", "other-first", "ask", "same-first", "ask", "other-first", "ask"];
+      for (const [index, role] of order.entries()) {
+        await sleep(Math.max(0, start + index * 100 - elapsed()));
+        const atMs = elapsed(), offset = 10 + index;
+        const other = role === "other-first";
+        const id = role === "ask" ? await ask(offset) : (await note(offset, other ? 22 : 8, other ? 22 : 11, iid + offset)).taskId;
+        arrivals.push({ id, role, atMs });
+      }
+      const releaseRequestedMs = elapsed();
+      if (sample.cancel) assert(await cancelTaskIfActive(long, store, "Cancel long review", queue, undefined, runner));
+      else active.get(long)!(false);
+      const timings = await Promise.all(arrivals.map(async ({ id, role, atMs }) => {
+        const task = await wait(id, "fairness outcome", row => row.completedAt &&
+          (row.status !== "COMPLETED" || row.reportStatus === "REPORTED"));
+        const guest = observers.get(id);
+        if (guest) assert.equal(isPinnedSubstrateReview(task), native);
+        const started = task.startedAt && Date.parse(task.startedAt);
+        return { id, role, atMs, project: task.project.id, user: task.triggerActor?.gitlabUserId, status: task.status, dispatch: dispatchOrder.indexOf(id),
+          queueMs: started ? started - Date.parse(task.createdAt) : null,
+          executionMs: started ? Date.parse(task.completedAt!) - started : null, guest,
+          cleaned: !!guest?.removed && !task.runOwner && !task.runClaimUntil };
+      }));
+      const groups = ["other-first", "same-first", "ask"].map(role => {
+        const rows = timings.filter(row => row.role === role);
+        const waits = rows.map(row => row.queueMs).filter(ms => ms !== null);
+        const overtakes = role === "ask" ? undefined : rows.map(row => timings.slice(timings.indexOf(row) + 1).filter(later =>
+          later.role === "ask" && later.dispatch >= 0 && later.dispatch < row.dispatch).length);
+        return { role, waits, ...distribution([...waits]), overtakes };
+      });
+      if (sample.cancel) assert.equal(timings[0]!.status, "CANCELLED");
+      const expected = timings.filter(row => !sample.cancel || row.id !== long);
+      const failures = expected.filter(row => row.status !== "COMPLETED").length;
+      const clean = !large && !errors.length && timings.every(row => row.cleaned && row.guest?.rounds) &&
+        new Set(timings.map(row => row.guest?.uid)).size === arrivals.length;
+      const summary = { backend, mode, round: sample.round, cancel: sample.cancel, groups,
+        peakLargeProject: peak, failures, failureRate: failures / expected.length, clean };
+      const result = { ...metadata, ...summary, start, releaseRequestedMs, timings };
+      const file = [backend, "fairness", mode, sample.cancel ? "cancel" : "normal", sample.round].join("-");
+      await writeFile(root + "/capacity/" + file + ".json", JSON.stringify(result, null, 2));
+      console.log(JSON.stringify(summary));
+      assert.equal(failures, 0);
+      assert(clean);
+      if (capped) assert.equal(peak, 1);
+      return result;
+    }
     const replay = async (target: typeof queue, roles: Map<string, string>) => {
       for (const id of roles.keys()) await target.enqueue(id, { delayMs: 50 });
       const timings = [];
@@ -253,11 +322,9 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
       assert.equal(large, 0);
       assert.equal(errors.length, 0);
       const projects = [11, 22].map(project => {
-        const waits = timings.filter(row => row.project === project).map(row => row.queueMs).sort((a, b) => a - b);
+        const waits = timings.filter(row => row.project === project).map(row => row.queueMs);
         assert.equal(waits.length, 5);
-        // Nearest rank, as in queue.mts. On this small sample P95 is the maximum.
-        const p = (fraction: number) => waits[Math.ceil(waits.length * fraction) - 1];
-        return { project, samples: waits.length, p50Ms: p(.5), p95Ms: p(.95), maxMs: waits.at(-1) };
+        return { project, ...distribution(waits) };
       });
       return { ...metadata, holdMs, projects, timings, allStartedWithinSample: true };
     }
@@ -288,14 +355,7 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
       queued = (await note(4, 9, 11, iid, "c".repeat(40))).taskId;
       assert.notEqual(queued, first);
       await deferred(queued);
-      for (let index = 0; index < 3; index++) {
-        const input = question(iid + 10 + index);
-        const { task, created } = await store.tryCreateTask(input);
-        assert(created);
-        assert.equal((await store.tryCreateTask(input)).task.id, task.id);
-        asks.push(task.id);
-        await enqueueWithQueuedStatusNote(task.id, queue, store, reporter);
-      }
+      for (let index = 0; index < 3; index++) asks.push(await ask(10 + index));
       await Promise.all(asks.map(deferred));
     } else await running(sibling);
 
@@ -391,6 +451,15 @@ try {
     const file = mode.includes("-to-") ? mode : backend + "-" + mode;
     await writeFile(root + "/capacity/" + file + ".json", JSON.stringify(result, null, 2));
     console.log(JSON.stringify(result));
+  }
+  let iid = native ? 80_000 : 70_000;
+  for (let round = 1; round <= 5; round++) {
+    for (const cancel of [false, true]) {
+      for (const mode of round % 2 ? ["baseline", "limited"] as const : ["limited", "baseline"] as const) {
+        iid += 100;
+        await scenario(mode, { round, cancel, iid });
+      }
+    }
   }
 } finally {
   try { await Promise.all([...new Set([pool, dockerPool])].map(entry => entry.close())); }
