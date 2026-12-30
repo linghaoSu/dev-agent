@@ -153,10 +153,10 @@ export async function sandboxes(backend: "docker" | "substrate", db: PrismaClien
         }
         assert.equal(run.progress.state, "running");
         const actor = await control.getActor(run.actor, signal);
-        assert(actor?.metadata.uid && actor.metadata.uid === run.progress.actorUid);
+        assert(actor?.metadata.uid && actor.metadata.uid === run.progress.actorUid, "native Actor owner mismatch");
         assert.equal(actor.actorTemplate.name, template.name);
         assert.equal(actor.status.state, 2);
-        assert(actor.status.workerAssignment?.workerPodUid);
+        assert(actor.status.workerAssignment?.workerPodUid, "native Actor lacks a Worker assignment");
         const target = run.actor.atespace + "/" + run.actor.name;
         return { uid: actor.metadata.uid, assignment: actor.status.workerAssignment,
           read: await guest({ port: 18443, router, target }, taskId, kind), remove };

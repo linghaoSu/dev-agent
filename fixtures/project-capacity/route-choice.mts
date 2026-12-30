@@ -74,10 +74,11 @@ async function execute(key: string, kind: WorkKind, backend: Backend, plan?: Act
     ], { timeout: 15_000 })).stdout);
     const pool = await read("workerpools.ate.dev/" + workerPool);
     const pod = await read("pod/" + workerPod);
-    assert.equal(pod.metadata.uid, workerPodUid);
-    assert.equal(pod.metadata.labels["ate.dev/worker-pool"], workerPool);
-    assert.equal(pool.spec.sandboxClass ?? "gvisor", "gvisor");
-    assert(pod.status.containerStatuses.some((c: { name: string; ready: boolean }) => c.name === "ateom" && c.ready));
+    assert.equal(pod.metadata.uid, workerPodUid, "Actor assignment refers to a different Worker Pod");
+    assert.equal(pod.metadata.labels["ate.dev/worker-pool"], workerPool, "Actor assignment and Worker Pool disagree");
+    assert.equal(pool.spec.sandboxClass ?? "gvisor", "gvisor", "expected a gVisor Worker Pool");
+    assert(pod.status.conditions.some((c: { type: string; status: string }) => c.type === "Ready" && c.status === "True"),
+      "assigned Worker Pod is not ready");
     guests.get(key)!.workerPodUid = workerPodUid;
   }
   assert.equal(Boolean(guests.get(key)!.workerPodUid), backend === "substrate");
@@ -119,7 +120,11 @@ async function native(plan: ActorRunPlan, _signal?: AbortSignal, checkOwner?: ()
   assert.equal(runId, taskId);
   assert.equal(targetSha, head);
   const task = (await store.getTask(taskId))!;
-  const { output, bundle } = await execute(taskId, role(task), "substrate", plan, checkOwner);
+  const { output, bundle } = await execute(taskId, role(task), "substrate", plan, checkOwner).catch(error => {
+    // Worker logs retain the public failure only. Keep fixture frames without request bodies.
+    if (error instanceof Error) console.error(error.stack?.split("\n").filter(line => /^\s+at /.test(line)).slice(0, 12));
+    throw error;
+  });
   const run = (await runs.get(runId))!;
   const actor = { ...run.actor, uid: guests.get(taskId)!.uid };
   assert.equal(run.progress.actorUid, actor.uid);
@@ -191,6 +196,10 @@ async function verify(id: string, expected: Backend) {
   const { execution } = ok.json().task;
   assert.equal(execution.runId, guest.receipt!.runId);
   if (task.trigger === "ISSUE_ASSIGNED_PLAN") assert.deepEqual(execution.effect, { stage: "generated", source: "plan" });
+  if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
+    assert.equal(execution.effect.stage, "pushed");
+    assert.equal(execution.effect.headSha, drafts.get(task.project.id)?.sha);
+  }
   return { task, route, execution, expectedStatus: ok.statusCode, oppositeStatus: wrong.statusCode };
 }
 
