@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import type { PrismaTaskStoreTransactionClient } from "./prisma-store.ts";
 import { isPinnedSubstrateReview, PROJECT_CAPACITY_WAIT_KEY } from "./runner-route.ts";
 import type { TaskStore } from "./store.ts";
+import type { TaskQueueAdapter } from "./task-queue.ts";
 import type { TransactionRetryPolicy } from "./transaction-retry.ts";
 
 export interface ProjectCapacity {
@@ -16,6 +17,12 @@ export interface ProjectCapacity {
 // Only a worker that will release the slot on exit may leave one behind.
 export const LIMITED_RUN_PREFIX = "limited:";
 export const PROCESS_TASK_CLAIM_TIMEOUT_MS = 30 * 60_000;
+
+export async function enqueueProjectSlot(next: string | undefined, enqueue?: TaskQueueAdapter["enqueue"]) {
+  // Advance an in-memory timer and give BullMQ a distinct job ID even when
+  // the previous delivery has not returned yet.
+  if (next) await enqueue?.(next, { delayMs: 1, projectSlotHandoff: true });
+}
 
 /** Cancellation revokes the business lease immediately. Keep only its original
  * expiry and identity for capacity accounting while the old execution exits. */

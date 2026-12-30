@@ -27,7 +27,7 @@ import { createRouteAccess } from "../apps/server/src/http/route-access.ts";
 import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
 import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
-import { cancelledProjectSlot, LIMITED_RUN_PREFIX } from "../apps/server/src/project-capacity.ts";
+import { cancelledProjectSlot, enqueueProjectSlot, LIMITED_RUN_PREFIX } from "../apps/server/src/project-capacity.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { attachReservedPlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
@@ -2866,7 +2866,8 @@ describePrisma("process route and lease", () => {
     expect((await store.getTask(oldest))?.processAfter).toBe(at(35_000));
   });
 
-  it.each([false, true])("holds a cancelled worker's slot through exit and wakes exactly one waiter (native=%s)", async native => {
+  it.each(["docker", "worker-first", "actor-first"])("holds a cancelled worker's slot through exit and wakes exactly one waiter (%s)", async order => {
+    const native = order !== "docker";
     const db = await freshPrismaClient();
     const first = new PrismaTaskStore(db);
     const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
@@ -2898,24 +2899,50 @@ describePrisma("process route and lease", () => {
     expect(await cancelledProjectSlot(second, cancelled, start + 10)).toEqual(held);
     expect(await second.claimProcessTask(claim(next.id, "while-stopping", 10))).toBeUndefined();
     expect(await second.claimProcessTask(claim(other.id, "other", 10))).toBeDefined();
+    const enqueue = vi.fn(async () => undefined);
     const exit = new Date(start + 20);
-    expect(await second.releaseProjectSlot(active.id, "old-owner", exit)).toBeUndefined();
-    expect(await first.releaseProjectSlot(active.id, owner, exit)).toBe(next.id);
-    expect(await first.releaseProjectSlot(active.id, owner, exit)).toBeUndefined();
-    expect((await second.getTask(next.id))?.processAfter).toBe(exit.toISOString());
-    const stopped = (await second.getTask(active.id))!;
-    const releasedAt = native ? new Date(start + 40) : exit;
-    if (native) {
-      // The native observer has returned, but the reaper still owns the Actor.
-      expect(await cancelledProjectSlot(second, stopped, exit.getTime())).toEqual(held);
-      expect(await second.claimProcessTask(claim(next.id, "during-cleanup", 20))).toBeUndefined();
-      await db.substrateActorRun.update({ where: { runId: active.id }, data: { state: "released", updatedAt: releasedAt } });
+    const actorExit = new Date(start + (order === "actor-first" ? 15 : 40));
+    const sweep = createSubstrateActorSweep(db, {
+      async cleanup(runId) {
+        await db.substrateActorRun.update({ where: { runId }, data: { state: "released", updatedAt: actorExit } });
+        return new PrismaActorRunStore(db).get(runId);
+      },
+    }, "ci", vi.fn(), async (taskId, runId) => {
+      await enqueueProjectSlot(await second.releaseActorProjectSlot(taskId, runId, actorExit), enqueue);
+    });
+    if (order === "actor-first") {
+      await sweep(new AbortController().signal);
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(await cancelledProjectSlot(second, cancelled, actorExit.getTime())).toEqual(held);
     }
+    expect(await second.releaseProjectSlot(active.id, "old-owner", exit)).toBeUndefined();
+    await enqueueProjectSlot(await first.releaseProjectSlot(active.id, owner, exit), enqueue);
+    expect(await first.releaseProjectSlot(active.id, owner, exit)).toBeUndefined();
+    const stopped = (await second.getTask(active.id))!;
+    if (order === "worker-first") {
+      // Do not spend the wakeup while the reaper still owns the Actor.
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(await cancelledProjectSlot(second, stopped, exit.getTime())).toEqual(held);
+      expect((await second.getTask(next.id))?.processAfter).toBe(new Date(start + 30_010).toISOString());
+      const incoming = await first.createTask(createReviewInput({ dedupeSuffix: "during-cleanup" }));
+      expect(await first.claimProcessTask(claim(incoming.id, "during-cleanup", 25))).toBeUndefined();
+      expect(await cancelTaskIfActive(incoming.id, first)).toBe(true);
+      await sweep(new AbortController().signal);
+    }
+    const releasedAt = order === "worker-first" ? actorExit : exit;
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledWith(next.id, { delayMs: 1, projectSlotHandoff: true });
+    expect((await second.getTask(next.id))?.processAfter).toBe(releasedAt.toISOString());
     expect(await cancelledProjectSlot(second, stopped, releasedAt.getTime())).toEqual({ state: "released", at: releasedAt.toISOString() });
-    const due = native ? 30_020 : 20;
+    const due = releasedAt.getTime() - start;
     const claims = await Promise.all([first.claimProcessTask(claim(next.id, "one", due)),
       second.claimProcessTask(claim(next.id, "duplicate", due))]);
     expect(claims.filter(Boolean)).toHaveLength(1);
+    if (native) {
+      const later = await first.createTask(createReviewInput({ dedupeSuffix: "later" }));
+      expect(await first.claimProcessTask(claim(later.id, "later-waiter", due + 1))).toBeUndefined();
+      expect(await second.releaseActorProjectSlot(active.id, active.id, new Date(start + due + 2))).toBeUndefined();
+    }
     expect((await first.getTask(active.id))?.status).toBe("CANCELLED");
   });
 

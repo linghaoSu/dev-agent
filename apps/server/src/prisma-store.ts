@@ -1897,33 +1897,39 @@ export class PrismaTaskStore implements TaskStore {
   }
 
   async releaseProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined> {
-    // Advance only the oldest matching project-capacity timer. Keep its attempt
-    // history and any earlier Docker authorization delay intact. Due jobs
-    // already have a delivery, so use this wakeup for a remaining future timer.
     // Normal writeback may have cleared runOwner. Cancellation revokes it
     // immediately and always requires the matching stopping owner instead.
-    const [next] = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    const [next] = await this.prisma.$queryRaw<Array<{ id: string | null; runId: string | null }>>(Prisma.sql`
       WITH stopped AS (
         UPDATE "Task" SET "payloadJson" = jsonb_set("payloadJson" #- '{projectCapacityWait,stoppingOwner}',
           '{projectCapacityWait,workerSettledAt}', to_jsonb(${now.getTime()}::bigint))
         WHERE id = ${taskId} AND status = 'CANCELLED'
           AND "payloadJson"#>>'{projectCapacityWait,stoppingOwner}' = ${runOwner}
-        RETURNING "projectId"
+        RETURNING "projectId", "substrateReviewRunId"
       ), released AS (
-        SELECT "projectId" FROM stopped
+        SELECT "projectId" FROM stopped WHERE "substrateReviewRunId" IS NULL
         UNION ALL
         SELECT "projectId" FROM "Task" WHERE id = ${taskId} AND ("runOwner" IS NULL OR "runOwner" = ${runOwner})
           AND status::text IN ('COMPLETED', 'COMPLETED_WITH_POLICY_VIOLATION', ${Prisma.join(REPORT_FAILURE_STATUSES)})
-      )
-      UPDATE "Task" SET "processAfter" = ${now}, "payloadJson" =
-        jsonb_set("payloadJson", '{projectCapacityWait,retryAt}', to_jsonb(${now.toISOString()}::text))
-      WHERE id = (
-        SELECT t.id FROM "Task" t JOIN released r ON r."projectId" = t."projectId"
-        WHERE t.status = 'PENDING' AND t."processAfter" > ${now}
-          AND t."payloadJson"#>>'{projectCapacityWait,taskId}' = t.id
-          AND t."payloadJson"#>>'{projectCapacityWait,retryAt}' = to_char(t."processAfter", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-        ORDER BY t."createdAt", t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
-      ) RETURNING id`);
+      ), advanced AS (${advanceProjectWaiter(now)})
+      SELECT (SELECT id FROM advanced) AS id, (SELECT "substrateReviewRunId" FROM stopped) AS "runId"`);
+    // Both observers check after committing their own exit. The last one sees
+    // both facts, even when the Worker and the reaper use different servers.
+    return next?.runId ? this.releaseActorProjectSlot(taskId, next.runId, now) : next?.id ?? undefined;
+  }
+
+  async releaseActorProjectSlot(taskId: string, runId: string, now: Date): Promise<string | undefined> {
+    const [next] = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      WITH released AS (
+        UPDATE "Task" t SET "payloadJson" = jsonb_set("payloadJson", '{projectCapacityWait,actorHandoff}', 'true'::jsonb)
+        WHERE t.id = ${taskId} AND t.status = 'CANCELLED' AND t."substrateReviewRunId" = ${runId}
+          AND t."payloadJson"#>>'{projectCapacityWait,workerSettledAt}' IS NOT NULL
+          AND t."payloadJson"#>>'{projectCapacityWait,actorHandoff}' IS NULL
+          AND t."payloadJson"#>'{projectCapacityWait,stoppingUntil}' > to_jsonb(${now.getTime()}::bigint)
+          AND NOT EXISTS (SELECT 1 FROM "SubstrateActorRun" r WHERE r."taskId" = t.id AND r."runId" = ${runId}
+            AND r."sessionId" IS NULL AND r.state <> 'released')
+        RETURNING "projectId"
+      ) ${advanceProjectWaiter(now)}`);
     return next?.id;
   }
 
@@ -6513,6 +6519,21 @@ export class PrismaTaskStore implements TaskStore {
       setTimeout(resolve, ms);
     });
   }
+}
+
+// Advance only the oldest future capacity timer. Already-due jobs have a
+// delivery, and a subsequent Docker authorization delay must remain intact.
+function advanceProjectWaiter(now: Date) {
+  return Prisma.sql`
+    UPDATE "Task" SET "processAfter" = ${now}, "payloadJson" =
+      jsonb_set("payloadJson", '{projectCapacityWait,retryAt}', to_jsonb(${now.toISOString()}::text))
+    WHERE id = (
+      SELECT t.id FROM "Task" t JOIN released r ON r."projectId" = t."projectId"
+      WHERE t.status = 'PENDING' AND t."processAfter" > ${now}
+        AND t."payloadJson"#>>'{projectCapacityWait,taskId}' = t.id
+        AND t."payloadJson"#>>'{projectCapacityWait,retryAt}' = to_char(t."processAfter", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      ORDER BY t."createdAt", t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
+    ) RETURNING id`;
 }
 
 /** Shared database-only finalization. The caller owns the Serializable transaction. */

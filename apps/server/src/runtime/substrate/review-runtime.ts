@@ -382,6 +382,7 @@ export async function loadSubstrateRuntime(input: {
   glabProxyKey?: Buffer;
   globalEgressAllowedHosts?: readonly string[];
   onCleanupError(runId: string): void;
+  onCancelledActorReleased?(taskId: string, runId: string): Promise<void>;
 }) {
   const { cleanup: { atespace, ...connection }, review, additionalReviews = [], scopedMrImplementation,
     session, projectToolRouter, dependencyScan, viewDiff, viewHover } = await readSubstrateDeploymentConfig(input.configFile);
@@ -407,7 +408,8 @@ export async function loadSubstrateRuntime(input: {
     const actors = new SubstrateActorService(runs, control);
     const cacheStore = new SubstrateHoverPreparedCache(input.db);
     const cacheSweep = createSubstrateHoverCacheSweep(cacheStore, control, atespace, input.onCleanupError);
-    const reaper = createSubstrateActorReaper(input.db, actors, atespace, input.onCleanupError, cacheSweep);
+    const reaper = createSubstrateActorReaper(input.db, actors, atespace, input.onCleanupError, cacheSweep,
+      input.onCancelledActorReleased);
     if ((review?.allowMrFixPlan || review?.allowIssuePlan || review?.allowViewExplanation || review?.allowViewGeneration) && review.model.provider !== "codex-native-oauth") {
       throw new Error("Substrate plans and review view explanations require native Codex OAuth");
     }
