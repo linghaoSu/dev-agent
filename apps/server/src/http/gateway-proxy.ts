@@ -525,11 +525,15 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
       if (!entry || !await entry.isActive().catch(() => false)) return reply.code(401).send({ error: "Invalid gateway credential" });
       const withQuota = observeHeaders(fetcher, request, deps.observeQuota, entry.nativeOAuth ? "codex" : "api");
       const body = (request.body as Buffer | undefined) ?? Buffer.alloc(0);
+      const taskOAuth = entry.nativeOAuth && !entry.session;
       const upstream = observeCodexRequests(withQuota, fastify.log, {
         taskId: entry.taskId, gateway: "task_token", recordModelRequest: deps.recordModelRequest,
-        taskBody: entry.nativeOAuth && !entry.session ? body : undefined,
+        taskBody: taskOAuth ? body : undefined,
       });
-      return forwardCodexResponses(request, reply, upstream, entry, new Uint8Array(body));
+      // Cancellation can revoke a task token before its container closes the connection.
+      if (taskOAuth && reply.raw.destroyed) return reply.code(503).send();
+      const lease = taskOAuth ? reviewLeaseSignal(reply, entry) : undefined;
+      return forwardCodexResponses(request, reply, upstream, entry, new Uint8Array(body), lease);
     });
   });
 }
@@ -951,7 +955,11 @@ async function registerReviewApiKeyGateway(fastify: FastifyInstance, deps: Revie
 
 function reviewLeaseSignal(reply: FastifyReply, lease: { isActive(): Promise<boolean> }): AbortSignal {
   const stream = new AbortController();
-  const stop = () => stream.abort();
+  const stop = () => {
+    reply.raw.off("close", stop);
+    reply.raw.off("finish", stop);
+    stream.abort();
+  };
   reply.raw.once("close", stop);
   reply.raw.once("finish", stop);
   void (async () => {
