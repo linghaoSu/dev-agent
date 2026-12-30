@@ -16,17 +16,13 @@ on:
         description: Compare project backend choices with two simultaneous guests
         type: boolean
         default: false
-      simulated:
-        description: Debug fixture with simulated guests only
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 jobs:
   admission:
-    if: ${{ !inputs.route_choice && !inputs.simulated }}
+    if: ${{ !inputs.route_choice }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     services: &queue-services
@@ -112,29 +108,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  simulated:
-    if: ${{ inputs.simulated }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 6
-    services: *queue-services
-    steps:
-      - *checkout
-      - *pnpm
-      - *node
-      - *prepare
-      - name: Check adapters with synthetic guest transports only
-        env: *queue-env
-        run: |
-          pnpm --filter @ci-agent/server exec prisma migrate deploy
-          KUBECONFIG="$RUNNER_TEMP/project-tools.kubeconfig" CAPACITY_IMAGE="simulated@sha256:simulated" pnpm exec tsx fixtures/project-capacity/route-choice.mts
-      - name: Check route claims and worker setup
-        if: ${{ !cancelled() }}
-        run: pnpm exec vitest run tests/runner-route-claim.test.ts tests/runner-route.test.ts tests/substrate-review-dispatch.test.ts tests/worker.test.ts tests/substrate-console-session.test.ts
-      - name: Typecheck the server and route regression
-        if: ${{ !cancelled() }}
-        run: pnpm exec tsc --noEmit
   paired-admission:
-    if: ${{ !inputs.simulated }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     services: *queue-services
@@ -152,6 +126,11 @@ jobs:
       - *pnpm
       - *node
       - *prepare
+      - name: Check route admission and session regressions
+        if: inputs.route_choice
+        run: |
+          pnpm exec tsc --noEmit
+          pnpm exec vitest run tests/runner-route-claim.test.ts tests/runner-route.test.ts tests/substrate-egress-preflight.test.ts tests/substrate-review-dispatch.test.ts tests/worker.test.ts tests/substrate-console-session.test.ts
       - name: Prepare independent stores and pinned Substrate v1.1.0
         env: *queue-env
         run: |

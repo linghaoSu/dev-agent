@@ -1,9 +1,11 @@
 // Two projects share one Worker configuration, store, MR number and Issue number.
 // The launch adapters observe a decision. They do not select a backend.
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { openOwnedTaskSession } from "../../apps/server/src/http/task-session-open.ts";
@@ -13,6 +15,7 @@ import type { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { isPinnedSubstrateReview, savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { PrismaActorRunStore } from "../../apps/server/src/runtime/substrate/actor-run-store.ts";
 import type { ActorRunPlan } from "../../apps/server/src/runtime/substrate/actor-service.ts";
+import { checkReviewEgress } from "../../apps/server/src/runtime/substrate/check-egress.ts";
 import { parseSubstrateDeploymentConfig } from "../../apps/server/src/runtime/substrate/review-config.ts";
 import { SubstrateReviewDispatcher } from "../../apps/server/src/runtime/substrate/review-dispatch.ts";
 import { SubstrateReviewReceipts } from "../../apps/server/src/runtime/substrate/review-receipt.ts";
@@ -34,6 +37,7 @@ assert.equal(process.env.GITHUB_ACTIONS, "true");
 assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
 assert(root && image);
 assert.equal(process.env.KUBECONFIG, root + "/project-tools.kubeconfig");
+assert.equal(process.env.KUBECTL_CONTEXT, "kind-substrate-project-tools");
 assert.match(process.env.DATABASE_URL ?? "", /^postgresql:\/\/postgres:fixture@127\.0\.0\.1:\d+\/capacity_fixture$/);
 const config = { ...loadConfig({
   GITLAB_URL: origin, RUNNER_DOCKER_NETWORK: "none", CODEGRAPH_INIT_ENABLED: "0",
@@ -50,8 +54,9 @@ const pools = { docker: await sandboxes("docker", db, image), substrate: await s
 const actorTemplate = pools.substrate.template!;
 const template = { actorTemplate, atespace: actorTemplate.atespace, templateVersion: image.split("@sha256:")[1]!, rules: [] };
 const rows: unknown[] = [];
+const routes = new Map<Backend, string>();
 const guests = new Map<string, { uid: string; backend: Backend; rounds: number; start: number; end: number;
-  receipt?: ReturnType<typeof observedRun>; remove(): Promise<void> }>();
+  workerPodUid?: string; receipt?: ReturnType<typeof observedRun>; remove(): Promise<void> }>();
 let hold = Promise.withResolvers<void>();
 let paired = Promise.withResolvers<void>();
 let count = 0;
@@ -62,6 +67,20 @@ async function execute(key: string, kind: WorkKind, backend: Backend, plan?: Act
   const guest = await pools[backend].open(key, kind, head, plan, checkOwner);
   const entry = { uid: guest.uid, backend, start: Date.now(), end: 0, rounds: 0, remove: guest.remove };
   guests.set(key, entry);
+  if ("assignment" in guest) {
+    const { workerPod, workerPool, workerNamespace, workerPodUid } = guest.assignment;
+    const read = async (ref: string) => JSON.parse((await promisify(execFile)("kubectl", [
+      "--context=kind-substrate-project-tools", "--namespace", workerNamespace, "get", ref, "-o", "json",
+    ], { timeout: 15_000 })).stdout);
+    const pool = await read("workerpools.ate.dev/" + workerPool);
+    const pod = await read("pod/" + workerPod);
+    assert.equal(pod.metadata.uid, workerPodUid);
+    assert.equal(pod.metadata.labels["ate.dev/worker-pool"], workerPool);
+    assert.equal(pool.spec.sandboxClass ?? "gvisor", "gvisor");
+    assert(pod.status.containerStatuses.some((c: { name: string; ready: boolean }) => c.name === "ateom" && c.ready));
+    guests.get(key)!.workerPodUid = workerPodUid;
+  }
+  assert.equal(Boolean(guests.get(key)!.workerPodUid), backend === "substrate");
   if (++count === 2) paired.resolve();
   assert(count <= 2);
   await hold.promise;
@@ -133,7 +152,14 @@ function settings(initialReviewBackend: Backend) {
   });
 }
 async function worker(initial: Backend) {
-  const review = settings(initial).review!;
+  const deployment = settings(initial);
+  const configured = await checkReviewEgress({}, "routes", { config, settings: deployment });
+  assert(configured.includes("project=11 initial-review=" + initial));
+  assert(configured.includes("issue-plan=substrate issue-implementation=substrate"));
+  assert(configured.includes("native-terminal=enabled") && configured.includes("Unlisted projects use Docker"));
+  assert(!configured.includes("project=22"));
+  routes.set(initial, configured);
+  const review = deployment.review!;
   const substrateReview = new SubstrateReviewDispatcher({
     project: review.project, initialReviewBackend: review.initialReviewBackend, allowIssuePlan: review.allowIssuePlan,
     allowApprovedIssueImplementation: Boolean(review.approvedIssueImplementation), modelProvider: review.model.provider,
@@ -164,6 +190,7 @@ async function verify(id: string, expected: Backend) {
   assert.equal(wrong.statusCode, 409);
   const { execution } = ok.json().task;
   assert.equal(execution.runId, guest.receipt!.runId);
+  if (task.trigger === "ISSUE_ASSIGNED_PLAN") assert.deepEqual(execution.effect, { stage: "generated", source: "plan" });
   return { task, route, execution, expectedStatus: ok.statusCode, oppositeStatus: wrong.statusCode };
 }
 
@@ -277,8 +304,9 @@ async function pair(label: string, tasks: Task[], expectedA: Backend, selected?:
       assert.equal(guest.backend, expected);
       if (switched) await switched.processTask(task.id);
       const receipt = await verify(task.id, expected);
-      const { uid, backend, rounds, start, end } = guest;
+      const { uid, backend, rounds, start, end, workerPodUid } = guest;
       const row = { label, project: task.project.id, task: task.id, trigger: task.trigger, expected,
+        ...(workerPodUid ? { sandbox: "gvisor", workerPodUid } : { sandbox: "docker" }),
         saved: receipt.route, backend, uid, rounds, start, end, execution: receipt.execution,
         expectedStatus: receipt.expectedStatus, oppositeStatus: receipt.oppositeStatus,
         ...(switched && { liveReplay: "same-owner", completedReplay: "single-receipt" }),
@@ -358,7 +386,7 @@ try {
   }
   assert.notEqual(drafts.get(11)!.sha, drafts.get(22)!.sha);
   await writeFile(root + "/capacity/route-choice.json", JSON.stringify({
-    source: process.env.GITHUB_SHA, image, projects: ids, initialReview: ["substrate", "docker"],
+    source: process.env.GITHUB_SHA, image, projects: ids, routes: Object.fromEntries(routes), initialReview: ["substrate", "docker"],
     switchedReview: ["docker", "docker"], issuePlanAndApproval: ["substrate", "docker"],
     session: "follows source task, unavailable without native runtime", draftPlanAndTaskMatched: true,
     transport: "synthetic GitLab, model, Manager signing and interactive terminal adapters", rows,

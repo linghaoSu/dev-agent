@@ -28,7 +28,7 @@ export async function projects(root: string) {
   const repo = (id: number) => root + "/candidate-" + id;
   const pushed = new Map<number, { branchName: string; headSha: string }>();
   const drafts = new Map<number, { description: string; sha: string }>();
-  const commits = new Map<number, string>();
+  const commits = new Map<number, { tree: string; headSha: string }>();
   const gitlabClient = new GitLabClient({ baseUrl: origin, token: "synthetic" });
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
@@ -74,7 +74,7 @@ export async function projects(root: string) {
     await git(cwd, "commit", "-m", "Fix addition");
     const candidateSha = await git(cwd, "rev-parse", "HEAD");
     const candidateTree = await git(cwd, "rev-parse", "HEAD^{tree}");
-    commits.set(id, candidateSha);
+    commits.set(id, { tree: candidateTree, headSha: candidateSha });
     await git(cwd, "update-ref", "refs/ci-agent/candidate", candidateSha);
     await git(cwd, "bundle", "create", "candidate.bundle", "refs/ci-agent/candidate", "^main");
     const bytes = await readFile(cwd + "/candidate.bundle");
@@ -87,7 +87,7 @@ export async function projects(root: string) {
     return { workspacePath, headSha: head };
   }
   const publish = ({ project, branchName }: { project: { id: number }; branchName: string }) => {
-    const headSha = commits.get(project.id);
+    const headSha = commits.get(project.id)?.headSha;
     assert(headSha && !pushed.has(project.id));
     const ref = { headSha, branchName };
     pushed.set(project.id, ref);
@@ -105,11 +105,12 @@ export async function projects(root: string) {
       commitAndPushIssueBranch: async input => publish(input),
       prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", base, "main"); },
       createVerifiedImplementationCommit: async ({ candidateTree }) => {
-        assert.equal(candidateTree, await git(repo(11), "rev-parse", "HEAD^{tree}"));
-        return { headSha: commits.get(11)! };
+        const candidate = [...commits.values()].find(commit => commit.tree === candidateTree);
+        assert(candidate);
+        return { headSha: candidate.headSha };
       },
       publishVerifiedIssueImplementationCommit: async input => {
-        assert.equal(input.headSha, commits.get(input.project.id));
+        assert.equal(input.headSha, commits.get(input.project.id)?.headSha);
         return publish(input);
       },
     },
