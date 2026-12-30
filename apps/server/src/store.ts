@@ -7288,7 +7288,9 @@ export function dockerAskNoteDedupeKey(projectId: number, mergeRequestIid: numbe
   return `${projectId}:mr:${mergeRequestIid}:docker-ask-note:${noteId}`;
 }
 
-export function verifiedGitLabReviewNoteId(input: CreateTaskInput): number | undefined {
+export function verifiedGitLabReviewNoteId(
+  input: Pick<CreateTaskInput, "trigger" | "command" | "mergeRequest" | "rerunReason" | "payload">,
+): number | undefined {
   if (input.trigger === "SLASH_REVIEW" && input.command?.kind === "review" && input.mergeRequest &&
       input.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON) return gitLabWebhookNoteId(input.payload);
 }
