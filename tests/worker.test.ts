@@ -271,7 +271,13 @@ describe("Worker", () => {
         events.onStdout(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: markdown }) + "\n");
         return 0;
       });
-      const prepareIssue = vi.fn(async () => ({ workspacePath: root, headSha }));
+      const workspacePath = path.join(root, "checkout");
+      const workspace = new WorkspaceProvider({ gitlabUrl: "https://gitlab.example", gitlabToken: "fixture",
+        defaultBranch: "main", workspaceRoot: root });
+      const prepareIssue = vi.fn(async () => {
+        await mkdir(workspacePath);
+        return { workspacePath, headSha };
+      });
       const worker = await createEnforceWorker(store, { ...createConfig(), credentialsRoot: root,
         publicBaseUrl: "https://ci-agent.example", plannotatorExecutable: "plannotator", plannotatorMode: "local",
         plannotatorArtifactDir: artifactDir, codingAgentAddons: [{ id: agent, displayName: "AGY", operations: ["review"],
@@ -282,7 +288,8 @@ describe("Worker", () => {
           supports: () => true, requiresPlan: () => true, modelProviderFor: () => "gemini-apikey", dispatch,
           resolveIssueHead: async () => ({ targetBranch: "main", targetSha: headSha }),
         } : undefined,
-        workspaceProvider: { prepareIssue, prepareMergeRequest: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+        workspaceProvider: { prepareIssue, prepareMergeRequest: vi.fn(), isWorkspaceDirty: vi.fn(),
+          discardIssueWorkspace: workspace.discardIssueWorkspace.bind(workspace) },
         contextProvider: {
           getIssueContext: async () => ({
             taskId: task.id, contextSnapshotId: "agy-issue", trigger: task.trigger, selector: "issue-plan",
@@ -306,6 +313,8 @@ describe("Worker", () => {
       expect(executePrompt).toHaveBeenCalledTimes(backend.startsWith("docker") ? 1 : 0);
       if (cancelAtPublication) {
         expect(saved.status, saved.errorMessage).toBe("CANCELLED");
+        expect(prepareIssue).toHaveBeenCalledTimes(native ? 0 : 1);
+        await expect(stat(workspacePath)).rejects.toMatchObject({ code: "ENOENT" });
         expect(plan).toBeUndefined();
         expect(await readdir(artifactDir)).toEqual([]);
         return;
