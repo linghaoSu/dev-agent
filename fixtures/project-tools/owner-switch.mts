@@ -58,6 +58,8 @@ export async function verifyOwnerSwitch(control: SubstrateControlClient, native:
       CODEGRAPH_INIT_ENABLED: "0", REVIEW_VIEW_ENABLED: "0", REVIEW_VIEW_HOVER_ENABLED: "0",
       WORKSPACE_ROOT: root, CREDENTIALS_ROOT: root + "/auth", CREDENTIALS_ROOT_HOST: root + "/auth" });
     const store = new PrismaTaskStore(db);
+    await store.upsertRunPreference({ scopeKind: "project", scopeRef: String(project.id) },
+      { perAgent: { codex: { model: "gpt-5.5" } } });
     const cache = createProjectToolCache(db, undefined);
     const settings = createProjectTools({ db, gitlab: { getCiLint: async () => ({ valid: true, merged_yaml: "{}", jobs: [] }) } });
     async function configure(marker: string) {
