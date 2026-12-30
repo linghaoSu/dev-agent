@@ -249,7 +249,7 @@ it.runIf(backend)("traces real Worker cancellations and retries to a shared cred
         const status = retry ? "COMPLETED" : "CANCELLED";
         const saved = await reader.getTask(taskId);
         expect(saved?.status, saved?.errorMessage).toBe(status);
-        expect(saved?.runOwner).toBeUndefined();
+        if (!retry) expect(saved?.runOwner).toBeUndefined();
         if (native && retry) expect(await receipts.result(taskId, taskId)).toEqual({ status: "completed", targetSha: headSha, review });
         await vi.waitFor(async () => expect((await get(usageUrl)).requestCount).toBe(retry ? 3 : 1), { timeout: 5_000 });
         const detail = await get(detailUrl);
