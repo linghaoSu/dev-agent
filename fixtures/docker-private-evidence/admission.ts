@@ -11,6 +11,18 @@ import type { DockerQuestionScope } from "../../apps/server/src/modules/review-v
 import { InMemoryStore } from "../../apps/server/src/store.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
+export function questionDiff({ selection }: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>) {
+  const { headSha, baseSha, startSha, oldPath, newPath } = selection.position;
+  return {
+    headSha, baseSha, startSha, truncated: false,
+    files: [{ fileId: selection.fileId, oldPath, newPath, change: "modified" as const, binary: false, generated: false,
+      additions: 1, deletions: 1, truncated: false, oldLineCount: 12, newLineCount: 12,
+      hunks: [{ hunkId: selection.anchor.hunkId, oldStart: 12, oldLines: 1, newStart: 12, newLines: 1, header: "",
+        lines: [{ kind: "del" as const, oldLine: 12, text: "old fixture" }, { kind: "add" as const, newLine: 12, text: "new fixture" }] }],
+    }],
+  };
+}
+
 export async function verifyDockerQuestionAdmission(
   database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>,
   authorizeAdmission: (admission: Readonly<DockerPrivateQuestionAdmission>, signal?: AbortSignal) => Promise<DockerQuestionRelayFactory | undefined>,
@@ -21,15 +33,8 @@ export async function verifyDockerQuestionAdmission(
 ) {
   const question = "A confidential fixture question";
   const { selection, viewer, tasks, project, mergeRequest, questions } = database;
-  const { headSha, baseSha, startSha, oldPath, newPath } = selection.position;
-  await tasks.updateReviewView(viewer.viewId, { diff: {
-    headSha, baseSha, startSha, truncated: false,
-    files: [{ fileId: selection.fileId, oldPath, newPath, change: "modified", binary: false, generated: false,
-      additions: 1, deletions: 1, truncated: false, oldLineCount: 12, newLineCount: 12,
-      hunks: [{ hunkId: selection.anchor.hunkId, oldStart: 12, oldLines: 1, newStart: 12, newLines: 1, header: "",
-        lines: [{ kind: "del", oldLine: 12, text: "old fixture" }, { kind: "add", newLine: 12, text: "new fixture" }] }],
-    }],
-  } });
+  const { headSha, baseSha, startSha } = selection.position;
+  await tasks.updateReviewView(viewer.viewId, { diff: questionDiff(database) });
   const preferences = new InMemoryStore();
   const setModel = (model: string) => preferences.upsertRunPreference({ scopeKind: "project", scopeRef: String(project.id) },
     { perAgent: { codex: { model } } });
