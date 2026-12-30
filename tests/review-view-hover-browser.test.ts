@@ -145,6 +145,14 @@ if (location.pathname === "/reviews/signed-out") {
   pressKey(window, "ArrowLeft", { altKey: true });
   await wait(() => !backBar() && document.activeElement === startToken() &&
     Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2, "type jump did not restore its token");
+  // A discussion above the original line can finish loading after focus returns.
+  const oldNotes = document.querySelector("#rv-file-origin .rv-outdated-section");
+  oldNotes.open = true;
+  await wait(() => Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2,
+    "late discussion displaced the restored token");
+  oldNotes.open = false;
+  await wait(() => document.activeElement === startToken() && Math.abs(startToken().getBoundingClientRect().top - beforeJump) <= 2,
+    "closing the discussion displaced the restored token");
   if (!targetRow()) throw new Error("visited definition lost its row on return");
   if (JSON.stringify(history.state).includes("target();")) throw new Error("source persisted in history");
   pressKey(startToken(), "ArrowRight", { altKey: true });
