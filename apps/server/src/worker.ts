@@ -1071,11 +1071,17 @@ export class Worker {
     const refusal = addonOperationRefusal(this.config, runningTask.agent, runningTask.trigger, admitted.substrateReview ? "substrate" : "docker", runningTask.project, runningTask.command);
     if (refusal) throw new Error(refusal);
     if (isAgyIssuePlan(runningTask)) {
-      // A reclaimed native run revalidates its saved binding in pinSubstrateReviewModel.
-      const interactive = task.status === "RUNNING" && admitted.substrateReview
-        ? providerResolvedFromTask(runningTask)?.gateway === "agy-native-oauth"
-        : credentialScopeOutcome?.kind === "allowed" && credentialScopeOutcome.resolution.method === "oauth";
-      if (!interactive) throw new Error(agyIssueLoginRequired);
+      if (task.status === "RUNNING" && !admitted.substrateReview) {
+        // Reclaim resets Docker's phase. Only resume unfinished preparation, before the launch stamp.
+        if (task.workerPhase !== "PREPARING" || providerResolvedFromTask(runningTask)) {
+          throw new Error("无法确认原 Docker AGY 规划是否已执行，已停止自动重试。");
+        }
+      } else {
+        const interactive = task.status === "RUNNING"
+          ? providerResolvedFromTask(runningTask)?.gateway === "agy-native-oauth"
+          : credentialScopeOutcome?.kind === "allowed" && credentialScopeOutcome.resolution.method === "oauth";
+        if (!interactive) throw new Error(agyIssueLoginRequired);
+      }
     }
     if (!admitted.substrateReview && runningTask.agent === "addon-agy" &&
         (runningTask.trigger === "SLASH_REVIEW" || runningTask.trigger === "MR_ASSIGNED_REVIEW")) {
@@ -2081,6 +2087,8 @@ export class Worker {
               throw new Error(credentialLookupErrorNoRetryMessage());
             });
         const routableCredential = credential && hasMethod(credential) ? credential : undefined;
+        // A reclaimed Docker preparation uses the normal recovery resolver instead of the PENDING gate.
+        if (agyIssue && !credentialScopeOutcome && routableCredential?.method !== "oauth") throw new Error(agyIssueLoginRequired);
         const recorded = providerResolvedFromTask(executionTask);
         const addon = isCodingAgentAddon(executionTask.agent);
         // A recovery may have resolved a different grant. Check before replacing the original stamp.

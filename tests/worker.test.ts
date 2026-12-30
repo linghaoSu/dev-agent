@@ -239,7 +239,8 @@ describe("Worker", () => {
   });
 
   it.each([
-    "docker", "docker-claim-lost", "substrate", "reclaimed", "key", "docker-cancel", "substrate-cancel", "docker-unmetered", "substrate-unmetered",
+    "docker", "docker-claim-lost", "docker-executing", "substrate", "reclaimed", "key",
+    "docker-cancel", "substrate-cancel", "docker-unmetered", "substrate-unmetered",
   ] as const)("runs an explicit read-only AGY Issue plan with an account (%s)", async backend => {
     const root = await mkdtemp(path.join(tmpdir(), "agy-issue-"));
     const artifactDir = path.join(root, "plans");
@@ -311,6 +312,17 @@ describe("Worker", () => {
           startAnnotation: async () => ({ url: "https://ci-agent.example/plan", json: {} }),
         } as unknown as WorkerPreparationDependencies["plannotatorProxy"],
       });
+      if (backend === "docker-executing") {
+        await store.updateTask(task.id, { status: "RUNNING", workerPhase: "EXECUTING", headSha,
+          runOwner: "expired-worker", runClaimUntil: new Date(0).toISOString(),
+          payload: { providerRequest: { agent }, providerResolved: { actual: "default", nativeMethod: "oauth",
+            credentialId, addonBindingId: binding.id } } });
+        await worker.processTask(task.id);
+        expect(await store.getTask(task.id)).toMatchObject({ status: "FAILED", errorMessage: expect.stringContaining("停止自动重试") });
+        expect(prepareIssue).not.toHaveBeenCalled();
+        expect(executePrompt).not.toHaveBeenCalled();
+        return;
+      }
       if (backend === "docker-claim-lost") {
         // Lose only the reply to the real claim, after the credential gate but before any runner work.
         const claim = store.claimProcessTask.bind(store);
