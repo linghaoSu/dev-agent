@@ -290,9 +290,10 @@ it.runIf(backend)("traces real Worker cancellations and retries to a shared cred
     expect(events.map(row => row.totalTokens).sort()).toEqual([11, 12, 15]);
     const range = "from=" + from + "&to=" + day();
     const report = await get("/api/credentials/" + credentialId + "/usage?" + range);
-    const { period } = await get("/api/token-usage?projectId=" + project.id + "&" + range);
+    const { period, topTasks } = await get("/api/token-usage?projectId=" + project.id + "&" + range);
     expect(report).toMatchObject({ totalTokens: 38, unallocatedTaskCount: 0 });
     expect(report.tasks).toHaveLength(2);
+    expect(topTasks).toHaveLength(2);
     expect(period.total).toMatchObject({ inputTokens: 26, outputTokens: 12, totalTokens: 38 });
     expect(period.breakdowns.actor).toMatchObject([{ key: "carol", totalTokens: 27 }, { key: "bob", totalTokens: 11 }]);
     for (const { taskId, taskRef, actor, totalTokens } of tasks) {
@@ -306,13 +307,15 @@ it.runIf(backend)("traces real Worker cancellations and retries to a shared cred
       expect(rows.reduce((sum, row) => sum + row.totalTokens, 0)).toBe(totalTokens);
       expect(report.tasks).toContainEqual(expect.objectContaining({ taskId, actorGitlabUserId: actor.gitlabUserId,
         actorUsername: actor.username, projectPath: project.pathWithNamespace, retained: true, totalTokens }));
-      expect(period.topTasks).toContainEqual(expect.objectContaining({ taskId, taskRef, totalTokens }));
+      expect(topTasks).toContainEqual(expect.objectContaining({ taskId, taskRef, totalTokens }));
     }
     const evidence = { sha: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, backend, headSha, baseSha,
       worker: true, postgres: true, entry: "Worker.processTask", simulated: ["GitLab", "OAuth", "model", "CLI", "queue", "sessions"],
       tasks, upstream: upstream.stats(), clientRetries: 1, ledger: events.map(row => row.totalTokens),
       credential: { id: credentialId, totalTokens: report.totalTokens, tasks: report.tasks, unallocated: report.unallocatedTaskCount },
-      project: { total: period.total, actors: period.breakdowns.actor } };
+      project: { total: period.total, actors: period.breakdowns.actor,
+        topTasks: topTasks.map(({ taskId, taskRef, totalTokens }: { taskId: string; taskRef: string; totalTokens: number }) =>
+          ({ taskId, taskRef, totalTokens })) } };
     console.log("Worker metering", JSON.stringify(evidence));
     await writeFile(root + "/meter-" + backend + ".json", JSON.stringify(evidence, null, 2));
   } finally {
