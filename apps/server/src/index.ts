@@ -593,19 +593,24 @@ if (config.substrateActorJwtIssuer && reviewIntake) {
     const { SubstrateReviewReceipts } = await import("./runtime/substrate/review-receipt.ts");
     const { authorizeSubstrateClaudeReview } = await import("./runtime/substrate/review-claude-binding.ts");
     const { authorizeSubstrateAgySession } = await import("./runtime/substrate/session-model-gateway.ts");
+    const { registerSubstrateAgyOAuth } = await import("./runtime/substrate/agy-oauth-intake.ts");
     const { authorizeTerminalModelOwner } = await import("./http/route-access.ts");
     const { SUBSTRATE_SESSION_AUDIENCE } = await import("./runtime/substrate/session-boot-intake.ts");
-    const agySession = substrateRuntime.interactive?.agyBinding && authorizeSubstrateAgySession({
-      config, credentials: store, active: substrateRuntime.interactive.agyBinding,
+    const review = {
+      config, store, project: substrateRuntime.claudeGatewayProject, additional: substrateRuntime.additionalGatewayProjects,
+      receipts: new SubstrateReviewReceipts(prisma), verify: substrateActorVerifier(config.substrateActorJwtIssuer),
+    };
+    const session = substrateRuntime.interactive?.agyBinding && {
+      active: substrateRuntime.interactive.agyBinding,
       verify: substrateActorVerifier(config.substrateActorJwtIssuer, undefined, SUBSTRATE_SESSION_AUDIENCE),
       authorizeOwner: authorizeTerminalModelOwner(store, userAuth, "substrate-agy"),
-    });
+    };
+    const agySession = session && authorizeSubstrateAgySession({ config, credentials: store, ...session });
+    registerSubstrateAgyOAuth(app, { ...review, session });
     await registerSubstrateClaudeGateway(app, {
       observeQuota,
       modelUpstream,
-      authorize: authorizeSubstrateClaudeReview({ config, store, project: substrateRuntime.claudeGatewayProject, agySession,
-        additional: substrateRuntime.additionalGatewayProjects,
-        receipts: new SubstrateReviewReceipts(prisma), verify: substrateActorVerifier(config.substrateActorJwtIssuer) }),
+      authorize: authorizeSubstrateClaudeReview({ ...review, agySession }),
     });
   }
   if (substrateRuntime?.viewHoverReceipts) {

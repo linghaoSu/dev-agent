@@ -86,8 +86,11 @@ export function TaskProgress({ task, detail, stale, approval, canCancel, cancelP
       denied: en ? "Your account cannot cancel this task." : "当前账号无法取消此任务。",
     }[pendingCancel];
     return <InlineNotice tone="info" testId="task-cancellation" title={reply} action={pendingCancel !== "sending" && observe}>
-      {en ? "Queued work uses no running slot. A running slot is released when the task reaches a final state. Runner exit is checked separately."
-        : "排队时不占运行名额。运行中的任务进入终态后释放名额，执行器退出需另行核对。"}
+      {task.status === "PENDING"
+        ? (en ? "At the last check, this task was queued and held no project slot." : "上次核对时，任务仍在排队，未占用项目运行名额。")
+        : (en ? "At the last check, this task had been claimed. Any project slot it uses is released when the task reaches a final state."
+          : "上次核对时，任务已被领取。如占用项目运行名额，任务进入终态后释放名额。")}
+      {en ? " Runner exit is checked separately." : "执行器退出需另行核对。"}
     </InlineNotice>;
   }
   if (cancelled) {

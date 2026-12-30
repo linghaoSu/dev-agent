@@ -783,20 +783,22 @@ describe("Substrate review runtime composition", () => {
     ["claude", "claude-apikey", "claude-sonnet-4-6", pin("claude", "d")],
     ["addon-ink", "claude-apikey", "claude-sonnet-4-6", pin("ink-review", "f")],
     ["addon-agy", "gemini-apikey", "gemini-3.8-flash", agy.substrateGeminiImage],
-  ] as const)("pins the %s actor image and keeps the model binding server-side", async (agent, gateway, model, image) => {
+    ["addon-agy", "agy-native-oauth", "agy-default", agy.substrateGeminiImage],
+  ] as const)("pins the %s actor image for %s and keeps secrets out of the template", async (agent, gateway, model, image) => {
     const getActorTemplate = vi.fn(async () => undefined);
     const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => ({
       ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },
     }));
     const settings = { ...review, model: { provider: "codex-native-oauth" as const }, claude: { image: pin("claude", "d") },
       codingAgentAddons: [{ id: "addon-ink" as const, displayName: "Ink", login: ["apikey" as const],
-        image: pin("ink", "e"), substrateAnthropicImage: pin("ink-review", "f") }, agy] };
+        image: pin("ink", "e"), substrateAnthropicImage: pin("ink-review", "f") },
+        { ...agy, login: ["apikey" as const, "interactive" as const] }] };
     const runtime = reviewActorPlan({ getActorTemplate, createActorTemplate }, cleanup.atespace, settings, "https://gitlab.example.invalid");
     const signal = new AbortController().signal;
     const providerResolved = { actual: "custom", gateway, credentialId: "synthetic-server-credential-id", model, modelEffort: "medium" };
     const task = { agent, payload: { providerResolved } } as Task;
     const wrong = { ...task, payload: { providerResolved: { ...providerResolved,
-      gateway: gateway === "gemini-apikey" ? "claude-apikey" : "gemini-apikey" } } };
+      gateway: agent === "addon-agy" ? "claude-apikey" : "gemini-apikey" } } };
     await expect(runtime.plan(wrong, undefined, signal)).rejects.toThrow("API key model binding");
     await runtime.plan(task, undefined, signal);
     const [template] = createActorTemplate.mock.calls[0]!;
@@ -808,17 +810,31 @@ describe("Substrate review runtime composition", () => {
       { name: "CI_AGENT_CLAUDE_EFFORT", value: "medium" },
     ]));
     expect(coding?.env?.some(item => item.name === "CODEX_API_KEY")).toBe(false);
+    expect(coding?.env?.some(item => item.name === "CI_AGENT_AGY_OAUTH" && item.value === "1")).toBe(gateway === "agy-native-oauth");
+    expect(coding?.env?.some(item => item.name === "DEV_AGENT_AGY_ISSUE_PLAN")).toBe(false);
     expect(JSON.stringify(template)).not.toContain("synthetic-server-credential-id");
 
     if (agent === "addon-agy") {
+      const issue: Task = { ...task, trigger: "ISSUE_ASSIGNED_PLAN", command: { kind: "issue-plan", agent },
+        project: review.project, issue: { iid: 9, title: "Add export" }, payload: { providerResolved, providerRequest: { agent } } };
+      if (gateway === "agy-native-oauth") {
+        await runtime.plan(issue, undefined, signal);
+        const [plan] = createActorTemplate.mock.calls.at(-1)!;
+        expect(plan.metadata.name).not.toEqual(template.metadata.name);
+        expect(plan.containers.filter(row => row.env?.some(item => item.name === "DEV_AGENT_AGY_ISSUE_PLAN" && item.value === "1"))
+          .map(row => row.name)).toEqual(["coding-agent"]);
+      } else await expect(runtime.plan(issue, undefined, signal)).rejects.toThrow("interactive account");
       const pack = { ...settings, claude: undefined, checkoutSource: "review-pack-v1" as const, gitlabCredentialUri: undefined };
       const control = { getActorTemplate, createActorTemplate };
       const plan = await reviewActorPlan(control, cleanup.atespace, pack, "https://gitlab.example.invalid").plan(task, undefined, signal);
       const route = packCheckoutProject(cleanup.atespace, pack, control)!;
       expect(await route.matchesTemplate(task, plan.templateVersion, signal)).toBe(true);
       expect(await route.matchesTemplate(wrong, plan.templateVersion, signal)).toBe(false);
-      expect(plan.rules).toMatchObject([{ https: { hostnames: ["review.example.invalid"],
-        effects: { replaceHeaders: [{ header: "Authorization", actorJwt: { audiences: ["dev-agent-substrate-run-v1"] } }] } } }]);
+      expect(plan.rules[0]).toMatchObject({ https: { hostnames: ["review.example.invalid"],
+        effects: { replaceHeaders: [{ header: "Authorization", actorJwt: { audiences: ["dev-agent-substrate-run-v1"] } }] } } });
+      expect(plan.rules.slice(1).map(rule => rule.tlsPassthrough)).toEqual(gateway === "agy-native-oauth"
+        ? ["oauth2.googleapis.com", "www.googleapis.com", "daily-cloudcode-pa.googleapis.com"]
+          .map(host => ({ hostnames: [host], ports: { numbers: [443] } })) : []);
     }
 
     expect(() => reviewActorPlan({ getActorTemplate, createActorTemplate }, cleanup.atespace,

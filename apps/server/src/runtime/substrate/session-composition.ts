@@ -3,11 +3,12 @@ import type { PrismaClient } from "@prisma/client";
 import type { SubstrateControlClient, SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
 import type { TaskStore } from "../../store.ts";
 import { agyTerminalImage, type CodingAgentAddon } from "../../coding-agent-addons.ts";
+import { providerResolvedFromTask } from "../../provider-config.ts";
 import { sessionInstructions } from "../../project-instructions.ts";
 import { glabClientConfigForOrigin, issueGlabProxyGrant } from "../../glab-proxy-grant.ts";
 import type { ActorRunStore } from "./actor-run-store.ts";
 import type { SubstrateActorService } from "./actor-service.ts";
-import { parseGlobalEgressAllowedRules, readSubstrateSessionRouter, reviewEgressSettings, type SubstrateAdditionalReview, type SubstrateReviewOptions, type SubstrateSessionOptions } from "./review-config.ts";
+import { agyOAuthRules, parseGlobalEgressAllowedRules, readSubstrateSessionRouter, reviewEgressSettings, type SubstrateAdditionalReview, type SubstrateReviewOptions, type SubstrateSessionOptions } from "./review-config.ts";
 import { registerSubstrateSessionBoot, SUBSTRATE_SESSION_AUDIENCE } from "./session-boot-intake.ts";
 import { SubstrateSessionBootStore } from "./session-boot-store.ts";
 import { registerSubstrateSessionCheckout, SubstrateSessionCheckoutStore } from "./session-checkout.ts";
@@ -90,7 +91,8 @@ export async function createNativeSessionComposition(config: CompositionInput) {
       if (!extra && task.project.id !== review.project.id) throw new Error("Session project changed");
       const template = await ensureSessionActorTemplate(control, extra?.input ?? templateInput, signal);
       return { ...template, runId: opening.id, sessionId: opening.id, taskId: task.id, targetSha: task.headSha, atespace,
-        rules: extra ? packRules : rules };
+        rules: task.agent === "addon-agy" && providerResolvedFromTask(task)?.gateway === "agy-native-oauth"
+          ? agyOAuthRules(packRules) : extra ? packRules : rules };
     },
   });
 
@@ -110,7 +112,8 @@ export async function createNativeSessionComposition(config: CompositionInput) {
         if (task.agent === "addon-agy") {
           if (!agy || opening.agent !== task.agent || selected.agentAddon !== task.agent ||
               !await sessionPackLease(db, { ...run.actor, uid: binding.actorUid }, agy)) return;
-          return { origin: reviewOrigin, agentAddon: task.agent, model: selected.model, inputRevision };
+          return { origin: reviewOrigin, agentAddon: task.agent, model: selected.model, inputRevision,
+            ...(providerResolvedFromTask(task)?.gateway === "agy-native-oauth" ? { agyOAuth: true as const } : {}) };
         }
         if (task.agent !== "codex" || opening.agent !== task.agent || selected.agentAddon) return;
         const instructions = await sessionInstructions(store, task);

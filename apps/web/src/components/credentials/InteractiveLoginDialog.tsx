@@ -19,6 +19,13 @@ export function attachedElsewhere(event: Pick<CloseEvent, "code" | "reason">): b
   return event.code === 4409 && event.reason === "Login session already attached";
 }
 
+function closeTerminal(socket: WebSocket | null) {
+  if (!socket) return;
+  // A deliberate close (including 放弃登录) must not offer a reconnect.
+  socket.onclose = null;
+  socket.close();
+}
+
 /**
  * Terminal for one credential's interactive login (#82 P2-9).
  *
@@ -41,8 +48,8 @@ export function InteractiveLoginDialog({
   credential: CredentialView;
   session: InteractiveLoginView;
   onClose: (finished?: InteractiveLoginView) => void;
-  /** Closes the dialog without ending the login, which another page owns. */
-  onDetach: () => void;
+  /** Close this terminal without ending the server-side login. */
+  onDetach: (reason: "paused" | "elsewhere") => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
@@ -99,18 +106,24 @@ export function InteractiveLoginDialog({
         terminal.writeln("\r\n该登录会话已在其他页面打开，请回到那个页面继续；关闭此窗口不会结束登录。");
         return;
       }
+      // The server closes completed logins with 1000 and refusals with 44xx.
+      // A transport interruption leaves the live process in its reattach grace.
+      if (event.code !== 1000 && event.code < 4000) {
+        onDetach("paused");
+        return;
+      }
       terminal.writeln("\r\n登录会话已结束。");
     };
     socketRef.current = socket;
 
     return () => {
       dataDisposable.dispose();
-      socket.close();
+      closeTerminal(socket);
       socketRef.current = null;
       terminal.dispose();
       terminalRef.current = null;
     };
-  }, [session.websocketPath]);
+  }, [session.websocketPath, onDetach]);
 
   /**
    * The DELETE is awaited rather than fired and forgotten. The server stops the
@@ -122,7 +135,7 @@ export function InteractiveLoginDialog({
   const finish = async () => {
     if (closing) return;
     setClosing("finish");
-    socketRef.current?.close();
+    closeTerminal(socketRef.current);
     try {
       await stopInteractiveLogin(credential.id, { sessionId: session.sessionId });
     } catch {
@@ -140,7 +153,7 @@ export function InteractiveLoginDialog({
   const abandon = async () => {
     if (closing) return;
     setClosing("abandon");
-    socketRef.current?.close();
+    closeTerminal(socketRef.current);
     try {
       await stopInteractiveLogin(credential.id, { sessionId: session.sessionId, abandon: true });
     } catch {
@@ -154,18 +167,19 @@ export function InteractiveLoginDialog({
       className="cred-dialog login-dialog"
       data-testid={`cred-login-dialog-${credential.id}`}
       onCancel={(event) => {
-        // Esc means "get me out", not "I finished logging in".
+        // Only a dialog dismissal detaches. Terminal keystrokes still go to the CLI.
         event.preventDefault();
-        if (elsewhere) onDetach();
-        else void abandon();
+        if (!closing) onDetach(elsewhere ? "elsewhere" : "paused");
       }}
       ref={dialogRef}
     >
       <h4>交互登录 · {credential.label}</h4>
       <GuideButton resumeOnly />
       <p className="cred-hint">
-        请在下面的终端里完成登录（通常需要在浏览器另开一个页面输入设备码）；完成后点「完成并验证」，系统会自动重新验证该凭证。
-        中途想退出请点「放弃登录」，凭证保持原状、不会记为验证失败。会话将于 {formatExpiry(session.expiresAt)} 超时。
+        {credential.agent === "addon-agy"
+          ? "复制终端里的链接到浏览器，完成 Google 授权。把授权码粘贴回终端并按回车。如果提示选择套餐，输入对应编号。等登录成功后再点下方验证按钮。"
+          : "请在下面的终端里完成登录。通常需要在浏览器另开一个页面输入设备码，完成后点「完成并验证」，系统会自动重新验证该凭证。"}
+        临时关闭弹窗后可在 30 秒内继续原登录。点「放弃登录」会结束会话，凭证保持原状。会话将于 {formatExpiry(session.expiresAt)} 超时。
       </p>
       <div className="terminal-frame" ref={mountRef} />
       {elsewhere ? (
@@ -173,7 +187,7 @@ export function InteractiveLoginDialog({
           <button
             className="btn btn-primary"
             data-testid={`cred-login-detach-${credential.id}`}
-            onClick={onDetach}
+            onClick={() => onDetach("elsewhere")}
             type="button"
           >
             关闭

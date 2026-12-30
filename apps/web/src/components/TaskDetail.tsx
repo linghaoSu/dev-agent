@@ -26,7 +26,7 @@ import { taskWaitReason } from "../task-status.ts";
 import { TerminalTab } from "./TerminalTab.tsx";
 import { StatusChip } from "./status.tsx";
 import { canRerunTask, getTaskTargetLabel, getTaskTitle, isTerminalStatus, labelForAgent } from "./shared.ts";
-import { PREFERENCE_AGENTS, type ApprovalItem, type Task, type TaskDetail as TaskDetailData } from "../api.ts";
+import { archiveApproval, PREFERENCE_AGENTS, type ApprovalItem, type Task, type TaskDetail as TaskDetailData } from "../api.ts";
 import { CodingAgentAddons } from "../coding-agent-addons.ts";
 import type { TaskGroupChildRow } from "../task-groups.ts";
 import { parseObservedModels, reviewViewOwnerTaskId } from "@ci-agent/shared";
@@ -35,6 +35,33 @@ type DetailTab = "overview" | "transcript" | "terminal" | "skills" | "provenance
 
 const tabDomId = (tab: DetailTab) => `task-detail-tab-${tab}`;
 const panelDomId = (tab: DetailTab) => `task-detail-panel-${tab}`;
+
+function ReadOnlyIssuePlan({ plan, canArchive, en, refresh }: {
+  plan: NonNullable<TaskDetailData["readOnlyPlan"]>;
+  canArchive: boolean;
+  en: boolean;
+  refresh?: () => Promise<TaskDetailData | void>;
+}) {
+  const [state, setState] = useState<"ready" | "saving" | "archived" | "error">("ready");
+  const archive = async () => {
+    setState("saving");
+    try {
+      await archiveApproval(plan.id);
+      setState("archived");
+      void refresh?.().catch(() => undefined);
+    } catch {
+      setState("error");
+    }
+  };
+  return <div className="detail-plan">
+    <a href={plan.archiveUrl} target="_blank" rel="noreferrer">{en ? "View read-only plan" : "查看只读计划"}</a>
+    {plan.archived || state === "archived" ? <span>{en ? "Archived" : "已归档"}</span>
+      : canArchive && plan.canArchive && <button type="button" className="text-button" onClick={archive} disabled={state === "saving"}>
+        {en ? "Archive" : "归档"}
+      </button>}
+    {state === "error" && !plan.archived && <span role="alert">{en ? "Could not archive. Try again." : "归档失败，请重试。"}</span>}
+  </div>;
+}
 
 /**
  * Alert state must never be colour-only: the tab keeps a warning glyph for
@@ -203,6 +230,7 @@ export function TaskDetail({
   const autoFollowKey = `${selectedTask.id}-${selectedTask.status}`;
   const taskTitle = getTaskTitle(selectedTask) ?? selectedTask.project.pathWithNamespace;
   const run = provenanceTask ?? selectedTask;
+  const readOnlyPlanning = run.command?.kind === "issue-plan";
   const canCancel = canWrite && !stale && !isTerminalStatus(run.status) && cancelPhase !== "denied"
     && (!taskWaitReason(run) || selectedDetail?.queueWait?.canCancel === true);
   const published = run.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && run.payload !== null &&
@@ -286,9 +314,10 @@ export function TaskDetail({
           </div>
           <div className="detail-actions">
             <ReviewViewAction task={run} view={reviewView} child={reviewChild} />
-            {canWrite && !stale && canRerunTask(run) && (!published || run.status === "FAILED") && (!implementation || run.status === "FAILED" || run.status === "CANCELLED") ? (
+            {canWrite && !stale && canRerunTask(run) && (!readOnlyPlanning || (selectedDetail && !selectedDetail.readOnlyPlan)) &&
+              (!published || run.status === "FAILED") && (!implementation || run.status === "FAILED" || run.status === "CANCELLED") ? (
               <>
-                {!published && <select
+                {!published && !readOnlyPlanning && <select
                   aria-label={text.runner}
                   className="agent-select rerun-agent-select"
                   disabled={rerunInProgress}
@@ -367,6 +396,8 @@ export function TaskDetail({
           <div><dt>{text.credential}</dt><dd title={credential}>{credential}</dd></div>
           {run.triggerActor && <div className="detail-actor"><dt>{text.actor}</dt><dd title={run.triggerActor.username}>{run.triggerActor.username}</dd></div>}
         </dl>
+        {selectedDetail?.readOnlyPlan && <ReadOnlyIssuePlan key={selectedDetail.readOnlyPlan.id}
+          plan={selectedDetail.readOnlyPlan} canArchive={Boolean(canWrite && !stale)} en={en} refresh={onSessionChange} />}
         {run.approvedMrPlan && <div className="detail-plan">
           <a href={run.approvedMrPlan.archivePath} target="_blank" rel="noreferrer" title={run.approvedMrPlan.planHash}>
             {en ? "Approved plan" : "已批准计划"} · {run.approvedMrPlan.planHash.slice(0, 8)}

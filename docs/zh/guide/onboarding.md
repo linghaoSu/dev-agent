@@ -43,7 +43,7 @@
 
 ![Codex 交互式登录入口](../../design/console/in-place/login.webp)
 
-示例中的 AGY 使用 Gemini API Key。真实密钥只填在受信控制台的凭证表单中。
+截图中的 AGY 只启用了 Gemini API Key。管理员启用「交互式登录」后，也可以在浏览器完成 Google 授权。授权码只填在登录终端里，按提示选择套餐并完成验证。
 
 ![AGY 凭证来源和可用方式](../../design/console/in-place/agy.webp)
 :::

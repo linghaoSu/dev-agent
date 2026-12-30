@@ -433,7 +433,17 @@ integration("Native credential ownership in PostgreSQL", () => {
     expect(await first.axCredentialReservation.count()).toBe(0);
   });
 
-  it("rotates one legacy OAuth binding through Docker, Substrate and rollback with independent grants and usage receipts", async () => {
+  async function waitForRefreshWaiter() {
+    await vi.waitFor(async () => {
+      const [row] = await first.$queryRaw<Array<{ waiting: boolean }>>`SELECT EXISTS (
+        SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+          AND query LIKE 'INSERT INTO %AxCredentialReservation%' AND cardinality(pg_blocking_pids(pid)) > 0
+      ) AS waiting`;
+      expect(row?.waiting).toBe(true);
+    }, { timeout: 4_000 });
+  }
+
+  it.each(["neither", "docker", "substrate"] as const)("shares a legacy OAuth renewal across Docker and Substrate with independent grants and usage receipts (cancel %s)", async cancelled => {
     const config = loadConfig({ CREDENTIALS_ROOT: root, PROVIDER_AUTH_DIR: path.join(root, "empty"), PROVIDER_PROXY_LEGACY_TOKEN: "off" });
     const store = new PrismaTaskStore(first);
     const project = { id: 17, pathWithNamespace: "example/project" };
@@ -451,7 +461,12 @@ integration("Native credential ownership in PostgreSQL", () => {
     const rotated = (generation: number) => Response.json({
       access_token: access(generation), refresh_token: refresh(generation),
     });
-    const exchange = vi.fn<typeof fetch>().mockResolvedValueOnce(rotated(1)).mockResolvedValueOnce(rotated(2));
+    let release!: () => void;
+    const renewal = new Promise<void>(resolve => { release = resolve; });
+    const exchange = vi.fn<typeof fetch>().mockResolvedValueOnce(rotated(1)).mockImplementationOnce(async () => {
+      await renewal;
+      return rotated(2);
+    });
     const model = "fixture-model";
     // One provider response ID is deliberately reused within and across tasks.
     const wire = responseStream("fixture-answer", model, "same_response");
@@ -505,10 +520,32 @@ integration("Native credential ownership in PostgreSQL", () => {
       expect(await docker(original.token)).toBe(401);
 
       expect(await resolve()).toMatchObject(expected);
-      // The other replica must renew from Docker's rotated generation after an upstream refusal.
-      upstream.mockResolvedValueOnce(new Response(null, { status: 401 }));
-      expect(await substrate(actor)).toBe(200);
-      expect(await substrate(actor)).toBe(200);
+      // Both gateways see an upstream 401 for the same generation. Hold Substrate's
+      // exchange until Docker really is waiting for that writer in PostgreSQL.
+      const waitingTask = await task(5);
+      const waiting = await tokens.issue({ taskId: waitingTask.id, credentialId });
+      const nativeContinues = cancelled !== "substrate";
+      const dockerContinues = cancelled !== "docker";
+      upstream.mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockResolvedValueOnce(new Response(null, { status: 401 }));
+      const owner = substrate(actor);
+      let waiter: Promise<number> | undefined;
+      try {
+        await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(2), { timeout: 4_000 });
+        waiter = docker(waiting.token);
+        await waitForRefreshWaiter();
+        if (!dockerContinues) await tokens.revoke({ taskId: waitingTask.id });
+        if (!nativeContinues) active = false;
+        release();
+        expect(await Promise.all([owner, waiter])).toEqual([nativeContinues ? 200 : 403, dockerContinues ? 200 : 403]);
+      } finally {
+        release();
+        await Promise.allSettled([owner, waiter]);
+      }
+      expect(await first.axCredentialReservation.count()).toBe(0);
+      if (dockerContinues) await tokens.revoke({ taskId: waitingTask.id });
+      expect(await docker(waiting.token)).toBe(401);
+      if (nativeContinues) expect(await substrate(actor)).toBe(200);
       active = false;
       expect(await substrate(actor)).toBe(401);
       expect(await resolve()).toMatchObject(expected);
@@ -517,31 +554,36 @@ integration("Native credential ownership in PostgreSQL", () => {
       expect(await docker(rollback.token)).toBe(200);
       expect(exchange.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).refresh_token))
         .toEqual([refresh(0), refresh(1)]);
+      const generations = [1, 1, 1, 1, ...(nativeContinues ? [2, 2] : []), ...(dockerContinues ? [2] : []), 2];
       expect(upstream.mock.calls.map(([url, init]) => [String(url), new Headers(init?.headers).get("authorization")]))
-        .toEqual([1, 1, 1, 2, 2, 2].map(n => ["https://chatgpt.com/backend-api/codex/responses", "Bearer " + access(n)]));
+        .toEqual(generations.map(n => ["https://chatgpt.com/backend-api/codex/responses", "Bearer " + access(n)]));
 
       const audits = await store.listAuditEvents({ projectId: project.id, actions: ["model_request"] });
-      expect(audits).toHaveLength(4);
+      expect(audits).toHaveLength(cancelled === "neither" ? 6 : 5);
       const dispatches = await store.listAuditEvents({ projectId: project.id, actions: ["model_dispatch"] });
-      expect(dispatches).toHaveLength(1);
+      expect(dispatches).toHaveLength(2);
       for (const row of [originalTask, rollbackTask]) {
         expect(modelRequestEvidence(row, audits)).toMatchObject([{ gateway: "task_token", outcome: "processed", totalTokens: 15 }]);
         expect(modelRequestSummary(row, [...audits, ...dispatches])).toMatchObject({ retryCount: 0, expiredAuthorizationCount: 0 });
       }
-      expect(modelRequestSummary(nativeTask, [...audits, ...dispatches])).toMatchObject({ retryCount: 1, expiredAuthorizationCount: 0 });
-      expect(modelRequestEvidence(nativeTask, audits)).toEqual(expect.arrayContaining([
-        expect.objectContaining({ gateway: "substrate_actor", outcome: "rejected", totalTokens: null }),
-        expect.objectContaining({ gateway: "substrate_actor", outcome: "processed", totalTokens: 15 }),
-      ]));
+      for (const [row, gateway, continued] of [
+        [nativeTask, "substrate_actor", nativeContinues], [waitingTask, "task_token", dockerContinues],
+      ] as const) {
+        const summary = modelRequestSummary(row, [...audits, ...dispatches]);
+        expect(summary).toMatchObject({ retryCount: continued ? 1 : 0, expiredAuthorizationCount: 0 });
+        expect(summary.requests).toHaveLength(continued ? 2 : 1);
+        expect(summary.requests).toContainEqual(expect.objectContaining({ gateway, outcome: "rejected", totalTokens: null }));
+        if (continued) expect(summary.requests).toContainEqual(expect.objectContaining({ gateway, outcome: "processed", totalTokens: 15 }));
+      }
       // Docker accounts for its own agent output. Only the native review writes usage here.
-      expect(await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z")).toMatchObject([
+      expect(await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z")).toMatchObject(nativeContinues ? [
         { taskId: nativeTask.id, projectId: project.id, model, inputTokens: 10, outputTokens: 5, totalTokens: 15 },
-      ]);
-      for (const secret of [access(1), access(2), refresh(0), refresh(1), refresh(2), actor, original.token, rollback.token, foreign.token]) {
+      ] : []);
+      for (const secret of [access(1), access(2), refresh(0), refresh(1), refresh(2), actor, original.token, waiting.token, rollback.token, foreign.token]) {
         expect(lines.join("")).not.toContain(secret);
       }
     } finally { await app.close(); }
-  });
+  }, 15_000);
 
   it.each(["docker", "substrate"] as const)("reports each %s task's usage once to the credential owner despite repeated use records", async backend => {
     const store = new PrismaTaskStore(first);
@@ -721,13 +763,7 @@ integration("Native credential ownership in PostgreSQL", () => {
     try {
       await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1), { timeout: 4_000 });
       concurrent = authorizeElsewhere(credential);
-      await vi.waitFor(async () => {
-        const [row] = await first.$queryRaw<Array<{ waiting: boolean }>>`SELECT EXISTS (
-          SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
-            AND query LIKE 'INSERT INTO %AxCredentialReservation%' AND cardinality(pg_blocking_pids(pid)) > 0
-        ) AS waiting`;
-        expect(row?.waiting).toBe(true);
-      }, { timeout: 4_000 });
+      await waitForRefreshWaiter();
       allowRefresh();
       const refreshed = { bearer: replacement, expiresAt: expect.any(Number), accountId: "fixture-workspace", refreshAfterUnauthorized: expect.any(Function) };
       await expect(Promise.all([original, concurrent])).resolves.toEqual([refreshed, refreshed]);

@@ -1,5 +1,6 @@
 import type { AgentName, Task } from "@ci-agent/shared";
 
+import { agyIssueLoginRequired, isAgyIssuePlan } from "./coding-agent-addons.ts";
 import type { CredentialAttribution, CredentialAttributionResolver } from "./credential-attribution.ts";
 import { credentialDeniedNote, quotaExhaustedMessage } from "./credential-attribution.ts";
 import {
@@ -468,15 +469,16 @@ export async function runCredentialScopeGate(
     };
   }
 
-  const quota = resolution.reason === "quota_exhausted" ? quotaExhaustedMessage(resolution.quotaRetryAt) : undefined;
+  const explanation = resolution.reason === "quota_exhausted" ? quotaExhaustedMessage(resolution.quotaRetryAt)
+    : resolution.reason === "no_binding" && isAgyIssuePlan(task) ? agyIssueLoginRequired : undefined;
   return {
     kind: "blocked",
     halt: true,
     reason: resolution.reason,
     audit,
     logLine: rawLogLine,
-    errorMessage: quota ?? deniedErrorMessage(task.agent),
-    comment: quota ?? credentialDeniedNote({ agent: task.agent, consoleUrl: consoleUrlOf(publicBaseUrl) }),
+    errorMessage: explanation ?? deniedErrorMessage(task.agent),
+    comment: explanation ?? credentialDeniedNote({ agent: task.agent, consoleUrl: consoleUrlOf(publicBaseUrl) }),
   };
 }
 
@@ -528,7 +530,7 @@ export interface CredentialGateDependencies {
   logger?: { warn(obj: unknown, msg: string): void };
 }
 
-function resolverFor(deps: CredentialGateDependencies, retainedBindingId?: string) {
+function resolverFor(deps: CredentialGateDependencies, task: Task, retainedBindingId?: string) {
   return (
     input: Pick<
       ResolveCredentialInput,
@@ -537,6 +539,7 @@ function resolverFor(deps: CredentialGateDependencies, retainedBindingId?: strin
   ) =>
     resolveCredential({
       ...input,
+      requireAgyOAuth: isAgyIssuePlan(task),
       ...(retainedBindingId !== undefined ? { retainedBindingId } : {}),
       codingAgentAddons: deps.config.codingAgentAddons,
       ...(deps.config.agentAuthManagerUsers ? { agentAuthManagerUsers: deps.config.agentAuthManagerUsers } : {}),
@@ -560,7 +563,7 @@ export function createCredentialScopeGateRunner(deps: CredentialGateDependencies
       publicBaseUrl: deps.config.publicBaseUrl,
       actorless: actorlessOf(deps, task),
       retryCount,
-      resolve: resolverFor(deps, retainedBindingId),
+      resolve: resolverFor(deps, task, retainedBindingId),
       ...(deps.copilotRoute ? { copilotRoute: deps.copilotRoute } : {}),
     });
 }
@@ -569,9 +572,8 @@ export function createCredentialScopeGateRunner(deps: CredentialGateDependencies
 export function createCredentialAttributionResolver(
   deps: CredentialGateDependencies,
 ): CredentialAttributionResolver {
-  const resolve = resolverFor(deps);
   return async (task) => {
-    const resolution = await resolve({
+    const resolution = await resolverFor(deps, task)({
       agent: task.agent,
       projectId: task.project.id,
       projectPath: task.project.pathWithNamespace,

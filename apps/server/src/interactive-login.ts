@@ -425,7 +425,27 @@ export class InteractiveLoginManager {
       socket.close(4403, "Login session belongs to another user");
       return;
     }
+    // The browser can disconnect while the owner lookup is pending. Start the
+    // grace at that disconnect, without extending an earlier grace or taking
+    // the terminal away from a second socket that attached in the meantime.
+    let checking = true;
+    let disconnected = false;
+    socket.on("close", () => {
+      disconnected = true;
+      if (session.socket === socket) session.socket = undefined;
+      else if (!checking || session.socket || session.detached) return;
+      if (session.finished) return;
+      const timer = setTimeout(() => {
+        if (session.detached?.timer === timer) {
+          if (session.addonStage) session.abandoned = true;
+          void this.finish(session);
+        }
+      }, SOCKET_REATTACH_GRACE_MS);
+      timer.unref?.();
+      session.detached = { until: this.now() + SOCKET_REATTACH_GRACE_MS, timer };
+    });
     const credential = await this.deps.store.getCredential(credentialId);
+    checking = false;
     // The lookup may outlive this exact attempt, even if the same owner
     // immediately started a new login against the same credential.
     if (!credential || this.sessions.get(credentialId) !== session || !this.isLive(session)) {
@@ -445,6 +465,7 @@ export class InteractiveLoginManager {
       socket.close(4409, "Credential disabled");
       return;
     }
+    if (disconnected) return;
     if (session.socket) {
       // One terminal per flow: a second viewer of a device-flow screen has no
       // use case and doubles the surface the redactor has to cover.
@@ -468,19 +489,6 @@ export class InteractiveLoginManager {
     socket.on("message", (message, isBinary) => {
       if (session.socket !== socket || !this.isLive(session)) return;
       process.write(isBinary && Buffer.isBuffer(message) ? message : message.toString());
-    });
-    socket.on("close", () => {
-      if (session.socket !== socket) return;
-      session.socket = undefined;
-      if (session.finished) return;
-      const timer = setTimeout(() => {
-        if (session.detached?.timer === timer) {
-          if (session.addonStage) session.abandoned = true;
-          void this.finish(session);
-        }
-      }, SOCKET_REATTACH_GRACE_MS);
-      timer.unref?.();
-      session.detached = { until: this.now() + SOCKET_REATTACH_GRACE_MS, timer };
     });
     process.resumeOutput?.();
   }
@@ -527,7 +535,10 @@ export class InteractiveLoginManager {
     let sampled = false;
     const pending: string[] = [];
     const forward = (chunk: string) => {
-      const safe = redactor.push(chunk);
+      let safe = redactor.push(chunk);
+      // AGY waits for the code and sometimes a plan number without a newline.
+      // A trailing prompt separator ends the current token even across PTY chunks.
+      if (session.agent === "addon-agy" && /[ \t:]$/.test(chunk)) safe += redactor.flush();
       if (safe) this.emit(session, safe);
     };
     const sampling = this.resampleLiterals(session).then(() => {

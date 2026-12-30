@@ -1,9 +1,9 @@
 import { credentialServerDir } from "./credential-dirs.ts";
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { groupPathsOf } from "./credential-resolver.ts";
-import { addonCredentialIssue, addonOperationRefusal, agyPatchRole, codingAgentAddon, substrateAddonGateway, usesDockerGeminiReview } from "./coding-agent-addons.ts";
+import { addonCredentialIssue, addonOperationRefusal, agyIssueLoginRequired, agyPatchRole, codingAgentAddon, isAgyIssuePlan, substrateAddonGateway, usesDockerGeminiReview } from "./coding-agent-addons.ts";
 import { agyPatchInstructions, isAgyPatchTask, parseAgyPatch, renderAgyPatchPlan, requireAgyPatchTask, withAgyPatchTree } from "./agy-mr-patch.ts";
-import { readAddonApiKey } from "./credential-storage.ts";
+import { readAddonApiKey, readAddonAuth } from "./credential-storage.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ProfileInjectionRecord } from "@ci-agent/shared";
@@ -1055,11 +1055,19 @@ export class Worker {
     }
     state.startupCompleted = true;
     // The adapter declaration may have changed while the task was queued.
-    const refusal = addonOperationRefusal(this.config, runningTask.agent, runningTask.trigger, admitted.substrateReview ? "substrate" : "docker", runningTask.project);
+    const refusal = addonOperationRefusal(this.config, runningTask.agent, runningTask.trigger, admitted.substrateReview ? "substrate" : "docker", runningTask.project, runningTask.command);
     if (refusal) throw new Error(refusal);
+    if (isAgyIssuePlan(runningTask)) {
+      // A reclaimed native run revalidates its saved binding in pinSubstrateReviewModel.
+      const interactive = task.status === "RUNNING" && admitted.substrateReview
+        ? providerResolvedFromTask(runningTask)?.gateway === "agy-native-oauth"
+        : credentialScopeOutcome?.kind === "allowed" && credentialScopeOutcome.resolution.method === "oauth";
+      if (!interactive) throw new Error(agyIssueLoginRequired);
+    }
     if (!admitted.substrateReview && runningTask.agent === "addon-agy" &&
         (runningTask.trigger === "SLASH_REVIEW" || runningTask.trigger === "MR_ASSIGNED_REVIEW")) {
-      if (usesDockerGeminiReview(this.config, runningTask)) {
+      const agyLogin = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution.method : undefined;
+      if (agyLogin !== "oauth" && usesDockerGeminiReview(this.config, runningTask)) {
         await this.dockerTaskRuntime.requireGeminiReviewImage(runnerImageForAgent(this.config, runningTask.agent, runningTask));
       } else if (providerResolvedFromTask(runningTask)?.gateway === "gemini-apikey") {
         throw new Error("原 Docker AGY 评审网关已停用，请核对扩展配置");
@@ -1880,13 +1888,17 @@ export class Worker {
     return branch.commit.id;
   }
 
-  private async pinSubstrateReviewModel(task: Task, runOwner: string, gateway: SubstrateReviewGateway,
+  private async pinSubstrateReviewModel(task: Task, runOwner: string, configured: SubstrateReviewGateway,
     selected?: CredentialAttributionWithMethod): Promise<Task> {
     const { agent } = task;
     const addon = substrateAddonGateway(codingAgentAddon(this.config, agent));
     const expected = agent === "codex" ? "codex-native-oauth" : agent === "claude" ? "claude-apikey" : addon?.gateway;
-    if (gateway !== expected) throw new Error("Substrate review model provider is not configured for this agent");
+    if (configured !== expected) throw new Error("Substrate review model provider is not configured for this agent");
     const prior = providerResolvedFromTask(task);
+    // The same AGY image accepts two different credentials. Only keys use the Gemini gateway.
+    const agyOAuth = agent === "addon-agy" && configured === "gemini-apikey" &&
+      (selected ? selected.method === "oauth" : prior?.gateway === "agy-native-oauth");
+    const gateway = agyOAuth ? "agy-native-oauth" : configured;
     if (prior) {
       if (prior.actual !== "custom" || prior.gateway !== gateway || !prior.model || !prior.credentialId) {
         throw new Error("Substrate review cannot change the task's saved model provider");
@@ -1894,19 +1906,27 @@ export class Worker {
       if (addon) await this.assertCredentialResolutionStillUsable(task, selected);
       return task;
     }
-    const method = agent === "codex" || (addon?.gateway === "claude-apikey" && selected?.method === "oauth") ? "oauth" : "apikey";
+    const method = agent === "codex" || agyOAuth || (addon?.gateway === "claude-apikey" && selected?.method === "oauth") ? "oauth" : "apikey";
     if (selected?.method !== method) throw new Error("Substrate review requires a scoped model credential");
     await this.assertCredentialResolutionStillUsable(task, selected);
     if (addon) {
       const credential = await this.store.getCredential(selected.credentialId);
-      if (!credential || credential.agent !== agent || credential.method !== method || addonCredentialIssue(this.config, credential) ||
-          !await readAddonApiKey(credentialServerDir(this.config, credential.storageDir ?? credential.id))) {
+      if (!credential || credential.agent !== agent || credential.method !== method || addonCredentialIssue(this.config, credential)) {
+        throw new Error("Substrate addon review requires the bound credential");
+      }
+      const dir = credentialServerDir(this.config, credential.storageDir ?? credential.id);
+      if (agyOAuth) {
+        if (credential.addonLoginMethod !== "interactive" || !(await readAddonAuth(dir))?.agyOAuth) {
+          throw new Error("请先完成 Antigravity 的 Google 账号登录");
+        }
+      } else if (!await readAddonApiKey(dir)) {
         throw new Error("Substrate addon review requires an API key in auth.json");
       }
     }
     const launch = await providerLaunchForResolved(providerConfigInput(this.config, undefined, undefined, { store: this.store }),
       { agent, credentialId: selected.credentialId, method }, launchPreferenceFromTask(this.store, task));
-    if (!launch.model || launch.preferenceDegraded) throw new Error("Substrate review could not resolve the task's model");
+    const model = launch.model ?? (agyOAuth ? "agy-default" : undefined);
+    if (!model || launch.preferenceDegraded) throw new Error("Substrate review could not resolve the task's model");
     const effortPrefix = "model_reasoning_effort=";
     const extraArgs = launch.injection.extraArgs;
     const modelEffort = agent === "codex"
@@ -1914,7 +1934,7 @@ export class Worker {
       : extraArgs.includes("--effort") ? extraArgs[extraArgs.indexOf("--effort") + 1] : undefined;
     const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
       payload: mergeProviderResolvedPayload(task.payload, { provider: "custom", gateway }, {
-        model: launch.model, modelEffort, credential: selected, preference: preferenceRecordFromLaunch(launch),
+        model, modelEffort, credential: selected, preference: preferenceRecordFromLaunch(launch),
         addonBindingId: addon ? selected.bindingId : undefined,
       }),
     });
@@ -1978,9 +1998,10 @@ export class Worker {
           : undefined;
         const glabProxyKey = deriveGlabProxyKey(this.config, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey));
         const agyProposal = isAgyPatchTask(executionTask, "plan");
+        const agyIssue = isAgyIssuePlan(executionTask);
         const commitsCandidate = executionTask.trigger === "CI_COMMITS" || isApprovedMergeRequestPlanImplementationTask(executionTask);
         if (commitsCandidate && !containerActorAuth.ok) throw new Error("无法确认原任务的 GitLab 授权。");
-        const glabEnv = executionTask.trigger === "PROFILE_CHANGE_NOTICE" || agyProposal || commitsCandidate
+        const glabEnv = executionTask.trigger === "PROFILE_CHANGE_NOTICE" || agyProposal || agyIssue || commitsCandidate
           ? {}
           : taskGlabProxyEnv(this.config, glabProxyKey)(executionTask, {
               allowCurrentProjectWrite: taskWritesToRepo(executionTask),
@@ -2070,7 +2091,7 @@ export class Worker {
         // phase2 2.8 N7b: the delivery that issues this task's token, by the credential's method (Copilot, custom gateway).
         const codexApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "codex";
         const claudeApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "claude";
-        const dockerGeminiReview = usesDockerGeminiReview(this.config, executionTask);
+        const dockerGeminiReview = routableCredential?.method !== "oauth" && usesDockerGeminiReview(this.config, executionTask);
         if (dockerGeminiReview && (routableCredential?.method !== "apikey" || !routableCredential.bindingId)) {
           throw new Error("Docker AGY 评审需要有效的 Gemini API Key 绑定");
         }
@@ -2492,7 +2513,7 @@ export class Worker {
           lastPromptBlockTexts = blockTexts;
           // Retained MR containers: lifecycle-stable mounts (ignore per-exec mount list on docker exec).
           // Ephemeral runs: task-scoped browser + shared RO caps parent.
-          const volumeMounts = agyProposal
+          const volumeMounts = agyProposal || agyIssue
             ? credentialMounts(taskForRun.agent, credentialInjection?.hostDir, this.config).map(mount => ({ ...mount, readOnly: true }))
             : taskForRun.containerId && !reviewSnapshot
             ? runnerVolumeMountsForMergeRequestLifecycle(
@@ -2530,6 +2551,7 @@ export class Worker {
             containerName: reviewSnapshot ? undefined : taskForRun.containerId,
             workspaceHostPath: reviewSnapshot?.path ?? taskForRun.workspacePath,
             workspaceContainerPath: workspaceContainerPathForTask(taskForRun),
+            ...(agyIssue ? { workspaceReadOnly: true } : {}),
             abortSignal: runnerAbortController.signal,
             ...(resumeSessionId ? { continuation: { kind: "resume", id: resumeSessionId } } : {}),
             commandConfig: providerCommandConfig(providerInjection),
@@ -3037,7 +3059,7 @@ export class Worker {
         if (isIssuePlanTask(runnableTask)) {
           await this.recordIssuePlanWorkspaceChanges(runnableTask, runOwner, runnerAbortController.signal);
         }
-        if (isIssuePlanTask(runnableTask) && this.config.plannotatorExecutable) {
+        if (isIssuePlanTask(runnableTask) && (this.config.plannotatorExecutable || isAgyIssuePlan(runnableTask))) {
           const freshnessCheckedTask = await this.annotateStaleIssueContext(runnableTask, runOwner);
           if (!hasStaleIssueContextWarning(freshnessCheckedTask)) {
             await this.publishIssuePlanArtifact(freshnessCheckedTask);
@@ -5013,7 +5035,8 @@ export class Worker {
 
   private async publishIssuePlanArtifact(task: Task): Promise<void> {
     const executable = this.config.plannotatorExecutable;
-    if (!task.issue || !executable) {
+    const readOnly = isAgyIssuePlan(task);
+    if (!task.issue) {
       return;
     }
     // Task recovery may resume after publication: keep the original link.
@@ -5048,6 +5071,7 @@ export class Worker {
       logs,
     });
     const hash = planHash(source.markdown);
+    const archiveUrl = buildPlanArchiveUrl(this.config.publicBaseUrl, artifactId);
     const artifact = await this.store.createIssuePlanArtifact({
       id: artifactId,
       taskId: task.id,
@@ -5057,10 +5081,13 @@ export class Worker {
       sourcePath: source.sourcePath,
       sourceTokenHash: hashArtifactAccessToken(token),
       publicSourceUrl,
-      plannotatorUrl: publicSourceUrl,
-      plannotatorJson: { pending: true },
+      plannotatorUrl: readOnly ? archiveUrl : publicSourceUrl,
+      plannotatorJson: readOnly ? { readOnly: true } : { pending: true },
     });
-    const archiveUrl = buildPlanArchiveUrl(this.config.publicBaseUrl, artifact.id);
+    if (readOnly || !executable) {
+      await this.store.addLog(task.id, "system", `Plan archive ready: ${archiveUrl} (plan hash ${hash})`);
+      return;
+    }
     try {
       const annotation = await this.createPlannotatorAnnotation({
         executable,
@@ -5774,7 +5801,8 @@ export class Worker {
         (createInjection.method === "apikey" ||
           (codexNativeOAuthGateway && createInjection.method === "oauth"));
       const usesClaudeGateway = createInjection?.agent === "claude" && createInjection.method === "apikey";
-      const ensuredInjection = await this.requireInjection(task.id, createInjection, usesCodexGateway || usesClaudeGateway || dockerGeminiReview ? "custom" : undefined);
+      const usesGeminiGateway = dockerGeminiReview && createInjection?.method === "apikey";
+      const ensuredInjection = await this.requireInjection(task.id, createInjection, usesCodexGateway || usesClaudeGateway || usesGeminiGateway ? "custom" : undefined);
       const gatewayHistory = usesCodexGateway
         ? await this.preparation.codexGatewayHistory?.prepare(ensuredInjection.credentialId, { taskId: task.id }) : undefined;
       const historyMount = gatewayHistory && codexGatewayHistoryMount(this.config, gatewayHistory.sessionsHostPath);

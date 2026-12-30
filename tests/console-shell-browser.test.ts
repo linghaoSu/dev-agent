@@ -6,6 +6,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
+// @ts-expect-error ws is used directly in the integration harnesses.
+import { WebSocketServer } from "ws";
 import { managementFixture } from "./helpers/project-management-fixture.ts";
 import { runtimeFixture } from "./helpers/system-runtime-fixture.ts";
 import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
@@ -30,6 +32,8 @@ const lifecycle = new URL(location.href).searchParams.has("credentials-lifecycle
 const verifiedToday = new Date();
 verifiedToday.setHours(9, 12, 0, 0);
 let interactiveStarts = 0;
+let interactiveSession, offline = false;
+const interactiveStops = [];
 const copilotStarts = [], copilotCancels = [];
 let finishOldPoll;
 let releaseStarredQueue;
@@ -39,6 +43,8 @@ const responses = {
   "/api/auth/gitlab/me": {
     user: { id: 42, username: "alice", profileUrl: "https://gitlab.example.com/alice" },
     canWrite: manager, canManageAgentAuth: manager, skillRegistryEnabled: skillsEnabled,
+    codingAgentAddons: location.pathname === "/skills" && !lifecycle
+      ? [{ id: "addon-agy", displayName: "Google Antigravity CLI", login: ["apikey", "interactive"] }] : [],
     docsUrl: "https://example.com/docs",
   },
   "/api/approvals": { approvals: [] },
@@ -95,7 +101,14 @@ window.fetch = (input, options) => {
     return Promise.resolve(Response.json({ from, to, tasks, totalTokens: tasks[0]?.totalTokens ?? 0, unallocatedTaskCount: 0 }));
   }
   if (pathname === "/api/credentials/stopped/interactive-login") {
-    if (options?.method !== "POST") return Promise.resolve(Response.json({}));
+    if (offline) return Promise.reject(new TypeError("Failed to fetch"));
+    if (options?.method === "DELETE") {
+      interactiveStops.push(url.search);
+      interactiveSession.status = "closed";
+      interactiveSession.verified = { ok: false, code: "login_abandoned", message: "已放弃本次登录" };
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+    if (options?.method !== "POST") return Promise.resolve(Response.json({ session: interactiveSession }));
     interactiveStarts += 1;
     return Promise.resolve(Response.json({ error: "测试用 Runner 暂时不可用" }, { status: 503 }));
   }
@@ -325,6 +338,43 @@ try {
       primary("stopped").click();
       await waitFor(() => interactiveStarts === 1 && document.querySelector('[data-testid="cred-row-stopped"] [role="alert"]'),
         "Interactive login did not use the recovering credential");
+      // The server drops the first socket without a close frame. A failed
+      // lookup while offline must still leave the original attempt resumable.
+      const login = (sessionId) => ({
+        sessionId, credentialId: "stopped", agent: "claude", status: "running",
+        websocketPath: "/api/credentials/stopped/interactive-login/session?sessionId=" + sessionId,
+        expiresAt: new Date(Date.now() + 600000).toISOString(),
+      });
+      const dialog = () => document.querySelector('[data-testid="cred-login-dialog-stopped"]');
+      const notice = () => document.querySelector('[data-testid="cred-row-stopped"] .cred-note')?.textContent;
+      const resumable = () => !dialog() && primary("stopped").textContent.trim() === "继续原登录";
+      const connected = () => dialog()?.querySelector('[data-testid="cred-login-finish-stopped"]')?.textContent === "完成并验证";
+      interactiveSession = login("original");
+      primary("stopped").click();
+      await waitFor(resumable, "An interrupted socket did not offer to resume the login");
+      offline = true;
+      primary("stopped").click();
+      await waitFor(() => resumable() && notice()?.includes("网络恢复"), "An offline retry lost the paused login");
+      offline = false;
+      primary("stopped").click();
+      await waitFor(connected, "Original login terminal did not reconnect");
+      dialog().dispatchEvent(new Event("cancel", { cancelable: true }));
+      await waitFor(resumable, "Dismissing the terminal lost the paused login");
+      interactiveSession.status = "closed";
+      interactiveSession.verified = { ok: true, code: "verified", message: "原登录验证成功", at: verifiedToday.toISOString() };
+      Object.assign(responses["/api/credentials"].credentials.find(row => row.id === "stopped"), {
+        disabledReason: undefined, verifiedOk: true, verifiedAt: verifiedToday.toISOString(),
+      });
+      primary("stopped").click();
+      await waitFor(() => !dialog() && primary("stopped").textContent.trim() === "验证" && notice() === "原登录验证成功",
+        "A completed login did not refresh its credential and show the original verdict");
+      check(interactiveStarts === 1 && !interactiveStops.length, "Recovery started or stopped a login");
+      interactiveSession = login("discard");
+      document.querySelector('[data-testid="cred-login-stopped"]').click();
+      await waitFor(connected, "The next login did not attach");
+      document.querySelector('[data-testid="cred-login-abandon-stopped"]').click();
+      await waitFor(() => !dialog() && notice() === "已放弃本次登录", "Abandon offered to resume a closed login");
+      check(interactiveStops.join() === "?sessionId=discard&abandon=1", "Abandon stopped the wrong attempt");
       // Add the second pending row on the next list refresh, after the existing verification capture.
       responses["/api/credentials"].credentials.push({
         id: "second", label: "alice-second", method: "copilot", ownerUsername: "alice", ownerGitlabUserId: 42,
@@ -386,6 +436,27 @@ try {
         "Personal credential did not query the selected dates");
       document.querySelector(".cred-audit-drawer .auth-confirm-foot button").click();
       await waitFor(() => !usage(), "Personal credential history stayed open");
+      document.querySelector('[data-testid="cred-new"]').click();
+      await waitFor(() => document.querySelector('[data-testid="cred-dialog"]')?.open, "New credential dialog did not open");
+      const form = document.querySelector('[data-testid="cred-dialog"]');
+      const source = form.querySelector('[data-testid="cred-source-select"]');
+      source.value = "addon-agy";
+      source.dispatchEvent(new Event("change", { bubbles: true }));
+      const method = label => [...form.querySelectorAll('[aria-label="凭证类型"] button')].find(button => button.textContent === label);
+      await waitFor(() => form.querySelector('input[type="password"]')?.placeholder.includes("Gemini API Key"), "AGY key input missing");
+      check(source.selectedOptions[0]?.textContent === "Google Antigravity CLI · addon-agy" &&
+        method("API Key")?.disabled === false && method("登录产物 JSON")?.disabled && method("交互式登录")?.disabled === false,
+        "AGY should offer API Key and interactive login only");
+      method("交互式登录").click();
+      await waitFor(() => form.querySelector('[data-testid="cred-interactive-note"]')?.textContent.includes("Google 授权链接"),
+        "Selecting AGY interactive login did not show the Google authorization instructions");
+      const name = form.querySelector('input[type="text"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(name, "agy-demo");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitFor(() => method("交互式登录").getAttribute("aria-pressed") === "true" &&
+        form.querySelector('.auth-confirm-foot .btn-primary:not(:disabled)')?.textContent === "保存并登录" &&
+        !form.querySelector('input[type="password"], textarea'), "AGY interactive login still requires credential material");
+      await capture("credentials-agy-interactive-light");
     }
   }
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
@@ -590,6 +661,12 @@ it.skipIf(!chrome).each([
         .end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/console.css"><main id="root"></main><script type="module" src="/fixture.js"></script>');
     }
   });
+  const sockets = new WebSocketServer({ server, path: "/api/credentials/stopped/interactive-login/session" });
+  const loginConnections: string[] = [];
+  sockets.on("connection", (socket: { terminate(): void }, request: { url: string }) => {
+    loginConnections.push(new URL(request.url, "http://localhost").search);
+    if (loginConnections.length === 1) socket.terminate();
+  });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
@@ -610,10 +687,15 @@ it.skipIf(!chrome).each([
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No shell fixture receipt")), 24_000); }),
     ])).toEqual({ manager });
+    if (entry.includes("credentials-lifecycle")) {
+      expect(loginConnections).toEqual(["?sessionId=original", "?sessionId=original", "?sessionId=discard"]);
+    }
   } finally {
     clearTimeout(timer);
     child.kill();
     await closed.catch(() => undefined);
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

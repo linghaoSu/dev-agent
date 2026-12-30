@@ -14,6 +14,13 @@ const preview = {
 const read = (data: unknown) => readAddonPreview(new Blob([JSON.stringify(data)]));
 
 describe("local addon checker exports", () => {
+  it("accepts explicit AGY login methods without importing JSON", async () => {
+    for (const login of [["apikey"], ["interactive"], ["apikey", "interactive"]]) {
+      const value = { ...preview, id: "addon-agy", login };
+      expect(await read(value)).toEqual({ value });
+    }
+  });
+
   it("keeps measured zeros, partial pin coverage, offline and declaration-only states distinct", async () => {
     for (const value of [preview, { ...preview, pilot: { ...pilot, impact: null } },
       { ...preview, explicitService: false, stable: { ...stable, substrate: null }, pilot: null }]) {

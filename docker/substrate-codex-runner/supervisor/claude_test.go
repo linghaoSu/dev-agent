@@ -34,3 +34,23 @@ func TestClaudeReviewRequiresTrustedOriginAndModel(t *testing.T) {
 		}
 	}
 }
+
+func TestAgyReviewPassesOnlyOAuthMode(t *testing.T) {
+	t.Setenv("CI_AGENT_AGY_OAUTH", "1")
+	t.Setenv("GEMINI_API_KEY", "unrelated")
+	runner, err := NewClaudeReview("/workspace", "/run/ci-agent-output", "https://ci.test", "agy-default", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := runner.agentCommand().Env
+	if !slices.Contains(env, "CI_AGENT_AGY_OAUTH=1") || strings.Contains(strings.Join(env, " "), "unrelated") {
+		t.Fatal("unexpected AGY environment")
+	}
+	if slices.Contains(env, "DEV_AGENT_AGY_ISSUE_PLAN=1") {
+		t.Fatal("ordinary AGY reviews must keep their review mode")
+	}
+	t.Setenv("DEV_AGENT_AGY_ISSUE_PLAN", "1")
+	if !slices.Contains(runner.agentCommand().Env, "DEV_AGENT_AGY_ISSUE_PLAN=1") {
+		t.Fatal("missing AGY Issue planning mode")
+	}
+}

@@ -46,7 +46,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 async function fixture(overrides: Partial<AppConfig> = {}, backend: "docker" | "substrate" = "substrate",
-  agent: "codex" | "addon-agy" = "codex") {
+  agent: "codex" | "addon-agy" = "codex", agyMethod: "apikey" | "oauth" = "apikey") {
   const receipts = new Set<string>();
   const consumeAxMrSessionNote = vi.fn(async (projectId: number, iid: number, noteId: number) => {
     const key = JSON.stringify([projectId, iid, noteId]);
@@ -62,7 +62,8 @@ async function fixture(overrides: Partial<AppConfig> = {}, backend: "docker" | "
   const grant = { credentialId, runnerAgent: agent, targetKind: "project" as const, targetRef: "123", boundByUserId: 1 };
   let addonBindingId: string | undefined;
   if (agy) {
-    await store.createCredential({ id: credentialId, agent, addonServiceId: "gemini", method: "apikey", storageDir: credentialId,
+    await store.createCredential({ id: credentialId, agent, addonServiceId: "gemini", method: agyMethod, storageDir: credentialId,
+      ...(agyMethod === "oauth" && { addonLoginMethod: "interactive" }),
       label: "Synthetic AGY", ownerGitlabUserId: 1, ownerUsername: "alice" });
     addonBindingId = (await store.createCredentialBinding({ ...grant, boundAt: "2026-01-01T00:00:00.000Z" })).id;
   }
@@ -73,7 +74,8 @@ async function fixture(overrides: Partial<AppConfig> = {}, backend: "docker" | "
     headSha: "a".repeat(40), payload: {
       ...(docker ? { runnerRoute: "docker" } : { runnerSubstrateReview: true }),
       ...(agy && { providerResolved: { actual: docker ? "default" : "custom", credentialId, addonBindingId,
-        ...(!docker && { gateway: "gemini-apikey", model: "fixture-model" }) } }),
+        ...(!docker && (agyMethod === "oauth" ? { gateway: "agy-native-oauth", model: "agy-default" }
+          : { gateway: "gemini-apikey", model: "fixture-model" })) } }),
     },
     ...(docker && workspace),
   });
@@ -181,8 +183,9 @@ describe.each(["docker", "substrate"] as const)("%s task terminal", backend => {
     } finally { await f.sessions.close(f.task.id); await f.app.close(); }
   });
 
-  it("reattaches the owner to the same AGY process, denies other users and tears down exactly once", async () => {
-    const f = await fixture({ codingAgentAddons: addons(agyAddon) }, backend, "addon-agy");
+  it.each(["apikey", "oauth"] as const)("reattaches the owner to the same AGY %s process, denies other users and tears down exactly once", async method => {
+    const f = await fixture({ codingAgentAddons: addons({ ...agyAddon, login: ["apikey", "interactive"] }) },
+      backend, "addon-agy", method);
     try {
       if (backend === "substrate") {
         f.mr.source_project_id = 124;
@@ -212,7 +215,8 @@ describe.each(["docker", "substrate"] as const)("%s task terminal", backend => {
       expect(resumed.send).toHaveBeenCalledWith(expect.stringContaining("fixture-terminal-output"));
       expect(f.start).toHaveBeenCalledTimes(backend === "substrate" ? 1 : 0);
       expect(f.runner.startInteractive).toHaveBeenCalledTimes(backend === "docker" ? 1 : 0);
-      expect(f.grants).toEqual(backend === "substrate" ? [{ credentialId: "fixture-agy-binding", model: "fixture-model" }] : []);
+      expect(f.grants).toEqual(backend === "substrate"
+        ? [{ credentialId: "fixture-agy-binding", model: method === "oauth" ? "agy-default" : "fixture-model" }] : []);
       expect((await f.post("close", { sessionId: opening.id })).json().session.status).toBe("CLOSED");
       expect(f.process.terminate).toHaveBeenCalledTimes(1);
       expect(f.sessions.hasActiveProcess(f.task.id)).toBe(false);

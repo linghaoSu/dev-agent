@@ -571,6 +571,28 @@ describe("native initial MR repair plan", () => {
 describe("native initial Issue plan", () => {
   const issue = { ...task, headSha: undefined, mergeRequest: undefined, trigger: "ISSUE_ASSIGNED_PLAN",
     issue: { iid: 9, title: "Add export" } } as Task;
+  const agent = "addon-agy";
+  const agy = { id: agent, displayName: "AGY", login: ["interactive"], operations: ["review"],
+    image: "example.test/agy@sha256:" + "1".repeat(64), substrateGeminiImage: "example.test/plan@sha256:" + "2".repeat(64) } satisfies CodingAgentAddon;
+  const explicit = { ...issue, agent, command: { kind: "issue-plan", agent },
+    payload: { providerRequest: { agent } } } satisfies Task;
+
+  it("limits AGY to explicitly requested OAuth Issue plans on the configured project", () => {
+    const options = { allowIssuePlan: true, modelProvider: "codex-native-oauth" as const, codingAgentAddons: [agy] };
+    const { dispatcher } = fixture(options);
+    expect(dispatcher.requiresAddonRoute(explicit)).toBe(true);
+    expect(dispatcher.requiresPlan(explicit)).toBe(true);
+    expect(dispatcher.supports(explicit)).toBe(true);
+    expect(() => dispatcher.assertPlanPrerequisites(explicit, false)).not.toThrow();
+    expect(dispatcher.supports({ ...explicit, command: undefined })).toBe(false);
+    expect(dispatcher.supports({ ...explicit, payload: {} })).toBe(false);
+    expect(dispatcher.supports({ ...explicit, payload: { providerRequest: { agent, model: "other" } } })).toBe(false);
+    expect(dispatcher.supports({ ...explicit, trigger: "ISSUE_PLAN_REVISED" })).toBe(false);
+    expect(dispatcher.supports({ ...explicit, trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION" })).toBe(false);
+    expect(dispatcher.supports({ ...explicit, project: { ...project, id: 17 } })).toBe(false);
+    expect(fixture({ ...options, allowIssuePlan: false }).dispatcher.supports(explicit)).toBe(false);
+    expect(fixture({ ...options, codingAgentAddons: [{ ...agy, login: ["apikey"] }] }).dispatcher.supports(explicit)).toBe(false);
+  });
 
   it("admits a first revision and pinned Issue text without relaxing the provider or target", () => {
     const { dispatcher } = fixture({ allowIssuePlan: true, modelProvider: "codex-native-oauth" });
@@ -591,15 +613,15 @@ describe("native initial Issue plan", () => {
     }
   });
 
-  it("pins the project default branch and never chooses its later head on receipt reuse", async () => {
-    const { dispatcher, receipts, gitlab, prompt } = fixture({ allowIssuePlan: true, modelProvider: "codex-native-oauth" });
+  it.each([issue, explicit])("pins the project default branch and reuses the same $agent Issue receipt", async source => {
+    const { dispatcher, receipts, gitlab, prompt } = fixture({ allowIssuePlan: true, modelProvider: "codex-native-oauth", codingAgentAddons: [agy] });
     expect(fixture().dispatcher.supports(issue)).toBe(false);
-    expect(dispatcher.supports(issue)).toBe(true);
+    expect(dispatcher.supports(source)).toBe(true);
     const signal = new AbortController().signal;
-    const pinned = await dispatcher.resolveIssueHead(issue, signal);
+    const pinned = await dispatcher.resolveIssueHead(source, signal);
     expect(pinned).toEqual({ targetBranch: "main", targetSha: head });
     expect(gitlab.getBranchHeadSha).toHaveBeenCalledWith(project.id, "main");
-    const prepared = { ...issue, headSha: pinned.targetSha, payload: { substrateIssueBranch: pinned.targetBranch } };
+    const prepared = { ...source, headSha: pinned.targetSha, payload: { ...source.payload as object, substrateIssueBranch: pinned.targetBranch } };
     const result = { targetSha: head, status: "planned" as const, markdown: "# Issue Plan: Export" };
     receipts.result.mockResolvedValue(result);
     const claim = async () => undefined;

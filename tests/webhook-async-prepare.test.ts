@@ -27,7 +27,7 @@ import type { SessionManager } from "../apps/server/src/session.ts";
 import { createTaskLaunchGate, type LaunchIntent, type PreflightResult, type TaskLaunchGate } from "../apps/server/src/task-launch-request.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
-import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
+import { issueTaskContext, rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import { formatNoResumableSessionOpenNote } from "../apps/server/src/http/slash-commands.ts";
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../apps/server/src/review-question/public-task.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
@@ -3974,6 +3974,109 @@ describe("webhook async preparation", () => {
     );
 
     await app.close();
+  });
+
+  it.each(["docker", "substrate"] as const)("keeps the first AGY Issue plan read-only across delivery and retry on %s", async backend => {
+    const config = createConfig();
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const agent = "addon-agy";
+    config.codingAgentAddons = [{ id: agent, displayName: "AGY", login: ["interactive"], operations: ["review"],
+      image: "example.test/agy@sha256:" + "1".repeat(64), substrateGeminiImage: "example.test/agy-review@sha256:" + "2".repeat(64) }];
+    const project = { scopeKind: "project", scopeRef: "123" } as const;
+    await store.upsertRunPreference(project, { defaultAgent: "claude" });
+    const previous = await store.getRunPreference(project);
+    const credential = await store.createCredential({ agent, method: "oauth", addonLoginMethod: "interactive",
+      label: "AGY", ownerGitlabUserId: 7, ownerUsername: "alice" });
+    await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: agent,
+      targetKind: "project", targetRef: "123", boundByUserId: 7 });
+    const dispatcher = backend === "substrate" ? new SubstrateReviewDispatcher({
+      project: { id: 123, pathWithNamespace: "group/project" }, modelProvider: "codex-native-oauth",
+      allowIssuePlan: true, codingAgentAddons: config.codingAgentAddons,
+      gitlab: { getIssue: vi.fn(), getBranchHeadSha: vi.fn() },
+    } as unknown as ConstructorParameters<typeof SubstrateReviewDispatcher>[0]) : undefined;
+    const { gitlab, cache } = enforceGateDeps(store, config);
+    const launchGate = createTaskLaunchGate({ config, store, gitlab, cache, runnerSupport: createAddonRunnerSupport(config, dispatcher) });
+    const gitlabClient = { getMergeRequest: vi.fn(), getProjectMemberAccessLevel: vi.fn(async () => 20),
+      createIssueNote: vi.fn(async () => ({ id: 999 })) };
+    config.plannotatorExecutable = "fixture-plannotator";
+    const plannotatorProxy = { getSession: vi.fn(), startAnnotation: vi.fn(), stop: vi.fn() };
+    const app = await createServerApp({ config, store, queue, gitlabClient, runner: {} as DockerAgentRunner, launchGate,
+      plannotatorProxy: plannotatorProxy as unknown as Parameters<typeof createServerAppBase>[0]["plannotatorProxy"] });
+    const send = async (payload: GitLabWebhookPayload) => {
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", payload });
+      expect(response.statusCode).toBe(200);
+      return response.json<{ status: string; taskId: string; reason?: string }>();
+    };
+    try {
+      const note = "/plan --agent addon-agy Verify rollout";
+      expect(await send(reviewNotePayload(note))).toMatchObject({ status: "ignored", reason: "issue_only" });
+      const closed = issuePlanNotePayload(note);
+      closed.issue!.state = "closed";
+      expect(await send(closed)).toMatchObject({ status: "ignored", reason: "issue_closed" });
+      const first = await send(issuePlanNotePayload(note));
+      expect(first.status).toBe("queued");
+      const task = (await store.getTask(first.taskId))!;
+      expect(task).toMatchObject({
+        trigger: "ISSUE_ASSIGNED_PLAN", agent, triggerActor: { gitlabUserId: 7 },
+        command: { kind: "issue-plan", agent, instruction: "Verify rollout" },
+        payload: { providerRequest: { agent }, providerPreResolved: { agent, credentialId: credential.id } },
+      });
+      expect(task.payload).not.toHaveProperty("issueAutomation");
+      expect(task.payload).not.toHaveProperty("runnerContextReuse");
+      if (dispatcher) expect(dispatcher.supportsScope(task)).toBe(true);
+      const duplicate = { status: "duplicate", taskId: first.taskId };
+      expect(await send(issuePlanNotePayload(note))).toMatchObject(duplicate);
+      await store.updateTask(task.id, { status: "FAILED", completedAt: new Date().toISOString(),
+        ...(dispatcher && { payload: payloadWithSubstrateReview(task.payload) }) });
+      expect(await send(issuePlanNotePayload(note))).toMatchObject(duplicate);
+      expect(queue.enqueue).toHaveBeenCalledTimes(1);
+      const sourceTask = (await store.getTask(task.id))!;
+      const retry = () => rerunTask({ sourceTask, config, store, queue, gitlabClient, moduleRerunnable: () => undefined,
+        launchGate, actor: sourceTask.triggerActor });
+      const retried = await retry();
+      expect(retried.statusCode).toBe(200);
+      const again = (await store.getTask(String(retried.body.taskId)))!;
+      expect(again.command).toEqual(task.command);
+      expect(again.payload).toMatchObject({ providerRequest: { agent } });
+      expect(again.agent).toBe(agent);
+      if (dispatcher) expect(dispatcher.supportsScope(again)).toBe(true);
+      await store.updateTask(again.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+      const artifact = await store.createIssuePlanArtifact({ taskId: again.id, projectId: 123, issueIid: 7,
+        planHash: "plan-hash", sourcePath: "/synthetic/plan.md", sourceTokenHash: "fixture",
+        publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/review", plannotatorJson: { readOnly: true } });
+      expect(await send(issuePlanNotePayload(note))).toMatchObject({ status: "ignored", reason: "plan_artifact_exists" });
+      expect(await send(issuePlanNotePayload("/plan status"))).toMatchObject({ status: "reported" });
+      expect(gitlabClient.createIssueNote).toHaveBeenLastCalledWith(expect.objectContaining({
+        body: expect.stringContaining("AGY 只读计划"),
+      }));
+      gitlabClient.getProjectMemberAccessLevel.mockResolvedValue(30);
+      for (const action of ["revise update", "approve"]) {
+        expect(await send(issuePlanNotePayload("/plan " + action))).toMatchObject({ status: "blocked", reason: "read_only_issue_plan" });
+      }
+      expect((await retry()).statusCode).toBe(409);
+      const archive = "/web/plans/" + artifact.id;
+      const details = async () => (await app.inject({ method: "GET", url: "/api/tasks/" + again.id })).json();
+      expect((await app.inject({ method: "GET", url: "/api/approvals" })).json()).toEqual({ approvals: [] });
+      expect(await details()).toMatchObject({ readOnlyPlan: {
+        archiveUrl: config.publicBaseUrl + archive, id: artifact.id, archived: false, canArchive: true,
+      } });
+      const page = await app.inject({ method: "GET", url: archive });
+      expect(page.body).toContain("AGY 只读计划");
+      expect(page.body).not.toMatch(/Approve Plan|Send Feedback|id="approve"|id="revise"|PENDING|example\.test\/review/);
+      expect((await app.inject({ method: "GET", url: "/web/plannotator/" + artifact.id + "/" })).body).toContain("AGY 只读计划");
+      expect(plannotatorProxy.startAnnotation).not.toHaveBeenCalled();
+      expect((await app.inject({ method: "POST", url: archive + "/actions", payload: { action: "approve" } })).statusCode).toBe(409);
+      expect((await app.inject({ method: "POST", url: "/api/approvals/" + artifact.id + "/archive" })).statusCode).toBe(204);
+      expect(await details()).toMatchObject({ readOnlyPlan: { archiveUrl: config.publicBaseUrl + archive, archived: true, canArchive: false } });
+      expect(await issueTaskContext(store, 123, 7)).toBeUndefined();
+      const other = await store.createTask(createIssuePlanTaskInput());
+      expect(await retry()).toMatchObject({ statusCode: 409, body: { taskId: other.id } });
+      expect(queue.enqueue).toHaveBeenCalledTimes(2);
+      expect(await store.getRunPreference(project)).toEqual(previous);
+    } finally {
+      await app.close();
+    }
   });
 
   it("queues an issue plan task for kind/bug label plus bot assignment", async () => {

@@ -19,7 +19,7 @@ import type { AuthConfigurableAgent } from "../credential-storage.ts";
 import { AUTH_VERIFY_TIMEOUT_MS, type ProbeResult } from "../auth-sources.ts";
 import { interactiveLoginEnv, interactiveLoginMounts, runnerExecutables, runnerImageForAgent, credentialContainerDir } from "../runner-options.ts";
 import { credentialHostDir, credentialServerDir } from "../credential-dirs.ts";
-import { credentialFingerprintForDir, readCredentialTokenFields, readAddonSecrets } from "../credential-storage.ts";
+import { credentialFingerprintForDir, readCredentialTokenFields, readAddonAuth } from "../credential-storage.ts";
 import { CODEX_LIVE_AUTH_REFRESHED_LINE, CredentialProbeRefusedError, liveAuthProbeResult, runCredentialAuthProbe, verificationTextFor, type CredentialProbeRefusal, type CredentialVerifyOutcome } from "../credential-verify.ts";
 import { InteractiveLoginManager, interactiveLoginHandshakeRefusal, type InteractiveLoginVerifyOptions } from "../interactive-login.ts";
 import { CopilotCredentialUnusableError, type CopilotAuthManager } from "../provider-auth.ts";
@@ -82,8 +82,12 @@ export function createCredentialVerification({
     storageDir: string,
   ): Promise<ProbeResult> => {
     const agent = credential.agent as AuthConfigurableAgent;
-    if (isCodingAgentAddon(agent) && !(await readAddonSecrets(credentialServerDir(config, storageDir))).length) {
-      return { ok: false, code: "exit_nonzero" };
+    if (isCodingAgentAddon(agent)) {
+      const auth = await readAddonAuth(credentialServerDir(config, storageDir));
+      // The AGY adapter can check either login method. The verified file must match this particular row.
+      if (!auth || (agent === "addon-agy" && !auth[credential.method === "oauth" ? "agyOAuth" : "apiKey"])) {
+        return { ok: false, code: "exit_nonzero" };
+      }
     }
     const hostDir = credentialHostDir(config, storageDir);
     if (!hostDir) {

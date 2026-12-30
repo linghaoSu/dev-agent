@@ -1,4 +1,5 @@
 import { privateQuestionRequest, questionReads, reviewResponse } from "./question-reads.ts";
+import { questionModelFailure, type QuestionFailureReason } from "./ask-store.ts";
 import type { createLiveAnswerBridge, LiveAnswerBinding } from "../../runtime/substrate/live-answer-bridge.ts";
 import { createHash } from "node:crypto";
 import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
@@ -22,7 +23,7 @@ export interface PrivateQuestionAccessDeps extends PrivateQuestionApiKeyDeps,
 
 export type PrivateResponseFailure = ProjectionFailure | "cancelled" | "expired" | "redirect" | "body_missing" |
   "upstream_request" | "upstream_auth" | "upstream_limit" | "upstream_server" | "mime";
-type ModelFailure = (reason: "model_http" | "timeout") => Promise<unknown>;
+type ModelFailure = (reason: QuestionFailureReason) => Promise<unknown>;
 
 type Binding = ReviewBinding | LiveAnswerBinding;
 interface ReviewBinding extends PrivateReviewQuestionPromptInput {
@@ -141,7 +142,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     // A consumed OAuth grant can be diagnosed at most once. Never log a request,
     // an upstream field, an exception or an identifier, even on parse failure.
     let failure: PrivateResponseFailure | undefined = "transport";
-    let rejected = false;
+    let rejected: QuestionFailureReason | undefined;
     try {
       if (!live(binding, signal)) return;
       let prompt = input.prompt;
@@ -163,7 +164,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
           else if (response.status >= 500) failure = "upstream_server";
           else if (!response.ok) failure = "upstream_request";
           else failure = !response.body ? "body_missing" : "mime";
-          rejected = !response.redirected && response.status >= 400 && response.status < 600;
+          rejected = questionModelFailure(response, oauth);
           await response.body?.cancel().catch(() => undefined);
           return;
         }
@@ -183,7 +184,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
         const reason = signal.aborted ? "cancelled" : !live(binding, signal) ? "expired" : failure;
         try { refused?.(reason); } catch { /* Diagnostics cannot alter the private reply. */ }
       }
-      if (rejected && !signal.aborted) await record?.("model_http");
+      if (rejected && !signal.aborted) await record?.(rejected);
       else if (failure && signal.aborted && signal.reason?.name === "TimeoutError") await record?.("timeout");
     }
   }

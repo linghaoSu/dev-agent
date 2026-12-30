@@ -47,7 +47,7 @@ func TestProjectRun(t *testing.T) {
 		step := requests.Add(1)
 		if step <= 2 {
 			if in.Files != nil || in.Argv != nil ||
-				(step == 1 && (in.Op != "prepare" || in.Env != "go" || in.Fallback != "other" || in.Use["helm"] != "3" || in.Ticket != "")) ||
+				(step == 1 && (in.Op != "prepare" || in.Tool != "tool" || in.Env != "go" || in.Fallback != "other" || in.Use["helm"] != "3" || in.Ticket != "")) ||
 				(step == 2 && (in.Op != "wait" || in.Ticket != "bound" || in.Env != "" || in.Use != nil)) {
 				t.Errorf("unexpected preparation: %#v", in)
 			}

@@ -46,7 +46,8 @@ const privateQuestionRunner: typeof dockerEvidence.runDockerPrivateEvidence = as
 };
 
 export async function exercisePrivateQuestion(db: Composition["db"], store: PrismaTaskStore, runs: PrismaActorRunStore,
-  mode: "oauth" | "steer" | "browser" | "apikey" | "revoked" | "disabled" | "docker-apikey" | "docker-oauth" | "docker-language" | "substrate-language") {
+  mode: "oauth" | "steer" | "browser" | "apikey" | "revoked" | "disabled" | "docker-apikey" | "docker-oauth" | "docker-language" | "substrate-language",
+  rejection?: { status: 401 | 429; reason: string }) {
   const docker = mode === "docker-apikey" || mode === "docker-oauth" || mode === "docker-language";
   const method = mode === "oauth" || mode === "steer" || mode === "browser" || mode === "docker-oauth" ? "oauth" : "apikey";
   const project = { id: 7, pathWithNamespace: "sample/review" };
@@ -117,6 +118,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     { mode: 0o600 });
     let askForCode = mode === "docker-language" || mode === "substrate-language";
     const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => {
+      if (rejection) return Response.json({ error: { message: "synthetic-private-detail" } }, { status: rejection.status });
       if (browser) return browser.upstream(_init);
       if (mode === "docker-oauth") return new Response(responseStream("viewer-only answer", "gpt-6.2-sol"),
         { headers: { "content-type": "text/event-stream" } });
@@ -184,6 +186,11 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         const body = { model, input: prompt, store: false };
         await send("responses", body);
         if (mode === "revoked") return;
+        if (rejection) {
+          await send("result", { status: "failed", inputSha256 });
+          await settle();
+          return;
+        }
         await send("responses", body);
         if (mode === "steer") {
           const ownerUrl = "/api/review-views/" + view.id + "/questions";
@@ -424,6 +431,15 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       expect(tasks[0]).toBeTruthy();
       expect(tasks).toEqual([tasks[0], tasks[0]]);
       for (const taskId of tasks) await worker.processTask(taskId);
+      if (rejection) {
+        expect(observed).toEqual([200, 403, 204]);
+        expect(fetch).toHaveBeenCalledOnce();
+        const list = await app.inject({ method: "GET", url, headers: { viewer: "31" } });
+        expect(list.json().questions).toMatchObject([{ status: "FAILED", answer: null, failureReason: rejection.reason,
+          question: payload.question, fileId: payload.fileId, position: { headSha } }]);
+        expect(list.body).not.toContain("synthetic-private-detail");
+        return;
+      }
       expect(observed).toEqual(mode === "revoked" ? [200, 403] : mode === "steer"
         ? [200, 200, 409, 200, 200, 204, 200, 403, 409, 204] : [200, 200, 409, 204]);
     }

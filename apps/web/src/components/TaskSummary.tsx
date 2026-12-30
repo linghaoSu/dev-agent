@@ -57,11 +57,12 @@ export function authSourceLabel(authSource: TaskAuthSource, locale: TaskLocale =
   const gateway = (agent: string, provider: string) => english
     ? `${agent} API Key (${provider} gateway)` : `${agent} API Key（${provider} 网关）`;
   const detail = authSource.actual === "copilot" || authSource.actual === "custom"
-    ? authSource.model
+    ? authSource.gateway === "agy-native-oauth" && authSource.model === "agy-default" ? undefined : authSource.model
     : authSource.nativeMethod ? methods[authSource.nativeMethod] : undefined;
   const head = authSource.gateway === "codex-apikey" ? gateway("Codex", "OpenAI")
     : authSource.gateway === "claude-apikey" ? gateway("Claude", "Anthropic")
     : authSource.gateway === "gemini-apikey" ? gateway("Gemini", "Google")
+    : authSource.gateway === "agy-native-oauth" ? (english ? "Antigravity · Google sign-in" : "Antigravity · Google 账号登录")
     : authSource.degradedReason
     ? `GitHub Copilot → ${native}`
     : authSource.actual === "copilot" ? "GitHub Copilot"

@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { registerCredentialRoutes } from "../apps/server/src/http/credentials.ts";
+import { readAddonAuth } from "../apps/server/src/credential-storage.ts";
 import { decryptCustomProviderSecret } from "../apps/server/src/custom-provider.ts";
 import { parseEncryptionKey } from "../apps/server/src/token-cipher.ts";
 import { credentialsApp, expectNoSecrets } from "./helpers/credentials-api.ts";
@@ -505,9 +506,13 @@ describe("POST /api/credentials", () => {
     expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: true, credentialId: replacement });
   });
 
-  it("isolates addon device attempts and preserves the verified account and system binding on every failed retry", async () => {
-    const agent = "addon-ink";
-    const material = (key: string) => JSON.stringify({ apiKey: key, accountId: "synthetic-claimed-id" });
+  it.each(["addon-ink", "addon-agy"] as const)("isolates %s login attempts and preserves the verified account and system binding on every failed retry", async agent => {
+    const agy = agent === "addon-agy";
+    const material = (key: string) => JSON.stringify(agy
+      ? { agyOAuth: Buffer.from(JSON.stringify({ auth_method: "consumer", token: {
+        access_token: key, refresh_token: "synthetic-refresh", token_type: "Bearer", expiry: "2030-01-01T00:00:00Z",
+      } })).toString("base64") }
+      : { apiKey: key, accountId: "synthetic-claimed-id" });
     const original = material("synthetic-one"), other = material("synthetic-two");
     let candidate = original, probeExit = 0, mount = "";
     const probes: string[] = [];
@@ -526,8 +531,17 @@ describe("POST /api/credentials", () => {
     } });
     const { app, headers, config, store } = harness;
     config.credentialsRootHost = config.credentialsRoot;
-    config.codingAgentAddons = [{ id: agent, displayName: "Ink", login: ["interactive"], serviceId: "ink",
-      image: "example.org/ink@sha256:" + "a".repeat(64), substrateAnthropicImage: "example.org/native@sha256:" + "b".repeat(64) }];
+    const native = "example.org/native@sha256:" + "b".repeat(64);
+    const serviceId = agy ? "gemini" : "ink";
+    config.codingAgentAddons = [{ id: agent, displayName: agy ? "AGY" : "Ink", login: ["interactive"], serviceId,
+      image: "example.org/" + agent + "@sha256:" + "a".repeat(64),
+      ...(agy ? { substrateGeminiImage: native } : { substrateAnthropicImage: native }) }];
+    if (agy) {
+      const pasted = await app.inject({ method: "POST", url: "/api/credentials", headers,
+        payload: { agent, method: "oauth", label: "Trial", value: original } });
+      expect(pasted.statusCode).toBe(400);
+      expect(pasted.json().code).toBe("unsupported_method");
+    }
     const created = await app.inject({ method: "POST", url: "/api/credentials", headers,
       payload: { agent, method: "oauth", label: "Trial", source: "interactive" } });
     expect(created.statusCode).toBe(201);
@@ -550,6 +564,12 @@ describe("POST /api/credentials", () => {
       });
       await expect(stat(mount)).rejects.toMatchObject({ code: "ENOENT" });
     };
+    if (agy) {
+      candidate = JSON.stringify({ apiKey: "synthetic-key" });
+      await attempt("finish", "exit_nonzero");
+      expect(probes).toHaveLength(0);
+      candidate = original;
+    }
     probeExit = 1;
     await attempt("finish", "exit_nonzero");
     await expect(stat(account)).rejects.toMatchObject({ code: "ENOENT" });
@@ -576,7 +596,8 @@ describe("POST /api/credentials", () => {
     expect(bound.statusCode).toBe(201);
     const bindingId = bound.json().id, binding = await store.getCredentialBinding(bindingId);
     const before = await store.getCredential(credentialId);
-    expect(before?.verifiedOk).toBe(true);
+    expect(before).toMatchObject({ verifiedOk: true, method: "oauth", addonLoginMethod: "interactive", addonServiceId: serviceId });
+    expect(await readAddonAuth(live)).toEqual(JSON.parse(original));
     const gate = enforceLaunchGate(store, config);
     const unchanged = async () => {
       expect(await readFile(account, "utf8")).toBe(original);

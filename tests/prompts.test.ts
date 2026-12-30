@@ -922,6 +922,16 @@ describe("buildPrompt", () => {
     expect(prompt).toContain(`- Instruction: ${DEFAULT_FIX_INSTRUCTION}`);
   });
 
+  it("includes the AGY planning focus without asking to revise or implement a prior plan", () => {
+    const prompt = buildPrompt({
+      ...createIssuePlanTask(), agent: "addon-agy",
+      command: { kind: "issue-plan", agent: "addon-agy", instruction: "Check queue ordering" },
+    }, []);
+    expect(prompt).toContain("Planning focus: Check queue ordering");
+    expect(prompt).toContain("Do not modify files, commit, or push.");
+    expect(prompt).not.toContain("Maintainer feedback:");
+  });
+
   it("renders bare plan revise default feedback in issue plan prompts", () => {
     const prompt = buildPrompt({
       ...createIssuePlanTask(),

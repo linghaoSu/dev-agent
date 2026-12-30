@@ -1,9 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
+// @ts-expect-error the ws dependency ships no type declarations in this repo.
+import WebSocket from "ws";
 import { credentialsApp } from "./helpers/credentials-api.ts";
 import { describe, expect, it, vi } from "vitest";
 import { parseSlashCommand } from "../packages/shared/src/commands.ts";
 import { ADDON_EXECUTABLE, DockerAgentRunner, agentProbeCommand, buildRunnerCommand } from "../packages/runner/src/index.ts";
 import { resolveCredentialInjection } from "../apps/server/src/credential-injection.ts";
+import { readAddonAuth } from "../apps/server/src/credential-storage.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { loginCommandFor } from "../apps/server/src/interactive-login-command.ts";
 import { interactiveLoginEnv, interactiveLoginMounts, runnerEnvForIssue, runnerEnvForMergeRequest, runnerImageForAgent, runnerVolumeMounts } from "../apps/server/src/runner-options.ts";
@@ -43,6 +46,9 @@ describe("coding agent addons", () => {
     const accepted = cli(["--previous-stdin"], { CODING_AGENT_ADDONS: agy.stdout }, agy.stdout);
     expect(accepted.status, accepted.stderr).toBe(0);
     expect(accepted.stdout).toContain("Unsupported on Docker: implementation, session | Substrate: implementation, session");
+    const both = JSON.stringify([{ ...JSON.parse(agy.stdout)[0], login: ["apikey", "interactive"] }]);
+    const upgrade = cli(["--previous-stdin"], { CODING_AGENT_ADDONS: both }, agy.stdout);
+    expect(upgrade.status, upgrade.stderr).toBe(0);
     expect(cli(["--previous-stdin"]).status).toBe(1);
     const changed = cli(["--previous-stdin"], { CODING_AGENT_ADDONS: agy.stdout }, agy.stdout.replace("gemini", "sensitive-service"));
     expect(changed.status).toBe(1);
@@ -118,7 +124,13 @@ describe("coding agent addons", () => {
       expect(env.CI_AGENT_INTEGRATION_KEYS).toBe('["API_TEST_BASE_URL"]');
       expect(env.API_TEST_BASE_URL).toBe(deployment.integrationParams.API_TEST_BASE_URL);
     }
-    for (const invalid of [{ ...agy, id: agent }, { ...agy, login: ["interactive"] },
+    expect(() => loginCommandFor("addon-agy", deployment)).toThrow("Interactive login unavailable");
+    for (const login of [["interactive"], ["apikey", "interactive"]]) {
+      const enabled = read({ ...agy, login });
+      expect(getRunnerStatuses(enabled).runners.at(-1)).toMatchObject({ login });
+      expect(loginCommandFor("addon-agy", enabled)).toEqual([ADDON_EXECUTABLE, "auth", "login"]);
+    }
+    for (const invalid of [{ ...agy, id: agent }, { ...agy, login: ["interactive", "json"] },
       { ...agy, substrateAnthropicImage: image }, { ...agy, substrateGeminiImage: "agy:latest" }]) {
       expect(() => read(invalid)).toThrow(/CODING_AGENT_ADDONS/);
     }
@@ -164,6 +176,69 @@ describe("coding agent addons", () => {
     }
   });
 });
+
+it.runIf(process.env.AGY_LOGIN_FIXTURE_IMAGE)("AGY accepts a code and a plan selection through the login websocket and verifies the saved credential", async () => {
+  const harness = await credentialsApp({ runner: new DockerAgentRunner() });
+  const { app, headers, config, store } = harness;
+  const agent = "addon-agy";
+  try {
+    config.codingAgentAddons = [{ id: agent, displayName: "AGY", serviceId: "gemini",
+      image: process.env.AGY_LOGIN_FIXTURE_IMAGE!, login: ["apikey", "interactive"] }];
+    config.credentialsRootHost = config.credentialsRoot;
+    config.runnerDockerNetwork = "none";
+    const address = await app.listen({ host: "127.0.0.1", port: 0 });
+    const created = await app.inject({ method: "POST", url: "/api/credentials", headers,
+      payload: { agent, method: "oauth", label: "AGY", source: "interactive" } });
+    expect(created.statusCode).toBe(201);
+    const credentialId = created.json().id;
+    const path = "/api/credentials/" + credentialId;
+    const url = path + "/interactive-login";
+    const started = await app.inject({ method: "POST", url, headers });
+    expect(started.statusCode).toBe(201);
+    const session = started.json();
+    let transcript = "";
+    const attach = () => {
+      const peer = new WebSocket(address.replace("http", "ws") + session.websocketPath, { headers });
+      peer.on("message", (chunk: Buffer) => { transcript += chunk.toString(); });
+      peer.on("error", (error: Error) => { transcript += error.message; });
+      return peer;
+    };
+    let socket = attach();
+    try {
+      // The CLI blocks for input without a trailing newline. Only answer once the user can read each prompt.
+      await vi.waitFor(() => expect(transcript).toContain("Paste the code"), { timeout: 15_000 });
+      expect(transcript).toContain("https://accounts.example.test/authorize");
+      socket.send("synthetic-code\r");
+      await vi.waitFor(() => expect(transcript).toContain("Enter plan number (1-1, or q to cancel):"), { timeout: 15_000 });
+      expect(transcript).not.toContain("synthetic-code");
+      await new Promise<void>(resolve => {
+        socket.once("close", () => resolve());
+        socket.close();
+      });
+      const current = await app.inject({ url, headers });
+      expect(current.json().session).toMatchObject({ sessionId: session.sessionId, status: "running" });
+      transcript = "";
+      socket = attach();
+      await vi.waitFor(() => expect(transcript).toContain("Enter plan number (1-1, or q to cancel):"), { timeout: 5_000 });
+      socket.send("1\r");
+      await vi.waitFor(async () => {
+        const read = await app.inject({ url, headers });
+        expect(read.json().session).toMatchObject({ status: "closed", verified: { ok: true } });
+      }, { timeout: 20_000, interval: 250 });
+      expect(transcript).not.toMatch(/synthetic-(code|access|refresh)/);
+    } finally { socket.close(); }
+    expect(await store.getCredential(credentialId)).toMatchObject({ method: "oauth", addonLoginMethod: "interactive", verifiedOk: true });
+    const dir = config.credentialsRoot! + "/" + credentialId;
+    const saved = await readAddonAuth(dir);
+    expect(saved?.agyOAuth).toBeTruthy();
+    const check = await app.inject({ method: "POST", url: path + "/verify", headers });
+    expect(check.json().verified.ok).toBe(true);
+    expect(await readAddonAuth(dir)).toEqual(saved);
+  } finally {
+    await harness.cleanup();
+    vi.unstubAllGlobals();
+  }
+}, 60_000);
 
 it.runIf(process.env.ADDON_FIXTURE_IMAGE)("Docker verifies an interactive login and runs with the same scoped credential", async () => {
   const runner = new DockerAgentRunner();

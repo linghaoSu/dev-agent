@@ -84,7 +84,8 @@ After checkout, the files in `/workspace` belong to `1000:1000`. The following I
 | Role | UID:GID | Files and home directory |
 | --- | --- | --- |
 | Codex review, implementation and interactive session | `0:0` | New workspace files may belong to root. The session uses its own persistent home directory. |
-| AGY non-interactive task | `0:0` | The adapter creates a temporary home directory for the run. |
+| AGY regular review | `0:0` | The adapter creates a temporary home directory for the run. |
+| AGY read-only Issue plan | `1000:1000` | The supervisor prepares a read-only checkout. AGY runs with a separate temporary home. |
 | AGY interactive session | `1000:1000` | The terminal uses a temporary home directory. The session launcher owns the bootstrap key as root. |
 
 The Actor template controls mounts and the egress policy controls reachable destinations. The model gateway holds the provider credentials. If dependency installation fails, check the tools in the selected image and the package registry routes for that Actor.

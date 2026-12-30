@@ -317,6 +317,21 @@ describe("pre-resolution snapshot", () => {
 });
 
 describe("enforce mode rejection bookkeeping", () => {
+  it("reports a missing AGY account in the Issue before enqueueing and preserves the retry command", async () => {
+    const h = new Harness();
+    const agent = "addon-agy";
+    const gate = h.gate({ config: { codingAgentAddons: [{ id: agent, displayName: "AGY", login: ["apikey", "interactive"],
+      image: "example.test/agy@sha256:" + "a".repeat(64) }] } });
+    const intent = h.intent({ trigger: "ISSUE_ASSIGNED_PLAN", agent, command: { kind: "issue-plan", agent },
+      explicit: { agent }, mergeRequest: undefined, headSha: undefined, issue: { iid: 9, title: "Plan export" } });
+    const result = denied(await gate.preflight(intent));
+    expect(result.noteText).toContain("Google 交互登录凭证");
+    expect(h.notes).toEqual([{ taskId: result.blockedTaskId, body: result.noteText }]);
+    expect(await h.store.getTask(result.blockedTaskId!)).toMatchObject({
+      status: "BLOCKED_CREDENTIAL_SCOPE", issue: { iid: 9 }, command: intent.command, errorMessage: result.noteText,
+    });
+  });
+
   it("admits a successful resolution without creating anything", async () => {
     const h = new Harness();
     await h.bindCredential({ targetKind: "project", targetRef: "9" });

@@ -27,7 +27,7 @@ describe("DockerAgentRunner process commands", () => {
     spawnMock.mockReset();
   });
 
-  it("runs ephemeral prompts with the target-specific workspace cwd and mount", async () => {
+  it.each([false, true])("mounts the task checkout at its target cwd (read-only: %s)", async workspaceReadOnly => {
     const child = createChildProcess();
     spawnMock.mockReturnValueOnce(child);
     const runner = new DockerAgentRunner();
@@ -40,6 +40,7 @@ describe("DockerAgentRunner process commands", () => {
       runnerImage: "runner:latest",
       workspaceHostPath: "/tmp/workspace",
       workspaceContainerPath: "/work-123-issue-7",
+      workspaceReadOnly,
       dockerNetwork: "fe-agent_default",
       volumeMounts: [
         { source: "/opt/fe-agent/secrets/codex-home", destination: "/run/secrets/codex-home", readOnly: false },
@@ -61,7 +62,7 @@ describe("DockerAgentRunner process commands", () => {
       expect.arrayContaining([
         "run",
         "-v",
-        "/tmp/workspace:/work-123-issue-7",
+        workspaceReadOnly ? "/tmp/workspace:/work-123-issue-7:ro" : "/tmp/workspace:/work-123-issue-7",
         "-v",
         "/opt/fe-agent/secrets/codex-home:/run/secrets/codex-home",
         "-v",

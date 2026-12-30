@@ -19,5 +19,6 @@ syncBuiltinESMExports();
 globalThis.fetch = async (url, { headers, redirect }) => {
   writeFileSync("probe.json", JSON.stringify({ url, headers, redirect }));
   const status = Number(process.env.FAKE_STATUS ?? 200);
+  if (url.endsWith("/agy/auth")) return Response.json({ agyOAuth: process.env.FAKE_AGY_OAUTH }, { status });
   return Response.json(status === 200 ? { models: [{ name: "models/gemini-test" }] } : { error: headers["x-goog-api-key"] }, { status });
 };

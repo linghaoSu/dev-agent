@@ -58,6 +58,34 @@ describe("interactive login recovery", () => {
     expect(fetch.mock.calls[0]?.[1]).not.toHaveProperty("method", "POST");
   });
 
+  it.each(["codex", "addon-agy"])("resumes only the same dismissed %s login", async agent => {
+    const current = { ...session, agent };
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ session: current }));
+    expect(await startInteractiveLogin("cred", session.sessionId)).toEqual(current);
+    expect(fetch.mock.calls).toEqual([["/api/credentials/cred/interactive-login", { credentials: "same-origin" }]]);
+  });
+
+  const verified = { ok: true, code: "verified", message: "验证通过", at: "2026-02-01T01:02:03Z" };
+  it.each([{ status: "verifying" }, { status: "closed", verified }])(
+    "reads the original detached login's %j status without another POST", async patch => {
+      const current = { ...session, ...patch };
+      const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ session: current }));
+      expect(await startInteractiveLogin("cred", session.sessionId)).toEqual(current);
+      expect(fetch.mock.calls).toEqual([["/api/credentials/cred/interactive-login", { credentials: "same-origin" }]]);
+    });
+
+  it.each([
+    {},
+    { session: { ...session, status: "closed" } },
+    { session: { ...session, status: "closed", verified, sessionId: "other" } },
+    { session: { ...session, expiresAt: "2001-01-01T00:00:00Z" } },
+    { session: { ...session, sessionId: "other" } },
+  ])("does not start or join a replacement when the paused session is unavailable (%j)", async body => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json(body));
+    await expect(startInteractiveLogin("cred", session.sessionId)).rejects.toThrow("请再点「交互登录」");
+    expect(fetch.mock.calls).toEqual([["/api/credentials/cred/interactive-login", { credentials: "same-origin" }]]);
+  });
+
   it.each([{ expiresAt: "2001-01-01T00:00:00Z" }, { expiresAt: "invalid" }, { status: "starting" }])(
     "does not reopen or replay an interrupted sign-in with %j", async patch => {
       const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ session: { ...session, ...patch } }));

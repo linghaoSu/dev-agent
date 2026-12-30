@@ -31,7 +31,7 @@ For a first review, add `"operations":["review"]` to the addon entry. Omit `oper
 | `implementation` | Fix and Issue plans, changes to the repository, rebase and commit commands | Unavailable for addons |
 | `session` | Interactive terminals and session questions | AGY initial reviews can use a separate project terminal role. Other addons do not support native sessions. |
 
-To enable implementation later, set `"operations":["review","implementation"]`. Existing GitLab access, credential, approval and revision checks still apply. AGY accepts only `apikey`.
+To enable implementation later, set `"operations":["review","implementation"]`. Existing GitLab access, credential, approval and revision checks still apply. AGY supports `apikey` and `interactive`. It does not accept uploaded sign-in JSON.
 
 Changing `displayName`, reordering `login` or adding a login method keeps matching credentials usable. Removing the method used to authorize a credential or changing `serviceId` blocks that credential on Docker and Substrate. **My credentials** shows when you need to create, authorize and bind a replacement. A JSON import cannot be overwritten by an interactive login. Restoring the matching configuration makes the original binding eligible again.
 
@@ -170,22 +170,34 @@ docker buildx build --platform linux/amd64 -f docker/agy-addon.Dockerfile --targ
 Replace both example references with the resulting image digests. Append the entry to your existing array and restart the server and workers. Omit `substrateGeminiImage` for Docker-only deployments.
 
 ```dotenv
-CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","image":"registry.example.org/agy@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","login":["apikey"],"substrateGeminiImage":"registry.example.org/agy-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
+CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","image":"registry.example.org/agy@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","login":["apikey","interactive"],"substrateGeminiImage":"registry.example.org/agy-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
 ```
 
-1. Open **My credentials → New credential → Google Antigravity CLI · addon-agy**. Enter a [Gemini API key](https://antigravity.google/docs/install/?tab=cli) and choose **Verify**. The check requests one model from Google. Keep personal Google login caches off the server.
-2. Bind the credential to `addon-agy` in the project or group. In run preferences, set a Gemini API model ID such as `gemini-3.8-flash` and enter effort separately, for example `high`. The key must have access to the model.
+Keep `"login":["apikey"]` on older images. Update both the Docker and native Substrate images before adding `interactive`. If interactive sign-in is disabled, check the running configuration and versions. Existing keys and bindings still work.
+
+1. Open **My credentials → New credential → Google Antigravity CLI · addon-agy**. Choose **Interactive sign-in**. Follow the link in the terminal, authorize with Google, then paste the code only in that terminal. Select a plan by number if prompted. Once signed in, finish verification. You can also save a [Gemini API key](https://antigravity.google/docs/install/?tab=cli) and choose **Verify**.
+2. Bind the credential to `addon-agy` in the project or group. With Google sign-in, the CLI selects the account default model. For a key, specify an available Gemini API model ID such as `gemini-3.8-flash`. Set effort separately, for example `high`.
 3. Comment `/review --agent addon-agy` on a test MR. Check the backend, model and actual review result in task details.
 
-By default Docker mounts the selected account for batch tasks and interactive terminals. Batch tasks use `accept-edits`. Operations requiring further approvals may be unavailable.
+By default Docker mounts the selected account for batch tasks and interactive terminals. Read-only Issue plans use `plan` mode. Ordinary batch reviews use `accept-edits`. Operations requiring further approvals may be unavailable.
 
-For **Docker assigned reviews and `/review` only**, set `"dockerGeminiReview": true` on `addon-agy` and restart the server and workers together. Pull the pinned Docker image with label `io.dev-agent.agy-review-gateway=1` on each worker, including any pilot image. Set an explicit Gemini model. The runner must reach `/proxy/gemini` under `PROVIDER_PROXY_BASE_URL` or `PUBLIC_BASE_URL`. It receives a task token without the account directory. The server checks the running task, original binding and model on each request. An unsupported image, missing model or token issuance failure stops the review. Keep the option unset for legacy images. Independent credential verification, terminals and other Docker tasks still use the selected account directly.
+To use the gateway for Docker assigned reviews and `/review` with API keys, set `"dockerGeminiReview": true` on `addon-agy` and restart the server and workers together. Pull the pinned Docker image with label `io.dev-agent.agy-review-gateway=1` on each worker, including any pilot image. Set an explicit Gemini model. The runner must reach `/proxy/gemini` under `PROVIDER_PROXY_BASE_URL` or `PUBLIC_BASE_URL`. It receives a task token without the account directory. The server checks the running task, original binding and model on each request. An unsupported image, missing model or token issuance failure stops the review. Keep the option unset for legacy images. Independent credential verification, terminals and other Docker tasks still use the selected account directly.
 
-Native Substrate supports assigned reviews and `/review` with the native model gateway enabled. The Actor receives a placeholder. The server checks the project, Actor, task, model and lease before forwarding to Google. Allow HTTPS egress to `generativelanguage.googleapis.com:443` from the server and direct Docker clients. The Actor does not need direct Google access.
+Native Substrate supports assigned reviews and `/review` with the native model gateway enabled. With an API key, the Actor receives a placeholder. The server checks the project, Actor, task, model and lease before forwarding to Google. Allow HTTPS egress to `generativelanguage.googleapis.com:443` from the server and direct Docker clients. This mode requires no direct Google access from the Actor.
+
+With Google sign-in the CLI connects directly to Google. The native Actor uses its task or session identity to retrieve the bound profile and restores it in a temporary home that is removed on exit. This path uses HTTPS to `oauth2.googleapis.com`, `www.googleapis.com` and `daily-cloudcode-pa.googleapis.com`. Docker login, verification and task containers need the same connectivity.
+
+#### Generate a read-only Issue plan
+
+Enable interactive login, reviews and plan viewing. Bind a verified AGY account to the project. The primary Substrate project also needs `allowIssuePlan`, native planning and the AGY review image. Keep the existing project default agent.
+
+Comment `/plan --agent addon-agy Trace the export code and list verification steps` on a new Issue. Both backends use a read-only checkout. When a project has both an account and an API key, this command selects only an interactive account.
+
+Open the read-only plan in the task details. Verify the account, backend, commit and plan content before archiving. The plan stays out of the approvals list and cannot be revised or approved for implementation. If execution fails before a plan is saved, choose **Rerun** on the original task. Repeating the comment does not launch another task.
 
 #### Open an AGY terminal from an initial review
 
-Native AGY terminals are off by default. Enable GitLab OAuth and native Sessions on the primary project. Its pinned Session checkout image must support `--checkout-pack-v1`. Keep the existing AGY review image and verified Gemini binding. Build the separate terminal image in isolated CI.
+Native AGY terminals are off by default. Enable GitLab OAuth and native Sessions on the primary project. Its pinned Session checkout image must support `--checkout-pack-v1`. Keep the existing AGY review image and verified AGY binding. Build the separate terminal image in isolated CI.
 
 ```bash
 docker buildx build --platform linux/amd64 -f docker/agy-addon.Dockerfile --target substrate-session \
@@ -205,7 +217,7 @@ Add these fields to `addon-agy`, substituting the project's exact ID, path and t
 }
 ```
 
-Open **Terminal** from a completed assigned or slash review of the current same-project MR revision. Sign in with GitLab write scope and Developer access. Only the owner can reconnect to that live CLI. The server checks the saved model and key binding throughout the session. The Actor receives a bounded checkout with no Git remote, no publication grant and only a placeholder for the API key. Local edits are temporary. Closing revokes access immediately and schedules Actor cleanup. A closed or expired session cannot resume its process.
+Open **Terminal** from a completed assigned or slash review of the current same-project MR revision. Sign in with GitLab write scope and Developer access. Only the owner can reconnect to that live CLI. The server checks the saved model and credential binding throughout the session. The Actor receives a bounded checkout with no Git remote, no publication grant and, in API key mode, only a placeholder for the key. Local edits are temporary. Closing revokes access immediately and schedules Actor cleanup. A closed or expired session cannot resume its process.
 
 On both Docker and Substrate, opening or reconnecting to a review terminal requires the review's original credential binding to remain eligible. Removing it and binding the same key again creates a new grant. Run a fresh review if the original grant is missing or revoked. Substrate also checks that grant before checkout, terminal boot and model access. Close running Docker terminals before revoking access to stop their existing processes.
 
@@ -239,6 +251,8 @@ Use the [isolated addon workflow](https://github.com/linghaoSu/dev-agent/blob/ma
 | Declare the method | Use `login: ["interactive"]` for this exercise. The [Ink adapter](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon) is a test double. | Use `login: ["apikey"]` for `addon-agy`. The job uses the packaged CLI with a local HTTPS test server. |
 | Verify the Docker account | Start the selected credential's login session. The adapter writes its account file and verification runs automatically. | The fixture creates a credential through the API and verifies it with `auth check`. In the console, enter the key and choose **Verify**. |
 | Check the native review | Use `substrateAnthropicImage`. The adapter must produce an `apiKey` for that gateway. | Use `substrateGeminiImage`. The fixture checks the selected Gemini model and gateway request. |
+
+The AGY job uses the packaged CLI and synthetic Google endpoints in an offline container. It verifies sign-in, restoring the profile in a new home, refreshing it and rejecting revoked access. A manual run of the addon workflow also starts an isolated gVisor cluster. Docker and native Substrate use the same synthetic account to read files at the same commit. The job compares their read-only plans and checks Actor and lease cleanup. Real-account acceptance still requires the same task on both backends.
 
 The AGY job also opens the packaged CLI in Docker WebTTY and in the native Session image with networking disabled. It checks that another user or invalid session cannot attach, reconnecting preserves the CLI process, and closing removes the temporary home. These checks send no model prompt.
 

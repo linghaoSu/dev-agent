@@ -1,6 +1,6 @@
 import { isPlannotatorAssetPath, rewritePlannotatorAssets } from "../plannotator-assets.ts";
 import { IssuePlanActionResult, PlanArchiveActionBody, PlanArtifact, isMergeRequestPlanArtifact, parsePlannotatorNativeAction, renderPlanArchiveReply } from "./plan-archive.ts";
-import { messageFromError } from "./task-enqueue.ts";
+import { isRecord, messageFromError } from "./task-enqueue.ts";
 import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
 import { Readable } from "node:stream";
 import type { AppConfig } from "../config.ts";
@@ -166,7 +166,8 @@ async function resolveLocalPlannotatorSession(
 }
 
 export async function isCurrentPendingPlanArtifact(store: PlanArtifactStore, artifact: PlanArtifact): Promise<boolean> {
-  if (artifact.approvalStatus !== "PENDING") {
+  // A read-only Issue plan stays unarchived until the user archives it, but has no editor to restart.
+  if (artifact.approvalStatus !== "PENDING" || (isRecord(artifact.plannotatorJson) && artifact.plannotatorJson["readOnly"] === true)) {
     return false;
   }
   return isCurrentPlanArtifact(store, artifact);

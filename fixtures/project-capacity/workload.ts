@@ -14,6 +14,7 @@ import { ENFORCE_FIXTURE_OWNER as owner, enforceCredentialId } from "../../tests
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 
 type Backend = "docker" | "substrate";
+export type GuestResult = { markdown: string } | { review: { changeSummary: string; comments: never[] } };
 export type QuestionReaders = (botUsername: string) => Pick<WorkerPreparationDependencies, "gitlabClient" | "userAuth">;
 export interface WorkloadReplica {
   redisUrl: string;
@@ -84,7 +85,7 @@ export async function publishedQuestions(store: TaskStore, iid: number, headSha:
 }
 
 export async function createWorkload(store: TaskStore, root: string, headSha: string, backend: Backend, capped: boolean,
-  execute: (id: string, route: Backend) => Promise<"ask" | void>, questions?: QuestionReaders,
+  execute: (id: string, route: Backend) => Promise<"ask" | void | GuestResult>, questions?: QuestionReaders,
   reporter?: GitLabReporter, replica?: WorkloadReplica) {
   const config = loadConfig({
     GITLAB_URL: "https://gitlab.example.invalid", RUNNER_DOCKER_NETWORK: "none",
@@ -97,10 +98,16 @@ export async function createWorkload(store: TaskStore, root: string, headSha: st
   const queue = createTaskQueue(replica?.redisUrl, { concurrency: config.taskQueueConcurrency, name: replica?.name });
   const review = { changeSummary: "Synthetic review complete", comments: [] };
   const answer = "The example now adds the arguments.";
+  const run = async (id: string, route: Backend): Promise<GuestResult> => {
+    const output = await execute(id, route);
+    if (!output) return { review };
+    return output === "ask" ? { markdown: answer } : output;
+  };
   const runner = {
     ensurePersistentContainer: async ({ containerName }: { containerName: string }) => containerName,
     executePromptInContainer: async ({ taskId }: { taskId: string }, events: RunnerEvents) => {
-      const text = await execute(taskId, "docker") === "ask" ? answer : JSON.stringify(review);
+      const result = await run(taskId, "docker");
+      const text = "markdown" in result ? result.markdown : JSON.stringify(result.review);
       events.onStdout(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }) + "\n");
       return 0;
     },
@@ -124,8 +131,9 @@ export async function createWorkload(store: TaskStore, root: string, headSha: st
         await prompt();
         await checkClaim();
         assert.equal((await store.getTask(task.id))?.runOwner, runOwner);
-        if (await execute(task.id, "substrate") === "ask") return { status: "answered", targetSha: headSha, markdown: answer };
-        return { status: "completed", targetSha: headSha, review };
+        const result = await run(task.id, "substrate");
+        if ("markdown" in result) return { status: "answered", targetSha: headSha, markdown: result.markdown };
+        return { status: "completed", targetSha: headSha, review: result.review };
       },
     } : undefined,
   });

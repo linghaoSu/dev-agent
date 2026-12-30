@@ -25,8 +25,9 @@ let staging = true;
 let registryReads = 0;
 const emit = (event: object) => console.log(JSON.stringify(event));
 
-// Record native responses without changing any RPC, snapshot or Actor behavior.
+// Use real Control responses throughout, including the deliberately lost Tag.
 class RecordingControl extends SubstrateControlClient {
+  dropNextTag = false;
   override async createActor(...args: Parameters<SubstrateControlClient["createActor"]>) {
     const actor = await super.createActor(...args);
     native.actors.push(actor.metadata);
@@ -34,6 +35,7 @@ class RecordingControl extends SubstrateControlClient {
   }
   override async startActor(...args: Parameters<SubstrateControlClient["startActor"]>) {
     const result = await super.startActor(...args);
+    if (!result.actor.sourceTag) emit({ event: "clean-actor", actorUid: result.actor.metadata.uid });
     if (!args[1].length) {
       assert.ok(result.actor.sourceTag);
       const policy = await this.getActorEgressPolicy(args[0], args[2]);
@@ -56,6 +58,13 @@ class RecordingControl extends SubstrateControlClient {
     native.tags.push(tag.metadata);
     snapshots.push({ tagUid: tag.metadata.uid, actorUid: args[1].uid, templateUid: args[2],
       fidelity: tag.status?.snapshot?.fidelity, snapshot: tag.status?.snapshot?.uuid });
+    if (this.dropNextTag) {
+      this.dropNextTag = false;
+      const limit = AbortSignal.timeout(30_000);
+      await this.deleteTag(tag.metadata, limit);
+      while (await this.getTag(tag.metadata, limit)) await delay(500, undefined, { signal: limit });
+      emit({ event: "removed-before-restore", tagUid: tag.metadata.uid, actorUid: args[1].uid });
+    }
     return tag;
   }
   async confirmRemoval() {
@@ -112,6 +121,7 @@ try {
   process.env.FIXTURE_SECRET = "synthetic";
   const evidence = await verifyToolScenario(backend, {
     kind: "substrate", cli: process.argv[3], image: registry + "/fixture/go:current", helmImage: registry + "/fixture/helm:current",
+    dropNextRootfsTag() { control.dropNextTag = true; },
     installLint: [
       "curl --fail --silent --max-time 30 http://" + host + ":8080/lint.deb -o /tmp/lint.deb",
       "dpkg -i /tmp/lint.deb",
@@ -125,7 +135,7 @@ try {
       emit({ event: "source-removed", snapshots: snapshots.length });
     },
   });
-  assert.equal(snapshots.length, 3);
+  assert.equal(snapshots.length, 5); // Two lost copies, then the three reusable layers.
   assert.ok(offline >= 6, "expected offline publication and reuse checks");
   await control.confirmRemoval();
   const receipt = { backend: "Substrate", revision: SUBSTRATE_REVISION, sandbox: "gVisor", transport: "router mTLS",

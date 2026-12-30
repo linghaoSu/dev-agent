@@ -196,6 +196,9 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     expect(backend.resolve).toHaveBeenCalledTimes(2);
     const another = await session.run({ op: "prepare", ...choice }, signal);
     expect((await session.run({ ...command, ticket: another.ticket, env: "helm" }, signal)).exitCode).toBe(125);
+    const named = await session.run({ op: "prepare", ...choice, tool: "helm" }, signal);
+    expect(named.ready).toBe(true);
+    expect((await session.run({ ...command, ticket: named.ticket }, signal)).exitCode).toBe(125);
     expect(run).toHaveBeenCalledTimes(1);
     await session.close();
   });
@@ -395,7 +398,7 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     const { session, backend, run, log, close } = setup(kind);
     const helm = { ...check, argv: ["helm", "lint", "./chart"], env: "helm", fallback: "compat" };
     await session.run(check, signal);
-    const ready = await session.run({ op: "prepare", env: helm.env, fallback: helm.fallback }, signal);
+    const ready = await session.run({ op: "prepare", env: helm.env, fallback: helm.fallback, tool: "helm" }, signal);
     expect(ready.ready).toBe(true);
     expect(run).toHaveBeenCalledTimes(1);
     run.mockRejectedValueOnce(new ProjectToolNotStartedError());

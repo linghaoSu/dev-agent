@@ -1,4 +1,5 @@
 import { privateQuestionRequest, reviewResponse, type NextQuestionPrompt } from "./question-reads.ts";
+import { questionModelFailure, type QuestionFailureReason } from "./ask-store.ts";
 import type { ReviewQuestionImage } from "../../review-question-images.ts";
 import type { NativeCodexModelAuthorization } from "../../agents/codex/native-oauth-gateway.ts";
 import { normalizePrivateQuestionStream } from "./substrate-question-stream.ts";
@@ -129,7 +130,7 @@ export function createDockerQuestionResponsesRelay(options: {
   let active = false;
   let forwarding: Promise<void> | undefined;
   let revokeResult: Promise<void> | undefined;
-  let modelHttpError = false;
+  let modelFailure: QuestionFailureReason | undefined;
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
     if (request.url !== "/v1/responses") return reject(response, 404);
@@ -182,7 +183,7 @@ export function createDockerQuestionResponsesRelay(options: {
         });
         if (typeof authorization !== "string" && authorization.accountId) headers.set("chatgpt-account-id", authorization.accountId);
         forwarding = new Promise<void>(resolve => { finishForwarding = resolve; });
-        modelHttpError = false;
+        modelFailure = undefined;
         const upstream: Response = await fetchUpstream(upstreamUrl, {
           method: "POST", redirect: "error", signal, body, headers,
         });
@@ -190,7 +191,7 @@ export function createDockerQuestionResponsesRelay(options: {
         const acceptedTypes = oauth ? ["text/event-stream", "", "text/plain", "application/octet-stream"]
           : statelessModel === undefined ? ["text/event-stream", "application/json"] : ["application/json"];
         if (!upstream.ok || upstream.redirected || !upstream.body || !acceptedTypes.includes(contentType)) {
-          modelHttpError = upstream.status >= 400 && !signal.aborted;
+          if (!signal.aborted) modelFailure = questionModelFailure(upstream, oauth);
           await upstream.body?.cancel();
           return reject(response, 502);
         }
@@ -222,7 +223,7 @@ export function createDockerQuestionResponsesRelay(options: {
 
   return {
     handle,
-    get modelHttpError() { return modelHttpError; },
+    get modelFailure() { return modelFailure; },
     async authorizeResponses(claim: Readonly<DockerPrivateEvidenceIdentity>, signal: AbortSignal) {
       const grant = await options.grants.authorize(options.scope, claim, AbortSignal.any([signal, closing.signal]));
       if (!grant) return null;

@@ -128,12 +128,13 @@ const checkLayout = String.raw`
       { id: "addon-term", displayName: "Terminal", capabilities: { docker: ["session"], substrate: [] } },
     ];
     const calls = [];
-    const render = async (trigger, agent, payload = {}, detail = {}) => {
+    const render = async (trigger, agent, payload = {}, detail = {}, extraDetail = {}) => {
       const task = { id: trigger + agent, agent, trigger, status: "FAILED", payload, ...detail,
         createdAt: "2026-12-03T00:00:00Z", project: { id: 1, pathWithNamespace: "fixture/project" },
-        mergeRequest: { iid: 205, title: "Review change" } };
+        ...(trigger === "ISSUE_ASSIGNED_PLAN" ? { issue: { iid: 205, title: "Plan change" } }
+          : { mergeRequest: { iid: 205, title: "Review change" } }) };
       root.render(<CodingAgentAddons.Provider value={addons}>
-        <TaskDetail detail={{ task, logs: [], skills: [], auditEvents: [] }} logs={[]}
+        <TaskDetail detail={{ task, logs: [], skills: [], auditEvents: [], ...extraDetail }} logs={[]}
           selectedTask={{ ...task, agent: "codex" }} loading={false} rerunInProgress={false}
           onCancelTask={() => {}} onRerunTask={(run, override, mode) => calls.push(mode ?? [run.agent, override])} />
       </CodingAgentAddons.Provider>);
@@ -173,6 +174,17 @@ const checkLayout = String.raw`
     for (const [trigger, role] of [["MR_FIX_PLAN", "plan"], ["MR_FIX_PLAN_APPROVED_IMPLEMENTATION", "publish"]]) {
       await render(trigger, "addon-agy", { agyMrPatch: role });
       if (picker() || rerun() || retry()) throw Error("Restricted AGY task offered a copy");
+    }
+    const firstPlan = { command: { kind: "issue-plan", agent: "addon-agy" } };
+    await render("ISSUE_ASSIGNED_PLAN", "addon-agy", {}, firstPlan);
+    if (picker() || !rerun() || rerun().disabled) throw Error("AGY Issue retry must retain the original agent");
+    for (const archived of [false, true]) {
+      await render("ISSUE_ASSIGNED_PLAN", "addon-agy", {}, { ...firstPlan, status: "COMPLETED" },
+        { readOnlyPlan: { id: "first", archiveUrl: "/web/plans/first", canArchive: !archived, archived } });
+      const link = fixture.querySelector('.detail-plan a[href="/web/plans/first"]');
+      if (picker() || rerun() || !link?.textContent.includes("只读计划") ||
+          Boolean(fixture.querySelector(".detail-plan button")) === archived)
+        throw Error("Read-only plan lost its archive link or exposed an obsolete action");
     }
     const trigger = "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
     await render(trigger, "codex", {}, { approvedMrPlan: { planHash: "e".repeat(64), archivePath: "/web/plans/v1" } });

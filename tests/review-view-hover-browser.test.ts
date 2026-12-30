@@ -380,7 +380,10 @@ if (location.pathname === "/reviews/signed-out") {
     throw new Error("retry must not omit an unavailable selection");
   const editFailed = reason => failedTurns.find(turn => turn.textContent.includes(reason))?.querySelector(".rv-btn");
   const editFirst = editFailed("回答超时");
-  const editFollowUp = editFailed("模型服务返回错误");
+  const editFollowUp = editFailed("Codex 授权未通过");
+  for (const reason of ["模型服务返回错误", "模型 API Key 验证失败", "模型请求已限流"]) {
+    if (!editFailed(reason)?.disabled) throw new Error("missing model diagnosis or overwrote a draft: " + reason);
+  }
   if (!editFirst?.disabled || !editFollowUp?.disabled || editFirst.textContent !== "重新编辑")
     throw new Error("retry must preserve unsent code references");
   const stoppedTurn = dialog.querySelector('[data-status="CANCELLED"]').closest(".rv-discussion");
@@ -1122,8 +1125,11 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         { ...first, id: "private-answer", status: "COMPLETED", canFollowUp: true, answer: "**Summary** · Synthetic answer for the old lines. [Change](#code/head/src/review-after.ts:12) [Caller](#code/head/lib/caller.ts:2) ![remote](https://invalid.example/pixel.png) [external](https://invalid.example)" },
         { ...first, id: "private-failure", status: "FAILED", admissionFailed: true, canFollowUp: true, attachmentCount: 1, question: "旧版本的回退条件是什么？", answer: null },
         { ...first, id: "timeout", status: "FAILED", failureReason: "timeout", question: "Explain both sides", answer: null },
-        { ...first, id: "model-error", status: "FAILED", failureReason: "model_http", replyToQuestionId: "private-answer", question: "What about the new line?", answer: null },
-        { id: "missing-parent", scope: "review", status: "FAILED", replyToQuestionId: "private-failure", question: "Follow up", answer: null },
+        { ...first, id: "model-error", status: "FAILED", failureReason: "model_http", question: "Explain this branch", answer: null },
+        { ...first, id: "model-key", status: "FAILED", failureReason: "model_key", question: "Explain the old path", answer: null },
+        { ...first, id: "model-limit", status: "FAILED", failureReason: "model_limit", question: "Why does this retry?", answer: null },
+        { ...first, id: "model-auth", status: "FAILED", failureReason: "model_auth", replyToQuestionId: "private-answer", question: "What about the new line?", answer: null },
+        { id: "missing-parent", scope: "review", status: "FAILED", failureReason: "future_unknown", replyToQuestionId: "private-failure", question: "Follow up", answer: null },
         { id: "missing-code", status: "FAILED", fileId: "question-file", anchor: { hunkId: "missing", side: "new", line: 1 }, question: "Missing hunk", answer: null },
         { id: "stopped-file", scope: "review", status: "CANCELLED", canFollowUp: true, fileIds: ["question-file"], question: "Explain the rename", answer: null },
         { ...first, id: "long-question", status: "COMPLETED", question: "long-path".repeat(80), answer: "identifier".repeat(400) },

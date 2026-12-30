@@ -378,7 +378,8 @@ export class SessionManager {
     if (task.agent === "codex") return true;
     const model = providerResolvedFromTask(task);
     return task.agent === "addon-agy" && !!agyTerminalImage(this.config, task.project) &&
-      model?.gateway === "gemini-apikey" && !!model.model && !!model.credentialId && !!model.addonBindingId;
+      (model?.gateway === "gemini-apikey" || model?.gateway === "agy-native-oauth") &&
+      !!model.model && !!model.credentialId && !!model.addonBindingId;
   }
 
   /** 每会话令牌的文件交付句柄，close 时删目录。 */
@@ -1851,8 +1852,9 @@ export class SessionManager {
         const credential = await this.resolveSessionCredential(launchTask, true);
         const model = providerResolvedFromTask(task);
         if (task.agent === "addon-agy") {
-          if (credential.outcome.kind !== "allowed" || credential.outcome.resolution.method !== "apikey" ||
-              credential.injection?.method !== "apikey" || model?.gateway !== "gemini-apikey" || !model.model || !model.credentialId) {
+          const method = model?.gateway === "agy-native-oauth" ? "oauth" : "apikey";
+          if (credential.outcome.kind !== "allowed" || credential.outcome.resolution.method !== method ||
+              credential.injection?.method !== method || !model?.model || !model.credentialId) {
             throw new SessionProxyTokenIssueError("custom");
           }
           return { credentialId: model.credentialId, model: model.model };

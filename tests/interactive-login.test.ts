@@ -885,6 +885,38 @@ describe("InteractiveLoginManager.attach", () => {
     await h.manager.closeAll();
   });
 
+  it.each([29_999, 30_000])("counts %d ms from a disconnect during the owner lookup", async elapsed => {
+    vi.useFakeTimers();
+    try {
+      const h = await harness();
+      const login = await h.manager.start(h.credential, USER);
+      h.processes[0]!.emit("data", "Device prompt\n");
+      vi.spyOn(h.store, "getCredential").mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 1_000));
+        return h.credential;
+      });
+      const lost = new FakeSocket();
+      const pending = h.manager.attach(h.credential.id, USER, lost, login.sessionId);
+      lost.emit("close");
+      await vi.advanceTimersByTimeAsync(elapsed);
+      await pending;
+      expect(lost.sent).toEqual([]);
+      const retry = new FakeSocket();
+      await h.manager.attach(h.credential.id, USER, retry, login.sessionId);
+      if (elapsed < 30_000) {
+        expect(retry.sent.join("")).toContain("Device prompt");
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(h.processes[0]!.terminated).toBe(0);
+      } else {
+        expect(retry.closes[0]?.code).toBe(4404);
+        expect(h.processes[0]!.terminated).toBe(1);
+      }
+      await h.manager.closeAll();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps pending prompts across repeated disconnects without replaying input or restarting login", async () => {
     vi.useFakeTimers();
     try {

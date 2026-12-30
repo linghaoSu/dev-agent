@@ -58,7 +58,7 @@ export type ReviewQuestion = {
   readOnly?: boolean;
   viewTaskId?: string;
   admissionFailed?: boolean;
-  failureReason?: "timeout" | "model_http";
+  failureReason?: "timeout" | "model_http" | "model_auth" | "model_key" | "model_limit";
   question: string;
   replyToQuestionId?: string | null;
   canFollowUp?: boolean;

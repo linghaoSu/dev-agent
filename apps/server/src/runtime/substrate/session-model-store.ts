@@ -26,7 +26,7 @@ export class SubstrateSessionModelStore {
         ? Prisma.sql`agent = 'addon' AND "agentAddon" = 'addon-agy'` : Prisma.sql`agent = 'codex'`;
       const [task] = await tx.$queryRaw<{ headSha: string }[]>(Prisma.sql`
         SELECT "headSha" FROM "Task" WHERE id = ${input.taskId} AND ${agent}
-          ${input.agentAddon ? Prisma.sql`AND "payloadJson"#>>'{providerResolved,gateway}' = 'gemini-apikey'
+          ${input.agentAddon ? Prisma.sql`AND "payloadJson"#>>'{providerResolved,gateway}' IN ('gemini-apikey', 'agy-native-oauth')
             AND "payloadJson"#>>'{providerResolved,credentialId}' = ${input.credentialId}
             AND "payloadJson"#>>'{providerResolved,model}' = ${input.model}` : Prisma.empty}
           FOR UPDATE

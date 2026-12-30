@@ -20,6 +20,12 @@ on:
       - 'apps/server/src/runtime/substrate/review-template.ts'
       - 'pnpm-lock.yaml'
   workflow_dispatch:
+    inputs:
+      scenario:
+        description: Select the isolated workload
+        type: choice
+        options: [project-tools, vue-definition]
+        default: project-tools
 
 permissions:
   contents: read
@@ -31,7 +37,7 @@ concurrency:
 jobs:
   isolated-rootfs:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: ${{ inputs.scenario == 'vue-definition' && 115 || 55 }}
     env:
       KIND_CLUSTER_NAME: substrate-project-tools
       KUBECTL_CONTEXT: kind-substrate-project-tools
@@ -41,6 +47,17 @@ jobs:
       ATE_INSTALL_E2E_TUNING: "true"
       SUBSTRATE_REVISION: 16a64bfcacc70d0c151d3a4be810fe87632f34a5
       SUBSTRATE_ARCHIVE_SHA256: 9e9433048370461f5a7dabb9ace3a475c3ad3f94b60dd54a6c507b3bf38d5084
+    services:
+      postgres:
+        image: ${{ inputs.scenario != 'vue-definition' && 'ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7' || '' }}
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: project_tools_fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d project_tools_fixture"
+          --health-interval 5s --health-timeout 3s --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -51,11 +68,21 @@ jobs:
           node-version: '26'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Prepare one Vue change and measure three cold and warm Docker pairs
+        if: inputs.scenario == 'vue-definition'
+        timeout-minutes: 42
+        run: |
+          pnpm --filter @ci-agent/server prisma:generate
+          bash fixtures/vue-definition/exercise.sh docker
       - name: Pin the same Substrate v1.1.0 source as Control compatibility
         run: |
-          mkdir substrate "$RUNNER_TEMP/tool-receipt"
+          mkdir -p substrate "$RUNNER_TEMP/tool-receipt"
           git rev-parse HEAD > "$RUNNER_TEMP/tool-receipt/source-revision"
-          sha256sum fixtures/project-tools/{scenario.mts,package.sh} > "$RUNNER_TEMP/tool-receipt/fixture.sha256"
+          if [[ -d "$RUNNER_TEMP/vue-definition" ]]; then
+            sha256sum fixtures/vue-definition/* fixtures/substrate-reference-index/prepare.mjs > "$RUNNER_TEMP/tool-receipt/fixture.sha256"
+          else
+            sha256sum fixtures/project-tools/{scenario.mts,cache-collection.mts,package.sh} > "$RUNNER_TEMP/tool-receipt/fixture.sha256"
+          fi
           curl -fsSL --retry 3 --max-time 180 \
             "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
             -o "$RUNNER_TEMP/substrate.tar.gz"
@@ -76,8 +103,18 @@ jobs:
           go run ./cmd/ate-setup --kind deploy ate-system
           go run ./cmd/ate-setup --kind deploy demo counter
       - name: Reproduce, correct, recheck and reuse real ROOTFS Tags without the feed
+        if: inputs.scenario != 'vue-definition'
         timeout-minutes: 14
-        run: bash fixtures/substrate-project-tools/exercise.sh
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/project_tools_fixture
+        run: |
+          pnpm --filter @ci-agent/server prisma:generate
+          pnpm --filter @ci-agent/server exec prisma migrate deploy
+          bash fixtures/substrate-project-tools/exercise.sh
+      - name: Measure the same Vue definition on six gVisor Actors and compare receipts
+        if: inputs.scenario == 'vue-definition'
+        timeout-minutes: 37
+        run: bash fixtures/vue-definition/exercise.sh substrate
       - name: Remove the disposable cluster, registry and temporary identity
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate
@@ -89,7 +126,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: substrate-project-tools
+          name: ${{ inputs.scenario == 'vue-definition' && 'vue-definition-pairs' || 'substrate-project-tools' }}
           path: ${{ runner.temp }}/tool-receipt/
           if-no-files-found: ignore
           retention-days: 14

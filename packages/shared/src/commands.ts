@@ -252,6 +252,14 @@ function isHelpFlag(token: string): boolean {
 }
 
 function parsePlan(rest: string, agent?: AgentName): SlashCommand {
+  if (agent === "addon-agy") {
+    const focus = rest.trim();
+    if (/^(?:approve|revise|status)(?:\s|$)|^--\S/i.test(focus)) {
+      throw new Error("/plan --agent addon-agy only creates a first Issue plan");
+    }
+    const instruction = withoutTerminator(focus).trim();
+    return { kind: "issue-plan", agent, ...(instruction ? { instruction } : {}) };
+  }
   const action = (rest.trim().split(/\s+/, 1)[0] || "status").toLowerCase();
   if (agent && (agent !== "codex" || action !== "revise")) {
     throw new Error("/plan accepts --agent codex only before revise");

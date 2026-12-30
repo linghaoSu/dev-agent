@@ -1,5 +1,7 @@
 import { nativePlaywrightPreviewUrl } from "./playwright-preview.ts";
 import { isPinnedSubstrateReview } from "../runner-route.ts";
+import { isAgyIssuePlan } from "../coding-agent-addons.ts";
+import { buildPlanArchiveUrl } from "./plan-archive.ts";
 import { readTaskPlanEffect, taskExecutionEvidence, verifiedExecutionBackend } from "../task-execution-evidence.ts";
 import { usageTaskRef } from "../model-request.ts";
 import { estimateQueueWait } from "../queue-wait.ts";
@@ -95,6 +97,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const controls = authorized && (storedSession?.status === "OPEN" ? Boolean(session)
       : (docker || sessions.acceptsSubstrateSession?.(task)) && await matchesTaskSessionLifecycle(store, task, docker));
     const visible = taskForOperatorApi(task, taskApiOptions());
+    const readOnlyPlan = isAgyIssuePlan(task) ? await store.getIssuePlanArtifactForTask(taskId) : undefined;
     const waiting = visible.waitingReason === "project_capacity" || visible.waitingReason === "substrate_worker_ready";
     // The cancellation route checks again on submission. Reuse the Developer
     // check for an owned terminal and never let a statistics outage block detail.
@@ -105,6 +108,13 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     } : undefined;
     return {
       ...(queueWait && { queueWait }),
+      ...(readOnlyPlan && { readOnlyPlan: {
+        id: readOnlyPlan.id,
+        archiveUrl: buildPlanArchiveUrl(config.publicBaseUrl, readOnlyPlan.id),
+        archived: readOnlyPlan.approvalStatus === "SUPERSEDED",
+        canArchive: readOnlyPlan.approvalStatus === "PENDING" && (!user || hasWriteScope(user)) &&
+          await hasProjectAccess(request, task.project.id, DEVELOPER_ACCESS),
+      } }),
       task: {
         ...visible,
         execution,

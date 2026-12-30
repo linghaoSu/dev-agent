@@ -38,6 +38,7 @@ export function triggerFromCommand(command: SlashCommand): TriggerType {
   if (command.kind === "ask") {
     return "SESSION_ASK";
   }
+  if (command.kind === "issue-plan") return "ISSUE_ASSIGNED_PLAN";
   if (command.kind === "plan") {
     return command.action === "revise" ? "ISSUE_PLAN_REVISED" : "ISSUE_PLAN_APPROVED_IMPLEMENTATION";
   }
@@ -510,7 +511,9 @@ const HELP_ENTRIES: Record<string, HelpEntry> = {
   },
   plan: {
     summary: "管理 Issue 或 MR 的计划。", context: "Issue 或 Merge Request", permission: "因动作而异", task: "因动作而异",
-    usage: ["/plan status", "/plan revise [--no-inherit-context] <反馈>", "/plan approve"], examples: ["/plan status", "/help plan approve"], effects: "查询、修订或批准当前目标的计划。",
+    usage: ["/plan status", "/plan --agent addon-agy [规划重点]", "/plan revise [--no-inherit-context] <反馈>", "/plan approve"],
+    options: ["可发表评论的成员可在尚无计划的 Issue 中指定 AGY 生成首份只读计划。该计划不支持修订、批准实施或推送。"],
+    examples: ["/plan status", "/help plan approve"], effects: "查询、生成、修订或批准当前目标的计划。",
   },
   "plan status": {
     summary: "查看当前计划状态。", context: "Issue 或 Merge Request", permission: "可发表评论", task: "否",

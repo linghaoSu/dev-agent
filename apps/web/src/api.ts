@@ -179,6 +179,7 @@ export interface CodexSubagentThread {
 }
 
 export interface TaskDetail {
+  readOnlyPlan?: { id: string; archiveUrl: string; archived: boolean; canArchive: boolean };
   queueWait?: QueueWaitAdvice;
   substrateVisualVerification?: "off" | "unmatched" | "enabled" | "unavailable" | "settings-error";
   substrateVisualVerificationTrigger?: keyof VisualRules;
@@ -1028,14 +1029,23 @@ export interface InteractiveLoginView {
   verified?: { ok: boolean; at: string; code: string; message: string };
 }
 
-export async function startInteractiveLogin(id: string): Promise<InteractiveLoginView> {
+export async function startInteractiveLogin(id: string, pausedSessionId?: string): Promise<InteractiveLoginView> {
   // A lost POST response does not mean the remote process failed to start.
   // Reconnect only to the owner's active session returned by the server.
   const live = (session?: InteractiveLoginView) => session?.credentialId === id &&
     session.status === "running" && Date.parse(session.expiresAt) > Date.now();
   const existing = await readInteractiveLogin(id);
-  if (existing && live(existing)) return existing;
+  // A dismissed login may finish while detached. Only retrieve that attempt's
+  // terminal or verdict, never start or attach a replacement on 「继续原登录」.
+  if (pausedSessionId) {
+    if (existing?.credentialId === id && existing.sessionId === pausedSessionId &&
+        (live(existing) || existing.status === "verifying" || (existing.status === "closed" && existing.verified))) {
+      return existing;
+    }
+    throw new Error("原登录会话已结束或已变更。如需重新登录，请再点「交互登录」。");
+  }
   if (existing?.status === "verifying") throw new Error("登录已结束，正在验证凭证，请稍后查看结果");
+  if (existing && live(existing)) return existing;
   if (existing && existing.status !== "closed") throw new Error("登录会话正在启动或已过期，请稍后重新进入");
   try {
     const response = await fetch(`/api/credentials/${id}/interactive-login`, {

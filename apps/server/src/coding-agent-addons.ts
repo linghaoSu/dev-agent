@@ -37,7 +37,7 @@ const addon = z.object({
     && entry.operations?.includes("review")
     && ![entry.image, entry.substrateGeminiImage].some(image =>
       image.split("@")[1] === entry.substrateGeminiSession!.image.split("@")[1])), { path: ["substrateGeminiSession"] })
-  .refine(entry => entry.id !== "addon-agy" || (entry.login.length === 1 && entry.login[0] === "apikey"), { path: ["login"] })
+  .refine(entry => entry.id !== "addon-agy" || !entry.login.includes("json"), { path: ["login"] })
   .refine(entry => entry.id === "addon-agy" ? !entry.substrateAnthropicImage : !entry.substrateGeminiImage,
     { path: ["substrate"] });
 
@@ -181,16 +181,27 @@ function addonOperation(trigger: TriggerType): AddonOperation | undefined {
 
 const operationLabels = { review: "评审", implementation: "实施", session: "交互会话" };
 
+export const agyIssueLoginRequired = "AGY 只读 Issue 规划需要绑定已验证的 Google 交互登录凭证。";
+
+// Only the explicit comment opts in. Keep label-driven planning and approvals on their existing routes.
+export function isAgyIssuePlan(task: Pick<Task, "trigger" | "command"> & { agent?: AgentName }): boolean {
+  return task.trigger === "ISSUE_ASSIGNED_PLAN" && task.agent === "addon-agy" &&
+    task.command?.kind === "issue-plan" && task.command.agent === task.agent;
+}
+
 export function addonOperationRefusal(config: Pick<AppConfig, "codingAgentAddons">,
-  agent: AgentName | undefined, trigger: TriggerType, backend: keyof AddonCapabilities, project?: ProjectRef): string | undefined {
+  agent: AgentName | undefined, trigger: TriggerType, backend: keyof AddonCapabilities, project?: ProjectRef,
+  command?: Task["command"]): string | undefined {
   if (!isCodingAgentAddon(agent)) return;
-  const operation = addonOperation(trigger);
+  const issuePlan = isAgyIssuePlan({ agent, trigger, command });
+  const operation = issuePlan ? "review" : addonOperation(trigger);
   if (!operation) return;
   const entry = codingAgentAddon(config, agent);
   if (!entry) return addonCredentialMessages.addon_unavailable;
+  if (issuePlan && !entry.login.includes("interactive")) return "AGY 只读 Issue 规划需要启用 Google 交互式登录。";
   if (agyPatchRole(config, agent, trigger, project) && (backend === "docker" || entry.substrateGeminiImage)) return;
   const capabilities = addonCapabilities(entry, true);
-  if (backend === "substrate" && trigger !== "MR_ASSIGNED_REVIEW" && trigger !== "SLASH_REVIEW") {
+  if (backend === "substrate" && !issuePlan && trigger !== "MR_ASSIGNED_REVIEW" && trigger !== "SLASH_REVIEW") {
     return `Substrate 扩展仅支持指派首评和 /review，无法使用 ${agent} 执行此${operationLabels[operation]}操作。`;
   }
   if (!capabilities[backend].includes(operation)) {
