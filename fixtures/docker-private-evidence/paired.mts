@@ -250,6 +250,7 @@ try {
   assert.equal(executions.length, 4);
   assert.equal(new Set(executions.map(row => row.actorUid ?? row.containerId)).size, 4);
   assert.equal(await db.task.count({ where: { privateReviewQuestion: true } }), 4);
+  console.log(backend, "signed or inspected executions", JSON.stringify(executions));
   for (const [i, task] of (await states()).entries()) {
     assert.equal(task.status, final[i].status);
     assert.equal(task.headSha, headSha);
@@ -263,8 +264,15 @@ try {
       assert.equal(execFileSync("docker", ["ps", "-aq", "--filter", "id=" + executions[i].containerId]).length, 0);
       executions[i].removed = true;
     }
-    await database.assertNoTaskContext(task.id, final[i].question);
-    await database.assertNoTaskContext(task.id, "synthetic-private-detail");
+    // The private watcher may notice settlement while the native Actor is still being removed.
+    const logs = await store.getLogs(task.id);
+    assert(task.privateReviewQuestion && !task.runnerExecution);
+    const generic = JSON.stringify([task, logs, await store.getLogs(task.id, { operatorDetail: true })]);
+    assert(![...questions, "synthetic-private-detail"].some(marker => generic.includes(marker)), "private content in task or logs");
+    assert(logs.length <= (native ? 1 : 0) && logs.every(log => log.stream === "system" &&
+      log.message === "Runner cancellation requested: task is " + task.status &&
+      Date.parse(log.timestamp) >= Date.parse(task.completedAt)), "unexpected task log");
+    executions[i].settlementWatch = logs.map(log => ({ at: log.timestamp, status: task.status, completedAt: task.completedAt }));
   }
   const cases = { unstaffed, held, retrySeconds, failure: limited.failureReason, model: calls.map(({ task, status }) => ({ task, status })),
     originalTimers: 2, automaticModelRetries: 0, manualModelRetries: 1, statuses: final.map(row => row.status) };

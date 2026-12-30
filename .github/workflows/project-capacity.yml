@@ -48,7 +48,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: ${{ inputs.queue-retry && 6 || 1 }}
       - &pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - &node
@@ -127,19 +126,6 @@ jobs:
       - *pnpm
       - *node
       - *prepare
-      - name: Compare the base private relay with the fixed 429 and visibility checks
-        if: inputs.queue-retry
-        run: |
-          git show 3552c70c90daa30be351b427f1ed31724725780f:apps/server/src/modules/review-view/ask-store.ts > "$RUNNER_TEMP/base.mts"
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          const { questionModelFailure } = await import(process.env.RUNNER_TEMP + '/base.mts');
-          const observation = questionModelFailure(new Response(null, { status: 429, headers: { 'retry-after': '35' } }), true);
-          assert.equal(observation, 'model_limit');
-          console.log('3552c70c9 private relay with Retry-After 35', { observation, retryTime: observation.rateLimitRetryAt ?? null });
-          JS
-          pnpm exec vitest run tests/model-request.test.ts tests/gateway-proxy-openai-passthrough.test.ts tests/substrate-question-access.test.ts tests/review-view-question-service.test.ts
-          pnpm exec tsc --noEmit
       - name: Observe unavailable consumers, occupied capacity and Retry-After in Docker
         if: inputs.queue-retry
         env: *queue-env

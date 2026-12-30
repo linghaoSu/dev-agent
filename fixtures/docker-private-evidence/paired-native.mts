@@ -98,6 +98,8 @@ export async function nativeRecovery(app: FastifyInstance, db: PrismaClient, ima
       }
       assert(result && responses === 1 && await settle());
       receipts.push({ taskId, runId, actorUid: actor.uid, workerUid, workerImageId, sandbox: "gvisor", signed: result, accepted: 204, responses });
+      // Leave one watcher tick between the signed failure and Actor teardown.
+      if (result === "failed") await delay(1100);
     } catch (error) {
       failure = error;
       throw error;
