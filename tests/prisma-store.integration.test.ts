@@ -15,7 +15,7 @@ import { loadConfig } from "../apps/server/src/config.ts";
 import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
 import { moduleRetryReviewStore } from "../apps/server/src/modules/index.ts";
 import { waitForReviewStore } from "../apps/server/src/runtime/substrate/review-store-consumer.ts";
-import type { ReviewStoreRecipe } from "../apps/server/src/runtime/substrate/review-store-runtime.ts";
+import { reviewStoreFor, type ReviewStoreRecipe } from "../apps/server/src/runtime/substrate/review-store-runtime.ts";
 import { createReviewViewHoverPrewarmTask, ensureReviewViewHoverTask } from "../apps/server/src/modules/review-view/hover-task.ts";
 import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { fileReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-store.ts";
@@ -5955,6 +5955,61 @@ describePrisma("Substrate early view dependency prewarm", () => {
     expect(await tasks.getTask(enqueue.mock.calls[0]![0])).toMatchObject({ payload: { reviewViewHover: {
       reviewTaskId: review.id, prewarm: { baseSha, startSha, reviewStoreOnly: true } } } });
     await expect(receipts.reviewStoreRetryAfter(claim, review)).resolves.toBeUndefined();
+  });
+
+  it("publishes separate browser stores for identical refs across MRs and reopens, and reuses each within its generation", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db), runs = new PrismaActorRunStore(db);
+    const origin = "https://git.example.test", project = { id: 115, pathWithNamespace: "sample/visual" };
+    const receipts = new SubstrateViewPrewarmReceipts(db, origin), cache = new SubstrateHoverPreparedCache(db);
+    const pin = (name: string, digest: string) => "registry.test/" + name + "@sha256:" + digest.repeat(64);
+    const common = { project, workerSelector: { pool: "test" }, resources: { cpuMillicores: 1000, memoryBytes: 1073741824 } };
+    const recipe = (task: Task) => reviewStoreFor(task, { ...common, reviewOrigin: "https://review.example.test",
+      images: { codex: pin("codex", "1"), checkout: pin("checkout", "2"), manager: pin("manager", "3") },
+      model: { provider: "codex-native-oauth" }, playwright: { image: pin("browser", "4"), codexImage: pin("browser-codex", "5"),
+        previewOrigin: "http://127.0.0.1:4173", preparedVueStore: true } }, { ...common, language: "vue",
+      viewHoverOrigin: "https://review.example.test", gitlabReadCredentialUri: "ate-secret://provider/example/read",
+      vueRegistry: "https://packages.example.test", durableVueCache: { preparerDigest: "f".repeat(64) },
+      image: pin("dev-agent-substrate-vue-hover-durable", "6") }, "ci", origin)!;
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+    const dependencyDigest = "d".repeat(64), templateUid = randomUUID();
+    const live = { status: "RUNNING" as const, runOwner: "worker", runClaimUntil: "2100-01-01T00:00:00Z" };
+    for (const [iid, generation] of [[3, 1], [4, 1], [4, 2]] as const) {
+      const lifecycle = { projectId: project.id, mergeRequestIid: iid, headSha, containerId: "", workspacePath: "" };
+      if (generation === 2) await tasks.upsertMergeRequestLifecycle({ ...lifecycle, status: "CLOSED", generation: 1 });
+      await tasks.upsertMergeRequestLifecycle({ ...lifecycle, status: "OPEN", generation });
+      const source = { project, agent: "codex" as const, generation, headSha, mergeRequest: { iid, sourceBranch: "topic", targetBranch: "main" } };
+      const review = async () => {
+        const row = await tasks.createTask({ ...source, trigger: "SLASH_REVIEW", dedupeSuffix: randomUUID(),
+          payload: { runnerSubstrateReview: true, substrateVisualVerification: "enabled",
+            providerResolved: { actual: "custom", gateway: "codex-native-oauth", model: "fixture", credentialId: "fixture" } } });
+        return tasks.updateTask(row.id, live);
+      };
+      const parent = await review();
+      const producer = await tasks.createTask({ ...source, trigger: "MR_REVIEW_VIEW_HOVER", dedupeSuffix: "prewarm",
+        payload: { reviewViewHover: { reviewTaskId: parent.id, prewarm: { baseSha, startSha, reviewStoreOnly: true } } } });
+      await tasks.updateTask(producer.id, live);
+      const claim = { taskId: producer.id, runOwner: live.runOwner };
+      const input = { language: "vue" as const, baseSha, startSha, headSha };
+      const { runId } = (await receipts.stage(claim, { ...input, budgetMs: 30_000, repositoryUrl: origin + "/sample/visual.git" }, "reviewVue"))!;
+      const actor = { atespace: "ci", name: "store-" + iid + "-" + generation, uid: randomUUID() };
+      const { imageDigest, preparerDigest, networkDigest, template, templateVersion } = recipe(parent);
+      await runs.reserve({ runId, taskId: producer.id, actor, targetSha: headSha, actorTemplate: template.metadata, templateVersion, planHash: "test" });
+      await runs.compareAndSet(runId, 0, { state: "running", actorUid: actor.uid });
+      await expect(receipts.record(actor, runId, { headSha, baseSha, startSha, status: "prewarmed", preparedRoots: 1, dependencyDigest })).resolves.toBe("accepted");
+      const scope = { ...input, projectId: project.id, projectPath: project.pathWithNamespace, dependencyDigest, imageDigest, preparerDigest, networkDigest };
+      const intent = await cache.reserve({ key: hoverPreparedCacheKey(scope), atespace: actor.atespace, sourceRunId: runId,
+        sourceActorName: actor.name, sourceActorUid: actor.uid, templateUid, expiresAt: new Date("2099-01-01T00:00:00Z") });
+      expect(intent?.sourceRunId).toBe(runId);
+      const metadata = { atespace: actor.atespace, name: intent!.tagName, uid: randomUUID(), version: "1" };
+      await expect(cache.recordReadyForClaim({ ...claim, runId, scope }, actor.uid, { metadata, sourceActor: actor, scope: 1,
+        status: { actorTemplateUid: templateUid, snapshot: { uuid: randomUUID(), generation: 1, owner: 2, fidelity: 1, durableSnapshot: { state: 2 } } },
+      })).resolves.toBe(true);
+      await tasks.updateTask(producer.id, { status: "COMPLETED" });
+      const rerun = await review();
+      await expect(waitForReviewStore({ receipts, cache, recipe }, recipe(rerun), rerun,
+        { runOwner: live.runOwner, baseSha, startSha }, templateUid, new AbortController().signal)).resolves.toMatchObject({ uid: metadata.uid });
+    }
   });
 
   it("binds the pre-view receipt to the source review and exact live pin across claims", async () => {
