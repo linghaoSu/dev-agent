@@ -51,7 +51,14 @@ async function main() {
     if (Buffer.byteLength(request) > 40_960) throw new Error("Browser command is too large");
     return { name: argv[0] ?? "status", request };
   });
-  for (const { name, request } of requests) await send(socketPath, ownerUid, name, request);
+  for (const [index, { name, request }] of requests.entries()) {
+    try {
+      await send(socketPath, ownerUid, name, request);
+    } catch (error) {
+      if (requests.length === 1) throw error;
+      throw new Error(`Batch stopped at step ${index + 1} of ${requests.length}: ${error.message}`);
+    }
+  }
 }
 
 async function send(socketPath, ownerUid, name, request) {
