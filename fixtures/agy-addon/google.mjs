@@ -44,7 +44,10 @@ export function googleFixture(tls, claim) {
         state.reads++;
       }
       const part = read ? { text: plan } : { functionCall: { name: "read_file", args: { Path: "/workspace/sum.js" } } };
-      const response = { candidates: [{ content: { role: "model", parts: [part] }, finishReason: "STOP", index: 0 }] };
+      const usageMetadata = read
+        ? { promptTokenCount: 151, candidatesTokenCount: 29, totalTokenCount: 180 }
+        : { promptTokenCount: 101, candidatesTokenCount: 13, totalTokenCount: 114 };
+      const response = { candidates: [{ content: { role: "model", parts: [part] }, finishReason: "STOP", index: 0 }], usageMetadata };
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.end("data: " + JSON.stringify({ response }) + "\n\n");
       return;

@@ -49,7 +49,7 @@ try {
       ANTHROPIC_BASE_URL: "https://gateway.example.test/internal/substrate/claude",
     } : { DEV_AGENT_AUTH_DIR: dir };
     const child = spawn(adapter, native ? ["run", "--model", "agy-default"] : ["run"], {
-      env: { ...process.env, ...credentials, DEV_AGENT_AGY_ISSUE_PLAN: "1" }, timeout: 45_000,
+      env: { ...process.env, ...credentials, DEV_AGENT_AGY_ISSUE_PLAN: "1", FIXTURE_ABSTRACT_USAGE: "yes" }, timeout: 45_000,
       stdio: ["pipe", "pipe", "inherit"],
     });
     let output = "";
