@@ -17,6 +17,11 @@ on:
       - 'docker/substrate-review/actor-io.mjs'
       - 'docker/substrate-review/browser-*.mjs'
   workflow_dispatch:
+    inputs:
+      gvisor:
+        type: boolean
+        default: false
+        description: Compare the Go readiness function inside a real browser Actor
 
 permissions:
   contents: read
@@ -24,14 +29,14 @@ permissions:
 jobs:
   # Reuse the Docker task workflow through its production Runner startup contract.
   docker-playwright-task:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.gvisor
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 8
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -153,7 +158,7 @@ jobs:
           path: ${{ runner.temp }}/readiness.jsonl
           retention-days: 14
   playwright-browser:
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' || inputs.gvisor
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -165,8 +170,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 8
       - name: Prepare pinned source and screenshot fixture
         run: |
+          mkdir "$RUNNER_TEMP/old-ready"
+          git show 3e9a9ed223e1bd04842da7f99bc3b6987f71ceab:docker/substrate-codex-runner/supervisor/browser.go > "$RUNNER_TEMP/old-ready/browser.go"
           mkdir -p substrate "$RUNNER_TEMP/playwright-receipt"
           curl -fsSL --retry 3 --max-time 120 \
             "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
@@ -202,9 +210,17 @@ jobs:
             import { execFileSync } from "node:child_process";
             import { loadPackagedPlaywrightChromium } from "/opt/ci-agent/playwright-browser-session.mjs";
             execFileSync((await loadPackagedPlaywrightChromium()).executablePath(), ["--version"], { stdio: "inherit" });'
-          docker build --network none -t "$image" -f - . <<'DOCKERFILE'
+          docker build --network none --build-context oldready="$RUNNER_TEMP/old-ready" -t "$image" -f - . <<'DOCKERFILE'
+          FROM golang:1.27-bookworm AS probe
+          WORKDIR /src
+          COPY docker/substrate-codex-runner/ .
+          COPY fixtures/substrate-playwright/probe/readiness_test.go ./supervisor/
+          RUN mkdir /probes && CGO_ENABLED=0 GOTOOLCHAIN=local go test -c -o /probes/probe-optimized ./supervisor
+          COPY --from=oldready /browser.go ./supervisor/browser.go
+          RUN CGO_ENABLED=0 GOTOOLCHAIN=local go test -c -o /probes/probe-baseline ./supervisor
           FROM native-index:fixture AS index
           FROM native-playwright:owner
+          COPY --from=probe /probes/ /fixture/
           COPY --from=index /opt/ci-agent-hover /opt/ci-agent-hover
           COPY --from=index /opt/review-index/ci-agent-*.mjs /fixture/
           COPY fixtures/project-capacity/pressure.mjs /fixture/
@@ -224,6 +240,7 @@ jobs:
           log="$PLAYWRIGHT_RECEIPT_DIR/test.log"
           hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestSubstratePlaywright$' -count=1 2>&1 | tee "$log"
           LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$log" | grep -E '^--- PASS: TestSubstratePlaywright( |$)'
+          jq -ec '.profile.readinessNs | select([.missing.baseline, .missing.optimized, .active.baseline, .active.optimized] | all(.[]; length == 20))' "$PLAYWRIGHT_RECEIPT_DIR/substrate-pressure.json"
           video="$PLAYWRIGHT_RECEIPT_DIR/session.webm"
           ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=width,height,nb_read_frames -of json "$video" |
             jq -e '.streams[0] | .width == 960 and .height == 540 and (.nb_read_frames | tonumber) > 0'
