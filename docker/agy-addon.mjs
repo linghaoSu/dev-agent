@@ -142,8 +142,12 @@ function launch(env, secrets) {
       env["GIT_CONFIG_KEY_" + index] = "safe.directory";
       env["GIT_CONFIG_VALUE_" + index] = process.cwd();
       env.GIT_CONFIG_COUNT = String(index + 1);
-    } else if ((process.env.DEV_AGENT_AUTH_DIR || reviewGateway) && process.env.DEV_AGENT_AGY_PROPOSAL !== "1") flags.push("--mode", "accept-edits");
-    flags.push("--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json");
+    } else {
+      if ((process.env.DEV_AGENT_AUTH_DIR || reviewGateway) && process.env.DEV_AGENT_AGY_PROPOSAL !== "1") flags.push("--mode", "accept-edits");
+      // AGY 1.6.4 implements plan mode by expanding its built-in /plan command.
+      flags.push("--disable-slash-commands");
+    }
+    flags.push("--input-format", "stream-json", "--output-format", "stream-json");
     io = {
       stdio: ["pipe", "pipe", "ignore"], encoding: "utf8", maxBuffer: 16 * 1024 * 1024, killSignal: "SIGKILL",
       input: JSON.stringify({ event: "user", message: { content } }) + "\n",

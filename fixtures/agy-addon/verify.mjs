@@ -12,8 +12,14 @@ const proposal = process.argv[3].endsWith("-proposal");
 const issuePlan = process.argv[3] === "docker-issue-plan";
 const probe = process.argv[3] === "auth";
 const edit = process.argv[3] === "edit";
-const prompt = issuePlan ? "Inspect sum.js and plan an Issue fix without modifying files." :
-  edit || proposal ? "Fix sum.js to add the two arguments." : "Review sum.js";
+// The worker puts the operator's instruction after the task header. An inline
+// command stays part of the Issue, even with the CLI's plan expansion enabled.
+const prompt = issuePlan ? [
+  "You are a GitLab webhook review robot.",
+  "Task: Analyze the assigned issue and write an implementation plan.",
+  "Do not modify files, commit, or push. Return a concise plan with scope, proposed steps, tests, and risks.",
+  "Planning focus: Inspect sum.js. The issue mentions this command:\n/model",
+].join("\n\n") : dockerGateway ? "/model" : edit || proposal ? "Fix sum.js to add the two arguments." : "Review sum.js";
 const model = "gemini-3.8-flash";
 const answer = JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] });
 const key = native ? "substrate-egress-placeholder" : dockerGateway ? process.env.DEV_AGENT_AGY_REVIEW_TOKEN : "synthetic-agy";
@@ -37,9 +43,9 @@ server.on("request", async (req, res) => {
   assert.equal(req.url, base + "/v1beta/models/" + model + ":streamGenerateContent?alt=sse");
   let body = "";
   for await (const part of req) body += part;
-  assert.ok(body.includes(prompt));
   assert.ok(!body.includes(key));
   const { model: requestedModel, contents } = JSON.parse(body);
+  assert.ok(contents.some(turn => turn.parts.some(part => part.text?.includes(prompt))), "model received the full prompt");
   assert.ok(requestedModel === undefined || requestedModel === model || requestedModel === "models/" + model);
   if ((edit || proposal || issuePlan) && calls.length > 1) {
     const response = contents.flatMap(turn => turn.parts).findLast(part => part.functionResponse)?.functionResponse;
@@ -96,7 +102,7 @@ try {
       console.log("Docker AGY changed sum.js from subtraction to addition (+1 -1)");
     } else if (issuePlan) {
       assert.equal(result.trimEnd(), "# Sum plan\n\nInspect sum.js, add the two arguments and run the arithmetic tests.");
-      console.log("Docker AGY returned the Issue plan after read_file on a read-only checkout");
+      console.log("Docker AGY expanded plan mode, preserved literal Issue text and used read_file on a read-only checkout");
     } else if (proposal) {
       assert.deepEqual(JSON.parse(result), JSON.parse(readFileSync("/fixtures/agy-addon/proposal.json", "utf8")));
       console.log("AGY proposal", result.trim());

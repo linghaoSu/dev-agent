@@ -53,6 +53,7 @@ const input = readFileSync(0, "utf8");
 const planning = args[args.indexOf("--mode") + 1] === "plan";
 if (planning) {
   assert.equal(args.filter(value => value === "--mode").length, 1);
+  assert(!args.includes("--disable-slash-commands"));
   assert(!args.includes("accept-edits"));
   assert(!args.includes("agy-default"));
   const index = Number(process.env.GIT_CONFIG_COUNT) - 1;
@@ -70,7 +71,10 @@ if (planning) {
   // One process per isolated home and one input frame per planning process.
   writeFileSync(join(process.env.HOME, ".fixture-plan-started"), "", { flag: "wx" });
   assert.equal(input.trim().split("\n").length, 1);
-} else writeFileSync("invocation.json", JSON.stringify({ args, input, env: process.env }));
+} else {
+  if (args.includes("--input-format")) assert(args.includes("--disable-slash-commands"));
+  writeFileSync("invocation.json", JSON.stringify({ args, input, env: process.env }));
+}
 if (!args.includes("--input-format")) {
   console.log("Interactive session");
 } else {

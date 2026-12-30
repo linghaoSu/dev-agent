@@ -127,9 +127,11 @@ jobs:
               export "AGY_${target^^}_${version^^}=$pin"
             done
           done
-          timeout 130s docker run --rm --network none --pull never --user 0 \
+          timeout 230s docker run --rm --network none --pull never --user 0 \
             --add-host oauth2.googleapis.com:127.0.0.1 --add-host www.googleapis.com:127.0.0.1 \
             --add-host daily-cloudcode-pa.googleapis.com:127.0.0.1 -e SSL_CERT_FILE=/fixture-tls/roots.pem \
+            --add-host gateway.example.test:127.0.0.1 -e NODE_EXTRA_CA_CERTS=/fixture-tls/roots.pem \
+            -v "$fixture:/workspace:ro" -w /workspace \
             -v "$tls:/fixture-tls:ro" -v "$PWD/fixtures/agy-addon/verify-login.mjs:/verify-login.mjs:ro" \
             --entrypoint node "$AGY_DOCKER_CANDIDATE" /verify-login.mjs
           export AGY_ADAPTER_RECEIPT=$(jq -cn --arg commit "$(git rev-parse HEAD)" \

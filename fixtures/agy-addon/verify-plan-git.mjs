@@ -12,7 +12,10 @@ childProcess.spawnSync = (file, args, options) => {
   const git = (...argv) => execFileSync("git", argv, { env: options.env, encoding: "utf8" }).trimEnd();
   assert.equal(git("rev-parse", "--verify", "HEAD"), process.env.FIXTURE_REVISION);
   assert.equal(git("config", "--get", "core.hooksPath"), ".git/ci-agent-hooks");
-  const result = spawnSync(file, args, options);
+  assert.equal(args[args.indexOf("--mode") + 1], "plan");
+  assert(!args.includes("--disable-slash-commands"));
+  const result = spawnSync(file, args, { ...options, stdio: ["pipe", "pipe", "pipe"] });
+  assert.ok(!result.stderr?.includes("--mode plan has no effect"), "AGY ignored plan mode");
   assert.equal(git("status", "--porcelain"), "");
   return result;
 };

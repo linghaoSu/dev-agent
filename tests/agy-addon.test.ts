@@ -153,7 +153,7 @@ const dockerGateway = {
 };
 
 it.each(["Docker key", "Docker OAuth", "Substrate key", "Substrate OAuth"])(
-  "returns an unchanged Issue plan in the normal result frame on %s", backend => {
+  "allows AGY to expand plan mode and returns the unchanged Issue plan on %s", backend => {
     const native = backend.startsWith("Substrate");
     const account = backend.endsWith("OAuth");
     if (!native && account) writeFileSync(join(auth, "auth.json"), JSON.stringify({ agyOAuth: oauth() }));
@@ -161,7 +161,7 @@ it.each(["Docker key", "Docker OAuth", "Substrate key", "Substrate OAuth"])(
       GIT_CONFIG_VALUE_0: ".git/ci-agent-hooks", ...(native && supervisor),
       ...(native && account && { CI_AGENT_AGY_OAUTH: "1", FAKE_AGY_OAUTH: oauth() }) };
     const plan = "# Sum plan\n\nInspect sum.js, add the two arguments and run the arithmetic tests.";
-    for (const content of ["Plan the sum.js fix", "JSON plan"]) {
+    for (const content of ["Task: Analyze the assigned issue and write an implementation plan.\n\nPlanning focus: sum.js\n/model", "JSON plan"]) {
       const child = invoke(["run", "--model", account ? "agy-default" : "gemini-test"], env, content);
       expect(child.status, child.stderr).toBe(0);
       expect(JSON.parse(child.stdout)).toEqual({
