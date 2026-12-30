@@ -24,7 +24,7 @@ import { hasSubstrateWorkerWaitMarker } from "../../runner-route.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
 import { PrismaActorRunStore, type ActorRun } from "./actor-run-store.ts";
 import { SubstrateActorService } from "./actor-service.ts";
-import { parseGlobalEgressAllowedRules, readSubstrateDeploymentConfig, readSubstrateRouterEndpoint, reviewEgressSettings,
+import { agyOAuthRules, parseGlobalEgressAllowedRules, readSubstrateDeploymentConfig, readSubstrateRouterEndpoint, reviewEgressSettings,
   type InFlightCodexApproval, type ScopedMrImplementation, type SubstrateDependencyScanOptions, type SubstrateReviewOptions,
   type SubstrateViewHoverOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
 import { SubstrateDependencyScanDispatcher } from "./dependency-scan-dispatch.ts";
@@ -122,6 +122,14 @@ export function scopedMrPackOptions(review: SubstrateReviewOptions, scopedMrImpl
     reviewOrigin, resources, workerSelector, images, skillCheckoutImage, model, allowMrFixPlan, approvedMrImplementation };
 }
 
+function reviewAddon(review: ReviewRuntimeOptions, task: Task, gateway?: string) {
+  const entry = addonForRun(codingAgentAddon(review, task.agent), task, "substrate");
+  const addon = substrateAddonGateway(entry);
+  if (entry?.id === "addon-agy" && addon?.gateway === "gemini-apikey" && gateway === "agy-native-oauth" &&
+      entry.login.includes("interactive")) return { ...addon, gateway };
+  return addon;
+}
+
 export function packCheckoutProject(atespace: string, review: ReviewRuntimeOptions, control: Pick<Control, "getActorTemplate">) {
   if (review.checkoutSource !== "review-pack-v1") return;
   return {
@@ -130,7 +138,7 @@ export function packCheckoutProject(atespace: string, review: ReviewRuntimeOptio
     async matchesTemplate(task: Task, version: string, signal: AbortSignal) {
       if (review.scopedMrImplementation && !matchesScopedMr(review.scopedMrImplementation, task)) return false;
       const saved = providerResolvedFromTask(task);
-      const addon = substrateAddonGateway(addonForRun(codingAgentAddon(review, task.agent), task, "substrate"));
+      const addon = reviewAddon(review, task, saved?.gateway);
       if (task.agent !== "codex" && !addon) return false;
       if (saved?.gateway !== (addon?.gateway ?? "codex-native-oauth") || !saved.model || !saved.credentialId) return false;
       const playwright = (task.payload as Record<string, unknown>).substrateVisualVerification === "enabled"
@@ -141,7 +149,7 @@ export function packCheckoutProject(atespace: string, review: ReviewRuntimeOptio
       const expected = buildReviewActorTemplate({ ...review, atespace, resources, playwright, skillStore: Boolean(review.skillCheckoutImage),
         images: { ...images, codex: playwright?.codexImage ?? images.codex,
           checkout: review.skillCheckoutImage ?? images.checkout },
-        modelGateway: { model: saved.model, effort: saved.modelEffort, claudeImage: addon?.image },
+        modelGateway: { model: saved.model, effort: saved.modelEffort, claudeImage: addon?.image, agyOAuth: saved.gateway === "agy-native-oauth" },
       });
       if (expected.templateVersion === version) return true;
       // Only resource limits can come from the run's pinned template. Capacity settings may have changed since launch.
@@ -220,13 +228,13 @@ export function reviewActorPlan(control: Control, atespace: string, review: Revi
       if (review.scopedMrImplementation && (!task || !matchesScopedMr(review.scopedMrImplementation, task))) {
         throw new Error("Substrate task is outside the scoped MR grant");
       }
-      const addon = task && substrateAddonGateway(addonForRun(codingAgentAddon(review, task.agent), task, "substrate"));
+      const saved = task && providerResolvedFromTask(task);
+      const addon = task && reviewAddon(review, task, saved?.gateway);
       if (isCodingAgentAddon(task?.agent) && !addon) throw new Error("Substrate addon review is disabled");
       const claudeImage = task?.agent === "claude" ? review.claude?.image : addon?.image;
       if (task?.agent === "claude" && !claudeImage) throw new Error("Substrate Claude review is disabled");
       const gateway = addon?.gateway ?? (task?.agent === "claude" ? "claude-apikey"
         : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined);
-      const saved = task && providerResolvedFromTask(task);
       if (gateway && (saved?.gateway !== gateway || !saved.model || !saved.credentialId)) {
         throw new Error(gateway === "gemini-apikey" ? "Substrate review requires a saved Gemini API key model binding"
           : gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
@@ -260,7 +268,8 @@ export function reviewActorPlan(control: Control, atespace: string, review: Revi
       const browserForTask = browserFor(task);
       const testOrigins = task && browser && browserForTask === browser && readTestOrigins
         ? await readTestOrigins(task, review) : [];
-      const selectedRules = browserForTask === browser ? browserRules ?? rules : rules;
+      const agyOAuth = gateway === "agy-native-oauth";
+      const selectedRules = agyOAuth ? agyOAuthRules(rules) : browserForTask === browser ? browserRules ?? rules : rules;
       const policy = testOrigins.length ? {
         rules: [...selectedRules, ...testOrigins.flatMap(testEgressRule)],
         // ActorService invokes this guard before reservation, policy creation and resume,
@@ -276,7 +285,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Revi
       const imagesForTask = browserForTask?.images ?? approvedImplementation?.images ?? templateInput.images;
       const templateFor = (selectedImages: ReviewActorTemplateInput["images"]) => gateway && saved?.model
         ? buildReviewActorTemplate({ ...templateInput,
-          modelGateway: { model: saved.model, effort: saved.modelEffort, claudeImage },
+          modelGateway: { model: saved.model, effort: saved.modelEffort, claudeImage, agyOAuth },
           ...(skillCheckout ? { skillStore: true, images: { ...selectedImages, checkout: skillCheckout } }
             : { images: selectedImages }),
           ...(projectNotice ? { projectReferenceOrigin: gitlabOrigin,

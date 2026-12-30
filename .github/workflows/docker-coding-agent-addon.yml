@@ -7,6 +7,9 @@ on:
       - '.github/workflows/docker-coding-agent-addon.yml'
       - 'fixtures/docker-coding-agent-addon/**'
       - 'fixtures/agy-addon/**'
+      - 'fixtures/agy-addon-fake/**'
+      - 'tests/agy-addon.test.ts'
+      - 'apps/server/src/runtime/substrate/agy-oauth-intake.ts'
       - 'fixtures/docker-native-pty/verify-session.mts'
       - 'docker/agy-addon.*'
       - 'docker/substrate-session/**'
@@ -89,6 +92,7 @@ jobs:
           # Obtain pullable manifest digests without publishing either adapter.
           docker run -d --name agy-registry -p 127.0.0.1::5000 registry:3
           registry=$(docker port agy-registry 5000/tcp)
+          docker build --network none --target supervisor -t agy:supervisor -f docker/substrate-codex-runner.Dockerfile .
           test "$(sha256sum baseline/docker/agy-addon.mjs | cut -d' ' -f1)" != "$(sha256sum docker/agy-addon.mjs | cut -d' ' -f1)"
           for target in docker substrate; do
             if [ "$target" = docker ]; then
@@ -99,6 +103,15 @@ jobs:
             for version in baseline candidate; do
               src=.
               if [ "$version" = baseline ]; then src=baseline; fi
+              if [[ "$target" = substrate && "$version" = candidate ]]; then
+                docker build --network none -t "$registry/agy-base:candidate" --build-arg BASE="$base" -f - . <<'DOCKERFILE'
+          ARG BASE
+          FROM ${BASE}
+          COPY --from=agy:supervisor /out/ci-agent-runner /usr/local/bin/ci-agent-runner
+          DOCKERFILE
+                docker push --quiet "$registry/agy-base:candidate"
+                base=$(docker image inspect --format '{{index .RepoDigests 0}}' "$registry/agy-base:candidate")
+              fi
               image="$registry/agy-$target:$version"
               docker build --target "$target" -t "$image" -f "$src/docker/agy-addon.Dockerfile" --build-arg RUNNER_IMAGE="$base" "$src"
               docker push --quiet "$image"
@@ -112,6 +125,12 @@ jobs:
             --arg image "$AGY_DOCKER_CANDIDATE" --arg substrateGeminiImage "$AGY_SUBSTRATE_CANDIDATE" \
             '{id:"addon-agy",serviceId:"gemini",login:["apikey"],$commit,$image,$substrateGeminiImage}')
           AGY_REVISION=$(git -C "$fixture" rev-parse HEAD) pnpm exec vitest run tests/agy-addon-upgrade.integration.test.ts --reporter=verbose
+          docker build --network none -t agy:login-fixture --build-arg BASE="$AGY_DOCKER_CANDIDATE" -f - fixtures/agy-addon-fake <<'DOCKERFILE'
+          ARG BASE
+          FROM ${BASE}
+          COPY --chmod=0755 agy.mjs /usr/local/bin/agy
+          DOCKERFILE
+          AGY_LOGIN_FIXTURE_IMAGE=agy:login-fixture pnpm exec vitest run tests/coding-agent-addons.test.ts tests/agy-addon.test.ts --reporter=verbose
           pnpm exec tsx fixtures/docker-native-pty/verify-session.mts --agy
           docker build --target substrate-session -t agy-terminal:fixture -f docker/agy-addon.Dockerfile --build-arg RUNNER_IMAGE="$base" .
           docker image inspect agy-terminal:fixture | jq -e '.[0].Config.Labels | .["io.dev-agent.agy-session"] == "v1" and .["io.dev-agent.agy-cli.version"] == "1.6.4"'

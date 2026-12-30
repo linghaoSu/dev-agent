@@ -46,7 +46,7 @@ import {
   withoutProbeDetail,
   withoutVerifying,
 } from "../apps/web/src/components/credentials/MyCredentialsSection.tsx";
-import { attachedElsewhere } from "../apps/web/src/components/credentials/InteractiveLoginDialog.tsx";
+import { attachedElsewhere, InteractiveLoginDialog } from "../apps/web/src/components/credentials/InteractiveLoginDialog.tsx";
 
 const require = createRequire(import.meta.url);
 const { createElement } = require("../apps/web/node_modules/react/index.js") as {
@@ -481,6 +481,30 @@ describe("section rendering", () => {
     expect(html).toContain("Google AI Studio 的 Gemini API Key");
     expect(html).toContain('type="password"');
     expect(html).not.toContain("dev-agent-addon auth login");
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>交互式登录<\/button>/);
+  });
+
+  it("guides interactive AGY users through Google authorization without a JSON or key input", () => {
+    const agent = "addon-agy";
+    const html = renderToStaticMarkup(createElement(CodingAgentAddons.Provider, {
+      value: [{ id: agent, displayName: "AGY", login: ["apikey", "interactive"] }],
+      children: createElement(CredentialDialog, {
+        existingLabels: [],
+        state: { ...credentialDialogInitialState(), agent, method: "oauth", source: "interactive" },
+        onChange() {}, onClose() {}, onSubmit() {},
+      }),
+    }));
+    expect(html).toContain("将授权码粘贴回终端");
+    expect(html).not.toContain('type="password"');
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>登录产物 JSON<\/button>/);
+    expect(html).toMatch(/<button(?![^>]*disabled)[^>]*aria-pressed="true"[^>]*>交互式登录<\/button>/);
+    const dialog = renderToStaticMarkup(createElement(InteractiveLoginDialog, {
+      credential: row({ agent, method: "oauth" }),
+      session: { agent, expiresAt: "2030-01-01T00:00:00Z" },
+      onClose() {}, onDetach() {},
+    }));
+    expect(dialog).toContain("把授权码粘贴回终端并按回车");
+    expect(dialog).not.toContain("输入设备码");
   });
 
   it("lists addon credentials after uninstall and offers only installed login methods", () => {

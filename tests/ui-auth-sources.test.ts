@@ -114,6 +114,8 @@ describe("task detail auth source line (D4)", () => {
       .toBe("自定义 Provider（reasoning-model）");
     expect(authSourceLabel({ actual: "custom", gateway: "codex-apikey" })).toBe("Codex API Key（OpenAI 网关）");
     expect(authSourceLabel({ actual: "custom", gateway: "gemini-apikey" })).toBe("Gemini API Key（Google 网关）");
+    expect(authSourceLabel({ actual: "custom", gateway: "agy-native-oauth", model: "agy-default" })).toBe("Antigravity · Google 账号登录");
+    expect(authSourceLabel({ actual: "custom", gateway: "agy-native-oauth", model: "selected" }, "en")).toBe("Antigravity · Google sign-in (selected)");
     expect(authSourceLabel({ actual: "default", nativeMethod: "apiKey" })).toBe("原生凭证（API Key）");
     expect(authSourceLabel({ actual: "default" })).toBe("原生凭证");
   });

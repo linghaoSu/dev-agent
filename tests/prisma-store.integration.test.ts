@@ -56,6 +56,7 @@ import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/revi
 import { createNativePlaywrightPreview } from "../apps/server/src/runtime/substrate/browser-preview.ts";
 import { nativePreviewNonceHeader } from "../apps/server/src/runtime/substrate/browser-preview-intake.ts";
 import { registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier } from "../apps/server/src/runtime/substrate/review-intake.ts";
+import { registerSubstrateAgyOAuth } from "../apps/server/src/runtime/substrate/agy-oauth-intake.ts";
 import { substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import { applyReviewAutoResolve, resolvedDiscussionsOfLogs } from "../apps/server/src/review-auto-resolve.ts";
 import { reconcileOpenMergeRequestLifecycles, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
@@ -542,7 +543,8 @@ describePrisma("Substrate Actor run reservations", () => {
     await expect(models.active(actor)).resolves.toBeUndefined();
   });
 
-  it.each(["codex", "addon-agy"] as const)("leases a completed %s review only to the current project-bound Session checkout", async agent => {
+  it.each([["codex", "oauth"], ["addon-agy", "apikey"], ["addon-agy", "oauth"]] as const)(
+    "leases a completed %s %s review only to the current project-bound Session checkout", async (agent, method) => {
     const { sessionPackLease } = await import("../apps/server/src/runtime/substrate/session-pack-lease.ts");
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db), runs = new PrismaActorRunStore(db);
@@ -569,7 +571,9 @@ describePrisma("Substrate Actor run reservations", () => {
     });
     const role = agent === "addon-agy" ? { agentAddon: "addon-agy" as const } : {};
     const route = { ...role, project, gitlabOrigin: "https://fixture.example", templateVersion: version };
-    const credential = await tasks.createCredential({ agent, method: agent === "addon-agy" ? "apikey" : "oauth", label: "session-fixture",
+    const agyOAuth = agent === "addon-agy" && method === "oauth";
+    const credential = await tasks.createCredential({ agent, method, label: "session-fixture",
+      ...(agyOAuth && { addonLoginMethod: "interactive" }),
       ownerGitlabUserId: 17, ownerUsername: "tester" });
     const grant = { credentialId: credential.id, runnerAgent: agent, targetKind: "project" as const,
       targetRef: String(project.id), boundByUserId: 17 };
@@ -577,7 +581,8 @@ describePrisma("Substrate Actor run reservations", () => {
     const source = await tasks.createTask({ agent, trigger: "SLASH_REVIEW", headSha: targetSha,
       generation: 1, project, mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
       payload: { runnerSubstrateReview: true, ...(agent === "addon-agy" && { providerResolved: {
-        actual: "custom", gateway: "gemini-apikey", model: "fixture-model", credentialId: credential.id, addonBindingId: original!.id,
+        actual: "custom", gateway: agyOAuth ? "agy-native-oauth" : "gemini-apikey", model: "fixture-model",
+        credentialId: credential.id, addonBindingId: original!.id,
       } }) } });
     const taskId = source.id;
     await db.substrateReviewReceipt.create({ data: { runId: taskId, taskId, targetSha, managerKey: "test-key",
@@ -689,7 +694,32 @@ describePrisma("Substrate Actor run reservations", () => {
       repositoryUrl: "https://fixture.example/fixture/secondary.git" });
     allowed = true;
     let afterClose: (() => Promise<void>) | undefined;
-    if (agent === "addon-agy") {
+    if (agyOAuth) {
+      const { writeCredentialMaterial } = await import("../apps/server/src/credential-storage.ts");
+      const auth = { agyOAuth: Buffer.from("synthetic-session-login").toString("base64") };
+      await writeCredentialMaterial(path.join(root, credential.id), agent, "json", JSON.stringify(auth));
+      const endpoint = Fastify();
+      onTestFinished(() => endpoint.close());
+      registerSubstrateAgyOAuth(endpoint, {
+        config: { credentialsRoot: root, codingAgentAddons: [{ id: agent, displayName: "AGY", login: ["interactive"],
+          image: "example.test/agy@sha256:" + "1".repeat(64) }] },
+        project, store: tasks, receipts: new SubstrateReviewReceipts(db), verify: substrateActorVerifier(issuer, keySource),
+        session: { authorizeOwner, verify: substrateActorVerifier(issuer, keySource, SUBSTRATE_SESSION_AUDIENCE),
+          active: async identity => await sessionPackLease(db, identity, route) ? models.active(identity) : undefined },
+      });
+      const request = (authHeaders = headers) => endpoint.inject({ url: "/internal/substrate/claude/agy/auth", headers: authHeaders });
+      expect((await request()).statusCode).toBe(403);
+      await db.substrateActorRun.update({ where: { runId: sessionId }, data: { sessionBootId: randomUUID() } });
+      expect((await request((await signedReviewActor(actor, SUBSTRATE_REVIEW_AUDIENCE, actorKey)).headers)).statusCode).toBe(403);
+      const response = await request();
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual(auth);
+      expect(response.headers["cache-control"]).toBe("no-store");
+      allowed = false;
+      expect((await request()).statusCode).toBe(403);
+      allowed = true;
+      afterClose = async () => { expect((await request()).statusCode).toBe(403); };
+    } else if (agent === "addon-agy") {
       const { authorizeSubstrateAgySession } = await import("../apps/server/src/runtime/substrate/session-model-gateway.ts");
       const { authorizeSubstrateClaudeReview } = await import("../apps/server/src/runtime/substrate/review-claude-binding.ts");
       const { registerSubstrateClaudeGateway } = await import("../apps/server/src/http/gateway-proxy.ts");
@@ -1003,6 +1033,8 @@ describePrisma("Substrate review intake receipts", () => {
     { agent: "addon-ink", method: "oauth", gateway: "claude-apikey", trigger: "SLASH_REVIEW", allowed: true },
     { agent: "addon-ink", method: "apikey", gateway: "claude-apikey", trigger: "MR_ASSIGNED_REVIEW", allowed: true },
     { agent: "addon-agy", method: "apikey", gateway: "gemini-apikey", trigger: "SLASH_REVIEW", allowed: true },
+    { agent: "addon-agy", method: "oauth", gateway: "agy-native-oauth", trigger: "SLASH_REVIEW", allowed: true },
+    { agent: "addon-agy", method: "apikey", gateway: "agy-native-oauth", trigger: "SLASH_REVIEW", allowed: false },
     { agent: "addon-agy", method: "oauth", gateway: "gemini-apikey", trigger: "SLASH_REVIEW", allowed: false },
     { agent: "addon-agy", method: "apikey", gateway: "claude-apikey", trigger: "SLASH_REVIEW", allowed: false },
     { agent: "addon-ink", method: "apikey", gateway: "gemini-apikey", trigger: "SLASH_REVIEW", allowed: false },
@@ -1017,8 +1049,10 @@ describePrisma("Substrate review intake receipts", () => {
     const project = { id: 1, pathWithNamespace: "sample/project" };
     const sha = "f".repeat(40);
     const credential = await tasks.createCredential({ agent, method, label: "native-model-fixture",
+      ...(agent === "addon-agy" && method === "oauth" && { addonLoginMethod: "interactive" }),
       ownerGitlabUserId: 1, ownerUsername: "tester" });
-    const model = gateway === "gemini-apikey" ? "gemini-3.8-flash" : gateway === "claude-apikey" ? "claude-sonnet-4-6" : "gpt-5.4";
+    const model = gateway === "agy-native-oauth" ? "agy-default" : gateway === "gemini-apikey"
+      ? "gemini-3.8-flash" : gateway === "claude-apikey" ? "claude-sonnet-4-6" : "gpt-5.4";
     const addon = agent.startsWith("addon-") ? { agentAddon: agent } : {};
     const binding = addon.agentAddon ? await tasks.createCredentialBinding({
       credentialId: credential.id, runnerAgent: agent, targetKind: "project", targetRef: String(project.id), boundByUserId: 1,
@@ -1041,6 +1075,29 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.bindManagerKey(task.id, actor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
     expect(await receipts.modelBinding(actor, project, gateway))
       .toEqual(allowed ? { ...addon, runId: task.id, taskId: task.id, model, credentialId: credential.id } : undefined);
+    if (gateway === "agy-native-oauth") {
+      const { writeCredentialMaterial } = await import("../apps/server/src/credential-storage.ts");
+      const credentialsRoot = await mkdtemp(path.join(tmpdir(), "agy-review-"));
+      onTestFinished(() => rm(credentialsRoot, { recursive: true, force: true }));
+      const auth = { agyOAuth: Buffer.from("synthetic-review-login").toString("base64") };
+      await writeCredentialMaterial(path.join(credentialsRoot, credential.id), agent, "json", JSON.stringify(auth));
+      const endpoint = Fastify();
+      onTestFinished(() => endpoint.close());
+      const { headers, verify } = await signedReviewActor(actor);
+      registerSubstrateAgyOAuth(endpoint, {
+        config: { credentialsRoot, codingAgentAddons: [{ id: agent, displayName: "AGY", login: ["apikey", "interactive"],
+          image: "example.test/agy@sha256:" + "1".repeat(64) }] },
+        project, store: tasks, receipts, verify,
+      });
+      const request = () => endpoint.inject({ url: "/internal/substrate/claude/agy/auth", headers });
+      const response = await request();
+      expect(response.statusCode).toBe(allowed ? 200 : 403);
+      if (allowed) expect(response.json()).toEqual(auth);
+      else expect(response.body).toBe("");
+      await tasks.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
+      expect((await request()).statusCode).toBe(403);
+      await tasks.updateTask(task.id, { runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    }
     if (addon.agentAddon) {
       expect(Boolean(await receipts.checkoutLease(task.id, actor))).toBe(allowed);
       const other = { id: 2, pathWithNamespace: "another/project" };

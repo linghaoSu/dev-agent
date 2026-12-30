@@ -328,6 +328,13 @@ export function parseGlobalEgressAllowedRules(
   return rules;
 }
 
+// AGY 1.6.4 uses its own OAuth refresh, user info and inference endpoints.
+export function agyOAuthRules(base: readonly SubstrateEgressRule[]): SubstrateEgressRule[] {
+  return [...base, ...parseGlobalEgressAllowedRules([
+    "oauth2.googleapis.com", "www.googleapis.com", "daily-cloudcode-pa.googleapis.com",
+  ], base)];
+}
+
 export function reviewEgressSettings(
   settings: SubstrateReviewOptions,
   gitlabBaseUrl: string,

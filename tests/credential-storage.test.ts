@@ -351,3 +351,15 @@ it("isolates and redacts addon secrets by value, regardless of vendor key names"
   expect(await readCredentialTokenFields(dir, "addon-ink")).toEqual(["opaque-one", "opaque-two"]);
   await expect(writeCredentialMaterial(dir, "addon-ink", "json", '{"ticket":{}}')).rejects.toThrow(/non-empty/);
 });
+
+it("collects AGY's encoded login and native token values without redacting the token type or expiry", async () => {
+  const agyOAuth = Buffer.from(JSON.stringify({ auth_method: "consumer", token: {
+    access_token: "sample-access", refresh_token: "sample-refresh", id_token: "sample-id",
+    token_type: "Bearer", expiry: "2030-01-01T00:00:00Z",
+  } })).toString("base64");
+  const file = path.join(workDir, "auth.json");
+  await writeFile(file, JSON.stringify({ agyOAuth }));
+  expect(await readCredentialTokenFields(workDir, "addon-agy")).toEqual([agyOAuth, "sample-access", "sample-refresh", "sample-id"]);
+  await writeFile(file, JSON.stringify({ agyOAuth: "incomplete" }));
+  expect(await readCredentialTokenFields(workDir, "addon-agy")).toEqual(["incomplete"]);
+});

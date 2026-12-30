@@ -1,7 +1,53 @@
+#!/usr/local/bin/node
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
+const tokenDir = join(process.env.HOME, ".gemini", "antigravity-cli");
+const unifiedPath = join(tokenDir, "antigravity-oauth-token-unified");
+const marker = unifiedPath + "-session";
+const tokenPath = existsSync(marker) ? unifiedPath : join(tokenDir, "antigravity-oauth-token");
+const token = { access_token: "synthetic-access", refresh_token: "synthetic-refresh", token_type: "Bearer" };
+if (!process.env.GEMINI_API_KEY) {
+  assert.equal(process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
+  assert.equal(process.env.GOOGLE_GEMINI_BASE_URL, undefined);
+  assert.equal(process.env.GOOGLE_API_KEY, undefined);
+  assert.equal(process.env.AGY_ADC_AUTH, undefined);
+}
+if (args[0] === "login") {
+  assert.equal(process.cwd(), process.env.HOME);
+  assert.equal(process.env.GEMINI_API_KEY, undefined);
+  if (args[1] === "--no-browser") {
+    const input = createInterface({ input: process.stdin, terminal: false });
+    const answers = input[Symbol.asyncIterator]();
+    console.log("Open https://accounts.example.test/authorize");
+    process.stdout.write("Paste the code ");
+    if ((await answers.next()).value !== "synthetic-code") process.exit(1);
+    if (process.stdin.isTTY) {
+      process.stdout.write("\nEnter plan number (1-1, or q to cancel): ");
+      if ((await answers.next()).value !== "1") process.exit(1);
+    }
+    input.close();
+    mkdirSync(tokenDir, { recursive: true });
+    writeFileSync(unifiedPath, JSON.stringify({ auth_method: "consumer", token, unified: true }));
+    writeFileSync(marker, "");
+    writeFileSync(join(tokenDir, "settings.json"), "synthetic preferences");
+    process.exit(0);
+  }
+  assert.deepEqual(args, ["login", "--status"]);
+  const saved = JSON.parse(readFileSync(tokenPath, "utf8"));
+  if (saved.unified) assert.equal(statSync(marker).size, 0);
+  // A CLI refresh must only affect the temporary copy.
+  writeFileSync(tokenPath, "{}");
+  console.log("Synthetic status", saved.token.access_token);
+  process.exit(saved.token.refresh_token === token.refresh_token ? 0 : 1);
+}
+if (!process.env.GEMINI_API_KEY) {
+  assert.equal(statSync(tokenPath).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(tokenPath, "utf8")).token, token);
+}
 const input = readFileSync(0, "utf8");
 writeFileSync("invocation.json", JSON.stringify({ args, input, env: process.env }));
 if (!args.includes("--input-format")) {
@@ -9,7 +55,7 @@ if (!args.includes("--input-format")) {
 } else {
   assert.equal(readFileSync("sum.js", "utf8"), "export const sum = (a, b) => a - b;");
   const { message: { content } } = JSON.parse(input);
-  const key = process.env.GEMINI_API_KEY;
+  const key = process.env.GEMINI_API_KEY ?? token.refresh_token;
   console.error("Simulated diagnostic", key);
   console.log(JSON.stringify({ event: "init" }));
   console.log(JSON.stringify({ event: "step_update", step_update: { text_delta: key } }));

@@ -100,7 +100,7 @@ function addonSecrets(value: string): Record<string, string> {
   return data as Record<string, string>;
 }
 
-async function readAddonAuth(dir: string) {
+export async function readAddonAuth(dir: string): Promise<Record<string, string> | undefined> {
   const data = await readPrivateSourceFile(dir, "auth.json");
   return data ? addonSecrets(data.toString("utf8")) : undefined;
 }
@@ -250,9 +250,23 @@ export function credentialFingerprintForFiles(agent: AuthConfigurableAgent, file
  * complete set of secrets.
  */
 export async function readCredentialTokenFields(dir: string, agent: AuthConfigurableAgent): Promise<string[]> {
-  if (isCodingAgentAddon(agent)) return readAddonSecrets(dir);
   const found: string[] = [];
-  if (agent === "codex") {
+  if (isCodingAgentAddon(agent)) {
+    const auth = await readAddonAuth(dir);
+    found.push(...Object.values(auth ?? {}));
+    // AGY unpacks its native credentials inside the runner. Scrub the individual tokens as well as the envelope.
+    if (agent === "addon-agy" && auth?.agyOAuth) {
+      try {
+        const data = asRecord(JSON.parse(Buffer.from(auth.agyOAuth, "base64").toString("utf8")));
+        const token = asRecord(data?.token);
+        pushString(found, token?.access_token);
+        pushString(found, token?.refresh_token);
+        pushString(found, token?.id_token);
+      } catch {
+        // An incomplete login still contributes the original value.
+      }
+    }
+  } else if (agent === "codex") {
     const record = await readJsonRecord(path.join(dir, "auth.json"));
     if (record) {
       pushString(found, record.OPENAI_API_KEY);

@@ -37,7 +37,7 @@ const addon = z.object({
     && entry.operations?.includes("review")
     && ![entry.image, entry.substrateGeminiImage].some(image =>
       image.split("@")[1] === entry.substrateGeminiSession!.image.split("@")[1])), { path: ["substrateGeminiSession"] })
-  .refine(entry => entry.id !== "addon-agy" || (entry.login.length === 1 && entry.login[0] === "apikey"), { path: ["login"] })
+  .refine(entry => entry.id !== "addon-agy" || !entry.login.includes("json"), { path: ["login"] })
   .refine(entry => entry.id === "addon-agy" ? !entry.substrateAnthropicImage : !entry.substrateGeminiImage,
     { path: ["substrate"] });
 

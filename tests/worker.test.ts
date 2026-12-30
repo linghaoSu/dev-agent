@@ -212,17 +212,22 @@ describe("Worker", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it.each(["apikey", "oauth"] as const)("pins the agy review model only for its scoped API key (%s)", async method => {
+  it.each(["apikey", "interactive", "unavailable"] as const)("pins the scoped AGY login for native review (%s)", async mode => {
     const credentialsRoot = await mkdtemp(path.join(tmpdir(), "agy-review-"));
     try {
       const agent = "addon-agy";
       const model = "gemini-3.8-flash";
       const headSha = "a".repeat(40);
       const store = new InMemoryStore();
-      const credentialId = await seedEnforceCredential(store, { agent, method });
+      const method = mode === "apikey" ? "apikey" : "oauth";
+      const credentialId = await seedEnforceCredential(store, { agent, method, addonLoginMethod: mode === "interactive" ? "interactive" : undefined });
       const binding = await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
-      await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "apiKey", "synthetic-agy-secret");
-      await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model } } });
+      if (mode === "interactive") {
+        await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "json", JSON.stringify({ agyOAuth: "synthetic-agy-secret" }));
+      } else {
+        await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "apiKey", "synthetic-agy-secret");
+        await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model } } });
+      }
       const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), agent, trigger: "SLASH_REVIEW",
         command: { kind: "review", scope: "diff" }, headSha, payload: { providerRequest: { agent } },
         mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" } });
@@ -232,7 +237,7 @@ describe("Worker", () => {
       }));
       const executePrompt = vi.fn();
       const worker = await createEnforceWorker(store, { ...createConfig(), credentialsRoot, codingAgentAddons: [
-        { id: agent, displayName: "Agy", login: ["apikey"], image: "example.org/agy@sha256:" + "a".repeat(64),
+        { id: agent, displayName: "Agy", login: mode === "interactive" ? ["apikey", "interactive"] : ["apikey"], image: "example.org/agy@sha256:" + "a".repeat(64),
           substrateGeminiImage: "example.org/agy-review@sha256:" + "b".repeat(64) },
       ] }, { executePrompt } as unknown as DockerAgentRunner, undefined, {
         substrateReview: { supports: () => true, requiresInitialReview: () => true, modelProviderFor: () => "gemini-apikey", dispatch },
@@ -240,7 +245,7 @@ describe("Worker", () => {
       await worker.processTask(task.id);
       const saved = (await store.getTask(task.id))!;
       expect(executePrompt).not.toHaveBeenCalled();
-      if (method === "oauth") {
+      if (mode === "unavailable") {
         expect(dispatch).not.toHaveBeenCalled();
         expect(saved.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
         expect(providerResolvedFromTask(saved)).toBeUndefined();
@@ -248,14 +253,16 @@ describe("Worker", () => {
         expect(isPinnedSubstrateReview(saved)).toBe(true);
         expect(saved.status, saved.errorMessage).toBe("COMPLETED");
         expect(providerResolvedFromTask(dispatch.mock.calls[0]![0])).toMatchObject({
-          actual: "custom", gateway: "gemini-apikey", model, credentialId, addonBindingId: binding.id,
+          actual: "custom", credentialId, addonBindingId: binding.id,
+          gateway: mode === "interactive" ? "agy-native-oauth" : "gemini-apikey",
+          model: mode === "interactive" ? "agy-default" : model,
         });
         expect(JSON.stringify([saved.payload, await store.getLogs(task.id)])).not.toContain("synthetic-agy-secret");
       }
     } finally { await rm(credentialsRoot, { recursive: true, force: true }); }
   });
 
-  it.each(["gateway", "legacy", "unsupported", "unconfigured", "issuance"] as const)("delivers a Docker AGY MR review grant (%s)", async mode => {
+  it.each(["gateway", "legacy", "interactive", "unsupported", "unconfigured", "issuance"] as const)("delivers a Docker AGY MR review grant (%s)", async mode => {
     const credentialsRoot = await mkdtemp(path.join(tmpdir(), "agy-docker-review-"));
     const workspacePath = path.join(credentialsRoot, "checkout");
     const app = Fastify();
@@ -265,14 +272,19 @@ describe("Worker", () => {
       const agent = "addon-agy", model = "gemini-3.8-flash", headSha = "a".repeat(40);
       const image = "example.org/agy@sha256:" + "a".repeat(64);
       const config: AppConfig = { ...createConfig(), credentialsRoot, codingAgentAddons: [{
-        id: agent, displayName: "AGY", login: ["apikey"], image, ...(mode !== "legacy" && { dockerGeminiReview: true }),
+        id: agent, displayName: "AGY", login: ["apikey", "interactive"], image, ...(mode !== "legacy" && { dockerGeminiReview: true }),
       }] };
-      const credentialId = await seedEnforceCredential(store, { agent, method: "apikey" });
+      const credentialId = await seedEnforceCredential(store, { agent, method: mode === "interactive" ? "oauth" : "apikey",
+        addonLoginMethod: mode === "interactive" ? "interactive" : undefined });
       const scope = { credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 } as const;
       const grant = await store.createCredentialBinding(scope);
       const key = "synthetic-agy-secret";
-      await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "apiKey", key);
-      if (mode !== "unconfigured") await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model } } });
+      if (mode === "interactive") {
+        await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "json", JSON.stringify({ agyOAuth: key }));
+      } else {
+        await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "apiKey", key);
+        if (mode !== "unconfigured") await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model } } });
+      }
       const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), agent, trigger: "SLASH_REVIEW",
         command: { kind: "review", scope: "diff" }, headSha, payload: { providerRequest: { agent } },
         mergeRequest: { iid: 7, sourceBranch: "feature", targetBranch: "main" } });
@@ -319,13 +331,19 @@ describe("Worker", () => {
       });
       await worker.processTask(task.id);
       const saved = (await store.getTask(task.id))!;
-      expect(runner.checkAuth).toHaveBeenCalledTimes(mode === "legacy" ? 1 : 0);
+      const direct = mode === "legacy" || mode === "interactive";
+      expect(runner.checkAuth).toHaveBeenCalledTimes(direct ? 1 : 0);
       expect(issue).toHaveBeenCalledTimes(mode === "gateway" || mode === "issuance" ? 1 : 0);
       const creation = runner.ensurePersistentContainer.mock.calls[0]?.[0];
-      if (mode === "legacy") {
+      if (direct) {
         expect(runner.imageLabels).not.toHaveBeenCalled();
         expect(creation).toMatchObject({ env: { DEV_AGENT_AUTH_DIR: "/run/secrets/dev-agent-addon" } });
         expect(runner.executePromptInContainer).toHaveBeenCalledOnce();
+        if (mode === "interactive") {
+          expect(saved.status, saved.errorMessage).toBe("COMPLETED");
+          expect(providerResolvedFromTask(saved)).toMatchObject({ actual: "default", nativeMethod: "oauth", credentialId, addonBindingId: grant.id });
+          expect(JSON.stringify([runner.executePromptInContainer.mock.calls, saved.payload, await store.getLogs(task.id)])).not.toContain(key);
+        }
         return;
       }
       expect(runner.imageLabels).toHaveBeenCalledWith(image);
@@ -7967,13 +7985,14 @@ describe("credential token redaction", () => {
 
 async function seedEnforceCredential(
   store: InMemoryStore,
-  options: { agent?: AgentName; id?: string; method?: "oauth" | "apikey" | "copilot" } = {},
+  options: { agent?: AgentName; id?: string; method?: "oauth" | "apikey" | "copilot"; addonLoginMethod?: "interactive" } = {},
 ): Promise<string> {
   const created = await store.createCredential({
     id: options.id ?? "cred_1",
     // copilot 凭证不带 agent（store 侧硬约束）。
     ...(options.method === "copilot" ? {} : { agent: options.agent ?? "codex" }),
     method: options.method ?? "oauth",
+    addonLoginMethod: options.addonLoginMethod,
     label: "seed",
     ownerGitlabUserId: 1,
     ownerUsername: "carol",

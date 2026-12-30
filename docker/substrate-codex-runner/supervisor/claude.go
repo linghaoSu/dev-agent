@@ -3,6 +3,7 @@ package supervisor
 import (
 	"errors"
 	"net/url"
+	"os"
 	"os/exec"
 )
 
@@ -34,6 +35,9 @@ func (c *claudeReview) command(executable, answer string) *exec.Cmd {
 		"NODE_EXTRA_CA_CERTS=/run/ci-agent-trust/roots.pem",
 		"SSL_CERT_FILE=/run/ci-agent-trust/roots.pem",
 		"DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+	}
+	if os.Getenv("CI_AGENT_AGY_OAUTH") == "1" {
+		cmd.Env = append(cmd.Env, "CI_AGENT_AGY_OAUTH=1")
 	}
 	return cmd
 }

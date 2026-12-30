@@ -27,7 +27,7 @@ const exportObject = z.object({
   pilot: pilot.nullable(),
 }).strict();
 const preview = exportObject
-  .refine(item => item.id !== "addon-agy" || (item.login.length === 1 && item.login[0] === "apikey"), { path: ["login"] })
+  .refine(item => item.id !== "addon-agy" || !item.login.includes("json"), { path: ["login"] })
   .refine(item => !item.pilot || (item.explicitService && item.operations.includes("review")
     && Boolean(item.stable.substrate) === Boolean(item.pilot.candidate.substrate)), { path: ["pilot"] })
   .refine(({ stable, pilot }) => {

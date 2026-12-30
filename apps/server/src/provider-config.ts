@@ -1471,7 +1471,8 @@ export function providerResolvedFromTask(task: { payload: unknown }): ProviderRe
   const preferenceRecord = preferenceFromRaw(preference);
   return {
     actual,
-    ...(gateway === "codex-apikey" || gateway === "codex-native-oauth" || gateway === "claude-apikey" || gateway === "gemini-apikey" ? { gateway } : {}),
+    ...(gateway === "codex-apikey" || gateway === "codex-native-oauth" || gateway === "claude-apikey" ||
+      gateway === "gemini-apikey" || gateway === "agy-native-oauth" ? { gateway } : {}),
     ...(requested === "copilot" || requested === "default" ? { requested } : {}),
     ...(degradedReason === "copilot_not_connected" || degradedReason === "proxy_token_unavailable"
       || degradedReason === "copilot_token_invalid" || degradedReason === "copilot_unreachable"

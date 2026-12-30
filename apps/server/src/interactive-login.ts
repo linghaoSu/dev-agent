@@ -527,7 +527,10 @@ export class InteractiveLoginManager {
     let sampled = false;
     const pending: string[] = [];
     const forward = (chunk: string) => {
-      const safe = redactor.push(chunk);
+      let safe = redactor.push(chunk);
+      // AGY waits for the code and sometimes a plan number without a newline.
+      // A trailing prompt separator ends the current token even across PTY chunks.
+      if (session.agent === "addon-agy" && /[ \t:]$/.test(chunk)) safe += redactor.flush();
       if (safe) this.emit(session, safe);
     };
     const sampling = this.resampleLiterals(session).then(() => {

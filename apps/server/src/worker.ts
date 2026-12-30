@@ -3,7 +3,7 @@ import { isCodingAgentAddon } from "@ci-agent/shared";
 import { groupPathsOf } from "./credential-resolver.ts";
 import { addonCredentialIssue, addonOperationRefusal, agyPatchRole, codingAgentAddon, substrateAddonGateway, usesDockerGeminiReview } from "./coding-agent-addons.ts";
 import { agyPatchInstructions, isAgyPatchTask, parseAgyPatch, renderAgyPatchPlan, requireAgyPatchTask, withAgyPatchTree } from "./agy-mr-patch.ts";
-import { readAddonApiKey } from "./credential-storage.ts";
+import { readAddonApiKey, readAddonAuth } from "./credential-storage.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ProfileInjectionRecord } from "@ci-agent/shared";
@@ -1059,7 +1059,8 @@ export class Worker {
     if (refusal) throw new Error(refusal);
     if (!admitted.substrateReview && runningTask.agent === "addon-agy" &&
         (runningTask.trigger === "SLASH_REVIEW" || runningTask.trigger === "MR_ASSIGNED_REVIEW")) {
-      if (usesDockerGeminiReview(this.config, runningTask)) {
+      const agyLogin = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution.method : undefined;
+      if (agyLogin !== "oauth" && usesDockerGeminiReview(this.config, runningTask)) {
         await this.dockerTaskRuntime.requireGeminiReviewImage(runnerImageForAgent(this.config, runningTask.agent, runningTask));
       } else if (providerResolvedFromTask(runningTask)?.gateway === "gemini-apikey") {
         throw new Error("原 Docker AGY 评审网关已停用，请核对扩展配置");
@@ -1880,13 +1881,17 @@ export class Worker {
     return branch.commit.id;
   }
 
-  private async pinSubstrateReviewModel(task: Task, runOwner: string, gateway: SubstrateReviewGateway,
+  private async pinSubstrateReviewModel(task: Task, runOwner: string, configured: SubstrateReviewGateway,
     selected?: CredentialAttributionWithMethod): Promise<Task> {
     const { agent } = task;
     const addon = substrateAddonGateway(codingAgentAddon(this.config, agent));
     const expected = agent === "codex" ? "codex-native-oauth" : agent === "claude" ? "claude-apikey" : addon?.gateway;
-    if (gateway !== expected) throw new Error("Substrate review model provider is not configured for this agent");
+    if (configured !== expected) throw new Error("Substrate review model provider is not configured for this agent");
     const prior = providerResolvedFromTask(task);
+    // The same AGY image accepts two different credentials. Only keys use the Gemini gateway.
+    const agyOAuth = agent === "addon-agy" && configured === "gemini-apikey" &&
+      (selected ? selected.method === "oauth" : prior?.gateway === "agy-native-oauth");
+    const gateway = agyOAuth ? "agy-native-oauth" : configured;
     if (prior) {
       if (prior.actual !== "custom" || prior.gateway !== gateway || !prior.model || !prior.credentialId) {
         throw new Error("Substrate review cannot change the task's saved model provider");
@@ -1894,19 +1899,27 @@ export class Worker {
       if (addon) await this.assertCredentialResolutionStillUsable(task, selected);
       return task;
     }
-    const method = agent === "codex" || (addon?.gateway === "claude-apikey" && selected?.method === "oauth") ? "oauth" : "apikey";
+    const method = agent === "codex" || agyOAuth || (addon?.gateway === "claude-apikey" && selected?.method === "oauth") ? "oauth" : "apikey";
     if (selected?.method !== method) throw new Error("Substrate review requires a scoped model credential");
     await this.assertCredentialResolutionStillUsable(task, selected);
     if (addon) {
       const credential = await this.store.getCredential(selected.credentialId);
-      if (!credential || credential.agent !== agent || credential.method !== method || addonCredentialIssue(this.config, credential) ||
-          !await readAddonApiKey(credentialServerDir(this.config, credential.storageDir ?? credential.id))) {
+      if (!credential || credential.agent !== agent || credential.method !== method || addonCredentialIssue(this.config, credential)) {
+        throw new Error("Substrate addon review requires the bound credential");
+      }
+      const dir = credentialServerDir(this.config, credential.storageDir ?? credential.id);
+      if (agyOAuth) {
+        if (credential.addonLoginMethod !== "interactive" || !(await readAddonAuth(dir))?.agyOAuth) {
+          throw new Error("请先完成 Antigravity 的 Google 账号登录");
+        }
+      } else if (!await readAddonApiKey(dir)) {
         throw new Error("Substrate addon review requires an API key in auth.json");
       }
     }
     const launch = await providerLaunchForResolved(providerConfigInput(this.config, undefined, undefined, { store: this.store }),
       { agent, credentialId: selected.credentialId, method }, launchPreferenceFromTask(this.store, task));
-    if (!launch.model || launch.preferenceDegraded) throw new Error("Substrate review could not resolve the task's model");
+    const model = launch.model ?? (agyOAuth ? "agy-default" : undefined);
+    if (!model || launch.preferenceDegraded) throw new Error("Substrate review could not resolve the task's model");
     const effortPrefix = "model_reasoning_effort=";
     const extraArgs = launch.injection.extraArgs;
     const modelEffort = agent === "codex"
@@ -1914,7 +1927,7 @@ export class Worker {
       : extraArgs.includes("--effort") ? extraArgs[extraArgs.indexOf("--effort") + 1] : undefined;
     const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
       payload: mergeProviderResolvedPayload(task.payload, { provider: "custom", gateway }, {
-        model: launch.model, modelEffort, credential: selected, preference: preferenceRecordFromLaunch(launch),
+        model, modelEffort, credential: selected, preference: preferenceRecordFromLaunch(launch),
         addonBindingId: addon ? selected.bindingId : undefined,
       }),
     });
@@ -2070,7 +2083,7 @@ export class Worker {
         // phase2 2.8 N7b: the delivery that issues this task's token, by the credential's method (Copilot, custom gateway).
         const codexApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "codex";
         const claudeApiKeyGateway = routableCredential?.method === "apikey" && executionTask.agent === "claude";
-        const dockerGeminiReview = usesDockerGeminiReview(this.config, executionTask);
+        const dockerGeminiReview = routableCredential?.method !== "oauth" && usesDockerGeminiReview(this.config, executionTask);
         if (dockerGeminiReview && (routableCredential?.method !== "apikey" || !routableCredential.bindingId)) {
           throw new Error("Docker AGY 评审需要有效的 Gemini API Key 绑定");
         }
@@ -5774,7 +5787,8 @@ export class Worker {
         (createInjection.method === "apikey" ||
           (codexNativeOAuthGateway && createInjection.method === "oauth"));
       const usesClaudeGateway = createInjection?.agent === "claude" && createInjection.method === "apikey";
-      const ensuredInjection = await this.requireInjection(task.id, createInjection, usesCodexGateway || usesClaudeGateway || dockerGeminiReview ? "custom" : undefined);
+      const usesGeminiGateway = dockerGeminiReview && createInjection?.method === "apikey";
+      const ensuredInjection = await this.requireInjection(task.id, createInjection, usesCodexGateway || usesClaudeGateway || usesGeminiGateway ? "custom" : undefined);
       const gatewayHistory = usesCodexGateway
         ? await this.preparation.codexGatewayHistory?.prepare(ensuredInjection.credentialId, { taskId: task.id }) : undefined;
       const historyMount = gatewayHistory && codexGatewayHistoryMount(this.config, gatewayHistory.sessionsHostPath);

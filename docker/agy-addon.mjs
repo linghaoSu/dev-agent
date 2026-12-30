@@ -1,27 +1,63 @@
 #!/usr/local/bin/node
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
 const google = "https://generativelanguage.googleapis.com";
+const cli = "/usr/local/bin/agy";
 const [command, ...args] = process.argv.slice(2);
 const nativeTerminal = command === "session" && process.env.CI_AGENT_AGY_SESSION === "1";
+const nativeOAuth = process.env.CI_AGENT_AGY_OAUTH === "1";
+const authDir = process.env.DEV_AGENT_AUTH_DIR;
 const reviewGateway = process.env.DEV_AGENT_AGY_REVIEW_GATEWAY;
 const reviewToken = process.env.DEV_AGENT_AGY_REVIEW_TOKEN;
 
-function credentials() {
+// Only move AGY's token file between disposable homes. Settings and history stay local.
+function tokenPath(home, unified) {
+  return join(home, ".gemini", "antigravity-cli", unified ? "antigravity-oauth-token-unified" : "antigravity-oauth-token");
+}
+
+function oauthProfile(bytes) {
+  const profile = JSON.parse(bytes.toString("utf8"));
+  if (typeof profile.token?.refresh_token !== "string" || !profile.token.refresh_token) throw new Error();
+  return profile;
+}
+
+function login(home, env) {
+  if (!authDir || nativeOAuth || reviewGateway !== undefined || reviewToken !== undefined) throw new Error();
+  // The login container owns this PTY. Do not echo the pasted code into the console backlog.
+  if (process.stdin.isTTY && spawnSync("stty", ["-echo"], { stdio: "inherit" }).status !== 0) throw new Error();
+  const child = spawnSync(cli, ["login", "--no-browser"], { cwd: home, env, stdio: "inherit" });
+  if (child.status !== 0) throw new Error();
+  const unified = existsSync(tokenPath(home, true) + "-session");
+  const bytes = readFileSync(tokenPath(home, unified));
+  oauthProfile(bytes);
+  const candidate = join(authDir, ".auth.json.tmp");
+  writeFileSync(candidate, JSON.stringify({ agyOAuth: bytes.toString("base64") }) + "\n", { flag: "wx", mode: 0o600 });
+  try {
+    const { uid, gid } = statSync(authDir);
+    if (process.getuid() === 0) chownSync(candidate, uid, gid);
+    renameSync(candidate, join(authDir, "auth.json"));
+  } finally { rmSync(candidate, { force: true }); }
+}
+
+async function credentials() {
   const { DEV_AGENT_AUTH_DIR: dir, ANTHROPIC_BASE_URL: gateway, ANTHROPIC_AUTH_TOKEN: token } = process.env;
   if (reviewGateway !== undefined || reviewToken !== undefined) {
-    if (command !== "run" || dir || process.env.DEV_AGENT_AGY_PROPOSAL === "1" ||
+    if (command !== "run" || dir || nativeOAuth || process.env.DEV_AGENT_AGY_PROPOSAL === "1" ||
         !/^ci-agent-task-[A-Za-z0-9_-]{43}$/.test(reviewToken ?? "")) throw new Error();
     const url = new URL(reviewGateway);
     if (!["https:", "http:"].includes(url.protocol) || url.search || url.hash || url.username || url.password ||
         !url.pathname.endsWith("/proxy/gemini")) throw new Error();
     return { GEMINI_API_KEY: reviewToken, GOOGLE_GEMINI_BASE_URL: reviewGateway };
   }
-  if (dir && !nativeTerminal) {
-    const { apiKey } = JSON.parse(readFileSync(join(dir, "auth.json"), "utf8"));
+  if (dir && !nativeTerminal && !nativeOAuth) {
+    const { apiKey, agyOAuth } = JSON.parse(readFileSync(join(dir, "auth.json"), "utf8"));
+    if (agyOAuth !== undefined) {
+      if (apiKey !== undefined) throw new Error();
+      return { agyOAuth };
+    }
     if (typeof apiKey !== "string" || !/^\S+$/.test(apiKey)) throw new Error();
     return { GEMINI_API_KEY: apiKey, GOOGLE_GEMINI_BASE_URL: google };
   }
@@ -29,6 +65,14 @@ function credentials() {
   // authenticates the caller and the server checks its distinct audience.
   if (dir || (command !== "run" && !nativeTerminal) || token !== "substrate-egress-placeholder" ||
       !/^https:\/\/[a-zA-Z0-9][a-zA-Z0-9.-]*(?::\d+)?\/internal\/substrate\/claude$/.test(gateway)) throw new Error();
+  if (nativeOAuth) {
+    const response = await fetch(gateway + "/agy/auth", {
+      headers: { authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(10_000),
+    });
+    if (response.status !== 200) throw new Error();
+    const { agyOAuth } = await response.json();
+    return { agyOAuth };
+  }
   return {
     GEMINI_API_KEY: token, GOOGLE_GEMINI_BASE_URL: gateway,
     SSL_CERT_FILE: process.env.SSL_CERT_FILE, NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS,
@@ -44,7 +88,7 @@ async function check(apiKey) {
   if (!Array.isArray(models) || !models.length) throw new Error();
 }
 
-function result(output, apiKey) {
+function result(output, secrets) {
   // Discard intermediate tool output. Only one completed turn can be published.
   const lines = output.trimEnd().split("\n").filter(Boolean);
   const last = JSON.parse(lines.pop());
@@ -54,19 +98,19 @@ function result(output, apiKey) {
   }
   const { status, response, error } = last.result;
   if (last.event !== "result" || status !== "SUCCESS" || error || typeof response !== "string" ||
-      !response.trim() || response.includes(apiKey) || Buffer.byteLength(response) > 1024 * 1024) throw new Error();
+      !response.trim() || secrets.some(value => value && response.includes(value)) || Buffer.byteLength(response) > 1024 * 1024) throw new Error();
   return { type: "result", subtype: "success", is_error: false, result: response };
 }
 
-function launch(auth, home) {
+function launch(env, secrets) {
   const { values: { model, effort } } = parseArgs({ args, options: { model: { type: "string" }, effort: { type: "string" } } });
   // Reject custom model URLs, which could route the mounted key to a different host.
   if (model !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model)) throw new Error();
   if (effort !== undefined && !["none", "low", "medium", "high", "xhigh", "max"].includes(effort)) throw new Error();
-  const flags = ["--no-server", "--log-file", "/dev/null", "--settings", '{"modelProvider":"gemini"}'];
-  if (model) flags.push("--model", model);
+  const flags = ["--no-server", "--log-file", "/dev/null"];
+  if (env.GEMINI_API_KEY) flags.push("--settings", '{"modelProvider":"gemini"}');
+  if (model && (env.GEMINI_API_KEY || model !== "agy-default")) flags.push("--model", model);
   if (effort) flags.push("--effort", effort);
-  const env = { HOME: home, PATH: "/pnpm:/usr/local/bin:/usr/bin:/bin", SHELL: "/bin/bash", LANG: "C.UTF-8", ...auth };
   const integration = new Set(JSON.parse(process.env.CI_AGENT_INTEGRATION_KEYS ?? "[]"));
   for (const [name, value] of Object.entries(process.env)) {
     if (integration.has(name) && !Object.hasOwn(env, name) &&
@@ -86,25 +130,47 @@ function launch(auth, home) {
     };
   }
   // The native PTY owns the temporary home and must reap AGY itself before removing it.
-  const cli = "/usr/local/bin/agy";
   if (nativeTerminal) return process.execve(cli, [cli, ...flags], env);
   const child = spawnSync(cli, flags, { env, ...io });
   if (child.error || child.status !== 0) throw new Error();
-  if (command === "run") return result(child.stdout, auth.GEMINI_API_KEY);
+  if (command === "run") return result(child.stdout, secrets);
+}
+
+async function main(home) {
+  const env = { HOME: home, PATH: "/pnpm:/usr/local/bin:/usr/bin:/bin", SHELL: "/bin/bash", LANG: "C.UTF-8" };
+  const signingIn = command === "auth" && args.length === 1 && args[0] === "login";
+  const probing = command === "auth" && args.length === 1 && args[0] === "check";
+  if (!signingIn && !probing && command !== "run" && command !== "session") throw new Error();
+  const auth = signingIn ? undefined : await credentials();
+  if (auth?.GEMINI_API_KEY) {
+    if (probing) return check(auth.GEMINI_API_KEY);
+    return launch({ ...env, ...auth }, [auth.GEMINI_API_KEY]);
+  }
+  env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1";
+  env.SSL_CERT_FILE = process.env.SSL_CERT_FILE;
+  if (signingIn) return login(home, env);
+  const bytes = Buffer.from(auth.agyOAuth, "base64");
+  const { token, unified } = oauthProfile(bytes);
+  const path = tokenPath(home, unified);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, bytes, { mode: 0o600 });
+  // AGY 1.6.4 selects the unified profile by this empty sibling file.
+  if (unified) writeFileSync(path + "-session", "", { mode: 0o600 });
+  if (probing) {
+    const status = spawnSync(cli, ["login", "--status"], { env, cwd: home, stdio: "ignore", timeout: 30_000 });
+    if (status.status !== 0) throw new Error();
+    return;
+  }
+  return launch(env, [auth.agyOAuth, token.access_token, token.refresh_token, token.id_token]);
 }
 
 try {
-  if (command === "auth" && args.length === 1 && args[0] === "check") {
-    await check(credentials().GEMINI_API_KEY);
-  } else if (command === "run" || command === "session") {
-    const auth = credentials();
-    const home = mkdtempSync(nativeTerminal ? join(process.env.HOME, "agy-") : "/tmp/dev-agent-agy-");
-    let frame;
-    try { frame = launch(auth, home); }
-    finally { rmSync(home, { recursive: true, force: true }); }
-    if (frame) console.log(JSON.stringify(frame));
-  } else throw new Error();
+  const home = mkdtempSync(nativeTerminal ? join(process.env.HOME, "agy-") : "/tmp/dev-agent-agy-");
+  let frame;
+  try { frame = await main(home); }
+  finally { rmSync(home, { recursive: true, force: true }); }
+  if (frame) console.log(JSON.stringify(frame));
 } catch {
-  console.error(command === "auth" ? "Antigravity API key verification failed" : "Antigravity did not complete successfully");
+  console.error(command === "auth" ? "Antigravity authentication failed" : "Antigravity did not complete successfully");
   process.exitCode = 1;
 }

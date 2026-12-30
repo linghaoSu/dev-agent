@@ -1371,7 +1371,9 @@ export function CredentialDialog({
       {kind === "interactive" ? (
         <p className="cred-note" data-testid="cred-interactive-note">
           保存后会在服务端容器内运行 <span className="mono">{INTERACTIVE_LOGIN_HINT[state.agent] ?? "dev-agent-addon auth login"}</span>
-          ，并弹出终端；按提示在浏览器完成授权即可，登录产物只写入服务端，浏览器不会经手令牌。
+          {state.agent === "addon-agy"
+            ? "。打开终端里的 Google 授权链接，登录后将授权码粘贴回终端并按回车。"
+            : "，并弹出终端。按提示在浏览器完成授权即可，登录产物只写入服务端，浏览器不会经手令牌。"}
         </p>
       ) : kind === "copilot" ? (
         <p className="cred-note" data-testid="cred-copilot-note">

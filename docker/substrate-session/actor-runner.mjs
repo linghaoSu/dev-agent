@@ -173,6 +173,7 @@ async function run() {
       ownedRoot = rootThreadId;
     }, modelEnv: agy ? {
       CI_AGENT_AGY_SESSION: "1", ANTHROPIC_BASE_URL: origin + "/internal/substrate/claude",
+      ...(raw.agyOAuth === true && { CI_AGENT_AGY_OAUTH: "1" }),
       ANTHROPIC_AUTH_TOKEN: "substrate-egress-placeholder", SSL_CERT_FILE: "/run/ci-agent-trust/roots.pem",
       NODE_EXTRA_CA_CERTS: "/run/ci-agent-trust/roots.pem",
     } : {

@@ -13,6 +13,7 @@ interface BootDependencies {
   store: Pick<SubstrateSessionBootStore, "bind">;
   launch(binding: BoundSessionBoot): Promise<{
     agentAddon?: "addon-agy";
+    agyOAuth?: true;
     origin: string;
     model: string;
     effort?: string;

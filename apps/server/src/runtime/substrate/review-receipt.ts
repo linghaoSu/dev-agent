@@ -185,7 +185,7 @@ export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan"
 };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
 export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; epoch?: string; }
-export type SubstrateReviewGateway = "codex-native-oauth" | "claude-apikey" | "gemini-apikey";
+export type SubstrateReviewGateway = "codex-native-oauth" | "claude-apikey" | "gemini-apikey" | "agy-native-oauth";
 export interface SubstrateReviewModelBinding { agentAddon?: string; runId: string; taskId: string; model: string; credentialId: string; }
 export interface AdditionalReviewProject { id: number; pathWithNamespace: string; allowUpdatedReview?: boolean; }
 export interface CodexModelState extends SubstrateReviewModelBinding {
@@ -343,11 +343,16 @@ export function savedAddonBinding(task: Prisma.Sql, credential: Prisma.Sql) {
         OR (binding."targetKind" = 'group' AND binding."targetRef" <> ''
           AND starts_with(${task}."projectPath", binding."targetRef" || '/'))))`;
 }
+// Checkout, model access and terminal boot all use the method pinned by the original review.
+export function savedAgyGateway(task: Prisma.Sql, credential: Prisma.Sql) {
+  return Prisma.sql`((${credential}.method = 'apikey' AND ${task}."payloadJson"#>>'{providerResolved,gateway}' = 'gemini-apikey')
+    OR (${credential}.method = 'oauth' AND ${credential}."addonLoginMethod" = 'interactive'
+      AND ${task}."payloadJson"#>>'{providerResolved,gateway}' = 'agy-native-oauth'))`;
+}
 const addonCredentialScope = Prisma.sql`(task.agent = 'addon' AND credential.agent = task."agentAddon"
   AND ${savedAddonBinding(Prisma.sql`task`, Prisma.sql`credential`)}
   AND (task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW') OR ${agyProposalScope})
-  AND ((task."agentAddon" = 'addon-agy' AND credential.method = 'apikey'
-      AND task."payloadJson"#>>'{providerResolved,gateway}' = 'gemini-apikey')
+  AND ((task."agentAddon" = 'addon-agy' AND ${savedAgyGateway(Prisma.sql`task`, Prisma.sql`credential`)})
     OR (task."agentAddon" <> 'addon-agy' AND credential.method IN ('apikey', 'oauth')
       AND task."payloadJson"#>>'{providerResolved,gateway}' = 'claude-apikey')))`;
 const activityScope = Prisma.sql`(task."runOwner" IS NOT NULL

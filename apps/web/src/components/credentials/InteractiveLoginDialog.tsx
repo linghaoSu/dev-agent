@@ -164,7 +164,9 @@ export function InteractiveLoginDialog({
       <h4>交互登录 · {credential.label}</h4>
       <GuideButton resumeOnly />
       <p className="cred-hint">
-        请在下面的终端里完成登录（通常需要在浏览器另开一个页面输入设备码）；完成后点「完成并验证」，系统会自动重新验证该凭证。
+        {credential.agent === "addon-agy"
+          ? "复制终端里的链接到浏览器，完成 Google 授权。把授权码粘贴回终端并按回车。如果提示选择套餐，输入对应编号。等登录成功后再点下方验证按钮。"
+          : "请在下面的终端里完成登录。通常需要在浏览器另开一个页面输入设备码，完成后点「完成并验证」，系统会自动重新验证该凭证。"}
         中途想退出请点「放弃登录」，凭证保持原状、不会记为验证失败。会话将于 {formatExpiry(session.expiresAt)} 超时。
       </p>
       <div className="terminal-frame" ref={mountRef} />

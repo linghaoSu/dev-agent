@@ -1,5 +1,5 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { savedAddonBinding, type SubstrateActorIdentity } from "./review-receipt.ts";
+import { savedAddonBinding, savedAgyGateway, type SubstrateActorIdentity } from "./review-receipt.ts";
 
 export interface SessionPackRoute {
   agentAddon?: "addon-agy";
@@ -34,9 +34,8 @@ export async function sessionPackLease(
   const role = route.agentAddon === "addon-agy"
     ? Prisma.sql`s.agent = 'addon' AND s."agentAddon" = 'addon-agy' AND t.agent = 'addon'
       AND t."agentAddon" = s."agentAddon" AND t.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
-      AND c.agent = s."agentAddon" AND c.method = 'apikey'
+      AND c.agent = s."agentAddon" AND ${savedAgyGateway(Prisma.sql`t`, Prisma.sql`c`)}
       AND ${savedAddonBinding(Prisma.sql`t`, Prisma.sql`c`)}
-      AND t."payloadJson"#>>'{providerResolved,gateway}' = 'gemini-apikey'
       AND t."payloadJson"#>>'{providerResolved,credentialId}' = m."credentialId"
       AND t."payloadJson"#>>'{providerResolved,model}' = m.model`
     : Prisma.sql`s.agent = 'codex' AND t.agent = 'codex' AND c.agent = 'codex' AND c.method = 'oauth'`;
