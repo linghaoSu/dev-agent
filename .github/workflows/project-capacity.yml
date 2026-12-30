@@ -16,13 +16,17 @@ on:
         description: Compare project backend choices with two simultaneous guests
         type: boolean
         default: false
+      simulated:
+        description: Debug fixture with simulated guests only
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   admission:
-    if: ${{ !inputs.route_choice }}
+    if: ${{ !inputs.route_choice && !inputs.simulated }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     services: &queue-services
@@ -108,7 +112,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  simulated:
+    if: ${{ inputs.simulated }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    services: *queue-services
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *prepare
+      - name: Check adapters with synthetic guest transports only
+        env: *queue-env
+        run: |
+          pnpm --filter @ci-agent/server exec prisma migrate deploy
+          KUBECONFIG="$RUNNER_TEMP/project-tools.kubeconfig" CAPACITY_IMAGE="simulated@sha256:simulated" pnpm exec tsx fixtures/project-capacity/route-choice.mts
   paired-admission:
+    if: ${{ !inputs.simulated }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     services: *queue-services

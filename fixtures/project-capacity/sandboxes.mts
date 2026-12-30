@@ -84,6 +84,23 @@ const exec = promisify(execFile);
 const docker = async (...args: string[]) => (await exec("docker", args, { timeout: 45_000 })).stdout.trim();
 
 export async function sandboxes(backend: "docker" | "substrate", db: PrismaClient, image: string) {
+  if (image === "simulated@sha256:simulated") {
+    console.log("SIMULATED ONLY", backend);
+    const template = { name: "simulated", atespace: "fixture" };
+    return { template, close: async () => {},
+      async open(taskId: string, kind: WorkKind, targetSha: string, launch?: ActorRunPlan, checkOwner?: () => Promise<void>) {
+        const uid = randomUUID();
+        if (launch) {
+          await checkOwner?.();
+          const runs = new PrismaActorRunStore(db);
+          await runs.reserve({ ...launch, actor: { name: "simulated-" + taskId, atespace: template.atespace }, planHash: "test" });
+          await runs.compareAndSet(launch.runId, 0, { state: "running", actorUid: uid });
+        }
+        const output: GuestResult = kind === "review" ? { review: { changeSummary: "Synthetic", comments: [] } } :
+          { markdown: (kind === "plan" ? "# Synthetic plan\n\nAdd numbers " : kind + " ") + taskId };
+        return { uid, read: async () => ({ taskId, rounds: 1, output }), remove: async () => {} };
+      } };
+  }
   assert.match(image, /^localhost:5001\/fixture\/capacity@sha256:[a-f0-9]{64}$/);
   if (backend === "docker") return {
     async open(taskId: string, kind: WorkKind, _head: string) {
