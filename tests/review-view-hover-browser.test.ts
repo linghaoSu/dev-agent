@@ -212,6 +212,19 @@ if (location.pathname === "/reviews/signed-out") {
   }
   document.getElementById("rv-file-middle").scrollIntoView({ block: "start", behavior: "instant" });
   await wait(middleTable, "the skipped file did not mount when scrolled into view");
+  const oldToken = () => document.querySelector('[data-tok="middle#o0"]');
+  await wait(oldToken, "missing deleted token");
+  pressKey(oldToken(), "Enter", { altKey: true });
+  const oldDefinition = () => document.querySelector(".rv-def-peek-code")?.textContent.includes("function legacy()");
+  await wait(oldDefinition, "missing base definition");
+  const oldTabs = document.querySelectorAll('.rv-def-peek [role="tab"]');
+  oldTabs[1].click();
+  await wait(() => document.querySelector(".rv-refs-preview .rv-def-peek-code")?.textContent.includes("legacy();"), "missing base reference");
+  const oldReference = document.querySelector(".rv-refs-preview a.rv-primary").href;
+  pressKey(oldTabs[1], "ArrowLeft");
+  await wait(oldDefinition, "could not return to base definition");
+  pressKey(document.querySelector(".rv-def-peek"), "Escape");
+  await wait(() => !document.querySelector(".rv-def-peek"), "base peek did not close");
   // Headless Chromium has no pointing device. Exercise the desktop pointer path.
   const media = window.matchMedia.bind(window);
   window.matchMedia = query => media(query === "(hover: hover)" ? "all" : query);
@@ -860,7 +873,7 @@ if (location.pathname === "/reviews/signed-out") {
   const [added, reverted] = [...patch().querySelectorAll(".rv-range-lines")].map(section => section.innerText);
   const comparison = { from: new URLSearchParams(location.search).get("from"), pair: pair(),
     file: patch().querySelector(".rv-range-path").textContent, added, reverted };
-  await fetch("/receipt", {method: "POST", body: JSON.stringify({signedOutDesktop, signedOutMobile, absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast, oldPathVisible, answerVisible, fullHead, distinctThemes, staleDraftRetained, regenerated, comparison})});
+  await fetch("/receipt", {method: "POST", body: JSON.stringify({signedOutDesktop, signedOutMobile, absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast, oldReference, oldPathVisible, answerVisible, fullHead, distinctThemes, staleDraftRetained, regenerated, comparison})});
 } catch (error) {
   await fetch("/receipt", {method: "POST", body: JSON.stringify({error: String(error), location: location.pathname + location.search, stack: error.stack?.split("\n").slice(0, 3)})});
 }
@@ -899,15 +912,16 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
   const position = { headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha };
   const navFiles = navigationFiles.map(({ fileId, newPath, lines }): DiffFile => {
     const count = lines.length;
-    return { ...renamed, fileId, change: "added", oldPath: null, newPath,
-      additions: count, deletions: 0, oldLineCount: 0, newLineCount: count, hunks: [{
-        hunkId: fileId + "-hunk", oldStart: 0, oldLines: 0, newStart: 1, newLines: count, header: "",
-        lines: lines.map((text, row) => ({ kind: "add" as const, newLine: row + 1, text })),
+    const removed = fileId === "middle" ? [{ kind: "del" as const, oldLine: 1, text: "legacy();" }] : [];
+    return { ...renamed, fileId, change: removed.length ? "modified" : "added", oldPath: removed.length ? newPath : null, newPath,
+      additions: count, deletions: removed.length, oldLineCount: removed.length, newLineCount: count, hunks: [{
+        hunkId: fileId + "-hunk", oldStart: removed.length, oldLines: removed.length, newStart: 1, newLines: count, header: "",
+        lines: [...removed, ...lines.map((text, row) => ({ kind: "add" as const, newLine: row + 1, text }))],
       }] };
   });
   const navigationView = { ...withoutIndex, capabilities: { ...base.capabilities, rebuildTypes: true }, view: { ...base.view, id: "jump-navigation", mergeRequestIid: 17, status: "READY" },
     diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: navFiles }, hover: { ...hover!, status: "ready", headSha: base.view.headSha,
-      source: { ts: { tool: "TypeScript", version: "5.9" } }, indexedFileIds: ["origin"], unindexedFiles: [] } };
+      source: { ts: { tool: "TypeScript", version: "5.9" } }, indexedFileIds: ["origin", "middle"], unindexedFiles: [] } };
   const fileId = "fold-file";
   const gap = { fileId, side: "new", line: 2, endLine: 3 };
   const foldView = { ...withoutIndex, view: { ...base.view, id: "fold-comments", mergeRequestIid: 16, status: "READY" },
@@ -960,10 +974,22 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         typeRebuild = "pending";
         return send({ status: "pending" });
       }
+      if (url.pathname.endsWith("/files/middle")) return send({ hunks: navFiles[1]!.hunks,
+        hover: { diagnostics: [], tokens: [], oldTokens: [{ line: 1, col: 1, len: 6, hover: "function legacy(): void",
+          def: { path: "src/api.ts", line: 1, side: "base" } }] } });
       if (url.pathname.endsWith("/files/origin")) return send({ hunks: navFiles[0]!.hunks,
         hover: { diagnostics: [], tokens: [{ ...targetToken, def: { ...targetToken.def, fileId: "destination" } },
           { line: 2, col: 9, len: 3, hover: 'module "b.ts"', def: { fileId: "destination", path: "b.ts", line: 1, module: true } }] } });
       const file = url.searchParams.get("fileId"), token = url.searchParams.get("token");
+      if (file === "middle" && token === "0" && url.searchParams.get("side") === "old") {
+        const version = { side: "old", sha: navigationView.diff.baseSha };
+        if (url.pathname.endsWith("/references")) return send({ ...version, status: "ready", source: "index", total: 1, listed: 1, changed: 0,
+          files: [{ path: "src/deleted.ts", refs: [{ id: 0, where: "outside", line: 2 }] }] });
+        const source = url.pathname.endsWith("/references/source");
+        const line = source ? 2 : 1;
+        return send({ ...version, origin: "repo", path: source ? "src/deleted.ts" : "src/api.ts", declStart: line, declEnd: line,
+          nameLine: line, start: 1, end: 2, totalLines: 2, lines: source ? ["", "legacy();"] : ["export function legacy() {}", ""] });
+      }
       if ((file === "origin" && token === "1") || (file === "destination" && token === "file")) {
         if (url.pathname.endsWith("/references") && token === "file" && typeRebuild !== "ready") {
           const status = typeRebuild === "pending" ? "pending" : "none";
@@ -1207,6 +1233,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     ]);
     console.log("Review hover browser receipt", observed);
     expect(observed).toEqual({ signedOutDesktop: true, signedOutMobile: true, absentQuiet: true, historical: true, waiting: true, unavailableWithoutReady: true,
+      oldReference: expect.stringContaining("/-/blob/" + navigationView.diff.baseSha + "/src/deleted.ts#L2"),
       refreshAvailable: true, noFalseToast: true, oldPathVisible: true, answerVisible: true, fullHead: "HEAD " + selectionView.diff.headSha, distinctThemes: 2, staleDraftRetained: true, regenerated: true,
       comparison: { from: previous.id, pair: [previous.headSha.slice(0, 7), current.headSha.slice(0, 7)], file: "src/review-after.ts",
         added: expect.stringMatching(/本版新增的改动行\s+\+.*return input \* 3;/),
