@@ -30,8 +30,8 @@ function LanguagePreview({ scope, choice, dirty }: {
   return <div className="run-pref-note" aria-label={en ? "Output language by scope" : "输出语言生效范围"} role="group">
     {preview.layers.map(({ scope: layer, promptLanguage, effective }) =>
       <div key={layer.layer === "group" ? "group/" + layer.groupPath : layer.layer}><small>
-        {origin(layer, locale)} · {promptLanguage ? labels[promptLanguage] : layer.layer === "system" ? (en ? "Default" : "默认") : (en ? "Inherit" : "继承")}
-        {!promptLanguage && <> · {labels[effective.value]}{en ? " (from " : "（来自"}{origin(effective.source, locale)}{en ? ")" : "）"}</>}
+        {origin(layer, locale)} · {promptLanguage ? labels[promptLanguage] : layer.layer === "system" ? (en ? "Unset" : "未设置") : (en ? "Inherit" : "继承")}
+        {!promptLanguage && layer.layer !== "system" && <> · {labels[effective.value]}{en ? " (from " : "（来自"}{origin(effective.source, locale)}{en ? ")" : "）"}</>}
         {effective.value === "none" && (en ? " · No language instruction added" : " · 不注入语言指令")}
       </small></div>)}
     {dirty && preview.impact && <small role="status">
@@ -68,19 +68,19 @@ export function PromptLanguageRow({ scope, locked, onUnauthorized }: {
   </div>;
 
   const system = scope.kind === "system";
-  const current = settings.promptLanguage ?? (system ? "none" : "");
-  const { value } = settings.effective;
-  const choice = draft === current ? settings.promptLanguage : draft || null;
+  const current = settings.promptLanguage ?? "";
+  const unset = en ? "Unset" : "未设置";
+  const value = system && !current ? unset : labels[settings.effective.value];
   return <GroupEditor field="promptLanguage" busy={saving} dirty={current !== draft} saved={saved}
     onSelect={() => { setDraft(current); setSaved(false); }}
-    rows={[{ label: title, value: labels[value], source: promptLanguageDetail(settings.effective, locale) }]}>
+    rows={[{ label: title, value, source: promptLanguageDetail(settings.effective, locale) }]}>
     {cancel => <div className="group-preference-field">
       <select aria-label={title} className="agent-select" data-testid="run-preference-language"
         value={draft} disabled={locked || saving} onChange={event => setDraft(event.currentTarget.value as PromptLanguage | "")}>
-        {!system && <option value="">{en ? "Inherit" : "继承上级"}</option>}
+        <option value="">{system ? unset : en ? "Inherit" : "继承上级"}</option>
         {Object.entries(labels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select>
-      <LanguagePreview key={choice ?? "inherit"} scope={scope} choice={choice} dirty={current !== draft} />
+      <LanguagePreview key={draft} scope={scope} choice={draft || null} dirty={current !== draft} />
       <small>{!system && (en ? "“No language preference” stops inheritance. " : "「无语言偏好」会停止继承。")}
         {en ? "Running tasks keep their original settings." : "已启动的任务保留原设置。"}</small>
       <div className="group-preference-actions">
