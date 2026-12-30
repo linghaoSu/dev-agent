@@ -86,7 +86,7 @@ export async function measureOperations(env, ownerReadyMs, stage = () => {}) {
   await assert.rejects(batch(click, ["focus", "missing"], click), error => {
     stage("stop check code=" + (error.code === 1) + " stdout=" + (error.stdout === "{}\n") +
       " stderr=" + /Browser command failed/.test(error.stderr));
-    return error.code === 1 && error.stdout === "{}\n" && /Browser command failed/.test(error.stderr);
+    return error.code === 1 && error.stdout === "{}\n" && /Batch stopped at step 2 of 3: Browser command failed/.test(error.stderr);
   });
   stage("verify count");
   const clicks = (await cli(env, "text", "#result")).stdout.trim();
@@ -95,5 +95,5 @@ export async function measureOperations(env, ownerReadyMs, stage = () => {}) {
   stage("after session");
   assert.deepEqual(await current(), initial);
   return { ownerReadyMs, openMs, rounds, batchRounds, sameSession: true, samePage: true,
-    capability: true, preflightAndStop: true, finalClickCount: order.length + 1 };
+    capability: true, preflightAndStop: true, haltedAt: 2, finalClickCount: order.length + 1 };
 }
