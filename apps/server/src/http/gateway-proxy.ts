@@ -525,14 +525,14 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
       if (!entry || !await entry.isActive().catch(() => false)) return reply.code(401).send({ error: "Invalid gateway credential" });
       const withQuota = observeHeaders(fetcher, request, deps.observeQuota, entry.nativeOAuth ? "codex" : "api");
       const body = (request.body as Buffer | undefined) ?? Buffer.alloc(0);
-      const taskOAuth = entry.nativeOAuth && !entry.session;
       const upstream = observeCodexRequests(withQuota, fastify.log, {
         taskId: entry.taskId, gateway: "task_token", recordModelRequest: deps.recordModelRequest,
-        taskBody: taskOAuth ? body : undefined,
+        taskBody: entry.nativeOAuth && !entry.session ? body : undefined,
       });
-      // Cancellation can revoke a task token before its container closes the connection.
-      if (taskOAuth && reply.raw.destroyed) return reply.code(503).send();
-      const lease = taskOAuth ? reviewLeaseSignal(reply, entry) : undefined;
+      // Either the task or its independent terminal grant can end before the
+      // client disconnects. Recheck the original token without reauthorizing.
+      if (entry.nativeOAuth && reply.raw.destroyed) return reply.code(503).send();
+      const lease = entry.nativeOAuth ? reviewLeaseSignal(reply, entry) : undefined;
       return forwardCodexResponses(request, reply, upstream, entry, new Uint8Array(body), lease);
     });
   });

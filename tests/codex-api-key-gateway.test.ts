@@ -261,7 +261,7 @@ describe("native Codex API-key gateway draft (N9a)", () => {
     expect(refresh).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["docker", "substrate"] as const)("stops a revoked %s OAuth stream while its HTTP client stays connected", async backend => {
+  it.each(["docker", "substrate", "docker session", "substrate session"])("stops a revoked %s OAuth stream while its HTTP client stays connected", async backend => {
     const app = Fastify();
     const origin = Fastify();
     close = async () => {
@@ -271,12 +271,16 @@ describe("native Codex API-key gateway draft (N9a)", () => {
     };
     const ended: boolean[] = [];
     let requests = 0;
+    let sendMore!: () => void;
     origin.post("/responses", (_request, reply) => {
       reply.hijack();
       reply.raw.once("close", () => ended.push(reply.raw.writableFinished));
       reply.raw.writeHead(200, { "content-type": "text/event-stream" });
       if (++requests === 1) reply.raw.end("data: complete\n\n");
-      else reply.raw.write("data: first\n\n");
+      else {
+        reply.raw.write("data: first\n\n");
+        sendMore = () => reply.raw.write("data: second\n\n");
+      }
     });
     const upstream = await origin.listen({ port: 0, host: "127.0.0.1" });
     const modelUpstream = { fetch: (_url: string | URL | Request, init?: RequestInit) => fetch(upstream + "/responses", init) };
@@ -285,21 +289,32 @@ describe("native Codex API-key gateway draft (N9a)", () => {
       ownerGitlabUserId: 1, ownerUsername: "alice" });
     const tokens = createProxyTaskTokenService(store);
     const taskId = "synthetic-stream";
-    const { token } = await tokens.issue({ taskId, credentialId: credential.id });
+    const docker = backend.startsWith("docker");
+    const terminal = backend.endsWith("session");
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const session = docker && terminal ? await store.createSession(taskId, "codex", undefined, expiresAt) : undefined;
+    if (session) {
+      await store.bindSessionUser(taskId, 1, "alice");
+      await tokens.issue({ taskId, credentialId: credential.id });
+    }
+    const { token } = await tokens.issue({ taskId, credentialId: credential.id, ...(session && {
+      session: { id: session.id, gitlabUserId: 1, accessTokenExpiresAt: expiresAt },
+    }) });
     const resolve = vi.spyOn(tokens, "resolve");
     const isActive = vi.fn(async () => true);
     const authorization = { bearer: "synthetic-upstream" };
-    const docker = backend === "docker";
+    const authorize = vi.fn(async () => authorization);
     if (docker) {
       await registerCodexApiKeyGateway(app, { store, config: { credentialsRoot: "/unused" }, taskTokens: tokens,
-        modelUpstream, getNativeCodexOAuth: async () => authorization });
+        modelUpstream, getNativeCodexOAuth: authorize });
     } else {
-      await registerSubstrateCodexGateway(app, { modelUpstream, authorize: async () => ({
+      await registerSubstrateCodexGateway(app, { modelUpstream, lane: terminal ? "session" : undefined, authorize: async () => ({
         model: "fixture-model", authorization, isActive,
       }) });
     }
     const base = await app.listen({ port: 0, host: "127.0.0.1" });
-    const url = docker ? `/proxy/openai/${credential.id}/v1/responses` : `${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`;
+    const url = docker ? `/proxy/openai/${credential.id}/v1/responses`
+      : terminal ? "/internal/substrate/session/model/v1/responses" : `${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`;
     const post = () => fetch(base + url, {
       method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
       body: JSON.stringify({ model: "fixture-model", input: [], stream: true }),
@@ -309,10 +324,19 @@ describe("native Codex API-key gateway draft (N9a)", () => {
     expect(response.status).toBe(200);
     const reader = response.body!.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toBe("data: first\n\n");
-    const disconnected = reader.read().then(chunk => chunk.done, () => true);
     const checks = docker ? resolve : isActive;
     checks.mockClear();
-    if (docker) await tokens.revoke({ taskId });
+    if (session) {
+      // The worker's own grant can end without closing the terminal sharing its Task ID.
+      expect(await tokens.revoke({ taskId })).toBe(1);
+      await vi.waitFor(() => expect(checks).toHaveBeenCalled(), { timeout: 5_000 });
+      sendMore();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("data: second\n\n");
+      expect(authorize).toHaveBeenCalledTimes(2);
+      checks.mockClear();
+    }
+    const disconnected = reader.read().then(chunk => chunk.done, () => true);
+    if (docker) await tokens.revoke(session ? { credentialId: credential.id } : { taskId });
     else isActive.mockResolvedValue(false);
     // No client abort. Only the still-open request should have a live lease timer.
     await vi.waitFor(() => expect(ended).toEqual([true, false]), { timeout: 5_000 });
