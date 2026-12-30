@@ -3978,6 +3978,7 @@ describe("webhook async preparation", () => {
 
   it.each(["docker", "substrate"] as const)("keeps the first AGY Issue plan read-only across delivery and retry on %s", async backend => {
     const config = createConfig();
+    config.webhookSecret = "test-token";
     const store = new InMemoryStore();
     const queue = createQueue();
     const agent = "addon-agy";
@@ -4004,10 +4005,12 @@ describe("webhook async preparation", () => {
     const app = await createServerApp({ config, store, queue, gitlabClient, runner: {} as DockerAgentRunner, launchGate,
       plannotatorProxy: plannotatorProxy as unknown as Parameters<typeof createServerAppBase>[0]["plannotatorProxy"] });
     const send = async (payload: GitLabWebhookPayload) => {
-      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", payload });
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload });
       expect(response.statusCode).toBe(200);
       return response.json<{ status: string; taskId: string; reason?: string }>();
     };
+    const trace = async (id: number) =>
+      (await app.inject({ method: "GET", url: "/api/projects/123/gitlab-notes/" + id })).json().events;
     try {
       const note = "/plan --agent addon-agy Verify rollout";
       expect(await send(reviewNotePayload(note))).toMatchObject({ status: "ignored", reason: "issue_only" });
@@ -4027,8 +4030,22 @@ describe("webhook async preparation", () => {
       if (dispatcher) expect(dispatcher.supportsScope(task)).toBe(true);
       const duplicate = { status: "duplicate", taskId: first.taskId };
       expect(await send(issuePlanNotePayload(note))).toMatchObject(duplicate);
+      const running = await store.updateTask(task.id, { status: "RUNNING", payload: {
+        ...task.payload as object, providerResolved: { actual: "default", credentialId: credential.id },
+      } });
+      const joined = issuePlanNotePayload(note);
+      joined.user = { id: 8, username: "bob" };
+      joined.object_attributes!.id = 457;
+      expect(await send(joined)).toMatchObject(duplicate);
+      expect(await trace(456)).toContainEqual(expect.objectContaining({ taskId: task.id, result: "queued", gitlabUserId: 7 }));
+      expect(await trace(457)).toContainEqual(expect.objectContaining({ taskId: task.id, result: "duplicate", gitlabUserId: 8 }));
+      expect((await store.getTask(task.id))?.triggerActor?.gitlabUserId).toBe(7);
+      await store.addLog(task.id, "stdout", JSON.stringify({ session_id: "plan",
+        usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } }) + "\n");
+      expect(await store.listTokenUsageEvents("1970-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z",
+        { credentialId: credential.id })).toMatchObject([{ taskId: task.id, usageActorGitlabUserId: 7, totalTokens: 15 }]);
       await store.updateTask(task.id, { status: "FAILED", completedAt: new Date().toISOString(),
-        ...(dispatcher && { payload: payloadWithSubstrateReview(task.payload) }) });
+        ...(dispatcher && { payload: payloadWithSubstrateReview(running.payload) }) });
       expect(await send(issuePlanNotePayload(note))).toMatchObject(duplicate);
       expect(queue.enqueue).toHaveBeenCalledTimes(1);
       const sourceTask = (await store.getTask(task.id))!;
@@ -4072,6 +4089,11 @@ describe("webhook async preparation", () => {
       expect(await issueTaskContext(store, 123, 7)).toBeUndefined();
       const other = await store.createTask(createIssuePlanTaskInput());
       expect(await retry()).toMatchObject({ statusCode: 409, body: { taskId: other.id } });
+      joined.object_attributes!.id = 458;
+      expect(await send(joined)).toMatchObject({ status: "deferred", taskId: other.id });
+      const deferred = await trace(458);
+      expect(deferred).toContainEqual(expect.objectContaining({ taskId: other.id }));
+      expect(deferred).not.toContainEqual(expect.objectContaining({ gitlabUserId: 8 }));
       expect(queue.enqueue).toHaveBeenCalledTimes(2);
       expect(await store.getRunPreference(project)).toEqual(previous);
     } finally {
