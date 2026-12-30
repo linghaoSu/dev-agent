@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
+import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
+import { LIMITED_RUN_PREFIX } from "../apps/server/src/project-capacity.ts";
+import { operationalStatusLabel } from "../apps/web/src/task-status.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
@@ -28,6 +31,36 @@ interface GroupTasksResponse {
  * reviews, and the deep-link lookup.
  */
 describe("task group API", () => {
+  it("keeps list and detail labels in sync while a cancelled run holds a project slot", async () => {
+    const { store, seed: { fix } } = await seededStore();
+    const owner = LIMITED_RUN_PREFIX + "fixture";
+    await store.updateTask(fix.id, { startedAt: fix.createdAt, runOwner: owner, workerPhase: "EXECUTING",
+      runClaimUntil: new Date(Date.now() + 60_000).toISOString() });
+    const app = await createApp(store);
+    const read = async (url: string) => (await app.inject({ method: "GET", url })).json();
+    const check = async (state: "held" | "released") => {
+      const detail = await read("/api/tasks/" + fix.id);
+      expect(detail.projectSlot.state).toBe(state);
+      const page = await read("/api/task-groups");
+      const rows = await read("/api/task-groups/mr%3A123%3A45/tasks");
+      const located = await read("/api/task-groups/locate?task=" + fix.id);
+      const flat = await read("/api/tasks");
+      const label = operationalStatusLabel(detail.task, "zh-CN", detail.projectSlot);
+      for (const item of [page.groups.find((g: TaskGroupSummary) => g.latestTask.id === fix.id).latestTask,
+        rows.group.latestTask, rows.tasks[0].task, located.group.latestTask, flat.tasks.find((t: Task) => t.id === fix.id)]) {
+        expect(item.id).toBe(fix.id);
+        expect(item.payload).not.toHaveProperty("projectCapacityWait");
+        expect(operationalStatusLabel(item)).toBe(label);
+      }
+    };
+    try {
+      expect(await cancelTaskIfActive(fix.id, store)).toBe(true);
+      await check("held");
+      await store.releaseProjectSlot(fix.id, owner, new Date());
+      await check("released");
+    } finally { await app.close(); }
+  });
+
   it("projects only the current run’s recording after it is available", async () => {
     const { store, seed } = await seededStore();
     const root = await mkdtemp(join(tmpdir(), "task-recording-"));

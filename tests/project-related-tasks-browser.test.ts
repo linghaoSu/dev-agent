@@ -945,6 +945,8 @@ try {
   recordingState = "pending";
   cancellationRecordedAt = new Date().toISOString();
   projectSlot = { state: "held", at: new Date(Date.now() + 120_000).toISOString() };
+  queueUnavailable = false;
+  galleryGroups[0].latestTask = { ...galleryRunning, status: "CANCELLED", projectSlotHeld: true };
   // Another detail read can see the cancellation before the stop request returns.
   document.querySelector('button[aria-label="刷新"]').click();
   await waitFor(() => !document.querySelector('.detail-toolbar [aria-label="取消"]') &&
@@ -952,6 +954,9 @@ try {
     "Cancelled Issue detail was not applied");
   const detailStatus = () => document.querySelector(".detail-title .status-chip")?.textContent;
   if (detailStatus() !== "正在取消") throw new Error("Project slot still held but detail says " + detailStatus());
+  const rowStatus = () => document.querySelector('[data-task-id="gallery-running"] .queue-object-meta')?.textContent;
+  await waitFor(() => !notice(), "Queue did not recover after cancellation");
+  if (!rowStatus()?.includes(detailStatus())) throw new Error("While held, list says " + rowStatus() + " but detail says " + detailStatus());
   await captureDetail("held");
   releaseCancel();
   releaseRunningRead();
@@ -965,11 +970,13 @@ try {
   await waitFor(() => document.querySelector("#task-detail-tab-recording .tab-dot"), "Late recording did not reach the selected task");
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   if (!cancellation()?.includes("仍占用项目运行名额")) throw new Error("Recording readiness implied slot release");
+  // The selected detail can observe release before the next queue refresh.
   projectSlot = { state: "released", at: new Date().toISOString() };
   refreshDetailPoll();
   await waitFor(() => cancellation()?.includes("项目运行名额已释放") && cancellation()?.includes("尚无执行器退出的确认记录"),
     "A held project slot stopped polling when the recording settled");
   if (detailStatus() !== "已取消") throw new Error("Detail did not reflect project slot release");
+  if (!rowStatus()?.includes(detailStatus())) throw new Error("Selected list row kept the old held slot");
   await captureDetail("released");
   if (cancelWrites !== 3) throw new Error("Checking project slot release repeated the cancellation");
   const finalReads = runningDetailReads;
@@ -977,6 +984,7 @@ try {
   refreshDetailPoll();
   if (runningDetailReads !== finalReads) throw new Error("Released project slot and settled recording kept polling");
   recordingState = undefined;
+  galleryGroups[0].latestTask = galleryRunning;
   document.querySelector(".task-mobile-return").click();
   queueUnavailable = false;
   const go = (search = "") => {
