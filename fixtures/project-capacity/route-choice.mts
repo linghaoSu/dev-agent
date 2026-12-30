@@ -20,6 +20,7 @@ import { parseSubstrateDeploymentConfig } from "../../apps/server/src/runtime/su
 import { SubstrateReviewDispatcher } from "../../apps/server/src/runtime/substrate/review-dispatch.ts";
 import { SubstrateReviewReceipts } from "../../apps/server/src/runtime/substrate/review-receipt.ts";
 import { NativeSubstrateSessionRuntime } from "../../apps/server/src/runtime/substrate/session-runtime.ts";
+import { sameSessionOpening } from "../../apps/server/src/store.ts";
 import { observedRun, taskExecutionEvidence, verifiedExecutionBackend } from "../../apps/server/src/task-execution-evidence.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import type { AgentRunner, RunnerEvents } from "../../packages/runner/src/agent-runner.ts";
@@ -221,8 +222,14 @@ function terminal(id: string, backend: Backend) {
   const handle = new Terminal();
   const response = store.getSession(id).then(opening => {
     assert(opening?.status === "OPEN");
-    return execute(opening.id, "terminal", backend, backend === "substrate" ?
-      { ...template, taskId: id, targetSha: head, sessionId: opening.id, runId: opening.id } : undefined);
+    if (backend === "docker") return execute(opening.id, "terminal", backend);
+    const checkOwner = async () => {
+      const current = await store.getSession(id);
+      assert(current?.status === "OPEN" && sameSessionOpening(current, opening) &&
+        current.gitlabUserId === opening.gitlabUserId && Date.parse(current.expiresAt) > Date.now(), "Session owner changed");
+    };
+    return execute(opening.id, "terminal", backend,
+      { ...template, taskId: id, targetSha: head, sessionId: opening.id, runId: opening.id }, checkOwner);
   });
   terminalHandles.set(id, { handle, response });
   return handle;
