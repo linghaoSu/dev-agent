@@ -567,7 +567,7 @@ export function MyCredentialsSection({
         const notices = { ...current };
         for (const { id, resumeLoginId } of rows) {
           if (resumeLoginId && !notices[id]) {
-            notices[id] = { tone: "ok", text: "登录尚未完成，请点「继续原登录」返回终端。", pausedSessionId: resumeLoginId };
+            notices[id] = { tone: "ok", text: "点「继续原登录」返回终端或查看验证结果。", pausedSessionId: resumeLoginId };
           }
         }
         return notices;

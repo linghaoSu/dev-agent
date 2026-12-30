@@ -270,10 +270,10 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
           store.listCredentialBindingsByCredential(row.id).then((items) => items.length),
           enrichCodexQuotaPlanType(row, config, store),
         ]);
-        // A refresh may reach this route before the previous socket disconnects.
+        // A refresh can race either socket disconnect or the final credential probe.
         const login = hasWriteScope(user) ? deps.interactiveLogin?.get(row.id, user.id) : undefined;
         return { ...currentView(row, bindingCount), ...(quota ? { quota } : {}),
-          ...(login?.status === "running" ? { resumeLoginId: login.sessionId } : {}) };
+          ...(login?.status === "running" || login?.status === "verifying" ? { resumeLoginId: login.sessionId } : {}) };
       }));
       return { credentials };
     }));
