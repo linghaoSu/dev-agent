@@ -960,6 +960,7 @@ export interface CredentialSummary {
   ownerGitlabUserId: number;
   ownerUsername: string;
   verifiedOk?: boolean;
+  loginRejected?: true;
   disabledReason?: string;
   reserveQuotaPercent?: number;
   reserveQuotaWeeklyPercent?: number;
@@ -1110,6 +1111,8 @@ export function toCredentialSummary(credential: AgentCredentialRecord): Credenti
     ownerGitlabUserId: credential.ownerGitlabUserId,
     ownerUsername: credential.ownerUsername,
     ...(credential.verifiedOk !== undefined ? { verifiedOk: credential.verifiedOk } : {}),
+    ...(credential.agent === "codex" && credential.method === "oauth" && credential.verifiedOk === false &&
+      credential.verificationCode === "exit_nonzero" ? { loginRejected: true } : {}),
     ...(credential.disabledReason !== undefined ? { disabledReason: credential.disabledReason } : {}),
     ...(credential.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: credential.reserveQuotaPercent } : {}),
     ...(credential.reserveQuotaWeeklyPercent !== undefined ? { reserveQuotaWeeklyPercent: credential.reserveQuotaWeeklyPercent } : {}),

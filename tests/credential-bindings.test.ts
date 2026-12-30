@@ -35,6 +35,21 @@ describe("credential binding API", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    ["oauth", "exit_nonzero", true],
+    ["oauth", "upstream_unconfirmed", undefined],
+    ["apikey", "exit_nonzero", undefined],
+  ] as const)("only flags a rejected Codex login for %s with %s", async (method, verificationCode, expected) => {
+    const { app, store, headers } = await bindingApp({ projectAccess: () => 40 });
+    const credential = await seedCredential(store, { method, verifiedOk: false, verificationCode });
+    await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "codex",
+      targetKind: "project", targetRef: "7", boundByUserId: SIGNED_IN_USER_ID });
+    const response = await app.inject({ method: "GET", url: "/api/projects/7/credential-bindings", headers });
+    const [binding] = response.json().bindings;
+    expect(binding.loginRejected).toBe(expected);
+    expect(binding).not.toHaveProperty("verificationCode");
+  });
+
   it("projects a binding without any secret material", async () => {
     const { app, store, headers } = await bindingApp({ projectAccess: () => 40 });
     const credential = await seedCredential(store);
