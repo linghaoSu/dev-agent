@@ -2936,6 +2936,30 @@ describe("Worker", () => {
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 44");
   });
 
+  it.each([["docker", "completed"], ["native", "failed"], ["native", "retained"]] as const)(
+    "hands off capacity only once a private %s question settles (%s)", async (route, outcome) => {
+      const store = new InMemoryStore();
+      const task = await store.createTask({ ...createStatusInput(), command: undefined,
+        payload: route === "native" ? { runnerSubstratePrivateQuestion: true } : { runnerRoute: "docker" } });
+      await store.updateTask(task.id, { status: "PENDING", ...{ privateReviewQuestion: true } });
+      const waiting = await store.createTask({ ...createStatusInput(), dedupeSuffix: "waiting" });
+      await store.updateTask(waiting.id, projectCapacityDelay(waiting.id, waiting.payload, {
+        limit: 1, attempts: 2, excludedTriggers: [], retryAt: new Date(Date.now() + 30_000).toISOString(),
+      }));
+      const enqueueTask = vi.fn(async () => undefined);
+      const dispatch = vi.fn(async () => {
+        const status = outcome === "retained" ? "RUNNING" : outcome === "completed" ? "COMPLETED" : "FAILED";
+        await store.updateTask(task.id, { status });
+        return outcome;
+      });
+      const worker = await createEnforceWorker(store, { ...createConfig(), taskQueueProjectConcurrency: 1 },
+        {} as DockerAgentRunner, undefined, { enqueueTask, privateQuestions: { dispatchDocker: dispatch, dispatchSubstrate: dispatch } });
+      await worker.processTask(task.id);
+      expect(dispatch).toHaveBeenCalledOnce();
+      if (outcome === "retained") expect(enqueueTask).not.toHaveBeenCalled();
+      else expect(enqueueTask).toHaveBeenCalledWith(waiting.id, { delayMs: 1, projectSlotHandoff: true });
+    });
+
   it.each(["docker", "ax", "unrouted", "native", "mixed", "unsupported"])("keeps private %s questions away from public execution", async route => {
     const store = new InMemoryStore();
     const task = await store.createTask({ ...createStatusInput(), command: undefined,

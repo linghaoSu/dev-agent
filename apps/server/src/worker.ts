@@ -36,7 +36,7 @@ import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession,
 import { assertReviewBrowserAllowed, resolveVisualReview, reviewBrowserOffAtClaim, visualReviewNote } from "./review-visual-verification.ts";
 import { pinVisualReview } from "./runtime/substrate/visual-review.ts";
 import { isPublicMergeRequestAsk, isPinnedSubstratePrivateQuestion, isPinnedSubstrateReview, isWaitingForSubstrateWorker, projectCapacityWaitAttempts, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
-import { LIMITED_RUN_PREFIX, PROCESS_TASK_CLAIM_TIMEOUT_MS } from "./project-capacity.ts";
+import { enqueueProjectSlot, LIMITED_RUN_PREFIX, PROCESS_TASK_CLAIM_TIMEOUT_MS } from "./project-capacity.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
 import type { SubstrateReviewGateway } from "./runtime/substrate/review-receipt.ts";
 import { nativeViewInputFiles, nativeViewInputsPath, nativeViewRoundRunner } from "./runtime/substrate/view-round-runner.ts";
@@ -816,6 +816,16 @@ export class Worker {
     };
   }
 
+  private async handoffProjectSlot(taskId: string, runOwner: string): Promise<void> {
+    try {
+      const next = await this.store.releaseProjectSlot(taskId, runOwner, new Date());
+      await enqueueProjectSlot(next, this.preparation.enqueueTask);
+    } catch {
+      // The saved expiry and the original retry timer survive lost notifications.
+      await this.store.addLog(taskId, "system", "Project capacity handoff deferred to reconciliation").catch(() => undefined);
+    }
+  }
+
   private async queueCapacityRetry(task: Task): Promise<void> {
     if (this.shuttingDown) return;
     const delayMs = Math.max(1, processDelayMs(task.processAfter, new Date()));
@@ -865,11 +875,12 @@ export class Worker {
         // Expired executions must settle or clean up even at the project limit.
         const projectCapacity = task.status === "PENDING" && this.projectCapacity(task, now);
         const runOwner = processTaskRunOwner();
+        const expiredRunOwner = task.status === "RUNNING" ? task.runOwner : undefined;
         const result = await dispatch?.({
           ...(projectCapacity && { projectCapacity: { ...projectCapacity, transactionRetry: this.config.transactionRetry } }),
           ...(native && task.headSha ? { targetSha: task.headSha } : {}),
           taskId, runOwner, signal: runnerAbortController.signal,
-          expiredRunOwner: task.status === "RUNNING" ? task.runOwner : undefined,
+          expiredRunOwner,
           claimUntil: new Date(Date.now() + PROCESS_TASK_CLAIM_TIMEOUT_MS),
           watchClaim: () => this.startRunnerCancellationWatcher(taskId, runOwner, runnerAbortController, () => undefined, true),
         }).catch(async () => {
@@ -878,6 +889,8 @@ export class Worker {
         });
         if (result === "deferred" && projectCapacity) {
           await this.queueCapacityRetry({ ...task, processAfter: projectCapacity.retryAt });
+        } else if (this.config.taskQueueProjectConcurrency && (result === "completed" || result === "failed")) {
+          await this.handoffProjectSlot(taskId, expiredRunOwner ?? runOwner);
         }
       }
       return undefined;
@@ -3608,15 +3621,7 @@ export class Worker {
       const finishedTask = activeRun?.executionTask ?? activeRun?.runnableTask ?? task;
       const suppress = await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat, finishedTask, runStartedAt);
       if (runOwner.startsWith(LIMITED_RUN_PREFIX) && !unconfirmed) {
-        try {
-          const next = await this.store.releaseProjectSlot(taskId, runOwner, new Date());
-          // A positive delay advances a pending in-memory timer and gives BullMQ
-          // a distinct job ID even if the previous delivery has not yet returned.
-          if (next) await this.preparation.enqueueTask?.(next, { delayMs: 1, projectSlotHandoff: true });
-        } catch {
-          // The saved expiry and the original retry timer survive lost notifications.
-          await this.store.addLog(taskId, "system", "Project capacity handoff deferred to reconciliation").catch(() => undefined);
-        }
+        await this.handoffProjectSlot(taskId, runOwner);
       }
       if (suppress) return;
     }
