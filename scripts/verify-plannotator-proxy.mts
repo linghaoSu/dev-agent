@@ -11,6 +11,7 @@ import { chromium } from "../docker/playwright-runtime/node_modules/playwright-c
 import { responseStream } from "../tests/helpers/codex-responses-fixture.mjs";
 import { createEnforceServerApp } from "../tests/helpers/enforce-app.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
+import { resolvePromptLanguage } from "../apps/server/src/prompt-language.ts";
 import { LocalPlannotatorProxy } from "../apps/server/src/local-plannotator.ts";
 import { createPlanQuestion } from "../apps/server/src/modules/review-view/plan-question.ts";
 import { plannotatorChannel } from "../apps/server/src/runtime/substrate/plannotator-channel.ts";
@@ -45,10 +46,18 @@ const planHash = createHash("sha256").update(markdown).digest("hex");
 await writeFile(source, markdown);
 if (local) await chmod(source, 0o444);
 const store = new InMemoryStore();
+await store.updateSystemSettings({ promptLanguage: "en" });
+await store.updateGroupSettings("fixture", { promptLanguage: "zh-CN" });
+if (!native && !local) await store.updateProjectSettings(project.id, { promptLanguage: "none" });
+const language = await resolvePromptLanguage(store, project);
+assert.equal(language.source.layer, native || local ? "group" : "project");
 const task = await store.createTask({
   trigger: "ISSUE_ASSIGNED_PLAN", project, issue: { iid: 7, title: "Synthetic plan", state: "opened" },
   agent: "codex", payload: { object_kind: "issue" }, statusNoteId: "synthetic",
 });
+assert.ok(await store.claimProcessTask({ taskId: task.id, runOwner: "fixture", workerPhase: "PREPARING",
+  now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(),
+  substrateReview: !local, promptLanguage: language.value }));
 await store.updateTask(task.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
 const publicSourceUrl = origin + "/web/plans/" + artifactId + "/source.md?token=fixture";
 await store.createIssuePlanArtifact({ id: artifactId, projectId: project.id, issueIid: 7, taskId: task.id,
@@ -61,6 +70,7 @@ let online = false;
 const enqueued: string[] = [];
 let notes = 0;
 const turns: { prompt: string; history: readonly { prompt: string; answer: string }[] }[] = [];
+const inputs: Record<string, number>[] = [];
 const question = "为什么分批？";
 const followUp = "中断后从哪里继续？";
 const retry = "怎样重试？";
@@ -104,6 +114,10 @@ const planQuestion = createPlanQuestion({
       assert.ok(init?.signal);
       const body = JSON.parse(String(init.body));
       assert.equal(body.stream, true);
+      const count = (pattern: RegExp) => String(init.body).match(pattern)?.length ?? 0;
+      inputs.push({ contracts: count(/Final output language contract:/g), zh: count(/使用简体中文/g),
+        other: count(/in its language|human-facing JSON text in English/g),
+        environment: count(/project-run|playwright|browser/gi), tools: body.tools.length });
       const { plan, question: prompt, history } = JSON.parse(body.input[0].content[0].text);
       assert.equal(plan, markdown);
       const turn = turns.push({ prompt, history });
@@ -399,11 +413,15 @@ try {
     await input.press("Control+Enter");
   };
   mark("ask a follow-up");
+  await store.updateProjectSettings(project.id, { promptLanguage: "en" });
   await ask(followUp);
   await chat.getByText(answers[1], { exact: true }).waitFor();
   assert.ok(turns[1].prompt.includes(followUp));
   assert.deepEqual(turns[1].history, [{ prompt: turns[0].prompt, answer: answers[0] }]);
   await verifyUsage(2);
+  console.log("Plan model inputs", transport ?? "loopback", language, inputs);
+  const expected = { contracts: Number(local || native), zh: Number(local || native), other: 0, environment: 0, tools: 0 };
+  assert.deepEqual(inputs, [expected, expected]);
   await page.screenshot({ path: screenshot + ".png", animations: "disabled" });
   await page.locator('aside[data-annotation-panel="true"]').filter({ has: page.getByPlaceholder(/针对计划/) })
     .screenshot({ path: screenshot + "-chat.png", animations: "disabled" });
