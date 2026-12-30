@@ -207,6 +207,15 @@ try {
   assert.equal(clicked.screenshotPath, undefined);
   assert.equal(clicked.screenshotError, "Screenshot could not be captured");
   assert.equal((await cli(["text", "#count"])).stdout.trim(), "1");
+  const batch = (...commands) => cli(["batch", JSON.stringify(commands)]);
+  const click = ["click", "#action"];
+  const count = ["text", "#count"];
+  await assert.rejects(batch(click, ["text", false]), { code: 1, stdout: "", stderr: /Invalid browser batch/ });
+  assert.equal((await batch(count, click, count)).stdout, "1\n{}\n2\n");
+  await assert.rejects(batch(click, ["focus", "missing"], click), {
+    code: 1, stdout: "{}\n", stderr: /Browser command failed/,
+  });
+  assert.equal((await cli(count)).stdout.trim(), "3");
   await popupPage.close();
   await waitForPageFrame(initialPage.id);
   assert.equal(JSON.parse((await cli(["title"])).stdout).title, "Runner image browser");
