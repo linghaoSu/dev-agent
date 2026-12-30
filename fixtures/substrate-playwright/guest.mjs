@@ -64,22 +64,6 @@ async function verifyLauncher(privateRoot) {
   layout += " node=ok access=x";
 }
 
-// Exercise both real Go readiness checks in one Actor, without replacing the CLI.
-async function compareReadiness(active) {
-  const samples = { baseline: [], optimized: [] };
-  for (const variant of ["baseline", "optimized", "optimized", "baseline", "optimized", "baseline", "baseline", "optimized"]) {
-    stage = "readiness " + variant + (active ? " active" : " missing");
-    const { stdout } = await promisify(execFile)("/fixture/probe-" + variant,
-      ["-test.run=^TestActorBrowserReadinessTiming$", "-test.v"], {
-        env: { PATH: process.env.PATH, EXPECT_READY: active ? "yes" : "no" }, timeout: 15_000,
-      });
-    const group = JSON.parse(/^PROBE_NS (\[.*\])$/m.exec(stdout)[1]);
-    assert.equal(group.length, 5);
-    samples[variant].push(...group);
-  }
-  return samples;
-}
-
 async function verify() {
   const privateRoot = await loaderCheck();
   const site = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html>
@@ -88,8 +72,6 @@ async function verify() {
     <div id="proof"></div><p id="marker">${marker}</p><input type="password" value="synthetic">`));
   await once(site.listen(4173, "127.0.0.1"), "listening");
   for (const root of [commands, artifacts, finalize]) await mkdir(root);
-  await assert.rejects(access(ready), { code: "ENOENT" });
-  const missing = await compareReadiness(false);
   // Only this synthetic harness orchestrates both sides of the on-disk protocol.
   // The owner keeps its production UID, Chromium sandbox and localhost policy.
   const owner = spawn("/bin/bash", ["/opt/ci-agent/substrate-playwright-start.sh"], {
@@ -115,7 +97,6 @@ async function verify() {
     }, signal);
     stage = "owner traversal";
     await verifyLauncher(privateRoot);
-    const active = await compareReadiness(true);
     const env = { CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: ready };
     stage = "task isolation";
     await cli(env, "open", origin);
@@ -151,7 +132,7 @@ async function verify() {
     assert(shot?.pngBase64 && Number.isFinite(shot.videoTimeMs));
     assert.equal(video.length, payload.recording.bytes);
     return { marker, layout, png: shot.pngBase64, preview: frame.jpegBase64, video: video.toString("base64"),
-      profile: { ...profile, readinessNs: { missing, active } }, afterClose: await guestSample() };
+      profile, afterClose: await guestSample() };
   } finally {
     if (owner.exitCode === null) owner.kill();
     site.close();

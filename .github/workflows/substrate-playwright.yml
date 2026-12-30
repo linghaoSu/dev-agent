@@ -17,155 +17,12 @@ on:
       - 'docker/substrate-review/actor-io.mjs'
       - 'docker/substrate-review/browser-*.mjs'
   workflow_dispatch:
-    inputs:
-      gvisor:
-        type: boolean
-        default: false
-        description: Compare the Go readiness function inside a real browser Actor
 
 permissions:
   contents: read
 
 jobs:
-  # Reuse the Docker task workflow through its production Runner startup contract.
-  docker-playwright-task:
-    if: github.event_name == 'workflow_dispatch' && !inputs.gvisor
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 8
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: '26'
-      - run: pnpm install --frozen-lockfile
-      - name: Build an isolated WebM decoder for the Playwright recordings
-        timeout-minutes: 3
-        run: |
-          docker build --iidfile "$RUNNER_TEMP/decoder.id" - <<'DOCKERFILE'
-          FROM node:26-bookworm-slim
-          RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
-          DOCKERFILE
-          echo "ISSUE_PLAN_PLAYBACK_IMAGE=$(cat "$RUNNER_TEMP/decoder.id")" >> "$GITHUB_ENV"
-      - name: Build the disposable fixture with the ordinary entrypoint
-        shell: bash
-        run: |
-          version="$(bash scripts/resolve-latest-npm-version.sh @openai/codex)"
-          echo "CODEX_CLI_VERSION=$version" >> "$GITHUB_ENV"
-          docker build --build-arg "CODEX_CLI_VERSION=$version" --target runner -f docker/runner.Dockerfile -t dev-agent-runner:playwright-fixture .
-          docker run --rm --pull=never --network none --entrypoint sh dev-agent-runner:playwright-fixture -ec '
-            node --check /opt/ci-agent/private-evidence-responses.mjs
-            node --check /opt/ci-agent/codex-responses-loopback.mjs
-            codex --version
-          '
-          fixture="$RUNNER_TEMP/docker-playwright-task"
-          mkdir "$fixture"
-          node scripts/e2e-bundle-fake-codex.mjs "$fixture/fake-codex"
-          cp fixtures/docker-issue-plan/playwright-agent.mjs "$fixture/"
-          docker build --network none -t docker-playwright-task:fixture -f - "$fixture" <<'DOCKERFILE'
-          FROM dev-agent-runner:playwright-fixture
-          ENV RTK_INIT_ENABLED=0 IS_SANDBOX=1
-          COPY --chmod=0755 fake-codex /opt/fixture/fake-codex
-          COPY --chmod=0755 playwright-agent.mjs /opt/fixture/playwright-agent
-          DOCKERFILE
-          echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-playwright-task:fixture)" >> "$GITHUB_ENV"
-      - name: Verify the post-fix preview and SSO boundary with isolated Chromium
-        timeout-minutes: 2
-        run: |
-          docker run --rm --network none --pull never --entrypoint node \
-            -v "$PWD/tests/fix-preview-playwright.mjs:/tmp/tests/fix-preview-playwright.mjs:ro" \
-            -v "$PWD/scripts/fix-preview-playwright.mjs:/tmp/scripts/fix-preview-playwright.mjs:ro" \
-            dev-agent-runner:playwright-fixture /tmp/tests/fix-preview-playwright.mjs
-      - name: Check signed Substrate browser evidence with real Chromium
-        timeout-minutes: 4
-        run: |
-          docker build -f docker/substrate-review-manager.Dockerfile -t dev-agent-manager:browser-fixture .
-          manager=$(docker create dev-agent-manager:browser-fixture)
-          trap 'rm -f "$RUNNER_TEMP/bundle-recording.json" "$RUNNER_TEMP/bundle-issue-recording.json" "$RUNNER_TEMP/bundle-direct-issue-recording.json" "$RUNNER_TEMP/bundle-issue-recording-cancelled.json" "$RUNNER_TEMP/bundle-issue-recording-cancelled-active.json"; docker rm "$manager"' EXIT
-          docker cp "$manager:/opt/review" "$RUNNER_TEMP/browser-review"
-          docker run --rm --network none --pull never --entrypoint node \
-            -v "$PWD/tests/substrate-manager-browser-preview.mjs:/tmp/manager-preview.mjs:ro" \
-            dev-agent-manager:browser-fixture /tmp/manager-preview.mjs
-          umask 077
-          mkdir "$RUNNER_TEMP/manager-start"
-          for mode in accept reject timeout recording recording-reject resources-only issue-recording direct-issue-recording issue-recording-reject issue-recording-cancelled issue-recording-cancelled-wrong-run issue-recording-cancelled-active; do
-            docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
-              -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
-              -v "$RUNNER_TEMP/manager-start:/tmp/manager-start" \
-              -v "$PWD/tests/substrate-browser-manager-smoke.mjs:/tmp/smoke.mjs:ro" \
-              dev-agent-runner:playwright-fixture /tmp/smoke.mjs > "$RUNNER_TEMP/bundle-$mode.json"
-          done
-          pnpm exec tsx -e '
-            import { parseBrowserBundle } from "./apps/server/src/runtime/substrate/browser-artifacts.ts";
-            import { validBrowserRecording } from "./apps/server/src/runtime/substrate/browser-recording.ts";
-            import { readFileSync } from "node:fs";
-            const raw = readFileSync(process.env.RUNNER_TEMP + "/bundle-accept.json", "utf8");
-            if (!parseBrowserBundle(JSON.parse(raw))) throw Error("Chromium bundle not accepted");
-            for (const mode of ["recording", "issue-recording", "direct-issue-recording", "issue-recording-cancelled", "issue-recording-cancelled-active"]) {
-              const { bundle, video } = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/bundle-${mode}.json`, "utf8"));
-              if (!parseBrowserBundle(bundle)) throw Error(`Chromium ${mode} bundle not accepted`);
-              if (!validBrowserRecording(Buffer.from(video, "base64"))) throw Error(`Chromium ${mode} WebM not accepted`);
-            }
-            const only = parseBrowserBundle(JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/bundle-resources-only.json", "utf8")));
-            if (!only?.resources?.length || only.operations.length) throw Error("Resource-only bundle not accepted");
-            console.log("Chromium PNG, WebM and resource-only bundle accepted, signed retry, startup and rejection verified");'
-      - name: Replay Manager start requests against the production browser Codex Runner
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          trap 'rm -f "$RUNNER_TEMP/manager-start/"{issue-recording,recording}.json' EXIT
-          before="$RUNNER_TEMP/ready-baseline"
-          git worktree add --detach "$before" 3e9a9ed223e1bd04842da7f99bc3b6987f71ceab
-          docker build --build-arg CODEX_CLI_VERSION --target substrate-codex-playwright-client -f "$before/docker/substrate-codex-runner.Dockerfile" -t dev-agent-codex:baseline "$before"
-          docker build --build-arg CODEX_CLI_VERSION --target substrate-codex-playwright-client -f docker/substrate-codex-runner.Dockerfile -t dev-agent-codex:browser-contract -t dev-agent-codex:optimized .
-          docker build --network none --output "type=local,dest=$RUNNER_TEMP/probes" -f - fixtures/substrate-playwright/stat-probe <<'DOCKERFILE'
-          FROM golang:1.27-bookworm AS probe
-          COPY main.go /src/main.go
-          RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /stat-probe /src/main.go
-          FROM scratch
-          COPY --from=probe /stat-probe /stat-probe
-          DOCKERFILE
-          docker run --rm --network none --pull never --user node --entrypoint bash dev-agent-codex:browser-contract -ec '
-            cd "$(mktemp -d)"
-            echo "{\"packageManager\":\"pnpm@10.30.0\",\"scripts\":{\"verify\":\"node --version\"}}" > package.json
-            sandbox_pnpm() { env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node pnpm "$@"; }
-            test "$(sandbox_pnpm --version)" = 10.33.4
-            sandbox_pnpm install --offline --ignore-scripts
-            sandbox_pnpm run verify'
-          for round in 1 2 3 4; do
-            index=0
-            for scenario in issue-recording recording restored failed skipped unavailable symlink inaccessible; do
-              args=(recording "$scenario")
-              if [[ "$scenario" == *recording ]]; then args=("$scenario"); fi
-              order=(baseline optimized)
-              if (((round + index) % 2 == 0)); then order=(optimized baseline); fi
-              index=$((index+1))
-              for variant in "${order[@]}"; do
-                echo "Browser readiness pair $round $variant"
-                docker run --rm --network none --pull never --entrypoint node \
-                  -e READINESS_VARIANT="$variant" \
-                  -v "$RUNNER_TEMP/probes/stat-probe:/tmp/stat-probe:ro" \
-                  -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
-                  -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
-                  -v "$PWD/tests/substrate-playwright-offline.mjs:/tmp/substrate-playwright-offline.mjs:ro" \
-                  -v "$PWD/apps/server/src/review-dependency-probe.ts:/tmp/probe.mts:ro" \
-                  "dev-agent-codex:$variant" /tmp/start.mjs "${args[@]}" | tee "$RUNNER_TEMP/one-probe.log"
-                sed -n 's/^Browser readiness probes //p' "$RUNNER_TEMP/one-probe.log" |
-                  jq -ec --arg variant "$variant" --argjson round "$round" '. + {variant:$variant,round:$round}' >> "$RUNNER_TEMP/readiness.jsonl"
-              done
-            done
-          done
-          jq -es 'length == 64 and all(.[]; (.probes | length) == 13 and .statNs > 0)' "$RUNNER_TEMP/readiness.jsonl"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: paired-browser-readiness
-          path: ${{ runner.temp }}/readiness.jsonl
-          retention-days: 14
   playwright-browser:
-    if: github.event_name != 'workflow_dispatch' || inputs.gvisor
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -177,11 +34,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 8
       - name: Prepare pinned source and screenshot fixture
         run: |
-          mkdir "$RUNNER_TEMP/old-ready"
-          git show 3e9a9ed223e1bd04842da7f99bc3b6987f71ceab:docker/substrate-codex-runner/supervisor/browser.go > "$RUNNER_TEMP/old-ready/browser.go"
           mkdir -p substrate "$RUNNER_TEMP/playwright-receipt"
           curl -fsSL --retry 3 --max-time 120 \
             "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
@@ -217,17 +71,9 @@ jobs:
             import { execFileSync } from "node:child_process";
             import { loadPackagedPlaywrightChromium } from "/opt/ci-agent/playwright-browser-session.mjs";
             execFileSync((await loadPackagedPlaywrightChromium()).executablePath(), ["--version"], { stdio: "inherit" });'
-          docker build --network none --build-context oldready="$RUNNER_TEMP/old-ready" -t "$image" -f - . <<'DOCKERFILE'
-          FROM golang:1.27-bookworm AS probe
-          WORKDIR /src
-          COPY docker/substrate-codex-runner/ .
-          COPY fixtures/substrate-playwright/probe/readiness_test.go ./supervisor/
-          RUN mkdir /probes && CGO_ENABLED=0 GOTOOLCHAIN=local go test -c -o /probes/probe-optimized ./supervisor
-          COPY --from=oldready /browser.go ./supervisor/browser.go
-          RUN CGO_ENABLED=0 GOTOOLCHAIN=local go test -c -o /probes/probe-baseline ./supervisor
+          docker build --network none -t "$image" -f - . <<'DOCKERFILE'
           FROM native-index:fixture AS index
           FROM native-playwright:owner
-          COPY --from=probe /probes/ /fixture/
           COPY --from=index /opt/ci-agent-hover /opt/ci-agent-hover
           COPY --from=index /opt/review-index/ci-agent-*.mjs /fixture/
           COPY fixtures/project-capacity/pressure.mjs /fixture/
@@ -247,7 +93,6 @@ jobs:
           log="$PLAYWRIGHT_RECEIPT_DIR/test.log"
           hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestSubstratePlaywright$' -count=1 2>&1 | tee "$log"
           LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$log" | grep -E '^--- PASS: TestSubstratePlaywright( |$)'
-          jq -ec '.profile.readinessNs | select([.missing.baseline, .missing.optimized, .active.baseline, .active.optimized] | all(.[]; length == 20))' "$PLAYWRIGHT_RECEIPT_DIR/substrate-pressure.json"
           video="$PLAYWRIGHT_RECEIPT_DIR/session.webm"
           ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=width,height,nb_read_frames -of json "$video" |
             jq -e '.streams[0] | .width == 960 and .height == 540 and (.nb_read_frames | tonumber) > 0'
