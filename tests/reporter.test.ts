@@ -863,6 +863,18 @@ describe("GitLabReporter", () => {
     },
   );
 
+  it.each(["dockerIssuePublication", "substrateIssueBranchPublication"])(
+    "does not suggest retrying a failed Issue after recording %s", publication => {
+      const task = baseTask({ trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", issue: { iid: 7 }, mergeRequest: undefined,
+        status: "FAILED", payload: { approvedPlan: { artifactId: "issue-v1", planHash: "b".repeat(64) },
+          [publication]: { headSha: "d".repeat(40) } } });
+      const note = formatGitLabTaskNote({ task, status: task.status, title: "Failed", taskUrl: "https://example.org/tasks/1" });
+      expect(note).toContain("核对目标分支和 Draft MR");
+      expect(note).toContain("/web/plans/issue-v1");
+      expect(note).not.toContain("/plan approve");
+    },
+  );
+
   it("does not substitute a different Issue archive when the approved version is missing", () => {
     const task = baseTask({ trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", issue: { iid: 7 }, mergeRequest: undefined,
       payload: { approvedPlan: { artifactId: "issue-v1" } } });
