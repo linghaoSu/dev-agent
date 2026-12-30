@@ -845,6 +845,31 @@ describe("GitLabReporter", () => {
     expect(JSON.stringify([note, visible])).not.toContain("token=secret");
   });
 
+  it.each(["PENDING", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"] as const)(
+    "keeps the approved Issue version in the status note and task detail on %s", status => {
+      const pin = { artifactId: "issue-v1", planHash: "b".repeat(64), publicSourceUrl: "https://example.org/source.md?token=fixture" };
+      const task = baseTask({ trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", issue: { iid: 7 }, mergeRequest: undefined,
+        status, payload: { approvedPlan: pin } });
+      const note = formatGitLabTaskNote({ task, status, title: status, taskUrl: "https://example.org/agent/?task=a" });
+      expect.soft(note).toContain("[已批准计划 · bbbbbbbb](https://example.org/agent/web/plans/issue-v1)");
+      expect(note).not.toContain("token=fixture");
+      if (status === "FAILED") expect(note).toContain("新评论发送 `/plan approve`");
+      const visible = taskForOperatorApi(task);
+      expect(visible.approvedMrPlan).toBeUndefined();
+      expect(visible).toMatchObject({ approvedIssuePlan: {
+        artifactId: pin.artifactId, planHash: pin.planHash, archivePath: "/web/plans/issue-v1",
+      } });
+    },
+  );
+
+  it("does not substitute a different Issue archive when the approved version is missing", () => {
+    const task = baseTask({ trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", issue: { iid: 7 }, mergeRequest: undefined,
+      payload: { approvedPlan: { artifactId: "issue-v1" } } });
+    const note = formatGitLabTaskNote({ task, status: "COMPLETED", title: "Done", taskUrl: "https://example.org/",
+      logs: [agentLog("system", "Plan archive ready: https://example.org/web/plans/other; annotation: https://example.org/web/plannotator/other", 1)] });
+    expect(note).not.toMatch(/已批准计划|\/web\/plans|\/web\/plannotator/);
+  });
+
   it("writes bounded failure and auth notes through the digest formatter", async () => {
     const calls: Array<{ projectId: number | string; mergeRequestIid: number; body: string }> = [];
     const reporter = new GitLabReporter(
