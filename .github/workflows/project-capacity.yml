@@ -11,12 +11,18 @@ on:
       - 'fixtures/docker-workspace/session-lifecycle.mts'
       - 'fixtures/docker-workspace/interactive-child.mjs'
   workflow_dispatch:
+    inputs:
+      auth-source:
+        description: Check first-call credential selection in two projects on Docker and gVisor
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   admission:
+    if: ${{ !inputs.auth-source }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     services: &queue-services
@@ -120,6 +126,10 @@ jobs:
       - *pnpm
       - *node
       - *prepare
+      - name: Verify first-call account and project selection in Docker
+        if: inputs.auth-source
+        env: *queue-env
+        run: bash fixtures/docker-private-evidence/paired.sh docker
       - name: Prepare independent stores and pinned Substrate v1.1.0
         env: *queue-env
         run: |
@@ -145,9 +155,22 @@ jobs:
           go run ./cmd/ate-setup --kind deploy ate-system
           go run ./cmd/ate-setup --kind deploy demo counter
       - name: Verify admission, cancellation, handoff and replay in both sandboxes
+        if: ${{ !inputs.auth-source }}
         timeout-minutes: 15
         env: *queue-env
         run: bash fixtures/project-capacity/exercise.sh
+      - name: Verify the same first calls and signed results in gVisor
+        if: inputs.auth-source
+        timeout-minutes: 15
+        env: *queue-env
+        run: bash fixtures/docker-private-evidence/paired.sh substrate
+      - name: Check credential and private question regressions
+        if: inputs.auth-source
+        env:
+          WEBTTY_TEST_CHROMIUM: /usr/bin/google-chrome
+        run: |
+          pnpm exec vitest run tests/settings-effective-api.test.ts tests/credential-bindings.test.ts tests/project-connect-readiness-browser.test.ts tests/substrate-question-access.test.ts tests/substrate-question-intake.test.ts tests/ui-review-view-private-questions.test.ts tests/module-boundary.test.ts
+          pnpm exec tsc --noEmit
       - name: Remove temporary identity, cluster and registry
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate
