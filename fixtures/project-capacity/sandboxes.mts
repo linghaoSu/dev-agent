@@ -1,0 +1,141 @@
+// One immutable guest image, one observed sandbox lifetime per Worker dispatch.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import * as http from "node:http";
+import * as https from "node:https";
+import { json } from "node:stream/consumers";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+import type { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
+import { PrismaActorRunStore } from "../../apps/server/src/runtime/substrate/actor-run-store.ts";
+import { SubstrateActorService } from "../../apps/server/src/runtime/substrate/actor-service.ts";
+import { SubstrateControlClient } from "../../packages/runner/src/substrate/control.ts";
+import type { GuestResult } from "./workload.ts";
+
+export const limits = { cpuMillicores: "500", memoryBytes: "536870912" };
+type Work = { taskId: string; rounds: number; output: GuestResult };
+type Endpoint = { port: number; target?: string; tls?: Pick<https.RequestOptions, "cert" | "key" | "ca" | "servername"> };
+
+async function guest({ port, tls, target }: Endpoint, taskId: string, kind: "ask" | "review") {
+  function call(path: string): Promise<Work> {
+    const request = tls ? https.request : http.request;
+    return new Promise((resolve, reject) => {
+      const req = request({ ...tls, host: "127.0.0.1", port, agent: false, path, method: "POST",
+        headers: target ? { "ate-target-actor": target } : {}, signal: AbortSignal.timeout(8000) }, response => {
+        if (response.statusCode !== 200) {
+          response.resume();
+          reject(new Error("Guest " + path + " returned " + response.statusCode));
+          return;
+        }
+        json(response).then(value => resolve(value as Work), reject);
+      });
+      req.on("error", reject).end();
+    });
+  }
+  // A new Docker port or native router assignment can precede the listener.
+  // Only retry /ready. Each workload receives exactly one start.
+  const deadline = AbortSignal.timeout(45_000);
+  for (;;) {
+    try { await call("/ready"); break; }
+    catch (error) {
+      if (deadline.aborted) throw error;
+      await sleep(250);
+    }
+  }
+  const first = await call("/start/" + taskId + "/" + kind);
+  assert.equal(first.taskId, taskId);
+  assert.equal("markdown" in first.output, kind === "ask");
+  return async (cancel: boolean) => {
+    const result = await call(cancel ? "/progress" : "/finish");
+    assert.equal(result.taskId, taskId);
+    assert(result.rounds >= first.rounds);
+    if (cancel) assert(result.rounds > first.rounds, "expected a live workload at cancellation");
+    return result;
+  };
+}
+
+const exec = promisify(execFile);
+const docker = async (...args: string[]) => (await exec("docker", args, { timeout: 45_000 })).stdout.trim();
+
+export async function sandboxes(backend: "docker" | "substrate", db: PrismaClient, image: string) {
+  assert.match(image, /^localhost:5001\/fixture\/capacity@sha256:[a-f0-9]{64}$/);
+  if (backend === "docker") return {
+    async open(taskId: string, kind: "ask" | "review", _head: string) {
+      const uid = await docker("run", "--detach", "--pull=never", "--label", "capacity-run=" + process.env.GITHUB_RUN_ID,
+        "--cpus=0.5", "--memory=512m", "--memory-swap=512m", "-p", "127.0.0.1::80", image);
+      const remove = async () => {
+        await docker("rm", "-f", uid);
+        assert.equal(await docker("ps", "-aq", "--filter", "id=" + uid), "");
+      };
+      try {
+        const [container] = JSON.parse(await docker("inspect", uid));
+        assert.equal(container.State.Running, true);
+        assert.equal(container.HostConfig.NanoCpus, Number(limits.cpuMillicores) * 1e6);
+        assert.equal(container.HostConfig.Memory, Number(limits.memoryBytes));
+        const port = Number(container.NetworkSettings.Ports["80/tcp"][0].HostPort);
+        return { uid, read: await guest({ port }, taskId, kind), remove };
+      } catch (error) { await remove(); throw error; }
+    },
+    async close() {},
+  };
+
+  const dir = process.env.RUNNER_TEMP + "/tool-identity";
+  const tls = { ca: await readFile(dir + "/ca.pem"), cert: await readFile(dir + "/client.pem"),
+    key: await readFile(dir + "/client.key"), servername: "atenet-router.ate-system.svc" };
+  const control = new SubstrateControlClient({ address: "127.0.0.1:17443", authority: "api.ate-system.svc",
+    tokenFile: dir + "/token", caFile: dir + "/ca.pem" });
+  const actors = new SubstrateActorService(new PrismaActorRunStore(db), control);
+  const template = { atespace: "ate-demo-counter", name: "capacity-" + randomUUID() };
+  async function close() {
+    const signal = AbortSignal.timeout(60_000);
+    try {
+      const current = await control.getActorTemplate(template, signal);
+      if (current) await control.deleteActorTemplate(current.metadata, signal);
+      while (await control.getActorTemplate(template, signal)) await sleep(250, undefined, { signal });
+    } finally { control.close(); }
+  }
+  try {
+    await control.createActorTemplate({
+      metadata: template, workerSelector: { matchLabels: { workload: "counter" } }, resources: { limits },
+      snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
+      containers: [{ name: "worker", image, command: ["/usr/local/bin/node"], args: ["/guest.mjs"],
+        securityContext: { runAsUser: 0, runAsGroup: 0, capabilities: { add: ["NET_BIND_SERVICE"] } } }],
+    });
+    const live = await control.getActorTemplate(template);
+    assert.equal(live?.resources?.limits.cpuMillicores, limits.cpuMillicores);
+    assert.equal(live?.resources?.limits.memoryBytes, limits.memoryBytes);
+    assert.equal(live?.containers[0]?.image, image);
+  } catch (error) { await close(); throw error; }
+  return {
+    close,
+    async open(taskId: string, kind: "ask" | "review", targetSha: string) {
+      const plan = { taskId, runId: randomUUID(), targetSha, rules: [], atespace: template.atespace,
+        actorTemplate: template, templateVersion: image.split("@sha256:")[1]! };
+      const remove = async () => {
+        const signal = AbortSignal.timeout(60_000);
+        const run = await actors.cleanup(plan.runId, signal);
+        if (!run) return;
+        while (await control.getActor(run.actor, signal)) await sleep(250, undefined, { signal });
+        assert.equal((await actors.cleanup(plan.runId, signal))?.progress.state, "released");
+      };
+      try {
+        const signal = AbortSignal.timeout(90_000);
+        let run = await actors.start(plan, signal);
+        while (run.progress.state === "starting") {
+          await sleep(250, undefined, { signal });
+          run = await actors.start(plan, signal);
+        }
+        assert.equal(run.progress.state, "running");
+        const actor = await control.getActor(run.actor, signal);
+        assert(actor?.metadata.uid && actor.metadata.uid === run.progress.actorUid);
+        assert.equal(actor.actorTemplate.name, template.name);
+        assert.equal(actor.status.state, 2);
+        assert(actor.status.workerAssignment?.workerPodUid);
+        const target = run.actor.atespace + "/" + run.actor.name;
+        return { uid: actor.metadata.uid, read: await guest({ port: 18443, tls, target }, taskId, kind), remove };
+      } catch (error) { await remove(); throw error; }
+    },
+  };
+}
