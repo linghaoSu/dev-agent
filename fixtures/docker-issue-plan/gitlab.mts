@@ -31,6 +31,7 @@ export async function startIssueGitLab(
   bindHost = "127.0.0.1",
   rebaseMode: boolean | "fork" | "stale-fork" | "commits" = false,
   issueIid = 7,
+  secure = false,
 ) {
   const rebase = Boolean(rebaseMode);
   const staleFork = rebaseMode === "stale-fork";
@@ -95,7 +96,7 @@ export async function startIssueGitLab(
         default_branch: "main", web_url: `${origin}/synthetic/project`, http_url_to_repo: origin + route };
       const sourceProject = { ...project, id: sourceProjectId, name: "fork", path_with_namespace: sourceProjectPath,
         web_url: `${origin}/${sourceProjectPath}`, http_url_to_repo: origin + sourceRoute };
-      const issue = { id: issueIid, iid: issueIid, project_id: 1, title: "E2E issue retry scenario",
+      const issue = { id: issueIid, iid: issueIid, project_id: 1, title: "E2E issue retry scenario", updated_at: "2026-01-01T00:00:00Z",
         description: "Synthetic Issue", state: "opened", web_url: `${project.web_url}/-/issues/${issueIid}` };
       if (request.method === "GET") {
         if (!includeMergeRequest && url.pathname.startsWith(`${path}/repository/branches/`)) {
@@ -108,6 +109,18 @@ export async function startIssueGitLab(
           }
         }
         if (!includeMergeRequest && url.pathname === `${path}/merge_requests`) issueEvents.push("read-draft");
+        if (!includeMergeRequest && drafts.length) {
+          const draft = drafts[0]!;
+          const sha = String(draft.sha);
+          if (url.pathname === mrPath) return json(reply, { ...draft, state: "opened" });
+          if (url.pathname === `${path}/repository/commits/${sha}`) {
+            return json(reply, { id: sha, parent_ids: git("--git-dir", bare, "show", "-s", "--format=%P", sha).split(" ") });
+          }
+          if (url.pathname === `${path}/repository/compare` && url.searchParams.get("from") === base && url.searchParams.get("to") === sha) {
+            const files = git("--git-dir", bare, "diff", "--name-only", base, sha).split("\n").filter(Boolean);
+            return json(reply, { diffs: files.map(file => ({ old_path: file, new_path: file })) });
+          }
+        }
         const supplied: Record<string, unknown> = {
           [path]: project,
           [`${path}/issues/${issueIid}`]: issue,
@@ -212,7 +225,7 @@ export async function startIssueGitLab(
       reply.writeHead(500).end();
     }
   };
-  const tls = rebaseMode === "commits" ? await commitsTls(root) : undefined;
+  const tls = secure || rebaseMode === "commits" ? await commitsTls(root) : undefined;
   const server = tls ? createSecureServer(tls.options, handle) : createServer(handle);
   server.listen(0, bindHost);
   await once(server, "listening");

@@ -18,11 +18,11 @@ export const limits = { cpuMillicores: "500", memoryBytes: "536870912" };
 type Work = { taskId: string; rounds: number; output: GuestResult };
 type Endpoint = { port: number; target?: string; router?: https.Agent };
 
-async function guest({ port, router, target }: Endpoint, taskId: string, kind: "ask" | "review") {
+export async function guest({ port, router, target }: Endpoint, taskId: string, kind: "ask" | "review" | "issue", body?: string) {
   const deadline = AbortSignal.timeout(45_000);
   async function call(path: string): Promise<Work> {
     const request = router ? https.request : http.request;
-    const timeout = AbortSignal.timeout(8000);
+    const timeout = AbortSignal.timeout(kind === "issue" && path === "/finish" ? 90_000 : 8000);
     const signal = path === "/ready" ? AbortSignal.any([timeout, deadline]) : timeout;
     let sent = false;
     for (let attempt = 0; ; attempt++) {
@@ -43,7 +43,7 @@ async function guest({ port, router, target }: Endpoint, taskId: string, kind: "
           const send = () => {
             if (req.destroyed || signal.aborted) return;
             sent = true;
-            req.end();
+            req.end(path.startsWith("/start/") ? body : undefined);
           };
           if (!router) send();
           else req.once("socket", socket => {
@@ -83,7 +83,7 @@ const exec = promisify(execFile);
 const docker = async (...args: string[]) => (await exec("docker", args, { timeout: 45_000 })).stdout.trim();
 
 export async function sandboxes(backend: "docker" | "substrate", db: PrismaClient, image: string) {
-  assert.match(image, /^localhost:5001\/fixture\/capacity@sha256:[a-f0-9]{64}$/);
+  assert.match(image, /^localhost:5001\/fixture\/(?:capacity|issue)@sha256:[a-f0-9]{64}$/);
   if (backend === "docker") return {
     async open(taskId: string, kind: "ask" | "review", _head: string) {
       const uid = await docker("run", "--detach", "--pull=never", "--label", "capacity-run=" + process.env.GITHUB_RUN_ID,
@@ -124,7 +124,9 @@ export async function sandboxes(backend: "docker" | "substrate", db: PrismaClien
       metadata: template, workerSelector: { matchLabels: { workload: "counter" } }, resources: { limits },
       snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
       containers: [{ name: "worker", image, command: ["/usr/local/bin/node"], args: ["/guest.mjs"],
-        securityContext: { runAsUser: 0, runAsGroup: 0, capabilities: { add: ["NET_BIND_SERVICE"] } } }],
+        securityContext: { runAsUser: 0, runAsGroup: 0, capabilities: { add: image.includes("/issue@")
+          ? ["NET_BIND_SERVICE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID"]
+          : ["NET_BIND_SERVICE"] } } }],
     });
     const live = await control.getActorTemplate(template);
     assert.equal(live?.resources?.limits.cpuMillicores, limits.cpuMillicores);
@@ -132,7 +134,7 @@ export async function sandboxes(backend: "docker" | "substrate", db: PrismaClien
     assert.equal(live?.containers[0]?.image, image);
   } catch (error) { await close(); throw error; }
   return {
-    close,
+    close, template, actors, control, router,
     async open(taskId: string, kind: "ask" | "review", targetSha: string) {
       const plan = { taskId, runId: randomUUID(), targetSha, rules: [], atespace: template.atespace,
         actorTemplate: template, templateVersion: image.split("@sha256:")[1]! };
