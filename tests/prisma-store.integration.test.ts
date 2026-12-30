@@ -15,7 +15,7 @@ import { loadConfig } from "../apps/server/src/config.ts";
 import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
 import { moduleRetryReviewStore } from "../apps/server/src/modules/index.ts";
 import { waitForReviewStore } from "../apps/server/src/runtime/substrate/review-store-consumer.ts";
-import type { ReviewStoreRecipe } from "../apps/server/src/runtime/substrate/review-store-runtime.ts";
+import { reviewStoreFor, type ReviewStoreRecipe } from "../apps/server/src/runtime/substrate/review-store-runtime.ts";
 import { createReviewViewHoverPrewarmTask, ensureReviewViewHoverTask } from "../apps/server/src/modules/review-view/hover-task.ts";
 import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { fileReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-store.ts";
@@ -1294,7 +1294,7 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.stagedInput(task.id, "owner", task.id)).toBeUndefined();
   });
 
-  it("binds the explicit AGY Issue plan to its native OAuth account and original project grant", async () => {
+  it.each(["revoked", "metered"])("binds the explicit AGY Issue plan to its native OAuth account and original project grant (%s)", async scenario => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const receipts = new SubstrateReviewReceipts(db);
@@ -1309,8 +1309,9 @@ describePrisma("Substrate review intake receipts", () => {
     const payload = { runnerSubstrateReview: true, substrateIssueBranch: "main", providerRequest: { agent },
       providerResolved: { actual: "custom", gateway: "agy-native-oauth", model: "agy-default",
         credentialId: credential.id, addonBindingId: grant.id } };
+    const triggerActor = { gitlabUserId: 42, username: "alice" };
     const task = await tasks.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent, command: { kind: "issue-plan", agent },
-      project, headSha, issue: { iid: 9, title: "Plan export" }, payload });
+      project, headSha, issue: { iid: 9, title: "Plan export" }, triggerActor, payload });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
     expect(await receipts.stageInput(task.id, "owner", task.id, { targetSha: headSha, baseSha: headSha, targetBranch: "main",
       prompt: "Write an Issue plan", repositoryUrl: "https://git.example.test/sample/project.git",
@@ -1319,7 +1320,7 @@ describePrisma("Substrate review intake receipts", () => {
     await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: headSha, planHash: "test", templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "review-template" } });
     await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
-    const { publicKey } = generateKeyPairSync("ed25519");
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     expect(await receipts.bindManagerKey(task.id, actor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
     const binding = () => receipts.modelBinding(actor, project, "agy-native-oauth");
     expect(await binding()).toMatchObject({ taskId: task.id, agentAddon: agent, credentialId: credential.id, model: "agy-default" });
@@ -1328,8 +1329,28 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await binding()).toBeUndefined();
     await tasks.updateTask(task.id, { payload });
     expect(await binding()).toBeDefined();
-    await tasks.deleteCredentialBinding(grant.id);
-    expect(await binding()).toBeUndefined();
+    if (scenario === "revoked") {
+      await tasks.deleteCredentialBinding(grant.id);
+      expect(await binding()).toBeUndefined();
+      return;
+    }
+    const usage = { input_tokens: 252, cached_input_tokens: 24, output_tokens: 58 };
+    const result = { targetSha: headSha, status: "planned", markdown: "# Issue plan",
+      activity: { steps: [], usage } } satisfies SubstrateReviewResult;
+    const rawBody = Buffer.from(JSON.stringify(result));
+    const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${actor.uid}\n`);
+    const signature = sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]), privateKey).toString("base64url");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await receipts.recordResult(task.id, actor, result, { rawBody, signature })).toBe("accepted");
+    }
+    expect(await receipts.result(task.id, task.id)).toEqual(result);
+    // The signed receipt supplies the counters, while the Worker owns the only usage frame.
+    expect(parseAgentTokenUsage(await tasks.getLogs(task.id)).samples).toEqual([]);
+    await tasks.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", usage, thread_id: task.id }));
+    expect(parseAgentTokenUsage(await tasks.getLogs(task.id)).total.totalTokens).toBe(310);
+    const ledger = await tasks.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z", { credentialId: credential.id });
+    expect(ledger).toMatchObject([{ taskId: task.id, agent, credentialId: credential.id, usageActorGitlabUserId: triggerActor.gitlabUserId,
+      inputTokens: 252, cachedInputTokens: 24, outputTokens: 58, totalTokens: 310 }]);
   });
 
   it.each(["ISSUE_ASSIGNED_PLAN", "ISSUE_PLAN_REVISED"] as const)("requires the pinned Issue and branch claim for %s", async trigger => {
@@ -5955,6 +5976,61 @@ describePrisma("Substrate early view dependency prewarm", () => {
     expect(await tasks.getTask(enqueue.mock.calls[0]![0])).toMatchObject({ payload: { reviewViewHover: {
       reviewTaskId: review.id, prewarm: { baseSha, startSha, reviewStoreOnly: true } } } });
     await expect(receipts.reviewStoreRetryAfter(claim, review)).resolves.toBeUndefined();
+  });
+
+  it("publishes separate browser stores for identical refs across MRs and reopens, and reuses each within its generation", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db), runs = new PrismaActorRunStore(db);
+    const origin = "https://git.example.test", project = { id: 115, pathWithNamespace: "sample/visual" };
+    const receipts = new SubstrateViewPrewarmReceipts(db, origin), cache = new SubstrateHoverPreparedCache(db);
+    const pin = (name: string, digest: string) => "registry.test/" + name + "@sha256:" + digest.repeat(64);
+    const common = { project, workerSelector: { pool: "test" }, resources: { cpuMillicores: 1000, memoryBytes: 1073741824 } };
+    const recipe = (task: Task) => reviewStoreFor(task, { ...common, reviewOrigin: "https://review.example.test",
+      images: { codex: pin("codex", "1"), checkout: pin("checkout", "2"), manager: pin("manager", "3") },
+      model: { provider: "codex-native-oauth" }, playwright: { image: pin("browser", "4"), codexImage: pin("browser-codex", "5"),
+        previewOrigin: "http://127.0.0.1:4173", preparedVueStore: true } }, { ...common, language: "vue",
+      viewHoverOrigin: "https://review.example.test", gitlabReadCredentialUri: "ate-secret://provider/example/read",
+      vueRegistry: "https://packages.example.test", durableVueCache: { preparerDigest: "f".repeat(64) },
+      image: pin("dev-agent-substrate-vue-hover-durable", "6") }, "ci", origin)!;
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+    const dependencyDigest = "d".repeat(64), templateUid = randomUUID();
+    const live = { status: "RUNNING" as const, runOwner: "worker", runClaimUntil: "2100-01-01T00:00:00Z" };
+    for (const [iid, generation] of [[3, 1], [4, 1], [4, 2]] as const) {
+      const lifecycle = { projectId: project.id, mergeRequestIid: iid, headSha, containerId: "", workspacePath: "" };
+      if (generation === 2) await tasks.upsertMergeRequestLifecycle({ ...lifecycle, status: "CLOSED", generation: 1 });
+      await tasks.upsertMergeRequestLifecycle({ ...lifecycle, status: "OPEN", generation });
+      const source = { project, agent: "codex" as const, generation, headSha, mergeRequest: { iid, sourceBranch: "topic", targetBranch: "main" } };
+      const review = async () => {
+        const row = await tasks.createTask({ ...source, trigger: "SLASH_REVIEW", dedupeSuffix: randomUUID(),
+          payload: { runnerSubstrateReview: true, substrateVisualVerification: "enabled",
+            providerResolved: { actual: "custom", gateway: "codex-native-oauth", model: "fixture", credentialId: "fixture" } } });
+        return tasks.updateTask(row.id, live);
+      };
+      const parent = await review();
+      const producer = await tasks.createTask({ ...source, trigger: "MR_REVIEW_VIEW_HOVER", dedupeSuffix: "prewarm",
+        payload: { reviewViewHover: { reviewTaskId: parent.id, prewarm: { baseSha, startSha, reviewStoreOnly: true } } } });
+      await tasks.updateTask(producer.id, live);
+      const claim = { taskId: producer.id, runOwner: live.runOwner };
+      const input = { language: "vue" as const, baseSha, startSha, headSha };
+      const { runId } = (await receipts.stage(claim, { ...input, budgetMs: 30_000, repositoryUrl: origin + "/sample/visual.git" }, "reviewVue"))!;
+      const actor = { atespace: "ci", name: "store-" + iid + "-" + generation, uid: randomUUID() };
+      const { imageDigest, preparerDigest, networkDigest, template, templateVersion } = recipe(parent);
+      await runs.reserve({ runId, taskId: producer.id, actor, targetSha: headSha, actorTemplate: template.metadata, templateVersion, planHash: "test" });
+      await runs.compareAndSet(runId, 0, { state: "running", actorUid: actor.uid });
+      await expect(receipts.record(actor, runId, { headSha, baseSha, startSha, status: "prewarmed", preparedRoots: 1, dependencyDigest })).resolves.toBe("accepted");
+      const scope = { ...input, projectId: project.id, projectPath: project.pathWithNamespace, dependencyDigest, imageDigest, preparerDigest, networkDigest };
+      const intent = await cache.reserve({ key: hoverPreparedCacheKey(scope), atespace: actor.atespace, sourceRunId: runId,
+        sourceActorName: actor.name, sourceActorUid: actor.uid, templateUid, expiresAt: new Date("2099-01-01T00:00:00Z") });
+      expect(intent?.sourceRunId).toBe(runId);
+      const metadata = { atespace: actor.atespace, name: intent!.tagName, uid: randomUUID(), version: "1" };
+      await expect(cache.recordReadyForClaim({ ...claim, runId, scope }, actor.uid, { metadata, sourceActor: actor, scope: 1,
+        status: { actorTemplateUid: templateUid, snapshot: { uuid: randomUUID(), generation: 1, owner: 2, fidelity: 1, durableSnapshot: { state: 2 } } },
+      })).resolves.toBe(true);
+      await tasks.updateTask(producer.id, { status: "COMPLETED" });
+      const rerun = await review();
+      await expect(waitForReviewStore({ receipts, cache, recipe }, recipe(rerun), rerun,
+        { runOwner: live.runOwner, baseSha, startSha }, templateUid, new AbortController().signal)).resolves.toMatchObject({ uid: metadata.uid });
+    }
   });
 
   it("binds the pre-view receipt to the source review and exact live pin across claims", async () => {

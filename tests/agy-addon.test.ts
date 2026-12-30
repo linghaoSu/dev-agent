@@ -167,6 +167,7 @@ it.each(["Docker key", "Docker OAuth", "Substrate key", "Substrate OAuth"])(
       expect(JSON.parse(child.stdout)).toEqual({
         type: "result", subtype: "success", is_error: false,
         result: content === "JSON plan" ? JSON.stringify({ plan }) : plan,
+        ...(account && content === "JSON plan" && { usage: { input_tokens: 252, cached_input_tokens: 24, output_tokens: 58 } }),
       });
     }
     expect(existsSync(join(workspace, "invocation.json"))).toBe(false);

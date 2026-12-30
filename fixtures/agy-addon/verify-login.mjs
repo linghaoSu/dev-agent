@@ -57,7 +57,9 @@ try {
     child.stdin.end("Plan how to fix sum.js without making changes.");
     const [code] = await once(child, "close");
     assert.equal(code, 0);
-    assert.equal(JSON.parse(output).result.trim(), plan);
+    const result = JSON.parse(output);
+    assert.equal(result.result.trim(), plan);
+    assert.deepEqual(result.usage, { input_tokens: 252, cached_input_tokens: 24, output_tokens: 58 });
     assert.equal(state.claims, native ? 1 : 0);
     assert.equal(state.reads, native ? 2 : 1);
     if (cluster) process.stdout.write(output);

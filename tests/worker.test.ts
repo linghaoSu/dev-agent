@@ -239,7 +239,7 @@ describe("Worker", () => {
   });
 
   it.each([
-    "docker", "substrate", "reclaimed", "key", "docker-cancel", "substrate-cancel",
+    "docker", "substrate", "reclaimed", "key", "docker-cancel", "substrate-cancel", "docker-unmetered", "substrate-unmetered",
   ] as const)("runs an explicit read-only AGY Issue plan with an account (%s)", async backend => {
     const root = await mkdtemp(path.join(tmpdir(), "agy-issue-"));
     const artifactDir = path.join(root, "plans");
@@ -258,17 +258,22 @@ describe("Worker", () => {
       const triggerActor = { gitlabUserId: 42, username: "alice" };
       const task = await store.createTask({ ...createStatusInput(), agent, issue, trigger: "ISSUE_ASSIGNED_PLAN", triggerActor,
         command: { kind: "issue-plan", agent, instruction: "Check delimiters" }, payload: { providerRequest: { agent } } });
+      const usage = backend.endsWith("-unmetered") || backend === "key" ? undefined
+        : { input_tokens: 252, cached_input_tokens: 24, output_tokens: 58 };
       if (backend === "reclaimed") {
         await store.updateTask(task.id, { status: "RUNNING", workerPhase: "EXECUTING", headSha,
           runOwner: "expired-worker", runClaimUntil: new Date(0).toISOString(),
           payload: { providerRequest: { agent }, runnerSubstrateReview: true, substrateIssueBranch: "main",
             providerResolved: { actual: "custom", gateway: "agy-native-oauth", model: "agy-default", credentialId,
               addonBindingId: binding.id } } });
+        // The previous Worker wrote the usage frame before losing its claim.
+        await store.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", usage, thread_id: task.id }));
       }
       const markdown = "# Issue Plan\n\nVerify CSV export against the fixture data.";
-      const dispatch = vi.fn<SubstrateReviewDispatcher["dispatch"]>(async () => ({ status: "planned", targetSha: headSha, markdown }));
+      const dispatch = vi.fn<SubstrateReviewDispatcher["dispatch"]>(async () => ({ status: "planned", targetSha: headSha, markdown,
+        ...(usage && { activity: { steps: [], usage } }) }));
       const executePrompt = vi.fn(async (_options: unknown, events: RunnerEvents) => {
-        events.onStdout(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: markdown }) + "\n");
+        events.onStdout(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: markdown, usage }) + "\n");
         return 0;
       });
       const workspacePath = path.join(root, "checkout");
@@ -311,6 +316,12 @@ describe("Worker", () => {
       const plan = await store.getIssuePlanArtifactForTask(task.id);
       expect(dispatch).toHaveBeenCalledTimes(native ? 1 : 0);
       expect(executePrompt).toHaveBeenCalledTimes(backend.startsWith("docker") ? 1 : 0);
+      const ledger = await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z", { credentialId });
+      expect(ledger).toMatchObject(usage ? [{ agent, taskId: task.id, credentialId, usageActorGitlabUserId: triggerActor.gitlabUserId,
+        inputTokens: 252, cachedInputTokens: 24, outputTokens: 58, totalTokens: 310 }] : []);
+      const logs = await store.getLogs(task.id);
+      expect(parseAgentTokenUsage(logs).samples).toHaveLength(usage ? 1 : 0);
+      if (native) expect(logs.filter(log => log.stream === "stdout" && log.message.includes('"turn.completed"'))).toHaveLength(usage ? 1 : 0);
       if (cancelAtPublication) {
         expect(saved.status, saved.errorMessage).toBe("CANCELLED");
         expect(prepareIssue).toHaveBeenCalledTimes(native ? 0 : 1);
@@ -336,7 +347,7 @@ describe("Worker", () => {
       // A reclaimed run uses its existing provider stamp without recording another launch.
       expect(launches).toMatchObject(backend === "reclaimed" ? [] :
         [{ credentialId, actor: triggerActor, taskId: task.id, issueIid: issue.iid }]);
-      if (backend === "docker") {
+      if (!native) {
         expect(executePrompt.mock.calls[0]![0]).toMatchObject({ workspaceReadOnly: true, env: { DEV_AGENT_AGY_ISSUE_PLAN: "1" } });
       } else {
         expect(prepareIssue).not.toHaveBeenCalled();

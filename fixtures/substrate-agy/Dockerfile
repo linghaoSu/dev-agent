@@ -15,6 +15,7 @@ COPY fixtures/agy-addon/verify-login.mjs /fixture/
 ENTRYPOINT ["/usr/local/bin/dev-agent-addon"]
 
 FROM fixture AS substrate
+COPY docker/substrate-review/review-activity.mjs /fixture/
 COPY --from=agy-fixture:supervisor /out/ci-agent-runner /usr/local/bin/ci-agent-runner
 COPY fixtures/docker-coding-agent-addon/verify-substrate.mjs fixtures/substrate-agy/guest.mjs /fixture/
 RUN command -v openssl && test -x /usr/local/bin/ci-agent-claude-review
