@@ -856,6 +856,7 @@ describe("GitLabReporter", () => {
       if (status === "FAILED") expect(note).toContain("新评论发送 `/plan approve`");
       const visible = taskForOperatorApi(task);
       expect(visible.approvedMrPlan).toBeUndefined();
+      expect(JSON.stringify(visible)).not.toContain("token=fixture");
       expect(visible).toMatchObject({ approvedIssuePlan: {
         artifactId: pin.artifactId, planHash: pin.planHash, archivePath: "/web/plans/issue-v1",
       } });

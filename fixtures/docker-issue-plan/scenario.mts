@@ -724,7 +724,7 @@ async function queueMergeRequestNote(note: string) {
   return queued.taskId;
 }
 
-async function assertIssueImplementationCleanup(task: Task, fileName: string) {
+async function assertIssueImplementationCleanup(task: Task, fileName: string, approved: { id: string; planHash: string }) {
   assert(task.workspacePath);
   const filePath = join(task.workspacePath, fileName);
   step = "verify-implementation-workspace-discard";
@@ -735,7 +735,8 @@ async function assertIssueImplementationCleanup(task: Task, fileName: string) {
   assert.equal(reported.reportStatus, "REPORTED");
   const note = git.notes.find(note => String(note.id) === reported.statusNoteId);
   assert(note?.body.includes(task.id) && note.body.includes(`- 状态: \`${task.status}\``));
-  console.log(`Ordinary Docker Issue implementation ${task.status} discarded its workspace and reported on its original note`);
+  assert(note.body.includes(`[已批准计划 · ${approved.planHash.slice(0, 8)}](${config.publicBaseUrl}/web/plans/${approved.id})`));
+  console.log(`Ordinary Docker Issue implementation ${task.status} discarded its workspace and reported on its original note with the approved version`);
 }
 
 async function verifyIssuePlan() {
@@ -812,12 +813,12 @@ async function verifyIssuePlan() {
     if (playwright && !expectedFailure) await logBrowserOutcome(failed, true);
     assert(expectedFailure);
     assert.deepEqual(git.drafts, []);
-    if (observeIssuePlanWorkspace) await assertIssueImplementationCleanup(failed, ".failed-issue-implementation");
+    if (observeIssuePlanWorkspace) await assertIssueImplementationCleanup(failed, ".failed-issue-implementation", secondArtifact);
     step = "retry-approval";
     const retry = await command("/plan approve", 104, "COMPLETED");
     assert.notEqual(retry.id, failed.id);
     assert((await store.getLogs(retry.id)).some(log => log.message.includes("issue retry observed a clean workspace")));
-    if (observeIssuePlanWorkspace) await assertIssueImplementationCleanup(retry, IMPLEMENTATION_FILE_NAME);
+    if (observeIssuePlanWorkspace) await assertIssueImplementationCleanup(retry, IMPLEMENTATION_FILE_NAME, secondArtifact);
     for (const task of [failed, retry]) {
       const approved = (task.payload as { approvedPlan: { artifactId: string; planHash: string; previousTaskId?: string } }).approvedPlan;
       assert.equal(approved.artifactId, secondArtifact.id);

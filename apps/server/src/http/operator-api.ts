@@ -2,7 +2,7 @@ import { buildPlanArchiveUrl, isPlanAnnotationPending } from "./plan-archive.ts"
 import { LEGACY_LIVE_QUESTION_DISPATCH_KEY, PUBLIC_MR_QUESTION_EVIDENCE_KEY, DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY } from "../review-question/public-task.ts";
 import { taskAuthSource } from "../auth-sources.ts";
 import { recoveryFor } from "../runtime/docker/approved-mr.ts";
-import { approvedMrPlanReference, planReviewUrl } from "../plan-artifacts.ts";
+import { approvedPlanReference, planReviewUrl } from "../plan-artifacts.ts";
 import { isWaitingForSubstrateWorker, projectCapacityWaitAttempts, PROJECT_CAPACITY_WAIT_KEY, SUBSTRATE_WORKER_WAIT_KEY } from "../runner-route.ts";
 import type { AppConfig } from "../config.ts";
 import type { AuditEvent, TaskStore } from "../store.ts";
@@ -33,11 +33,13 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
   // travels on the task's own payload, so no overview read is needed either.
   const authSource = taskAuthSource(task, options);
   let payload = task.payload;
-  const recovery = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && recoveryFor(task);
+  const mrImplementation = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
+  const issueImplementation = task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION";
+  const recovery = mrImplementation && recoveryFor(task);
   if (payload && typeof payload === "object") {
     const data = payload as Record<string, unknown>;
     const pin = data.axPublicMrQuestion as Record<string, unknown> | undefined;
-    if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || Object.hasOwn(data, "taskBranchReadback") ||
+    if (mrImplementation || issueImplementation || Object.hasOwn(data, "taskBranchReadback") ||
         Object.hasOwn(data, PUBLIC_MR_QUESTION_EVIDENCE_KEY) || Object.hasOwn(data, LEGACY_LIVE_QUESTION_DISPATCH_KEY) ||
         Object.hasOwn(data, DOCKER_LIVE_TURN_APPROVAL_KEY) || Object.hasOwn(data, DOCKER_LIVE_QUESTION_KEY) ||
         Object.hasOwn(data, DOCKER_LIVE_QUESTION_EXECUTION_KEY) || Object.hasOwn(data, SUBSTRATE_WORKER_WAIT_KEY) || Object.hasOwn(data, PROJECT_CAPACITY_WAIT_KEY) || pin?.liveSelection ||
@@ -47,7 +49,7 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
       delete visible[LEGACY_LIVE_QUESTION_DISPATCH_KEY];
       delete visible[DOCKER_LIVE_TURN_APPROVAL_KEY];
       delete visible.taskBranchReadback;
-      if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
+      if (mrImplementation || issueImplementation) {
         delete visible.approvedPlan;
         delete visible.mrPublication;
         delete visible.mrImplementation;
@@ -68,7 +70,7 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
       delete visible[PROJECT_CAPACITY_WAIT_KEY];
       for (const key of ["fixPreview", "fixPreviewRetry"]) {
         if (!Object.hasOwn(data, key)) continue;
-        if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") visible[key] = publicFixPreview(task.id, data[key]) ?? {};
+        if (mrImplementation) visible[key] = publicFixPreview(task.id, data[key]) ?? {};
         else delete visible[key];
       }
       if (pin?.liveSelection) {
@@ -81,7 +83,8 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
   }
   const decorated: Task = {
     ...task,
-    approvedMrPlan: approvedMrPlanReference(task),
+    approvedMrPlan: mrImplementation ? approvedPlanReference(task) : undefined,
+    approvedIssuePlan: issueImplementation ? approvedPlanReference(task) : undefined,
     mrRecovery: recovery && (recovery.mode === "inherit" || recovery.mode === "fresh")
       ? { mode: recovery.mode, automatic: recovery.automatic === true, missing: recovery.missing === true } : undefined,
     payload,
