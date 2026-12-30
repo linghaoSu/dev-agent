@@ -16,10 +16,33 @@ export CAPACITY_IMAGE
 docker pull --platform linux/amd64 "$CAPACITY_IMAGE"
 
 compare_backends() {
-  local status=0 backend
-  for backend in docker substrate; do
-    pnpm exec tsx fixtures/project-capacity/paired.mts "$backend" || status=1
-  done
+  local status=0 native finished result=0
+  pnpm exec tsx fixtures/project-capacity/paired.mts docker || status=1
+  pnpm exec tsx fixtures/project-capacity/paired.mts substrate &
+  native=$!
+  # The shared Kind harness owns the original port-forward. If its selected
+  # Pod disappears, reconnect once while /ready is still polling. Never
+  # restart the Worker or replay an already submitted guest command.
+  if kill -0 "$router" 2>/dev/null; then
+    wait -n -p finished "$native" "$router" || result=$?
+    if [[ "${finished:-}" == "$native" ]]; then
+      if (( result != 0 )); then status=1; fi
+      return "$status"
+    fi
+    if [[ "${finished:-}" != "$router" ]]; then
+      wait "$native" || true
+      return 1
+    fi
+  fi
+  echo "::warning::Kind router forward exited. Reconnecting once for the active capacity run."
+  tail -n 6 "$identity/router.log" >&2
+  "${k[@]}" -n ate-system port-forward --address 127.0.0.1 svc/atenet-router 18443:443 >"$identity/router-retry.log" 2>&1 &
+  router=$!
+  wait "$native" || status=1
+  if (( status != 0 )); then tail -n 6 "$identity/router-retry.log" >&2; fi
+  kill "$router" 2>/dev/null || true
+  wait "$router" 2>/dev/null || true
+  router=""
   return "$status"
 }
 with_fixture_cluster compare_backends
