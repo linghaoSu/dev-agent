@@ -9,7 +9,7 @@ import { estimateQueueWait } from "../queue-wait.ts";
 // logs alone). Moved out of createServerApp (app.ts)
 // (consolidation-plan-2026-11 §5 1.1).
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { agentTokenUsageBaseline, parseAgentTokenUsage, parseSkillContent, type AgentLog, type AgentSubagentThread,
+import { agentTokenUsageBaseline, parseAgentTokenUsage, summarizeAgentTokenUsage, parseSkillContent, type AgentLog, type AgentSubagentThread,
   type ReviewViewProfileFiltered, type SecretRedactor, type Task } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
 import { dockerPlaywrightPreviewUrl, isDockerVisualTask, usesDockerPlaywright } from "../docker-playwright-preview.ts";
@@ -74,6 +74,11 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const previousTaskId = runnerContextReuseFromPayload(task.payload)?.previous?.taskId;
     const baselineLogs = previousTaskId ? await store.getLogs(previousTaskId) : [];
     const visibleLogs = logsForOperatorApi(logs, operatorLogRedactor);
+    // Retention can remove usage frames, and a native run can end before its final activity.
+    // The ledger already contains increments, so never add them to the CLI samples.
+    const loggedUsage = parseAgentTokenUsage(logs, { baselineLogs });
+    const tokenUsage = loggedUsage.samples.length ? loggedUsage
+      : summarizeAgentTokenUsage(await store.listTaskUsageSamples(task.project.id, task.id));
     const browserTaskDir = await resolveBrowserTaskArtifactDir(browserTaskArtifactDirCandidates(task, config));
     const browserArtifacts = await readBrowserArtifacts(browserTaskDir);
     const dockerTask = usesDockerPlaywright(config, task);
@@ -108,7 +113,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       },
       ...((native || isDockerVisualTask(task)) && task.status !== "PENDING" && visualReviewSnapshot(task, native)),
       logs: visibleLogs,
-      tokenUsage: parseAgentTokenUsage(logs, { baselineLogs }),
+      tokenUsage,
       usageTaskRef: usageTaskRef(task),
       // Codex reports usage as a running SESSION total, so a resumed task must
       // subtract where the previous one left off. The browser recomputes

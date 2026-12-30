@@ -2588,6 +2588,7 @@ export function defineTaskStoreContract({
         expect(JSON.stringify(rows)).not.toContain(usage.responseId);
         expect(await store.listTokenUsageEvents(...range, { credentialId: "original" })).toEqual([]);
         expect(await store.listTokenUsageEvents(...range, { projectId: task.project.id })).toEqual([]);
+        expect(await store.listTaskUsageSamples(task.project.id, task.id)).toEqual([]);
         expect(await store.getLogs(task.id)).toEqual([]);
         expect((await store.getTask(task.id))?.status).toBe("COMPLETED");
       });

@@ -334,8 +334,10 @@ export function parseAgentTokenUsage(
     carried?.modelBySource ?? [],
   );
   if (carried?.codexUsageV2) state.codexUsageV2 = [];
-  const samples = ingestAgentTokenUsageLogs(logs, state).increments;
+  return summarizeAgentTokenUsage(ingestAgentTokenUsageLogs(logs, state).increments);
+}
 
+export function summarizeAgentTokenUsage(samples: AgentTokenUsageSample[]): AgentTokenUsageSummary {
   return {
     samples,
     total: samples.reduce(addTokenUsage, emptyTokenUsage()),

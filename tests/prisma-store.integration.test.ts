@@ -4256,6 +4256,11 @@ describePrisma("PrismaTaskStore", () => {
       taskId: task.id, projectId: input.project.id, agent: "codex", triggerActorUsername: "fixture-user",
       model, inputTokens: 18, outputTokens: 6, cachedInputTokens: 3, totalTokens: 24,
     }))));
+    const samples = await store.listTaskUsageSamples(input.project.id, task.id);
+    expect(samples).toEqual(events.map(({ timestamp }) => ({
+      timestamp, label: "执行账本", inputTokens: 18, outputTokens: 6, cachedInputTokens: 3, totalTokens: 24,
+    })));
+    expect(await store.listTaskUsageSamples(999, task.id)).toEqual([]);
   });
 
   it.each([false, true])("bills exactly the native round total when the second gateway write succeeds = %s", async complete => {

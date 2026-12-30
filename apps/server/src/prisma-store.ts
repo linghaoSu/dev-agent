@@ -310,6 +310,7 @@ import {
   hasRecoverableReportState,
   hasTerminalStatusNoteRecoveryState,
   taskUsageAttribution,
+  taskUsageSample,
   type TokenUsageCredential,
 } from "./store.ts";
 import { assertTaskControlledRetired, hasTaskControlledRetentionState, type TaskControlledRetentionRow } from "./task-controlled-retention.ts";
@@ -2353,6 +2354,14 @@ export class PrismaTaskStore implements TaskStore {
       orderBy: [{ timestamp: "asc" }, { id: "asc" }],
     });
     return rows.map(row => tokenUsageEventFromRow(row, false));
+  }
+
+  async listTaskUsageSamples(projectId: number, taskId: string) {
+    const rows = await this.prisma.tokenUsageEvent.findMany({
+      where: { ...executionUsage, projectId, taskId },
+      orderBy: [{ timestamp: "asc" }, { id: "asc" }],
+    });
+    return rows.map(row => taskUsageSample(tokenUsageEventFromRow(row, false)));
   }
 
   async listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>> {
