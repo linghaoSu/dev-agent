@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, chownSync, mkdirSync, readFileSync, existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, mkdirSync, readFileSync, existsSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -45,6 +45,17 @@ const dir = "/run/ci-agent-browser-command/ci-playwright-fixture";
 const socket = dir + "/browser.sock";
 const capability = "/run/ci-agent-browser-command/ready.json";
 const taskId = "start-contract";
+// Count status launches inside this disposable image, then exec the unmodified CLI.
+const cli = "/usr/local/bin/ci-agent-playwright";
+const counter = "/tmp/status-starts";
+writeFileSync(counter, "", { flag: "wx", mode: 0o600 });
+chownSync(counter, 1000, 1000);
+renameSync(cli, cli + ".mjs");
+writeFileSync(cli, `#!/bin/sh
+set -e
+if [ "$1" = status ]; then printf . >> ${counter}; fi
+exec ${cli}.mjs "$@"
+`, { mode: 0o755 });
 // Match the native coding-agent capabilities after the synthetic setup.
 const drop = ["--bounding-set=-all,+chown,+dac_override,+fowner,+fsetid,+kill,+setgid,+setuid"];
 if (restored) {
@@ -66,8 +77,23 @@ const put = body => fetch(origin + "/runs/" + taskId, {
   body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
 });
 
+const probes = [];
+async function probeStart(phase, status, expectedStarts) {
+  const before = readFileSync(counter).length;
+  const started = performance.now();
+  const result = await put(start);
+  const elapsedMs = Math.round((performance.now() - started) * 100) / 100;
+  const starts = readFileSync(counter).length - before;
+  assert.equal(result.status, status, phase);
+  assert.equal(starts, expectedStarts, phase);
+  probes.push({ phase, status, starts, elapsedMs });
+  if (status !== 202) await result.arrayBuffer();
+  return result;
+}
+
 // Only the sidecar's status peer is a fixture. The real browser client validates
 // the socket, owner and capability before it can unblock the Go supervisor.
+let active = false;
 const peer = createServer({ allowHalfOpen: true }, connection => {
   let data = "";
   connection.on("data", part => { data += part; });
@@ -75,7 +101,7 @@ const peer = createServer({ allowHalfOpen: true }, connection => {
     const request = JSON.parse(data);
     assert.deepEqual(request.argv, ["status"]);
     assert.equal(request.taskId, taskId);
-    connection.end(JSON.stringify({ ok: true, result: { active: true } }));
+    connection.end(JSON.stringify({ ok: true, result: { active } }));
   });
 });
 try {
@@ -97,7 +123,7 @@ try {
   }
   assert.equal((await withEnv({ key: "ok" }, "invalid")).status, 409);
   assert.equal((await withEnv({ key: "", TEST_TOKEN: "ok" })).status, issue ? 409 : 425);
-  assert.equal((await put(start)).status, 425);
+  for (let i = 0; i < 5; i++) await probeStart("missing", 425, 1);
   mkdirSync(dir, { recursive: true });
   peer.listen(socket);
   await once(peer, "listening");
@@ -108,14 +134,16 @@ try {
     chownSync(path, 1000, 1000);
     chmodSync(path, mode);
   }
-  const accepted = await put(start);
-  assert.equal(accepted.status, 202);
+  await probeStart("inactive", 425, 1);
+  active = true;
+  const accepted = await probeStart("active", 202, 1);
   const receipt = await accepted.json();
   assert.equal(receipt.runId, taskId);
   assert.equal(receipt.targetSha, start.targetSha);
   assert.equal(receipt.promptDigest, createHash("sha256").update(start.prompt).digest("hex"));
   assert.equal(receipt.implementation, start.implementation);
-  assert.equal((await put(start)).status, 200);
+  await probeStart("duplicate", 200, 0);
+  console.log("Browser readiness probes", JSON.stringify({ task: process.argv[2], store: mode ?? "none", probes }));
   assert.equal((await put({ ...start, implementation: !issue })).status, 409);
   if (restored) {
     let page;
