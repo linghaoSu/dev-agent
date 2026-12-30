@@ -31,6 +31,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 4
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -109,8 +110,12 @@ jobs:
       - name: Replay Manager start requests against the production browser Codex Runner
         timeout-minutes: 5
         run: |
+          set -euo pipefail
           trap 'rm -f "$RUNNER_TEMP/manager-start/"{issue-recording,recording}.json' EXIT
-          docker build --build-arg CODEX_CLI_VERSION --target substrate-codex-playwright-client -f docker/substrate-codex-runner.Dockerfile -t dev-agent-codex:browser-contract .
+          before="$RUNNER_TEMP/ready-baseline"
+          git worktree add --detach "$before" 3e9a9ed223e1bd04842da7f99bc3b6987f71ceab
+          docker build --build-arg CODEX_CLI_VERSION --target substrate-codex-playwright-client -f "$before/docker/substrate-codex-runner.Dockerfile" -t dev-agent-codex:baseline "$before"
+          docker build --build-arg CODEX_CLI_VERSION --target substrate-codex-playwright-client -f docker/substrate-codex-runner.Dockerfile -t dev-agent-codex:browser-contract -t dev-agent-codex:optimized .
           docker run --rm --network none --pull never --user node --entrypoint bash dev-agent-codex:browser-contract -ec '
             cd "$(mktemp -d)"
             echo "{\"packageManager\":\"pnpm@10.30.0\",\"scripts\":{\"verify\":\"node --version\"}}" > package.json
@@ -118,20 +123,35 @@ jobs:
             test "$(sandbox_pnpm --version)" = 10.33.4
             sandbox_pnpm install --offline --ignore-scripts
             sandbox_pnpm run verify'
-          for mode in issue-recording recording; do
-            docker run --rm --network none --pull never --entrypoint node \
-              -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
-              -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
-              dev-agent-codex:browser-contract /tmp/start.mjs "$mode"
+          for round in 1 2 3 4; do
+            index=0
+            for scenario in issue-recording recording restored failed skipped unavailable symlink inaccessible; do
+              args=(recording "$scenario")
+              if [[ "$scenario" == *recording ]]; then args=("$scenario"); fi
+              order=(baseline optimized)
+              if (((round + index) % 2 == 0)); then order=(optimized baseline); fi
+              index=$((index+1))
+              for variant in "${order[@]}"; do
+                src="$PWD"
+                if [[ "$variant" == baseline ]]; then src="$before"; fi
+                echo "Browser readiness pair $round $variant"
+                docker run --rm --network none --pull never --entrypoint node \
+                  -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
+                  -v "$src/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
+                  -v "$src/tests/substrate-playwright-offline.mjs:/tmp/substrate-playwright-offline.mjs:ro" \
+                  -v "$src/apps/server/src/review-dependency-probe.ts:/tmp/probe.mts:ro" \
+                  "dev-agent-codex:$variant" /tmp/start.mjs "${args[@]}" | tee "$RUNNER_TEMP/one-probe.log"
+                sed -n 's/^Browser readiness probes //p' "$RUNNER_TEMP/one-probe.log" |
+                  jq -ec --arg variant "$variant" --argjson round "$round" '. + {variant:$variant,round:$round}' >> "$RUNNER_TEMP/readiness.jsonl"
+              done
+            done
           done
-          for store in restored failed skipped unavailable symlink inaccessible; do
-            docker run --rm --network none --pull never --entrypoint node \
-              -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
-              -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
-              -v "$PWD/tests/substrate-playwright-offline.mjs:/tmp/substrate-playwright-offline.mjs:ro" \
-              -v "$PWD/apps/server/src/review-dependency-probe.ts:/tmp/probe.mts:ro" \
-              dev-agent-codex:browser-contract /tmp/start.mjs recording "$store"
-          done
+          jq -es 'length == 64 and all(.[]; (.probes | length) == 8)' "$RUNNER_TEMP/readiness.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: paired-browser-readiness
+          path: ${{ runner.temp }}/readiness.jsonl
+          retention-days: 14
   playwright-browser:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
