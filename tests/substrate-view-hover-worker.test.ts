@@ -6,6 +6,9 @@ import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts"
 import type { DiffSnapshot } from "../packages/shared/src/index.ts";
 import { SubstrateMixedViewHover } from "../apps/server/src/modules/review-view/view-hover-mixed.ts";
 import { SubstrateViewHoverDispatcher } from "../apps/server/src/runtime/substrate/view-hover-dispatch.ts";
+import { SubstrateActorService, substrateActorName } from "../apps/server/src/runtime/substrate/actor-service.ts";
+import type { ActorRun, ActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
+import { SubstrateControlError } from "../packages/runner/src/substrate/control.ts";
 import { hoverPreparedCacheKey } from "../apps/server/src/runtime/substrate/hover-prepared-cache.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
@@ -162,7 +165,8 @@ it("restores each Vue review's own cache for two MRs with identical commits and 
       agent: "codex", payload: { reviewViewHover: { reviewTaskId, prewarm: { baseSha, startSha } } } });
     const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
     const publish = vi.fn().mockResolvedValue({ uid: "cache-" + iid });
-    const get = vi.fn(), start = vi.fn(), stage = vi.fn().mockResolvedValue({ runId: "hover-" + iid });
+    const get = vi.fn(), stage = vi.fn().mockResolvedValue({ runId: "hover-" + iid });
+    const start = vi.fn().mockImplementation(async (_plan: unknown, _signal: AbortSignal, assertOwner: () => Promise<void>) => assertOwner());
     const failure = { status: "workspace-dependencies-required", vueFailure: "base-offline-miss" };
     const dispatcher = new SubstrateViewHoverDispatcher({
       project, language: "vue", partition: "vue", gitlabBaseUrl: "https://gitlab.example.test", actors: { start },
@@ -193,7 +197,7 @@ it("restores each Vue review's own cache for two MRs with identical commits and 
       .resolves.toEqual(failure);
     expect(stage).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ budgetMs: 285_000 }), diff, "vue");
     expect(get).toHaveBeenCalledWith(cacheKey, templateUid);
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sourceCache }), expect.any(AbortSignal));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sourceCache }), expect.any(AbortSignal), expect.any(Function));
     return cacheKey;
   };
   try {
@@ -203,7 +207,7 @@ it("restores each Vue review's own cache for two MRs with identical commits and 
   } finally { timer.mockRestore(); }
 });
 
-it("uses a native receipt delivered while reconciling a starting Actor without launching again", async () => {
+it.each(["early receipt", "recover", "late receipt", "lost claim"])("reconciles a starting hover Actor on the original Worker: %s", async scenario => {
   const project = { id: 17, pathWithNamespace: "sample/vue" };
   const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
   const headSha = "a".repeat(40), baseSha = "b".repeat(40);
@@ -212,22 +216,51 @@ it("uses a native receipt delivered while reconciling a starting Actor without l
   const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
   const diff = { headSha, baseSha, startSha: baseSha, files: [], truncated: false };
   const result = { status: "ready", result: { head: { files: {}, diagnostics: [], unindexed: [] } } };
-  const start = vi.fn().mockRejectedValue(new Error("Actor already returned its result"));
+  const runId = "hover";
+  const actor = { atespace: "ci", name: substrateActorName(runId) };
+  const actorTemplate = { atespace: "ci", name: "vue" };
+  let saved: ActorRun = { runId, taskId: task.id, targetSha: headSha, actor, actorTemplate, planHash: "fixture", templateVersion: "v1",
+    revision: 1, progress: { state: "starting", actorUid: "actor", policyUid: "policy" } };
+  const reserve = vi.fn(async () => saved);
+  const runs: ActorRunStore = { reserve, get: async () => saved, compareAndSet: async (_, revision, progress) => {
+    if (revision !== saved.revision) return undefined;
+    saved = { ...saved, revision: revision + 1, progress };
+    return saved;
+  } };
+  const assigned = { metadata: { ...actor, uid: "actor", version: "2" }, actorTemplate,
+    status: { state: 1, assignedNode: "node", lastAssignedGeneration: 1, workerAssignment: {
+      worker: { atespace: "", name: "worker" }, workerNamespace: "ci", workerPool: "pool", workerPod: "pod", workerPodUid: "pod-id",
+    } } };
+  const resumeActor = vi.fn().mockRejectedValueOnce(new SubstrateControlError("ResumeActor", 4))
+    .mockResolvedValue({ actor: { ...assigned, status: { ...assigned.status, state: 2 } }, resumed: true });
+  const actors = new SubstrateActorService(runs, {
+    getActor: vi.fn().mockResolvedValueOnce({ ...assigned, status: { state: 4, assignedNode: "" } }).mockResolvedValue(assigned),
+    getActorEgressPolicy: vi.fn().mockResolvedValue({ metadata: { atespace: "ci", name: "default", uid: "policy" }, rules: [] }),
+    resumeActor, createActor: vi.fn(), createActorEgressPolicy: vi.fn(), deleteActor: vi.fn(),
+  });
+  const plan = vi.fn().mockResolvedValue({ actorTemplate, atespace: "ci", templateVersion: "v1", rules: [] });
+  const read = vi.fn().mockImplementation(async () => {
+    // The CAS claims exactly one recovery attempt before the final owner check.
+    if (saved.revision > 1 && scenario === "lost claim") return undefined;
+    const arrived = scenario === "early receipt" ? plan.mock.calls.length > 0
+      : scenario === "late receipt" ? saved.revision > 1 : saved.progress.state === "running";
+    return { result: arrived ? result : null };
+  });
   const dispatcher = new SubstrateViewHoverDispatcher({
-    project, language: "vue", gitlabBaseUrl: "https://gitlab.example.test", actors: { start },
+    project, language: "vue", gitlabBaseUrl: "https://gitlab.example.test", actors, runs, plan,
     gitlab: {
       getProject: vi.fn().mockResolvedValue({ id: project.id, path_with_namespace: project.pathWithNamespace }),
       getMergeRequest: vi.fn().mockResolvedValue({ iid: mergeRequest.iid, project_id: project.id, source_project_id: project.id,
         state: "opened", sha: headSha }),
     },
-    receipts: { stage: vi.fn().mockResolvedValue({ runId: "hover" }),
-      read: vi.fn().mockResolvedValueOnce({ result: null }).mockResolvedValueOnce({ result }) },
-    runs: { get: vi.fn().mockResolvedValue({ progress: { state: "starting" } }) },
-    plan: vi.fn().mockResolvedValue({ rules: [] }),
+    receipts: { stage: vi.fn().mockResolvedValue({ runId }), read },
   });
-  await expect(dispatcher.run(ctx, { targets: [], diff, budgetMs: 300_000, maxTokensPerFile: 100, fullFileMaxLines: 0 }))
-    .resolves.toEqual(result);
-  expect(start).not.toHaveBeenCalled();
+  const pending = dispatcher.run(ctx, { targets: [], diff, budgetMs: 300_000, maxTokensPerFile: 100, fullFileMaxLines: 0 });
+  if (scenario === "lost claim") await expect(pending).rejects.toThrow("Hover claim or published diff changed");
+  else await expect(pending).resolves.toEqual(result);
+  expect(reserve).toHaveBeenCalledTimes(scenario === "early receipt" ? 0 : 1);
+  expect(resumeActor).toHaveBeenCalledTimes(scenario === "early receipt" ? 0 : scenario === "recover" ? 2 : 1);
+  if (scenario === "recover") expect(resumeActor.mock.calls[1]).toEqual(resumeActor.mock.calls[0]);
 });
 
 it("keeps published mixed Go and Vue hover under one claim and persists both native lanes", async () => {

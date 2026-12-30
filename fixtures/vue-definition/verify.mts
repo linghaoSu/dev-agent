@@ -39,7 +39,8 @@ const exec = promisify(execFile);
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const native = backend === "substrate" ? await nativeRunner(image) : undefined;
 const imageId = docker("image", "inspect", "--format", "{{.Id}}", "vue-definition:current");
-const config = { ...defaultReviewViewHoverConfig(root), timeoutMs: 300_000, backfillTimeoutMs: 300_000, installTimeoutMs: 300_000 };
+const config = { ...defaultReviewViewHoverConfig(root), timeoutMs: 300_000, installTimeoutMs: 300_000,
+  ...(!native && { backfillTimeoutMs: 300_000 }) };
 const cacheRoot = join(config.root, "cache");
 
 async function dockerRun(task, record, signal) {
@@ -93,7 +94,11 @@ async function measure(record, source) {
     const index = await computeReviewViewHover({ viewId: view.id, projectId: 7, diff, ...(!native && { workspacePath }) }, {
       config, image, store, signal, log: message => console.log(record.id, message),
       run: task => dockerRun(task, record, signal),
-      ...(native && { scopedExtract: (targets, remaining) => native.extract(record, config, targets, remaining, source, signal) }),
+      ...(native && { scopedExtract: (targets, remaining) => {
+        assert.ok(config.backfillTimeoutMs > 300_000 && remaining > 0 && remaining <= 300_000);
+        record.extractionBudgetMs = remaining;
+        return native.extract(record, config, targets, remaining, source, signal);
+      } }),
     });
     assert.equal(index?.status, "ready", index?.unavailableReason);
     record.compiler = index.source;
