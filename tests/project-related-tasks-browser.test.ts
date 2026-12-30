@@ -77,6 +77,9 @@ async function captureQueue(profile: string, root: string | undefined, scenario:
             size.plans > Math.ceil(size.panel * 0.4) || size.queue < 100 || size.content <= size.queue) {
           throw new Error(`Pending plans and queue at ${width}×${height}: ${JSON.stringify(size)}`);
         }
+        const resumed = await cdp("Runtime.evaluate", { awaitPromise: true,
+          expression: "window.checkApprovalResume()" });
+        if (resumed.exceptionDetails) throw new Error(JSON.stringify(resumed.exceptionDetails));
       }
       return;
     }
@@ -314,6 +317,8 @@ const plan = {
 let myPlans = [plan];
 let approvalReads = 0;
 let holdApproval = false, releaseApproval, approvalUnavailable = false;
+const approvalRefresh = { afterDiff: {} };
+const archiveWrites = [];
 const realInterval = window.setInterval.bind(window);
 window.setInterval = (callback, delay, ...args) => realInterval(callback, delay === 10_000 ? 200 : delay, ...args);
 let detailUnavailable = false;
@@ -346,6 +351,15 @@ window.fetch = (input, options) => {
       return new Promise(resolve => { releaseApproval = () => resolve(snapshot); });
     }
     return Promise.resolve(snapshot);
+  }
+  if (url.pathname.startsWith("/api/approvals/") && options?.method === "POST") {
+    archiveWrites.push(url.pathname);
+    // Another reviewer already handled the first version.
+    if (url.pathname === "/api/approvals/own-plan/archive") {
+      return Promise.resolve(Response.json({ error: "Selected plan artifact is no longer pending review" }, { status: 409 }));
+    }
+    myPlans = [];
+    return Promise.resolve(new Response(null, { status: 204 }));
   }
   if (url.pathname === "/api/task-groups/locate") {
     const groupKey = visualScenario ? "mr:203:205" : "mr:123:10";
@@ -512,6 +526,21 @@ async function waitFor(check, description) {
 function send(value) {
   return fetch("/receipt", { method: "POST", body: JSON.stringify(value) });
 }
+async function holdApprovalPoll() {
+  releaseApproval = undefined;
+  holdApproval = true;
+  await waitFor(() => releaseApproval, "No pending approval poll");
+  return releaseApproval;
+}
+async function checkLateApproval(release, check) {
+  const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  await paint();
+  const fresh = check();
+  release();
+  await paint();
+  return fresh && check();
+}
+const revisedPlan = id => ({ ...plan, id, links: { planArchiveUrl: "/web/plans/" + id, plannotatorUrl: "/web/plannotator/" + id } });
 
 // Exercise the real router with a non-starred MR beyond the queue's first
 // page. The starred head has plenty of other work, so an empty-page fallback
@@ -606,14 +635,30 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   if (lookups.length !== 1 || lookups[0][1] || parents().length !== 51) throw new Error("Wrong scope or repeated page lookup");
   const toggleAttention = () => document.querySelector(".queue-attention-toggle").click();
   const attention = document.querySelector(".queue-attention");
-  myPlans = Array.from({ length: 100 }, (_, index) => ({ ...plan, id: "approval-" + index }));
+  myPlans = Array.from({ length: 100 }, (_, index) => revisedPlan("approval-" + index));
   toggleAttention();
   await waitFor(() => !attention.hidden && attention.querySelectorAll("li").length === 100, "Pending plans did not refresh");
+  // Approve elsewhere with an old poll in flight, then resume twice before that poll returns.
+  let resumeResults = approvalRefresh;
+  window.checkApprovalResume = async () => {
+    const release = await holdApprovalPoll();
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    const next = revisedPlan("revision-" + innerWidth);
+    myPlans[99] = next;
+    delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    resumeResults[innerWidth] = await checkLateApproval(release, () =>
+      attention.querySelectorAll("li").length === 100 &&
+      attention.querySelector("li:last-child a")?.getAttribute("href") === next.links.plannotatorUrl);
+  };
   const sizes = await networkFetch("/queue-capture/attention");
   if (!sizes.ok) throw new Error(await sizes.text());
   document.getElementById("task-detail-tab-transcript").click();
   await waitFor(() => document.querySelector('.detail-body [data-language="diff"] pre')?.textContent.includes("value511"),
     "Long diff did not render next to pending plans");
+  resumeResults = approvalRefresh.afterDiff;
   const afterDiff = await networkFetch("/queue-capture/attention");
   if (!afterDiff.ok) throw new Error(await afterDiff.text());
   myPlans = [plan];
@@ -630,15 +675,14 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   approvalUnavailable = false;
   await waitFor(() => !approvalFailure() && link("Own plan"), "An identical successful poll did not restore the plan");
   // Let an earlier poll finish after opening the list has read the approval result.
-  holdApproval = true;
-  await waitFor(() => releaseApproval, "No pending approval poll");
+  const release = await holdApprovalPoll();
   toggleAttention();
   await waitFor(() => attention.hidden, "Pending plans did not close");
   myPlans = [];
   toggleAttention();
   await waitFor(() => !attention.hidden && attention.textContent.includes("没有需要你处理") && !link("Own plan"),
     "Finished plan remained after reopening the queue");
-  releaseApproval();
+  release();
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   if (link("Own plan") || attention.querySelector("li")) throw new Error("Slow poll restored a finished plan");
   toggleAttention();
@@ -749,6 +793,17 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   approvalUnavailable = false;
   document.querySelector('.view-scroll [role="alert"] button').click();
   await waitFor(() => card() && location.search.includes("aactor=all"), "Retry lost the approval page filter");
+  window.confirm = () => true;
+  const conflict = await holdApprovalPoll();
+  myPlans = [revisedPlan("next-plan")];
+  card().querySelector(".danger-button").click();
+  const revised = () => Boolean(card()?.querySelector('a[href="/web/plannotator/next-plan"]'));
+  approvalRefresh.conflict = await checkLateApproval(conflict, revised);
+  await waitFor(revised, "New plan did not replace the approved version");
+  const pending = await holdApprovalPoll();
+  card().querySelector(".danger-button").click();
+  approvalRefresh.archived = await checkLateApproval(pending, () => !card() && location.search.includes("aactor=all"));
+  approvalRefresh.archiveWrites = archiveWrites;
 }
 
 
@@ -943,6 +998,8 @@ try {
   await waitFor(() => runningDetailReads > beforeSuccess, "Recovered task detail stopped refreshing");
   const queueErrorPreserved = notice() === "Fixture queue temporarily unavailable";
   // A pre-cancel read must not reinstall running controls after the terminal reply.
+  document.querySelector(".queue-attention-toggle").click();
+  await waitFor(() => document.querySelector(".queue-attention:not([hidden]) a"), "Missing plans before cancellation");
   holdRunningRead = true;
   refreshDetailPoll();
   await waitFor(() => releaseRunningRead, "Could not hold the old running snapshot");
@@ -961,7 +1018,14 @@ try {
   const detailStatus = () => document.querySelector(".detail-title .status-chip")?.textContent;
   if (detailStatus() !== "正在取消") throw new Error("Project slot still held but detail says " + detailStatus());
   await captureDetail("held");
+  // Refreshing all data above supersedes any earlier approval poll.
+  const beforeCancel = await holdApprovalPoll();
+  myPlans = [revisedPlan("after-cancel")];
   releaseCancel();
+  approvalRefresh.cancelled = await checkLateApproval(beforeCancel, () =>
+    Boolean(document.querySelector('.queue-attention:not([hidden]) a[href="/web/plannotator/after-cancel"]')));
+  document.querySelector(".queue-attention-toggle").click();
+  myPlans = [plan];
   releaseRunningRead();
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   if (cancelWrites !== 3 || !cancellation()?.includes("尚无执行器退出的确认记录") ||
@@ -1093,7 +1157,7 @@ try {
     throw new Error("A failed request changed the project scope");
   }
   await checkTaskLinks({ waitFor, go, scope, scopeButton, parents });
-  await send({ checkedTaskLinks: true, checkedDefaultScope: true, issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved });
+  await send({ approvalRefresh, checkedTaskLinks: true, checkedDefaultScope: true, issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved });
 } catch (error) {
   await send({ error: error.stack ?? String(error), approvalReads, attentionRows: document.querySelectorAll(".queue-attention li").length });
 }
@@ -1128,7 +1192,11 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
     } else if (request.url === "/receipt" && request.method === "POST") {
       let body = "";
       for await (const chunk of request) body += chunk;
-      report(JSON.parse(body));
+      const result = JSON.parse(body);
+      if (visualRoot && result.approvalRefresh) {
+        await writeFile(path.join(visualRoot, "queue", "approval-refresh.json"), JSON.stringify(result.approvalRefresh, null, 2));
+      }
+      report(result);
       response.writeHead(204).end();
     } else {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
@@ -1151,6 +1219,11 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project browser receipt")), 20_000); }),
     ]);
     expect(observed).toEqual({
+      approvalRefresh: {
+        1440: true, 1920: true, afterDiff: { 1440: true, 1920: true },
+        cancelled: true, conflict: true, archived: true,
+        archiveWrites: ["/api/approvals/own-plan/archive", "/api/approvals/next-plan/archive"],
+      },
       checkedTaskLinks: true,
       checkedDefaultScope: true,
       issue: "?project=123&task=issue-latest",
