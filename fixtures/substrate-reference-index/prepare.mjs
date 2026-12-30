@@ -78,7 +78,10 @@ writeFileSync(join(trees, "identity.json"), JSON.stringify({
   source: Object.fromEntries(Object.keys(commits).map(side => [side, hashed(readFileSync(join(trees, side, "packages/api/index.ts")))])),
 }));
 for (const name of ["ci-agent-code-index.mjs", "ci-agent-hover-ts.mjs"]) copyFileSync(join("docker", name), join(destination, "image", name));
-for (const name of ["index.mjs", "Dockerfile", "preparer-source-probe.mjs"]) {
+execFileSync("git", ["fetch", "--no-tags", "--depth=3", "origin", process.env.GITHUB_SHA]);
+const baseline = "bd4cfae95a540875b0bfbfc6482194a72c72bae8";
+writeFileSync(join(destination, "image", "baseline.mjs"), execFileSync("git", ["show", baseline + ":docker/ci-agent-code-index.mjs"]));
+for (const name of ["index.mjs", "Dockerfile", "preparer-source-probe.mjs", "measure.mjs"]) {
   copyFileSync(join("fixtures/substrate-reference-index", name), join(destination, "image", name));
 }
 
