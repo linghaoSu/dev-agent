@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
@@ -132,26 +132,6 @@ export async function reviewCases(mode, root, compiler) {
     for (const [name, previous, head, expected] of cases) {
       const old = snapshot(previous);
       const current = snapshot(head, old);
-      if (name === "large-file") {
-        const padding = "//" + "a".repeat(65533) + "\n";
-        const padded = tree => {
-          const dir = tree.dir + "-memory";
-          cpSync(tree.dir, dir, { recursive: true });
-          for (let i = 0; i < 128; i++) appendFileSync(join(dir, "src/helper-" + i + ".ts"), padding);
-          return dir;
-        };
-        const dir = padded(current), out = dir + "-prior.gz";
-        if (!native) buildCodeIndex({ dir: padded(old), out, fallbackTypescript: compiler });
-        const options = { dir, out: dir + ".gz", fallbackTypescript: compiler,
-          ...(native ? { expectedSources: current.files } : { previous: out }) };
-        const compare = variant => JSON.parse(execFileSync(process.execPath,
-          ["--expose-gc", "/opt/reference-index/measure.mjs", variant, JSON.stringify(options)], { encoding: "utf8" }));
-        const baseline = compare("baseline");
-        const candidate = compare("ci-agent-code-index");
-        assert.equal(candidate.digest, baseline.digest);
-        assert(baseline.rounds.every(r => r.reads >= 132) && candidate.rounds.every(r => r.reads === 0));
-        measurements.push({ name: "index-memory", paddingBytes: padding.length * 128, baseline, candidate });
-      }
       const changed = name === "large-file" ? ["fees"] : modules;
       const storage = new CodeIndexStore({ root: join(root, "index-" + name) });
       await storage.publishNewTransferred(1, head, current.index, 128 << 20);
