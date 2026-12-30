@@ -56,7 +56,7 @@ try {
   let generation = 0;
   const authorize = async () => writeFile(root + "/" + credentialId + "/auth.json", JSON.stringify({
     last_refresh: new Date().toISOString(), tokens: { access_token: "synthetic-access-" + ++generation,
-      refresh_token: "synthetic-refresh", account_id: "fixture" } }), { mode: 0o600 });
+      refresh_token: "synthetic-refresh", account_id: "synthetic-account" } }), { mode: 0o600 });
   await authorize();
   const config = loadConfig({ RUNNER_BACKEND: "docker", RUNNER_IMAGE: "private-recovery:check",
     WORKSPACE_ROOT: root, CREDENTIALS_ROOT: root });
@@ -149,7 +149,7 @@ try {
     if (upstreamError) throw upstreamError;
     native?.check();
     const task = await store.getTask(taskId);
-    assert.equal(task?.status, status);
+    assert.equal(task?.status, status, `${backend} task ${count+1} status=${task?.status} claimed=${!!task?.startedAt} calls=${calls.length}`);
     assert.equal(task?.headSha, headSha);
     assert.equal(isPinnedSubstratePrivateQuestion(task!), !!native);
     assert.equal(savedRunnerRoute(task!), native ? undefined : "docker");
