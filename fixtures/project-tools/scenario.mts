@@ -27,7 +27,9 @@ const tools = ["golangci-lint"];
 export async function verifyToolScenario(backend: ProjectToolBackend, input: {
   kind: Execution["kind"]; cli: string; image: string; helmImage: string; network?: string; installLint: string;
   pullCredential?: ProjectToolPullCredential; disconnect(): Promise<void>;
+  dropNextRootfsTag?(): void;
 }) {
+  assert.equal(process.env.GITHUB_ACTIONS, "true");
   const signal = AbortSignal.timeout(720_000);
   const artifacts: ProjectToolReference[] = [];
   const evidence: object[] = [];
@@ -51,7 +53,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
   }
   // Inject latency before a real open. Manual runs cross the former five-minute
   // transport deadline, PRs exercise the same continuation at the first poll.
-  async function verifyPreparation(first: Awaited<ReturnType<typeof prepare>>, scenario: "cold" | "deadline" | "cancel" | "fallback") {
+  async function verifyPreparation(first: Awaited<ReturnType<typeof prepare>>, scenario: "cold" | "deadline" | "cancel" | "fallback" | "missing") {
     const { projectId, environment, image, baseDigest, version, pullCredential } = first.scope;
     const taskId = "MR-" + scenario;
     const holdMs = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" ? 305_000 : 46_000;
@@ -63,6 +65,9 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     const logs: string[] = [];
     const dispatched: string[] = [];
     const resolutions: string[] = [];
+    const recovery = scenario === "missing" ? {
+      removed: first.id, retired: false, rebuilt: "", temporary: false, published: false, instances: [] as string[], stdout: "",
+    } : undefined;
     let opening = false, cancelledUid: string | undefined;
     let opens = 0;
     const confirmed = { name: environment, image, pullCredentialId: pullCredential?.id,
@@ -91,16 +96,23 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
       },
       async log(message) { logs.push(message); },
       cache: {
-        async list() { return [{ id: version, artifact: first.id, bytes: first.bytes, installs: [] }]; },
+        async list() { return recovery?.retired ? [] : [{ id: version, artifact: first.id, bytes: first.bytes, installs: [] }]; },
         async acquire(partition, id, lease) {
           assert.deepEqual(partition, { projectId, backend: input.kind });
           assert.equal(id, version);
           leases.add(lease.id);
           return true;
         },
-        async release(lease, retire) { assert.ok(!retire && leases.delete(lease.id)); },
+        async release(lease, retire) {
+          assert.ok(leases.delete(lease.id));
+          if (retire) {
+            assert.ok(recovery && !recovery.retired);
+            recovery.retired = true;
+          }
+        },
         async track(_partition, _owner, _version, _name, uid) {
           resources.add(uid);
+          recovery?.instances.push(uid);
           // The real backend has created a specific container or Actor. Stop
           // the task here, after cache verification and before command start.
           if (scenario === "cancel" && opening) {
@@ -109,7 +121,14 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
           }
           return async () => { resources.delete(uid); };
         },
-        async publish() { return assert.fail("read-only fixture cache"); },
+        async publish(_partition, _family, observed, lease, value) {
+          assert.ok(recovery && !recovery.published && input.kind === "docker");
+          assert.deepEqual(observed, []);
+          assert.equal(value.artifact, recovery.rebuilt);
+          leases.add(lease.id);
+          recovery.published = true;
+          return true;
+        },
         async partitions() { return []; },
         async collect() {},
       },
@@ -126,7 +145,21 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
             throw error;
           }
         },
-        async prepare() { return assert.fail("must reuse the first artifact"); },
+        async prepare(request) {
+          assert.ok(recovery?.retired && !recovery.rebuilt, "only the missing version should require a rebuild");
+          assert.equal(request.parent, undefined);
+          assert.equal(request.scope.baseDigest, baseDigest);
+          assert.notEqual(request.scope.version, version);
+          // A missing cached version should reheat on either backend. Also lose
+          // the new native Tag before its cold verification to exercise the
+          // task-only Actor, without substituting a fake restore response.
+          input.dropNextRootfsTag?.();
+          const built = await backend.prepare(request);
+          recovery.rebuilt = built.id;
+          recovery.temporary = !!built.temporary;
+          if (!built.temporary) artifacts.push({ id: built.id, scope: request.scope, signal });
+          return built;
+        },
         async open(ref) {
           if (scenario === "cold") await delay(holdMs, undefined, { signal: ref.signal });
           opening = true;
@@ -199,10 +232,11 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
         }
         const response = await invoke("--env", environment, "--", "cat", "/etc/fixture-go.conf");
         assert.equal(response.stdout, "retained\n");
+        if (recovery) recovery.stdout = response.stdout;
         assert.equal(response.stderr, "[project-run] go cat exit=0\n");
         assert.equal(requests[0], "prepare");
         assert.equal(requests.at(-1), "run");
-        assert.ok(requests.length >= Math.floor(holdMs / 45_000) + 2);
+        if (scenario === "cold") assert.ok(requests.length >= Math.floor(holdMs / 45_000) + 2);
         assert.ok(requests.slice(1, -1).every(op => op === "wait"));
         assert.deepEqual(dispatched, ["cat"]);
         assert.equal(opens, 1);
@@ -235,9 +269,19 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
       await task.close();
     }
     assert.deepEqual([resources.size, leases.size], [0, 0]);
+    if (recovery) {
+      const native = input.kind === "substrate";
+      assert.ok(recovery.retired && recovery.rebuilt && recovery.rebuilt !== recovery.removed);
+      assert.equal(recovery.temporary, native);
+      assert.equal(recovery.published, !native);
+      // Native producer and clean task Actor, or Docker warmup, cold verifier and command host.
+      assert.equal(new Set(recovery.instances).size, native ? 2 : 3);
+      const reason = native ? "ROOTFS 恢复验证失败，已在本次任务重新预热" : "恢复失败，已重新预热";
+      assert.deepEqual(logs, ["[project-run] go " + baseDigest + " 缓存未命中，" + reason, "[project-run] go cat 退出码 0"]);
+    }
     evidence.push({ taskId, environment, ...(scenario === "cold" && { holdMs }),
       ...(scenario === "deadline" ? { deadline: "after-open" } : { requests }),
-      cancelledUid, resolutions, opens, dispatched, logs,
+      cancelledUid, resolutions, opens, dispatched, logs, recovery,
       remainingResources: resources.size, remainingLeases: leases.size });
   }
   async function withTool(ref: ProjectToolReference, taskId: string, action: (session: ProjectToolSession) => Promise<void>) {
@@ -255,7 +299,13 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     }
   }
   try {
-    const first = await prepare("go", input.image, "go version; echo retained > /etc/fixture-go.conf; chmod 644 /etc/fixture-go.conf", firstLayer);
+    // Only remove this invocation's private artifact. Keep its metadata in
+    // the fixture cache so the next task encounters a real storage miss.
+    const warmGo = "test ! -e /etc/fixture-go.conf; go version; echo retained > /etc/fixture-go.conf; chmod 644 /etc/fixture-go.conf";
+    const disposable = await prepare("go", input.image, warmGo, firstLayer);
+    await backend.remove(disposable);
+    await verifyPreparation(disposable, "missing");
+    const first = await prepare("go", input.image, warmGo, firstLayer);
     for (const scenario of ["deadline", "cold", "cancel", "fallback"] as const) await verifyPreparation(first, scenario);
     const helm = await prepare("helm", input.helmImage, "helm version --short", "helm version --short");
     const initial = { files: original, writable: true, signal };
