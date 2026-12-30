@@ -115,3 +115,8 @@ jobs:
         run: |
           docker run --rm --network none --mount "type=bind,src=$PWD/docker/substrate-codex-runner,dst=/src,readonly" \
             -w /src -e GOTOOLCHAIN=local golang:1.27-bookworm go test -v -run '^Test(Commits|Implementation|Restart|RunnerRequest|ApprovedMR)' -timeout 120s ./supervisor
+      - name: Check Issue publication contracts
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          pnpm typecheck
+          pnpm exec vitest run tests/integration-smoke.test.ts tests/worker-preparation.test.ts tests/worker.test.ts tests/substrate-approved-issue-publication.test.ts tests/workspace-integration.test.ts

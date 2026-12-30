@@ -140,13 +140,15 @@ import { canReadFixPreview, fixPreviewCheck, previewFailureMessage, previewSumma
 import { workspaceAcquiredLog, workspaceBusyRetryDelayMs, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
-import { publishSubstrateApprovedIssueDraft } from "./runtime/substrate/approved-issue-publication.ts";
+import { publishIssueDraft, publishSubstrateApprovedIssueDraft } from "./runtime/substrate/approved-issue-publication.ts";
+import { publishDockerIssueBranch } from "./runtime/docker/approved-issue.ts";
 import { directWriteBinding, isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
 import { recordTaskBranch } from "./worker-support/branch-readback.ts";
 import { beforeDockerMrDispatch, dockerApprovedMr, hasDockerMrPublication, implementationAttempt, publishDockerMr, readDockerMrPublication, recoveryFor, verifyMrAttempt, type MrRecovery } from "./runtime/docker/approved-mr.ts";
 import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr, type MrCandidate } from "./runtime/substrate/approved-mr-publication.ts";
 import { SubstratePublicationPending } from "./runtime/substrate/publication-pending.ts";
-import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
+import { readPinnedIssuePlanMarkdown, requireApprovedIssuePlanArtifact, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
+import { hasIssuePublication } from "./worker-support/issue-plan.ts";
 import { IssuePolicyError, STALE_ISSUE_CONTEXT_MESSAGE, UNKNOWN_ISSUE_CONTEXT_FRESHNESS_MESSAGE, approvedIssueBranchName, approvedIssueCommitSubject, approvedPlanPayload, formatPlanArtifactSubagentDetails, hasIssueContextFreshnessWarning, hasStaleIssueContextWarning, isApprovedIssueImplementationTask, isApprovedMergeRequestPlanImplementationTask, isIssueContextTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask, issueImplementationCommitBody, issueImplementationDraftDescription, taskWritesToRepo } from "./worker-support/issue-plan.ts";
 import { ReportWritebackTimeoutError, StatusNoteCreationInProgressError, allowsReviewedHeadRerun, buildPlanArchiveUrl, codexSessionBindingForCurrentTask, generationForLegacyMergeRequestTask, invalidReportRetryPatch, isAutomaticMergeRequestReviewTask, isRecoverableReportStatus, isRunnerInfrastructureExitCode, isStandaloneMergeRequestFixTask, mergeRequestContainerName, mergeRequestContextPriorityNoteIds, mergeRequestContextSelector, messageFromError, nativeResumeBindingForTask, nativeResumeBindingInvalidReason, processDelayMs, processTaskRunOwner, redactPlanArtifactSecret, releaseProcessClaimPatch, runnerContextTargetForTask, summarizePlanAnnotationError, summarizeWorkerTask } from "./worker-support/misc.ts";
 import { createTaskRunState, type TaskRunState } from "./worker-support/task-run-state.ts";
@@ -197,7 +199,7 @@ type DraftMergeRequestClient = {
   getCurrentUser?(signal?: AbortSignal): Promise<{ id?: number; username?: string }>;
   // 1.2 M8d-4: only the reads the worker itself makes (the lifecycle head after a push, the incremental re-review's base,
   // the profile's diffs); the review view's other reads go through its handler's deps since M8d-3.
-} & Partial<FixPreviewClient & Pick<GitLabClient, "getCommit" | "getIssue" | "listMergeRequestClosesIssuesPage" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
+} & Partial<FixPreviewClient & Pick<GitLabClient, "getCommit" | "getIssue" | "findIssueImplementationMergeRequest" | "listMergeRequestClosesIssuesPage" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
 
 
 /** A custom gateway task's per-task token could not be issued (phase2 2.8 N7b); the cause is in the task log. */
@@ -3064,7 +3066,7 @@ export class Worker {
     if (runnableTask.issue && !(admitted.substrateReview && isIssueImplementationTask(runnableTask))) {
       if (isIssueImplementationTask(runnableTask)) {
         state.preserveIssueWorkspaceOnFailure = true;
-        await this.finalizeIssueImplementation(runnableTask, runOwner);
+        await this.finalizeIssueImplementation(runnableTask, runOwner, runnerAbortController.signal);
         state.preserveIssueWorkspaceOnFailure = false;
         await this.discardIssueWorkspaceBeforeWriteback(runnableTask, runOwner, runnerAbortController.signal);
       } else {
@@ -3264,13 +3266,13 @@ export class Worker {
       state.substrateRecovery = { shutdown: true, message: "Substrate Worker detached for shutdown" };
       return;
     }
-    if ((admitted.substrateReview || isAgyPatchTask(task, "publish") || hasDockerMrPublication(currentTask)) && error instanceof SubstratePublicationPending) {
+    if ((admitted.substrateReview || isAgyPatchTask(task, "publish") || hasDockerMrPublication(currentTask) || hasIssuePublication(currentTask)) && error instanceof SubstratePublicationPending) {
       const key = "substratePublicationReconciliationAttempts";
       const value = (currentTask.payload as Record<string, unknown> | undefined)?.[key];
       const attempts = typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
       if (attempts < 8 && await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
         key, value: attempts + 1 })) {
-        state.substrateRecovery = { shutdown: false, message: hasDockerMrPublication(currentTask) ? error.message : isAgyPatchTask(task, "publish")
+        state.substrateRecovery = { shutdown: false, message: hasDockerMrPublication(currentTask) || hasIssuePublication(currentTask) ? error.message : isAgyPatchTask(task, "publish")
           ? "AGY publication needs GitLab reconciliation" : "Substrate publication needs GitLab reconciliation", retryDelayMs: 30_000 };
         return;
       }
@@ -3538,6 +3540,9 @@ export class Worker {
     let workspaceExecutionUnconfirmed = false;
     let activeRun: PreparedRun | undefined;
     try {
+      if (!admitted.substrateReview && hasIssuePublication(runningTask)) {
+        return await this.completeRun(state, admitted, { runnableTask: runningTask }, 0, runnerAbortController);
+      }
       if (hasDockerMrPublication(runningTask)) {
         const runnableTask = await this.publishDockerImplementation(runningTask, runOwner, state, runnerAbortController.signal);
         return await this.completeRun(state, admitted, { runnableTask }, 0, runnerAbortController);
@@ -5269,15 +5274,11 @@ export class Worker {
     });
   }
 
-  private async finalizeIssueImplementation(task: Task, runOwner: string): Promise<void> {
+  private async finalizeIssueImplementation(task: Task, runOwner: string, signal: AbortSignal): Promise<void> {
     if (!task.issue || !task.workspacePath) {
       throw new IssuePolicyError("issue implementation requires issue workspace metadata");
     }
-    const approvedPlan = isApprovedIssueImplementationTask(task) ? approvedPlanPayload(task) : undefined;
-    const artifact = approvedPlan ? await this.store.getIssuePlanArtifact(approvedPlan.artifactId) : undefined;
-    if (approvedPlan && (!artifact || artifact.implementationTaskId !== task.id || artifact.planHash !== approvedPlan.planHash)) {
-      throw new IssuePolicyError("approved plan artifact does not match implementation task");
-    }
+    const artifact = isApprovedIssueImplementationTask(task) ? await requireApprovedIssuePlanArtifact(this.store, task) : undefined;
     const provider = this.preparation.workspaceProvider as Partial<WorkerWorkspaceProvider> | undefined;
     if (!provider?.commitAndPushIssueBranch) {
       throw new IssuePolicyError("issue workspace policy hooks are required");
@@ -5300,30 +5301,38 @@ export class Worker {
       // actor's GitLab username fails when their account has 2FA enabled.
       ...(actorAuth.ok ? { auth: { token: actorAuth.token, username: "oauth2" } } : {}),
     };
-    const commit = await provider!.commitAndPushIssueBranch!(commitInput);
     const draftClient = actorAuth.ok
       ? new GitLabClient({ baseUrl: this.config.gitlabUrl, token: actorAuth.token, authType: "bearer" })
       : this.preparation.gitlabClient;
-    const reviewerIds = await this.issueImplementationReviewerIds(task);
-    const draft = await draftClient?.createDraftMergeRequest({
-      projectId: task.project.id,
-      sourceBranch: commit.branchName,
-      targetBranch,
-      title: `Draft: ${task.issue.title ?? `Resolve issue #${task.issue.iid}`}`,
-      description: issueImplementationDraftDescription(task, artifact, ISSUE_PLANNED_IMPLEMENTATION_LABELS,
-        artifact ? planReviewUrl(artifact, this.config.publicBaseUrl) : undefined),
-      removeSourceBranch: true,
-      ...(reviewerIds ? { reviewerIds } : {}),
-    });
-    if (!draft) {
-      throw new IssuePolicyError("GitLab Draft MR client did not return a merge request");
-    }
+    if (!draftClient) throw new IssuePolicyError("GitLab Draft MR client is unavailable");
+    let draft: GitLabCreatedMergeRequest;
+    let commit: { branchName: string; headSha: string };
     if (artifact) {
-      await this.store.completeIssuePlanDraftMergeRequest({
-        artifactId: artifact.id,
-        draftMergeRequestIid: draft.iid,
-        draftMergeRequestWebUrl: draft.webUrl,
+      const readHead = draftClient.getBranchHeadSha?.bind(draftClient);
+      const findDraft = draftClient.findIssueImplementationMergeRequest?.bind(draftClient);
+      if (!readHead || !findDraft) throw new IssuePolicyError("GitLab Issue publication readback is unavailable");
+      const branch = await publishDockerIssueBranch(task, runOwner, this.store, targetBranch, commitInput,
+        provider.commitAndPushIssueBranch.bind(provider), readHead, signal);
+      commit = branch;
+      draft = await publishIssueDraft(task, runOwner, artifact, branch, {
+        store: this.store, findDraft, createDraft: request => draftClient.createDraftMergeRequest(request),
+        reviewers: current => this.issueImplementationReviewerIds(current),
+        annotationUrl: plan => planReviewUrl(plan, this.config.publicBaseUrl),
+      }, signal, async () => {
+        if (await readHead(task.project.id, targetBranch, signal) !== task.headSha) {
+          throw new IssuePolicyError("Issue default branch changed before Draft MR creation");
+        }
       });
+    } else {
+      commit = await provider.commitAndPushIssueBranch(commitInput);
+      const reviewerIds = await this.issueImplementationReviewerIds(task);
+      draft = await draftClient.createDraftMergeRequest({
+        projectId: task.project.id, sourceBranch: commit.branchName, targetBranch,
+        title: `Draft: ${task.issue.title ?? `Resolve issue #${task.issue.iid}`}`,
+        description: issueImplementationDraftDescription(task, undefined, ISSUE_PLANNED_IMPLEMENTATION_LABELS),
+        removeSourceBranch: true, ...(reviewerIds ? { reviewerIds } : {}),
+      });
+      if (!draft) throw new IssuePolicyError("GitLab Draft MR client did not return a merge request");
     }
     await recordTaskBranch(this.store, this.preparation.gitlabClient, task, runOwner,
       { iid: draft.iid, sourceBranch: commit.branchName, targetBranch, headSha: commit.headSha },

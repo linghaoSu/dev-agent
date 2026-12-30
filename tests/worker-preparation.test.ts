@@ -2746,15 +2746,22 @@ describe("worker-owned task preparation", () => {
     expect(reporter.reportFailure).not.toHaveBeenCalled();
   });
 
-  it("finalizes approved issue implementation with branch push and Draft MR", async () => {
+  it("finalizes approved issue implementation with branch push and Draft MR", async ({ onTestFinished }) => {
     const store = new InMemoryStore();
-    const sourceTask = await store.createTask(createIssueInput());
+    const base = "a".repeat(40), head = "b".repeat(40);
+    const approvalActor = { gitlabUserId: 7, username: "alice" };
+    const dir = await mkdtemp(path.join(os.tmpdir(), "approved-issue-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const sourcePath = path.join(dir, "plan.md");
+    await writeFile(sourcePath, "# Plan");
+    const planHash = createHash("sha256").update("# Plan").digest("hex");
+    const sourceTask = await store.createTask(createIssueInput({ headSha: base }));
+    await store.updateTask(sourceTask.id, { status: "COMPLETED" });
     const artifact = await store.createIssuePlanArtifact({
       taskId: sourceTask.id,
       projectId: 123,
       issueIid: 7,
-      planHash: "plan-hash",
-      sourcePath: "/tmp/ci-agent/plan-artifacts/source.md",
+      planHash, sourcePath,
       sourceTokenHash: "source-token-hash",
       publicSourceUrl: "https://ci-agent.example/web/plans/artifact-1/source.md?token=raw-token",
       plannotatorUrl: "https://plannotator.example/a/plan",
@@ -2763,11 +2770,12 @@ describe("worker-owned task preparation", () => {
     const task = await store.createTask({
       ...createIssueInput(),
       trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
+      approvalActor,
       command: { kind: "plan", action: "approve" },
       payload: {
         approvedPlan: {
           artifactId: artifact.id,
-          planHash: "plan-hash",
+          planHash,
           plannotatorUrl: "https://plannotator.example/a/plan",
           publicSourceUrl: "https://ci-agent.example/web/plans/artifact-1/source.md?token=raw-token",
           approvalNoteId: "456",
@@ -2777,6 +2785,7 @@ describe("worker-owned task preparation", () => {
     });
     await store.approveIssuePlanArtifact({
       artifactId: artifact.id,
+      approvalActor,
       approvalNoteId: "456",
       approvedByUsername: "alice",
       implementationTaskId: task.id,
@@ -2786,18 +2795,14 @@ describe("worker-owned task preparation", () => {
       prepareMergeRequest: vi.fn(),
       prepareIssue: vi.fn(async () => ({
         workspacePath: "/tmp/ci-agent/123-issue-7",
-        headSha: "issue-sha",
+        headSha: base,
       })),
-      commitAndPushIssueBranch: vi.fn(async (input: {
-        branchName: string;
-        workspacePath: string;
-        message: string;
-        body?: string;
-      }) => {
+      commitAndPushIssueBranch: vi.fn(async (input: import("../apps/server/src/workspace.ts").CommitAndPushIssueBranchInput) => {
+        await input.beforePush!(head, "c".repeat(40));
         events.push(`push:${input.branchName}:${input.workspacePath}`);
         return {
           branchName: input.branchName,
-          headSha: "pushed-sha",
+          headSha: head,
         };
       }),
       isWorkspaceDirty: vi.fn(async () => false),
@@ -2823,6 +2828,8 @@ describe("worker-owned task preparation", () => {
       }),
     } as unknown as GitLabReporter;
     const gitlabClient = {
+      getBranchHeadSha: vi.fn(async (_project, branch) => branch === "main" ? base : head),
+      findIssueImplementationMergeRequest: vi.fn(async () => undefined),
       createDraftMergeRequest: vi.fn(async () => ({
         iid: 88,
         webUrl: "https://gitlab.example/group/project/-/merge_requests/88",
@@ -2848,7 +2855,7 @@ describe("worker-owned task preparation", () => {
       message: "fix: Plan rollout",
       body: [
         "Refs: #7",
-        "Approved plan: plan-hash",
+        "Approved plan: " + planHash,
       ].join("\n"),
       workspacePath: "/tmp/ci-agent/123-issue-7",
     }));
@@ -2857,7 +2864,7 @@ describe("worker-owned task preparation", () => {
       sourceBranch: branchName,
       targetBranch: "main",
       title: "Draft: Plan rollout",
-      description: expect.stringContaining("Approved plan: `plan-hash`"),
+      description: expect.stringContaining(`Approved plan: \`${planHash}\``),
       removeSourceBranch: true,
     });
     const completedArtifact = await store.getIssuePlanArtifact(artifact.id);

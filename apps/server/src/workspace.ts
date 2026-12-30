@@ -60,8 +60,9 @@ export interface CommitAndPushIssueBranchInput {
   branchName: string;
   message: string;
   body?: string;
-  /** AX server snapshot; Agent must leave HEAD at its prepared commit. */
+  /** Agent must leave HEAD at its prepared commit. */
   preparedHeadSha?: string;
+  beforePush?(headSha: string, candidateTree: string): Promise<void>;
   /** Trusted server identity restored after Agent workspace edits. */
   identity?: GitIdentity;
   /** Override the push credential (e.g. the triggering user's OAuth token) instead of the bot token. */
@@ -600,8 +601,7 @@ export class WorkspaceProvider {
     if (parent !== baseSha || target !== `${baseSha}\t${targetRef}`) {
       throw new Error("Native Issue implementation base no longer matches the original default branch");
     }
-    await runGit(["push", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=${branchRef}:`,
-      "origin", `${headSha}:${branchRef}`], workspacePath, auth);
+    await runGit(issueBranchPush(headSha, branchRef), workspacePath, auth);
     return { headSha };
   }
 
@@ -738,16 +738,15 @@ export class WorkspaceProvider {
     }
     const baseSha = await gitConfig(input.workspacePath, "ci-agent.baseSha");
     await this.validateCommitAttribution(input.workspacePath, baseSha ? `${baseSha}..HEAD` : "HEAD");
-    await runGit(
-      ["push", "origin", `HEAD:refs/heads/${branchName}`],
-      input.workspacePath,
-      auth,
-      protectedGitHooksEnv(),
-    );
-    return {
-      branchName,
-      headSha: await revParseHead(input.workspacePath),
-    };
+    const headSha = await revParseHead(input.workspacePath);
+    const ref = `refs/heads/${branchName}`;
+    if (input.beforePush) {
+      const tree = (await runGit(["rev-parse", `${headSha}^{tree}`], input.workspacePath)).trim();
+      await input.beforePush(headSha, tree);
+    }
+    await runGit(input.beforePush ? issueBranchPush(headSha, ref) : ["push", "origin", `HEAD:${ref}`],
+      input.workspacePath, auth, protectedGitHooksEnv());
+    return { branchName, headSha };
   }
 
   /**
@@ -1524,6 +1523,12 @@ function sanitizeBranchName(value: string): string {
 
 async function revParseHead(cwd: string, auth?: GitAuth): Promise<string> {
   return runGit(["rev-parse", "HEAD"], cwd, auth).then((value) => value.trim());
+}
+
+function issueBranchPush(headSha: string, ref: string) {
+  // A reused connection can make libcurl replay receive-pack after a lost response.
+  return ["-c", "http.version=HTTP/1.1", "-c", "http.extraHeader=Connection: close",
+    "push", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=${ref}:`, "origin", `${headSha}:${ref}`];
 }
 
 class GitCommandError extends Error {
