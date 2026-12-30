@@ -140,7 +140,7 @@ export function CredentialUsageDetails({ report, taskPath }: {
       {report.unallocatedTaskCount > 0 && <p className="cred-note">
         另有 {report.unallocatedTaskCount} 个历史任务涉及多条凭证，用量无法分摊，未计入合计。
       </p>}
-      <p className="cred-note">仅统计可见项目已入账的用量。「问一问」按提问人统计，已计入总量。审批后执行的任务按审批人统计，其余按触发人统计。</p>
+      <p className="cred-note">仅统计可见项目已入账的用量。任务未上报 token 时，可到「操作记录」查看使用人和任务。「问一问」按提问人统计，已计入总量。审批后执行的任务按审批人统计，其余按触发人统计。</p>
     </>
   );
 }

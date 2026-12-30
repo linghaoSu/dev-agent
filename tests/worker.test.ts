@@ -255,7 +255,8 @@ describe("Worker", () => {
       const binding = await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
       await writeCredentialMaterial(path.join(root, credentialId), agent, backend === "key" ? "apiKey" : "json",
         backend === "key" ? "synthetic-key" : JSON.stringify({ agyOAuth: "fixture-account" }));
-      const task = await store.createTask({ ...createStatusInput(), agent, issue, trigger: "ISSUE_ASSIGNED_PLAN",
+      const triggerActor = { gitlabUserId: 42, username: "alice" };
+      const task = await store.createTask({ ...createStatusInput(), agent, issue, trigger: "ISSUE_ASSIGNED_PLAN", triggerActor,
         command: { kind: "issue-plan", agent, instruction: "Check delimiters" }, payload: { providerRequest: { agent } } });
       if (backend === "reclaimed") {
         await store.updateTask(task.id, { status: "RUNNING", workerPhase: "EXECUTING", headSha,
@@ -322,6 +323,10 @@ describe("Worker", () => {
         ? { actual: "custom", gateway: "agy-native-oauth", credentialId }
         : { actual: "default", nativeMethod: "oauth", credentialId });
       expect(authSource?.model).toBeUndefined();
+      const launches = await store.listAuditEvents({ taskId: task.id, actions: ["credential_used"] });
+      // A reclaimed run uses its existing provider stamp without recording another launch.
+      expect(launches).toMatchObject(backend === "reclaimed" ? [] :
+        [{ credentialId, actor: triggerActor, taskId: task.id, issueIid: issue.iid }]);
       if (backend === "docker") {
         expect(executePrompt.mock.calls[0]![0]).toMatchObject({ workspaceReadOnly: true, env: { DEV_AGENT_AGY_ISSUE_PLAN: "1" } });
       } else {

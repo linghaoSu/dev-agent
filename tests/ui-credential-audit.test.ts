@@ -122,6 +122,7 @@ describe("credential usage", () => {
     }
     expect(html.match(/含「问一问」[\d,]+/g)).toEqual(["含「问一问」1,100"]);
     expect(html).toContain("「问一问」按提问人统计");
+    expect(html).toContain("未上报 token 时，可到「操作记录」查看使用人和任务");
     expect(html).toContain("<b>1,234</b>");
     expect(html).not.toContain('href="/tasks?task=retired"');
   });
