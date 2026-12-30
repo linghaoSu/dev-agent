@@ -51,26 +51,42 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
   }
   // Inject latency before a real open. Manual runs cross the former five-minute
   // transport deadline, PRs exercise the same continuation at the first poll.
-  async function verifyPreparation(first: Awaited<ReturnType<typeof prepare>>, slow: boolean) {
+  async function verifyPreparation(first: Awaited<ReturnType<typeof prepare>>, scenario: "cold" | "deadline" | "cancel" | "fallback") {
     const { projectId, environment, image, baseDigest, version, pullCredential } = first.scope;
-    const taskId = slow ? "MR-cold" : "MR-deadline";
+    const taskId = "MR-" + scenario;
     const holdMs = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" ? 305_000 : 46_000;
     const requests: string[] = [];
     const deadline = new AbortController();
+    const cancellation = new AbortController();
     const resources = new Set<string>();
     const leases = new Set<string>();
     const logs: string[] = [];
     const dispatched: string[] = [];
+    const resolutions: string[] = [];
+    let opening = false, cancelledUid: string | undefined;
     let opens = 0;
+    const confirmed = { name: environment, image, pullCredentialId: pullCredential?.id,
+      prewarm: first.fullScript, initialize: "test -f main.go" };
+    // Confirmed images can be withdrawn from a registry. These missing tags
+    // exercise both real registry clients without changing the working tag.
+    const environments = [confirmed];
+    if (scenario === "fallback") {
+      for (const [name, base] of [["go-main", image], ["helm-main", input.helmImage], ["helm-alt", input.helmImage]] as const) {
+        assert.match(base, /:current$/);
+        environments.push({ ...confirmed, name, image: base.replace(/:current$/, ":missing-" + name) });
+      }
+    }
     const task = createProjectToolTask({
       task: { id: taskId, project: { id: projectId }, trigger: "MR_ASSIGNED_REVIEW" } as Execution["task"],
-      kind: input.kind, platform: "linux/amd64", runOwner: taskId, dockerNetwork: "none", signal,
-      settings: { environments: [{ name: environment, image, pullCredentialId: pullCredential?.id,
-        prewarm: first.fullScript, initialize: "test -f main.go" }],
-        candidates: [], defaultEnvironment: environment, discovery: "available", maxBytes: 10 * 1024 ** 3, idleDays: 1 },
+      kind: input.kind, platform: "linux/amd64", runOwner: taskId, dockerNetwork: "none",
+      signal: AbortSignal.any([signal, cancellation.signal]),
+      settings: { environments, candidates: [{ image, isDefault: true, jobs: ["go-lint"] }],
+        defaultEnvironment: scenario === "fallback" ? "go-main" : environment,
+        discovery: "available", maxBytes: 10 * 1024 ** 3, idleDays: 1 },
       async credentials(project, ref, id) {
         assert.ok(pullCredential?.dockerConfigDir);
-        assert.deepEqual([project, ref, id], [projectId, image, pullCredential.id]);
+        assert.deepEqual([project, id], [projectId, pullCredential.id]);
+        assert.ok(environments.some(env => env.image === ref));
         return { id, projectId, dockerConfigDir: pullCredential.dockerConfigDir, repositoryPrefix: image.split("/go:")[0] };
       },
       async log(message) { logs.push(message); },
@@ -85,6 +101,12 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
         async release(lease, retire) { assert.ok(!retire && leases.delete(lease.id)); },
         async track(_partition, _owner, _version, _name, uid) {
           resources.add(uid);
+          // The real backend has created a specific container or Actor. Stop
+          // the task here, after cache verification and before command start.
+          if (scenario === "cancel" && opening) {
+            cancelledUid = uid;
+            cancellation.abort();
+          }
           return async () => { resources.delete(uid); };
         },
         async publish() { return assert.fail("read-only fixture cache"); },
@@ -93,12 +115,24 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
       },
       backend: {
         ...backend,
+        async resolve(request) {
+          const name = environments.find(env => env.image === request.image)!.name;
+          try {
+            const result = await backend.resolve(request);
+            resolutions.push(name + " ready");
+            return result;
+          } catch (error) {
+            resolutions.push(name + " unavailable");
+            throw error;
+          }
+        },
         async prepare() { return assert.fail("must reuse the first artifact"); },
         async open(ref) {
-          if (slow) await delay(holdMs, undefined, { signal: ref.signal });
+          if (scenario === "cold") await delay(holdMs, undefined, { signal: ref.signal });
+          opening = true;
           const session = await backend.open(ref);
           opens++;
-          if (!slow) deadline.abort(new DOMException("private fixture detail", "TimeoutError"));
+          if (scenario === "deadline") deadline.abort(new DOMException("private fixture detail", "TimeoutError"));
           return { close: () => session.close(), async run(request) {
             dispatched.push(request.argv[0]);
             assert.equal(request.writable, false);
@@ -117,7 +151,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
         if (command.op !== "run") {
           assert.equal(command.argv, undefined);
           assert.equal(command.files, undefined);
-          assert.deepEqual(dispatched, []);
+          assert.equal(dispatched.length, requests.filter(op => op === "run").length);
         }
         return task.run(body, client);
       });
@@ -125,9 +159,45 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
         const cwd = await mkdtemp(root + "/repo-");
         await exec("git", ["init", "-q"], { cwd, signal });
         await writeFile(cwd + "/main.go", "package demo\n");
-        const response = await exec(input.cli, ["--env", environment, "--", "cat", "/etc/fixture-go.conf"], {
+        const invoke = (...args: string[]) => exec(input.cli, args, {
           cwd, signal, env: { PATH: process.env.PATH, CI_AGENT_PROJECT_TOOL_SOCKET: socket },
         });
+        if (scenario === "cancel") {
+          await assert.rejects(invoke("--env", environment, "--", "go", "version"), {
+            code: 125, stderr: /未验证 .*环境准备已取消，命令未启动/,
+          });
+          assert.ok(cancelledUid);
+          assert.deepEqual(requests.filter(op => op !== "wait"), ["prepare"]);
+          assert.deepEqual(dispatched, []);
+          assert.equal(opens, 0);
+          return;
+        }
+        if (scenario === "fallback") {
+          // No CI job: try the project default first and reuse the confirmed CI
+          // default when that tag is gone. An explicit fallback is pinned too.
+          const selected = await invoke("--", "cat", "/etc/fixture-go.conf");
+          assert.equal(selected.stdout, "retained\n");
+          assert.equal(selected.stderr, "[project-run] go cat exit=0\n");
+          const version = await invoke("--env", "go-main", "--fallback", environment, "--", "go", "version");
+          assert.match(version.stdout, /^go version go/);
+          assert.equal(version.stderr, "[project-run] go go exit=0\n");
+          await assert.rejects(invoke("--env", "helm-main", "--fallback", "helm-alt", "--", "helm", "lint", "chart"), {
+            code: 125, stderr: /未验证 .*helm-main、helm-alt 准备或初始化失败/,
+          });
+          // A real command failure cannot trigger another image or execution.
+          await assert.rejects(invoke("--env", environment, "--fallback", "go-main", "--", "sh", "-c", "exit 7"), {
+            code: 7, stderr: "[project-run] go sh exit=7\n",
+          });
+          assert.deepEqual(resolutions, ["go-main unavailable", "go ready", "go-main unavailable",
+            "helm-main unavailable", "helm-alt unavailable"]);
+          assert.deepEqual(requests.filter(op => op !== "wait"), ["prepare", "run", "prepare", "run", "prepare", "prepare", "run"]);
+          assert.deepEqual(dispatched, ["cat", "go", "sh"]);
+          assert.equal(logs.filter(line => line.includes("go-main 准备失败，改用 go 复试")).length, 2);
+          assert.ok(logs.some(line => line.includes("未验证") && line.includes("helm-main、helm-alt")));
+          assert.equal(opens, 1);
+          return;
+        }
+        const response = await invoke("--env", environment, "--", "cat", "/etc/fixture-go.conf");
         assert.equal(response.stdout, "retained\n");
         assert.equal(response.stderr, "[project-run] go cat exit=0\n");
         assert.equal(requests[0], "prepare");
@@ -159,13 +229,15 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
       assert.equal(opens, 1);
     }
     try {
-      if (slow) await checkCLI();
-      else await checkDeadline();
+      if (scenario === "deadline") await checkDeadline();
+      else await checkCLI();
     } finally {
       await task.close();
     }
     assert.deepEqual([resources.size, leases.size], [0, 0]);
-    evidence.push({ taskId, environment, ...(slow ? { holdMs, requests } : { deadline: "after-open" }), opens, dispatched, logs,
+    evidence.push({ taskId, environment, ...(scenario === "cold" && { holdMs }),
+      ...(scenario === "deadline" ? { deadline: "after-open" } : { requests }),
+      cancelledUid, resolutions, opens, dispatched, logs,
       remainingResources: resources.size, remainingLeases: leases.size });
   }
   async function withTool(ref: ProjectToolReference, taskId: string, action: (session: ProjectToolSession) => Promise<void>) {
@@ -184,8 +256,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
   }
   try {
     const first = await prepare("go", input.image, "go version; echo retained > /etc/fixture-go.conf; chmod 644 /etc/fixture-go.conf", firstLayer);
-    await verifyPreparation(first, false);
-    await verifyPreparation(first, true);
+    for (const scenario of ["deadline", "cold", "cancel", "fallback"] as const) await verifyPreparation(first, scenario);
     const helm = await prepare("helm", input.helmImage, "helm version --short", "helm version --short");
     const initial = { files: original, writable: true, signal };
     await withTool(first, "MR-A", async session => {

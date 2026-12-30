@@ -14,7 +14,7 @@ import { ENFORCE_FIXTURE_OWNER as owner, enforceCredentialId } from "../../tests
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 
 type Backend = "docker" | "substrate";
-export type GuestResult = { markdown: string } | { review: { changeSummary: string; comments: [] } };
+export type GuestResult = { markdown: string } | { review: { changeSummary: string; comments: never[] } };
 export type QuestionReaders = (botUsername: string) => Pick<WorkerPreparationDependencies, "gitlabClient" | "userAuth">;
 export interface WorkloadReplica {
   redisUrl: string;
