@@ -21,16 +21,18 @@ fi
 source fixtures/substrate-project-tools/cluster.sh
 dir=$(mktemp -d "$RUNNER_TEMP/agy-native.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
-mkdir -m 700 "$dir/login"
+mkdir -m 700 "$dir/login" "$dir/tls"
 sha=$(docker run --rm --network none --entrypoint git agy-fixture:docker -c safe.directory=/workspace rev-parse HEAD)
 [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
-docker_run=(docker run --rm -i --network none -e DEV_AGENT_AUTH_DIR=/credential)
-printf '%s\n' synthetic-code | "${docker_run[@]}" -v "$dir/login:/credential" agy-fixture:docker auth login
-"${docker_run[@]}" -v "$dir/login:/credential:ro" agy-fixture:docker auth check
-printf '%s' 'Plan how to fix sum.js without making changes.' | "${docker_run[@]}" --read-only --tmpfs /tmp:rw,mode=1777 \
-  -e DEV_AGENT_AGY_ISSUE_PLAN=1 -v "$dir/login:/credential:ro" agy-fixture:docker run --model agy-default > "$dir/docker.json"
-jq -e '.type == "result" and .subtype == "success" and .is_error == false and
-  .result == "# Sum plan\n\nInspect sum.js, add the two arguments and run the arithmetic tests."' "$dir/docker.json"
-echo "Docker AGY login, check and read-only Issue plan passed for $sha with the synthetic CLI"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=fixture' \
+  -addext 'subjectAltName=DNS:oauth2.googleapis.com,DNS:www.googleapis.com,DNS:daily-cloudcode-pa.googleapis.com' \
+  -keyout "$dir/tls/key.pem" -out "$dir/tls/roots.pem"
+timeout 150s docker run --rm --network none --read-only --tmpfs /tmp:rw,mode=1777 \
+  --add-host oauth2.googleapis.com:127.0.0.1 --add-host www.googleapis.com:127.0.0.1 \
+  --add-host daily-cloudcode-pa.googleapis.com:127.0.0.1 -e SSL_CERT_FILE=/fixture-tls/roots.pem \
+  -v "$dir/tls:/fixture-tls:ro" -v "$dir/login:/credential" \
+  --entrypoint node agy-fixture:docker /fixture/verify-login.mjs cluster > "$dir/docker.json"
+jq -e '.type == "result" and .subtype == "success" and .is_error == false' "$dir/docker.json"
+echo "Docker AGY login, check and read-only Issue plan passed for $sha with the packaged CLI"
 image=$(publish_fixture_image agy-fixture:substrate agy)
 with_fixture_cluster pnpm exec tsx fixtures/substrate-agy/native.mts "$dir" "$sha" "$image"

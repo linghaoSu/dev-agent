@@ -1,5 +1,5 @@
-// Real Kind control, gVisor, PostgreSQL, supervisor and adapter. The CLI,
-// Actor JWT issuer and HTTPS egress relay are isolated test doubles.
+// Real Kind control, gVisor, PostgreSQL, supervisor, adapter and packaged CLI.
+// Google endpoints, Actor JWT issuer and HTTPS egress relay are isolated test doubles.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
@@ -95,7 +95,7 @@ async function exercise() {
     const manager = generateKeyPairSync("ed25519");
     assert.equal(await receipts.bindManagerKey(taskId, actor, manager.publicKey.export({ format: "jwk" }).x!), "accepted");
 
-    type State = { uid: string; sha: string; state: string; answer?: string };
+    type State = { uid: string; sha: string; state: string; stage?: string; answer?: string };
     function call(path: string, body?: string): Promise<State | undefined> {
       return new Promise((resolve, reject) => {
         const req = request("https://127.0.0.1:18443" + path, {
@@ -121,7 +121,7 @@ async function exercise() {
       for (;;) {
         const result = await call("/status");
         if (result?.state === state) return result;
-        assert.notEqual(result?.state, "failed", "gVisor Issue planning failed while waiting for " + state);
+        assert.notEqual(result?.state, "failed", "gVisor Issue planning failed at " + result?.stage);
         await delay(200, undefined, { signal });
       }
     }
@@ -146,8 +146,9 @@ async function exercise() {
     await store.updateTask(taskId, { status: "COMPLETED" });
     assert.equal((await claim()).statusCode, 403);
     return { source: process.env.GITHUB_SHA, image, sha, actorUid: actor.uid, workerUid: live.status.workerAssignment.workerPodUid,
-      docker: "login, check, read-only Issue plan", substrate: "gVisor, mTLS router, authenticated claim, read-only Issue plan",
-      synthetic: ["AGY CLI", "Actor JWT issuer", "HTTPS egress relay", "manager signer"],
+      docker: "packaged AGY login, check, read_file and read-only Issue plan",
+      substrate: "gVisor, mTLS router, authenticated claim, packaged AGY read_file and read-only Issue plan as uid 1000",
+      synthetic: ["Google OAuth and model endpoints", "Actor JWT issuer", "HTTPS egress relay", "manager signer"],
       identicalResult: true, signedReceipt: result.status, closedClaimStatus: 403 };
   } finally {
     const deadline = AbortSignal.timeout(45_000);

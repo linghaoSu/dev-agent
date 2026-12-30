@@ -3,22 +3,25 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTLS } from "node:https";
+import { googleFixture, plan } from "./google.mjs";
 
 process.chdir("/workspace");
 const uid = readFileSync("/run/ci-agent-identity/actor-uid", "utf8").trim();
 const sha = execFileSync("git", ["-c", "safe.directory=/workspace", "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const root = "/run/ci-agent-trust";
+const hosts = ["oauth2.googleapis.com", "www.googleapis.com", "daily-cloudcode-pa.googleapis.com"];
 mkdirSync(root, { recursive: true });
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-  "-subj", "/CN=fixture", "-addext", "subjectAltName=IP:127.0.0.1",
+  "-subj", "/CN=fixture", "-addext", "subjectAltName=IP:127.0.0.1," + hosts.map(host => "DNS:" + host).join(","),
   "-keyout", root + "/fixture.key", "-out", root + "/roots.pem"], { stdio: "ignore" });
 chmodSync(root, 0o755);
 chmodSync(root + "/roots.pem", 0o644);
-let state = "ready", pending, answer;
-const gateway = createTLS({ cert: readFileSync(root + "/roots.pem"), key: readFileSync(root + "/fixture.key") }, (req, res) => {
+let state = "ready", pending, answer, stage;
+const tls = { cert: readFileSync(root + "/roots.pem"), key: readFileSync(root + "/fixture.key") };
+const gateway = createTLS(tls, (req, res) => {
   if (state !== "running" || req.method !== "GET" || req.url !== "/internal/substrate/claude/agy/auth" ||
       req.headers.authorization !== "Bearer substrate-egress-placeholder") return res.writeHead(403).end();
   pending = res;
@@ -27,10 +30,20 @@ const gateway = createTLS({ cert: readFileSync(root + "/roots.pem"), key: readFi
 await once(gateway.listen(8443, "127.0.0.1"), "listening");
 
 async function run() {
+  stage = "loopback DNS";
+  appendFileSync("/etc/hosts", "\n127.0.0.1 " + hosts.join(" ") + "\n");
+  stage = "Google HTTPS";
+  const google = googleFixture(tls);
+  await once(google.server.listen(443, "127.0.0.1"), "listening");
+  stage = "supervisor";
   process.argv[2] = sha;
   process.argv[3] = "substrate-issue-plan";
   await import("./verify-substrate.mjs");
   assert.equal(state, "delivered");
+  stage = "read_file";
+  assert.equal(google.state.reads, 1);
+  assert.equal(google.state.claims, 0);
+  stage = "read-only checkout";
   // Probe permissions under the same uid/gid as the planning CLI.
   execFileSync(process.execPath, ["-e", `
     const fs = require("node:fs");
@@ -44,6 +57,7 @@ async function run() {
     { uid: 1000, gid: 1000, encoding: "utf8" }), "");
   assert.equal(readdirSync("/tmp").some(name => name.startsWith("dev-agent-agy-")), false);
   answer = readFileSync("/run/ci-agent-output/answer/final.txt", "utf8");
+  assert.equal(answer.trim(), plan);
   state = "completed";
 }
 
@@ -53,10 +67,15 @@ createServer(async (req, res) => {
     state = "running";
     void run().catch(() => { state = "failed"; });
   } else if (path === "POST /claim" && state === "claim") {
+    // The adapter creates the CLI's home before fetching the credential.
+    const homes = readdirSync("/tmp").filter(name => name.startsWith("dev-agent-agy-"));
+    assert.equal(homes.length, 1);
+    assert.equal(statSync("/tmp/" + homes[0]).uid, 1000);
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
+    stage = "packaged CLI";
     state = "delivered";
     pending.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(Buffer.concat(chunks));
   } else if (path !== "GET /status") return res.writeHead(404).end();
-  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ state, uid, sha, answer }));
+  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ state, uid, sha, answer, stage }));
 }).listen(80, "0.0.0.0");

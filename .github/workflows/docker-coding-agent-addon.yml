@@ -132,8 +132,8 @@ jobs:
             --add-host daily-cloudcode-pa.googleapis.com:127.0.0.1 -e SSL_CERT_FILE=/fixture-tls/roots.pem \
             --add-host gateway.example.test:127.0.0.1 -e NODE_EXTRA_CA_CERTS=/fixture-tls/roots.pem \
             -v "$fixture:/workspace:ro" -w /workspace \
-            -v "$tls:/fixture-tls:ro" -v "$PWD/fixtures/agy-addon/verify-login.mjs:/verify-login.mjs:ro" \
-            --entrypoint node "$AGY_DOCKER_CANDIDATE" /verify-login.mjs
+            -v "$tls:/fixture-tls:ro" -v "$PWD/fixtures/agy-addon:/fixture:ro" \
+            --entrypoint node "$AGY_DOCKER_CANDIDATE" /fixture/verify-login.mjs
           export AGY_ADAPTER_RECEIPT=$(jq -cn --arg commit "$(git rev-parse HEAD)" \
             --arg image "$AGY_DOCKER_CANDIDATE" --arg substrateGeminiImage "$AGY_SUBSTRATE_CANDIDATE" \
             '{id:"addon-agy",serviceId:"gemini",login:["apikey"],$commit,$image,$substrateGeminiImage}')

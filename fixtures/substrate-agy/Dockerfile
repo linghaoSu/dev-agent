@@ -2,7 +2,7 @@ ARG BASE
 FROM ${BASE} AS fixture
 USER root
 WORKDIR /workspace
-COPY --chmod=0755 fixtures/agy-addon-fake/agy.mjs /usr/local/bin/agy
+COPY fixtures/agy-addon/google.mjs /fixture/
 # Identical small repository on both backends. No credentials in any image.
 RUN chown 0:0 /workspace && git init -q -b main --template= --object-format=sha1 && \
     printf '%s' 'export const sum = (a, b) => a - b;' > sum.js && git add sum.js && \
@@ -11,6 +11,7 @@ RUN chown 0:0 /workspace && git init -q -b main --template= --object-format=sha1
     chown -R 1000:1000 /workspace
 
 FROM fixture AS docker
+COPY fixtures/agy-addon/verify-login.mjs /fixture/
 ENTRYPOINT ["/usr/local/bin/dev-agent-addon"]
 
 FROM fixture AS substrate
