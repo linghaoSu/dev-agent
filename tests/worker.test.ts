@@ -317,6 +317,11 @@ describe("Worker", () => {
       expect(saved.status, saved.errorMessage).toBe("COMPLETED");
       expect(providerResolvedFromTask(saved)?.credentialId).toBe(credentialId);
       expect(isPinnedSubstrateReview(saved)).toBe(native);
+      const { authSource } = taskForOperatorApi(saved);
+      expect(authSource).toMatchObject(native
+        ? { actual: "custom", gateway: "agy-native-oauth", credentialId }
+        : { actual: "default", nativeMethod: "oauth", credentialId });
+      expect(authSource?.model).toBeUndefined();
       if (backend === "docker") {
         expect(executePrompt.mock.calls[0]![0]).toMatchObject({ workspaceReadOnly: true, env: { DEV_AGENT_AGY_ISSUE_PLAN: "1" } });
       } else {
@@ -376,6 +381,7 @@ describe("Worker", () => {
           gateway: mode === "interactive" ? "agy-native-oauth" : "gemini-apikey",
           model: mode === "interactive" ? "agy-default" : model,
         });
+        if (mode === "apikey") expect(taskForOperatorApi(saved).authSource).toMatchObject({ gateway: "gemini-apikey", model });
         expect(JSON.stringify([saved.payload, await store.getLogs(task.id)])).not.toContain("synthetic-agy-secret");
       }
     } finally { await rm(credentialsRoot, { recursive: true, force: true }); }
@@ -482,6 +488,7 @@ describe("Worker", () => {
       expect(saved.status, saved.errorMessage).toBe("COMPLETED");
       expect(providerResolvedFromTask(saved)).toMatchObject({ actual: "custom", gateway: "gemini-apikey", model,
         credentialId, addonBindingId: grant.id });
+      expect(taskForOperatorApi(saved).authSource).toMatchObject({ gateway: "gemini-apikey", model });
       expect(statuses).toEqual([401, 200, 403, 403, 403, 401]);
       const launch = runner.executePromptInContainer.mock.calls[0]![0];
       expect(JSON.stringify(launch)).not.toMatch(/DEV_AGENT_AUTH_DIR|\/run\/secrets\/dev-agent-addon|synthetic-agy-secret/);
