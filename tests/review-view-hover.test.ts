@@ -405,6 +405,50 @@ describe("computeReviewViewHover (§18.8, real git + extractor)", () => {
     expect(local.installs()).toBe(0);
   });
 
+  it.each(["cancel", "timeout", "long prepare budget"])("stops waiting for a stalled native receipt on %s, ignoring late results", async cause => {
+    const store = fakeStore();
+    const input = { viewId: "v1", projectId: 7, diff: await diff() };
+    const receipt = gate();
+    const abort = new AbortController();
+    const log = vi.fn();
+    const scopedExtract = vi.fn(async (_targets: unknown, _remaining: number) => {
+      await receipt.opened;
+      return { head: { files: { "src/math.ts": { tokens: [] } }, diagnostics: [], unindexed: [] } };
+    });
+    vi.useFakeTimers();
+    try {
+      const backfill = cause !== "long prepare budget";
+      const waiting = computeReviewViewHover(input, {
+        ...deps(store, vi.fn(), { timeoutMs: backfill ? 60_000 : 600_000 }), scopedExtract, signal: abort.signal, log,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(scopedExtract).toHaveBeenCalledWith(expect.any(Array), 300_000);
+      await vi.advanceTimersByTimeAsync(60_000);
+      if (backfill) expect(await waiting).toMatchObject({ status: "pending" });
+      const final = backfill ? runningReviewViewHover(input.viewId) : waiting;
+      expect(final).toBeDefined();
+      if (cause === "cancel") {
+        abort.abort();
+        expect(await final).toBeUndefined();
+        expect(store.row).toBeUndefined();
+      } else {
+        await vi.advanceTimersByTimeAsync(239_999);
+        expect(store.row).toBe("pending");
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await final).toMatchObject({ status: "unavailable", durationMs: 300_000 });
+        expect(store.saves.at(-1)?.summary.reason).toContain("等待原生类型回执超时");
+        if (!backfill) expect(log).not.toHaveBeenCalledWith(expect.stringContaining("转入后台回填"));
+      }
+      expect(runningReviewViewHover(input.viewId)).toBeUndefined();
+      receipt.open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(statuses(store)).toEqual(cause === "cancel" ? ["pending"] : ["pending", "unavailable"]);
+    } finally {
+      receipt.open();
+      vi.useRealTimers();
+    }
+  });
+
   it("writes pending, then a ready index whose only new diagnostic is the planted error, base and head sharing one install", async () => {
     const store = fakeStore();
     const local = localRunner();

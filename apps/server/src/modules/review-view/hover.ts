@@ -96,6 +96,8 @@ const STALE_WORK_MS = 60 * 60_000;
  * its deadline still reports (partial) instead of being killed (timeout).
  */
 const EXTRACTOR_EXIT_MARGIN_MS = 5_000;
+/** Native extraction and its receipt share one deadline, even during backfill. */
+const NATIVE_HOVER_CAP_MS = 300_000;
 
 /**
  * §18.8.3 / §18.8.5: view statuses a run still writes into — the latest view
@@ -219,7 +221,7 @@ export interface ReviewViewHoverDeps {
 /** Thrown at the extraction step of a `warmOnly` run: the caches are warm, nothing more to do. */
 class WarmOnlyDone extends Error {}
 
-type Stage = "export" | "install" | "extract";
+type Stage = "export" | "install" | "extract" | "validate" | "native" | "assemble";
 
 /**
  * Computes and stores the index. Resolves within the prepare budget with what
@@ -284,14 +286,27 @@ async function computeAndStore(
   }
 
   const started = Date.now();
-  const capMs = hoverBackfillCapMs(deps.config);
+  const configuredCap = hoverBackfillCapMs(deps.config);
+  const capMs = deps.scopedExtract ? Math.min(configuredCap, NATIVE_HOVER_CAP_MS) : configuredCap;
   const deadline = started + capMs;
-  const state: { stage: Stage; expired: boolean } = { stage: "export", expired: false };
+  const state: { stage: Stage; expired: boolean } = { stage: deps.scopedExtract ? "validate" : "export", expired: false };
+  // A receipt read can be waiting on the database and ignore AbortSignal. A
+  // scoped extraction owns no local checkout or install lease to drain here.
+  let stopWaiting: (() => void) | undefined;
+  const cancelled = deps.scopedExtract && deps.signal && new Promise<undefined>(resolve => {
+    stopWaiting = () => resolve(undefined);
+  });
   const onAbort = () => {
     state.expired = true;
+    stopWaiting?.();
   };
   if (deps.signal?.aborted) onAbort();
   deps.signal?.addEventListener("abort", onAbort, { once: true });
+  const timeoutIndex = () => {
+    state.expired = true;
+    const stage = deps.scopedExtract ? `（${STAGE_LABEL[state.stage]}超时）` : "";
+    return unavailableHoverIndex(diff, `类型信息未能在 ${durationText(capMs)}内生成完成${stage}`, { durationMs: Date.now() - started });
+  };
   const toIndex = (result: ExtractorResult, partialReasons: string[], quiet = false) =>
     buildHoverIndex({
       diff,
@@ -368,27 +383,30 @@ async function computeAndStore(
         deps.log?.(`类型信息：中途写入失败（${errorText(error)}），计算继续`);
       });
   };
-  const work = runHoverWork(input, deps, plan.targets, { budget: started + deps.config.timeoutMs, cap: deadline }, state, writePartial).then(
+  const compute = runHoverWork(input, deps, plan.targets, { budget: started + deps.config.timeoutMs, cap: deadline }, state, writePartial).then(
     async ({ result, partialReasons }) => {
+      if (state.expired && deps.scopedExtract) return;
       const index = toIndex(result, partialReasons);
       // §18.8.21 component documentation: an extra, never a reason for the index to fail.
-      if (deps.componentDocs && !state.expired) {
+      if (deps.componentDocs && !state.expired && (!deps.scopedExtract || Date.now() + deps.componentDocs.options.timeoutMs < deadline)) {
         // A pending write may still be attaching to the same tokens: the final attach runs after it.
         await incremental.catch(() => undefined);
         await attachComponentDocs(index, deps.componentDocs).catch((error: unknown) => deps.log?.(`组件文档：失败（${errorText(error)}），类型信息照常写入`));
       }
       return index;
     },
-    (error: unknown) =>
+    (error: unknown) => deps.scopedExtract && Date.now() >= deadline ? timeoutIndex() :
       unavailableHoverIndex(diff, error instanceof HoverUnavailableError ? error.message : `类型信息计算失败：${errorText(error)}`, {
         durationMs: Date.now() - started,
       }),
   );
+  const work = cancelled ? Promise.race([compute, cancelled]) : compute;
   const report = (index: ReviewViewHoverIndex, backfill: boolean) =>
     deps.log?.(
       `类型信息${backfill ? "（后台回填）" : ""}：${index.status}${index.unavailableReason ? `（${index.unavailableReason}）` : ""}，` +
         `${Object.values(index.files).reduce((sum, file) => sum + file.tokens.length, 0)} 个标识符，` +
-        `${Math.round((Date.now() - started) / 100) / 10} 秒`,
+        `${Math.round((Date.now() - started) / 100) / 10} 秒` +
+        (deps.scopedExtract ? `（原生计算 ${index.durationMs} 毫秒）` : ""),
     );
 
   // The prepare stage waits `timeoutMs` at most.
@@ -396,26 +414,27 @@ async function computeAndStore(
   const first = await Promise.race([work, budget.promise]);
   budget.cancel();
   // Written only while the view is still current (§18.8.3); otherwise dropped with its pending row.
-  const saveIfCurrent = async (index: ReviewViewHoverIndex, backfill: boolean): Promise<ReviewViewHoverIndex | undefined> => {
+  const saveIfCurrent = async (index: ReviewViewHoverIndex | undefined, backfill: boolean): Promise<ReviewViewHoverIndex | undefined> => {
     deps.signal?.removeEventListener("abort", onAbort);
     // The final write replaces the incremental ones; none may land after it.
     incrementalOver = true;
     await incremental;
-    if (deps.signal?.aborted) {
+    if (!index || deps.signal?.aborted) {
       await dropStale(input, "类型信息任务已取消", backfill, deps);
       return undefined;
     }
+    report(index, backfill);
     const stale = await currentViewCheck(deps.store, input.viewId);
-    if (stale) {
-      await dropStale(input, stale, backfill, deps);
+    if (stale || deps.signal?.aborted) {
+      await dropStale(input, stale ?? "类型信息任务已取消", backfill, deps);
       return undefined;
     }
     // saveReviewViewHover still refuses (and clears) a view that turned historical since.
     return (await save(index)) ? index : undefined;
   };
-  if (first !== TIMED_OUT) {
-    report(first, false);
-    return saveIfCurrent(first, false).finally(() => release(first));
+  if (first !== TIMED_OUT || (deps.scopedExtract && deps.config.timeoutMs >= capMs)) {
+    const index = first === TIMED_OUT ? timeoutIndex() : first;
+    return saveIfCurrent(index, false).finally(() => release(index));
   }
 
   // §18.8.5 异步回填: the row stays pending; the run goes on up to the cap.
@@ -427,12 +446,9 @@ async function computeAndStore(
   void Promise.race([work, cap.promise])
     .then(async (outcome) => {
       cap.cancel();
-      const index = outcome === TIMED_OUT
-        ? unavailableHoverIndex(diff, `类型信息未能在 ${durationText(capMs)}内生成完成`, { durationMs: Date.now() - started })
-        : outcome;
+      const index = outcome === TIMED_OUT ? timeoutIndex() : outcome;
       // Stops the run at its next check (the install itself goes on warming the cache).
       state.expired = true;
-      report(index, true);
       return saveIfCurrent(index, true);
     })
     .catch(async (error: unknown) => {
@@ -499,7 +515,10 @@ async function dropStale(input: ReviewViewHoverInput, reason: string, backfill: 
   await deps.store.deleteReviewViewHover(input.viewId, input.viewTaskId);
 }
 
-const STAGE_LABEL: Record<Stage, string> = { export: "导出代码", install: "准备依赖", extract: "提取类型" };
+const STAGE_LABEL: Record<Stage, string> = {
+  export: "导出代码", install: "准备依赖", extract: "提取类型",
+  validate: "核对视图", native: "等待原生类型回执", assemble: "整理类型信息",
+};
 
 const TIMED_OUT = Symbol("timed out");
 
@@ -532,8 +551,9 @@ async function runHoverWork(
     if (stale) throw new StaleViewError(stale);
     const remaining = deadlines.cap - Date.now();
     if (remaining <= 0 || state.expired) throw new HoverUnavailableError("超时");
-    state.stage = "extract";
+    state.stage = "native";
     const result = await deps.scopedExtract(targets, remaining);
+    state.stage = "assemble";
     return { result, partialReasons: [] };
   }
   if (!input.workspacePath) throw new Error("Review view hover workspace is unavailable");

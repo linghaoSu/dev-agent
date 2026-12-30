@@ -203,6 +203,33 @@ it("restores each Vue review's own cache for two MRs with identical commits and 
   } finally { timer.mockRestore(); }
 });
 
+it("uses a native receipt delivered while reconciling a starting Actor without launching again", async () => {
+  const project = { id: 17, pathWithNamespace: "sample/vue" };
+  const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
+  const headSha = "a".repeat(40), baseSha = "b".repeat(40);
+  const task = await new InMemoryStore().createTask({ project, mergeRequest, headSha, generation: 1,
+    trigger: "MR_REVIEW_VIEW_HOVER", agent: "codex", payload: { reviewViewHover: { viewId: "view", reviewTaskId: "review" } } });
+  const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
+  const diff = { headSha, baseSha, startSha: baseSha, files: [], truncated: false };
+  const result = { status: "ready", result: { head: { files: {}, diagnostics: [], unindexed: [] } } };
+  const start = vi.fn().mockRejectedValue(new Error("Actor already returned its result"));
+  const dispatcher = new SubstrateViewHoverDispatcher({
+    project, language: "vue", gitlabBaseUrl: "https://gitlab.example.test", actors: { start },
+    gitlab: {
+      getProject: vi.fn().mockResolvedValue({ id: project.id, path_with_namespace: project.pathWithNamespace }),
+      getMergeRequest: vi.fn().mockResolvedValue({ iid: mergeRequest.iid, project_id: project.id, source_project_id: project.id,
+        state: "opened", sha: headSha }),
+    },
+    receipts: { stage: vi.fn().mockResolvedValue({ runId: "hover" }),
+      read: vi.fn().mockResolvedValueOnce({ result: null }).mockResolvedValueOnce({ result }) },
+    runs: { get: vi.fn().mockResolvedValue({ progress: { state: "starting" } }) },
+    plan: vi.fn().mockResolvedValue({ rules: [] }),
+  });
+  await expect(dispatcher.run(ctx, { targets: [], diff, budgetMs: 300_000, maxTokensPerFile: 100, fullFileMaxLines: 0 }))
+    .resolves.toEqual(result);
+  expect(start).not.toHaveBeenCalled();
+});
+
 it("keeps published mixed Go and Vue hover under one claim and persists both native lanes", async () => {
   const store = new InMemoryStore();
   const project = { id: 23, pathWithNamespace: "sample/mixed" };

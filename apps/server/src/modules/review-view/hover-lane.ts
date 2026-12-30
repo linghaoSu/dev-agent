@@ -315,7 +315,7 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
         await ctx.markExecuting();
         return computeIn(task, input, { ...extra, scopedExtract: async (targets, remainingMs) => {
           const result = await native.run(ctx, { diff, targets, ...referencesRequestOf(hover), maxTokensPerFile: hover.maxTokensPerFile,
-            fullFileMaxLines: hover.fullFileMaxLines, budgetMs: Math.min(remainingMs, 300_000) });
+            fullFileMaxLines: hover.fullFileMaxLines, budgetMs: remainingMs });
           if (result.status !== "ready") throw new Error(result.status === "workspace-dependencies-required"
             ? "原生类型信息需要项目依赖" + (result.vueFailure ? `（${result.vueFailure}）` : "") : "原生类型信息提取失败");
           return native.language === "go" || native.language === "vue" || native.language === "mixed" ? result.result as ExtractorResult

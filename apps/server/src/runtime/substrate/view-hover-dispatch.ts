@@ -173,7 +173,10 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
           plan = { ...configured, taskId: claim.taskId, runId, targetSha: diff.headSha,
             ...(sourceCache && { sourceCache, rules: configured.rules.filter(rule => rule.https?.effects) }) };
         }
-        if (!await receipts.read(claim, runId)) throw new Error("Hover claim or published diff changed");
+        const checked = await receipts.read(claim, runId);
+        signal.throwIfAborted();
+        if (!checked) throw new Error("Hover claim or published diff changed");
+        if (checked.result) return checked.result;
         try { await actors.start(plan, signal); }
         catch (error) { if (!(error instanceof SubstrateControlError) || !retryable.has(error.code)) throw error; }
       }
