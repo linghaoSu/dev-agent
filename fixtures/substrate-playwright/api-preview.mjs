@@ -32,6 +32,9 @@ if (import.meta.main) {
   try {
     const cli = (...args) => promisify(execFile)("/usr/local/bin/ci-agent-playwright", args, { timeout: 30_000 });
     await cli("open", "http://127.0.0.1:4173");
-    console.log(JSON.stringify(await verifyApiProbe(cli, undefined)));
+    await assert.rejects(promisify(execFile)("/usr/local/bin/ci-agent-playwright", ["status"], {
+      env: { ...process.env, CI_AGENT_PLAYWRIGHT_TASK: "foreign" },
+    }), { code: 1, stderr: /outside this task/ });
+    console.log(JSON.stringify({ taskId: process.env.CI_AGENT_PLAYWRIGHT_TASK, ...await verifyApiProbe(cli, undefined) }));
   } finally { site.close(); }
 }

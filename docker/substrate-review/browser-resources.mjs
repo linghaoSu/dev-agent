@@ -1,3 +1,15 @@
+import { isIP } from "node:net";
+
+export const deniedApiFile = ".denied-test-api-origins.json";
+export const maxApiOrigins = 8;
+
+export function isTestApiOrigin(value) {
+  const url = typeof value === "string" && value.length <= 267 && URL.parse(value);
+  return Boolean(url && url.origin === value && ["https:", "http:"].includes(url.protocol) &&
+    url.port !== "0" && !isIP(url.hostname) && url.hostname.length <= 253 && url.hostname.includes(".") &&
+    url.hostname.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)));
+}
+
 export const browserResourceFile = "test-resources.json";
 export const browserResourceLimit = 32;
 export const browserResourceBytes = 8 * 1024;

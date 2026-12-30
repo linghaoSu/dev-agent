@@ -91,6 +91,57 @@ func TestSubstratePlaywright(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer router.Close()
+	// The host test and the running Guest exchange only the synthetic public
+	// binding and signed message. Keep both outside the uploaded receipts.
+	dir := os.Getenv("PREVIEW_PAIR_DIR")
+	if dir == "" {
+		t.Fatal("missing paired browser test directory")
+	}
+	post := func(path string, body []byte) []byte {
+		for {
+			response, err := router.PostJSON(ctx, ref, path, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(io.LimitReader(response.Body, 8192))
+			response.Body.Close()
+			if err != nil || (response.StatusCode != 200 && response.StatusCode != 202) {
+				t.Fatalf("live browser fixture %s: HTTP %d", path, response.StatusCode)
+			}
+			if response.StatusCode == 200 {
+				return data
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	publish := func(name string, body []byte) {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	await := func(name string) []byte {
+		for {
+			if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil && json.Valid(data) {
+				return data
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for %s", name)
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+	}
+	identity, err := json.Marshal(map[string]any{
+		"actor": map[string]string{"atespace": ref.Atespace, "name": ref.Name, "uid": actor.GetMetadata().GetUid()},
+		"manager": json.RawMessage(post("/manager", []byte("{}"))),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish("identity.json", identity)
+	publish("report.json", post("/live", await("binding.json")))
+	post("/received", await("received.json"))
+
 	var proof struct {
 		Marker     string
 		Layout     string

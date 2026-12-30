@@ -348,6 +348,7 @@ export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: 
     receipts.browserPreviewBinding(runId, actor, previewReviews)) : undefined;
   return {
     frames: preview?.source,
+    testApiDenials: preview?.testApiDenials,
     register(app: FastifyInstance) {
       registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets, glabConfigForRun, tools);
       if (testIp && enablePreview) registerTestIpIntake(app, db, verify, testIp, secrets);

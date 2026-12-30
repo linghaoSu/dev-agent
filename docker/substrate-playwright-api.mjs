@@ -2,8 +2,7 @@ import { filterIpResponse, ipApiUrl, validateIpRequest } from "./substrate-playw
 import { once } from "node:events";
 import { isIP } from "node:net";
 import { createServer, request as forward } from "node:http";
-
-const maxApiOrigins = 8;
+import { isTestApiOrigin, maxApiOrigins } from "./substrate-review/browser-resources.mjs";
 
 // Arguments come from the immutable Actor template, never the repository.
 function destination(value) {
@@ -125,9 +124,7 @@ export async function reviewBrowserPolicy(preview, args) {
           if (!["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(request.method())) throw new Error("Unsupported API method");
           if (index >= 0) return await route.fulfill(await requestApi(request, target, preview, index, raw));
           // A browser allowlist miss is observable here. Transport and CORS failures share the same abort below.
-          if (deniedTestApiOrigins.size < maxApiOrigins && ["https:", "http:"].includes(target.protocol) &&
-              target.port !== "0" && !isIP(target.hostname) && target.hostname.length <= 253 && target.hostname.includes(".") &&
-              target.hostname.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+          if (deniedTestApiOrigins.size < maxApiOrigins && ["https:", "http:"].includes(target.protocol) && isTestApiOrigin(target.origin)) {
             deniedTestApiOrigins.add(target.origin);
           }
         }

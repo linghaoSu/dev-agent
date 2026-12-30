@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmod, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { deniedApiFile } from "./substrate-review/browser-resources.mjs";
 
 export const protectedPreviewName = ".live-preview.json";
 export const protectedPreviewRequest = "preview-request";
@@ -10,13 +11,25 @@ const sampleInterval = 500;
 
 /** One file in the existing sidecar-only write volume. The reader must check
  * mtime and consume each sequence only once, including after the sidecar exits. */
-export async function publishProtectedPlaywrightPreview(artifactRoot, readFrame, signal) {
+export async function publishProtectedPlaywrightPreview(artifactRoot, readFrame, signal, deniedTestApiOrigins) {
   const destination = join(artifactRoot, protectedPreviewName);
+  const denials = join(artifactRoot, deniedApiFile);
+  let reported = 0;
   let sequence = 0;
   let ownsFrame = false;
   let cleared = false;
   try {
     while (!signal.aborted) {
+      // Keep diagnostic data independent of frame visibility and the final media bundle.
+      if (deniedTestApiOrigins?.size > reported) {
+        const origins = [...deniedTestApiOrigins];
+        const staging = denials + "." + randomUUID();
+        try {
+          await writeFile(staging, JSON.stringify(origins), { flag: "wx", mode: 0o640 });
+          await rename(staging, denials);
+          reported = origins.length;
+        } catch { await rm(staging, { force: true }).catch(() => {}); }
+      }
       const frame = await readFrame();
       if (signal.aborted) break;
       if (frame || !cleared) {
@@ -47,6 +60,7 @@ export async function publishProtectedPlaywrightPreview(artifactRoot, readFrame,
       });
     }
   } finally {
+    if (reported) await rm(denials, { force: true }).catch(() => {});
     if (ownsFrame) await rm(destination, { force: true });
   }
 }

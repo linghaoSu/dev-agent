@@ -95,9 +95,23 @@ it("accepts signed preview API denials during a live review without disturbing i
   const { jpegBase64: _jpeg, ...common } = f.base;
   const report = { ...common, kind: "test-api-denials", sequence: 2, origins: ["https://blocked.example.invalid"] };
   expect((await f.put({ ...f.base, sequence: 1 })).statusCode).toBe(204);
+  expect((await f.put({ ...report, projectId: 99 })).statusCode).toBe(400);
+  for (const target of ["https://host.example.invalid/path?q=1", "https://user@example.invalid", "https://192.0.2.1"]) {
+    expect((await f.put({ ...report, origins: [target] })).statusCode).toBe(400);
+  }
+  expect((await f.put(report, { kind: "activity" })).statusCode).toBe(403);
   expect((await f.put(report)).statusCode).toBe(204);
   expect((await f.put(report)).statusCode).toBe(409);
+  expect((await f.put({ ...report, sequence: 3 })).statusCode).toBe(204);
   expect((await f.source.latestFrame(f.lease, new AbortController().signal))?.jpeg).toEqual(jpeg);
+  expect((await f.put({ ...common, kind: "clear", sequence: 4 })).statusCode).toBe(204);
+  expect(await f.preview.testApiDenials(f.lease)).toEqual({ taskId: f.task.id, runId: f.runId, actorUid: uid,
+    projectId: 17, gitlabUserId: 7, origins: report.origins });
+  await f.changeOwner();
+  expect(await f.preview.testApiDenials(f.lease)).toBeUndefined();
+  expect((await f.put({ ...report, sequence: 5 })).statusCode).toBe(409);
+  const issue = await fixture();
+  expect((await issue.put({ ...report, nonce: issue.base.nonce })).statusCode).toBe(404);
 });
 
 it("serves only a scoped signed latest frame to a same-origin project Reporter", async () => {

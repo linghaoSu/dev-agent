@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 import { poll } from "./actor-io.mjs";
 import { browserRecordingBundle, browserRecordingStarted, finalizeBrowserRecording } from "./browser-artifacts.mjs";
-import { protectedPreviewRequest, protectedPreviewName } from "/opt/ci-agent/substrate-playwright-preview.mjs";
+import { protectedPreviewName } from "/opt/ci-agent/substrate-playwright-preview.mjs";
+import { startBrowserPreviewHandoff } from "./manager-preview.mjs";
 import { guestSample, pressure } from "./pressure.mjs";
 import { apiProbe, verifyApiProbe } from "./api-preview.mjs";
 
@@ -32,6 +34,8 @@ async function permissions(path) {
 }
 
 let stage = "prepare", result, layout;
+const manager = generateKeyPairSync("ed25519");
+let binding, report, received;
 async function loaderCheck() {
   const directory = "/usr/lib/x86_64-linux-gnu";
   const library = await realpath(directory + "/libatomic.so.1");
@@ -120,13 +124,20 @@ async function verify() {
     stage = "post-load capture";
     await cli(env, "shot", "--selector", "#proof");
     assert(await browserRecordingStarted());
+    stage = "live review binding";
+    const input = await poll(() => binding, signal);
+    const stopPreview = startBrowserPreviewHandoff("http://127.0.0.1/internal/substrate/runs/" + input.runId,
+      manager.privateKey, { ...input, supportsLiveReviewActivity: true, supportsBrowserRecording: true,
+        browserArtifactsVersion: 1 }, input.nonce, signal);
     stage = "masked preview";
-    await writeFile(finalize + "/" + protectedPreviewRequest, "", { flag: "wx", mode: 0o640 });
     const frame = await poll(async () => {
       const current = await optionalJson(preview);
       if (current?.kind === "frame") return current;
     }, signal);
     assert.equal(frame.policy, "preview-masked-v1");
+    stage = "signed denial receipt";
+    await poll(() => received, signal);
+    await stopPreview();
     stage = "finalization";
     assert(await finalizeBrowserRecording(signal, false));
     assert.deepEqual(await exited, [0, null]);
@@ -145,8 +156,31 @@ async function verify() {
   }
 }
 
-createServer((req, res) => {
+// The disposable Actor has no external egress. The Kind router relays the exact
+// signed denial to the hosted intake before this Guest can finalize its browser.
+createServer(async (req, res) => {
   if (req.method === "GET" && req.url === "/readyz") return res.writeHead(200).end();
+  if (req.method === "PUT" && req.url === "/internal/substrate/runs/" + binding?.runId + "/browser-preview") {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    if (JSON.parse(body).kind === "test-api-denials") {
+      report = { body, signature: req.headers["x-dev-agent-manager-signature"] };
+    }
+    return res.writeHead(204).end();
+  }
+  if (req.method === "POST" && req.url === "/manager") {
+    return res.writeHead(200).end(JSON.stringify({ publicKey: manager.publicKey.export({ format: "jwk" }).x }));
+  }
+  if (req.method === "POST" && req.url === "/live" && !result?.failed) {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    binding ??= JSON.parse(body);
+    return report ? res.writeHead(200).end(JSON.stringify(report)) : res.writeHead(202).end();
+  }
+  if (req.method === "POST" && req.url === "/received") {
+    received = true;
+    return res.writeHead(200).end("{}");
+  }
   if (req.method !== "POST" || req.url !== "/result") return res.writeHead(404).end();
   if (!result) return res.writeHead(202).end();
   if (result.failed) return res.writeHead(502).end(stage + " " + (layout ?? ""));

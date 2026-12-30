@@ -3,6 +3,7 @@ import { constants, lstat, open, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { request } from "./actor-io.mjs";
+import { deniedApiFile, isTestApiOrigin, maxApiOrigins } from "./browser-resources.mjs";
 
 export const browserPreviewNonceHeader = "x-dev-agent-browser-preview-nonce";
 const policy = "preview-masked-v1";
@@ -31,16 +32,18 @@ function fresh(mtimeMs) {
   return age >= 0 && age <= maxSampleAge;
 }
 
-async function readSample(filename) {
+async function readSample(filename, denials = false) {
   const file = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
   if (!file) return;
   try {
     const info = await file.stat();
-    if (!isSidecarFile(info, 0o640) || info.size < 1 || info.size > base64Limit + 512 || !fresh(info.mtimeMs)) return;
+    if (!isSidecarFile(info, 0o640) || info.size < 1 || info.size > (denials ? 4096 : base64Limit + 512) ||
+        (!denials && !fresh(info.mtimeMs))) return;
     const bytes = Buffer.alloc(info.size + 1);
     const read = await file.read(bytes);
     if (read.bytesRead !== info.size) return;
     const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, info.size)));
+    if (denials) return Array.isArray(value) && value.length <= maxApiOrigins && value.every(isTestApiOrigin) ? value : undefined;
     const { kind, sequence, jpegBase64 } = value ?? {};
     if (value?.policy !== policy || !Number.isSafeInteger(sequence) || sequence <= 0) return;
     if (kind === "clear" && Object.keys(value).length === 3) return { kind, sequence, mtimeMs: info.mtimeMs };
@@ -73,17 +76,19 @@ export function startBrowserPreviewHandoff(runPath, key, input, nonce, cancellat
   const domain = Buffer.from(`ci-agent.substrate.review.browser-preview.v1\n${input.runId}\n${input.actorUid}\n`);
   let marker, observed = 0, delivered = 0, mayBeVisible = false;
 
-  async function send(kind, jpegBase64, active) {
+  async function send(kind, jpegBase64, active, origins) {
     if (active.aborted) return;
-    mayBeVisible = kind === "frame";
-    const body = JSON.stringify({ kind, sequence: ++delivered, policy, nonce, targetSha: input.targetSha, jpegBase64 });
+    if (!origins) mayBeVisible = kind === "frame";
+    const body = JSON.stringify({ kind, sequence: ++delivered, policy, nonce, targetSha: input.targetSha, jpegBase64, origins });
     const signature = sign(null, Buffer.concat([domain, createHash("sha256").update(body).digest()]), key).toString("base64url");
     const status = await request(`${runPath}/browser-preview`, { method: "PUT", body, signature, signal: active,
-      timeoutMs: previewTimeout, codeOnly: true, allowedStatus: 409 }).catch(() => undefined);
+      timeoutMs: previewTimeout, codeOnly: true, allowedStatus: 409 }).catch(() => false);
     if (status === 409) ended.abort();
+    return status;
   }
 
   const pump = (async () => {
+    let reported = 0;
     while (!signal.aborted) {
       marker ??= await startSampling(volume);
       if (marker) {
@@ -92,6 +97,15 @@ export function startBrowserPreviewHandoff(runPath, key, input, nonce, cancellat
           observed = sample.sequence;
           await send(sample.kind, sample.jpegBase64, signal);
         } else if ((!sample || !fresh(sample.mtimeMs)) && mayBeVisible) await send("clear", undefined, signal);
+        if (input.outputKind === undefined && reported < maxApiOrigins) {
+          const origins = await readSample(join(volume.artifacts, deniedApiFile), true);
+          if (origins?.length > reported) {
+            const status = await send("test-api-denials", undefined, signal, origins);
+            // Older intakes and reviews without an identifiable requester still accept ordinary frames.
+            if (status === false) reported = maxApiOrigins;
+            else if (status === 204) reported = origins.length;
+          }
+        }
       }
       await delay(sampleInterval, undefined, { signal });
     }

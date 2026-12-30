@@ -2386,7 +2386,7 @@ async function prepareIssueStage(browser: boolean) {
 }
 
 describePrisma("Substrate signed MR preview", () => {
-  async function setup(head?: string) {
+  async function setup(head?: string, runningActor?: { uid: string; atespace: string; name: string }) {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const root = await mkdtemp(path.join(tmpdir(), "mr-live-preview-"));
@@ -2399,6 +2399,7 @@ describePrisma("Substrate signed MR preview", () => {
     const task = await tasks.createTask({ trigger: "MR_UPDATED_REVIEW", agent: "codex", headSha: targetSha,
       mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
       project: { id: 1, pathWithNamespace: "sample/project" },
+      ...(runningActor && { triggerActor: { gitlabUserId: 7, username: "requester" } }),
       payload: head ? { runnerSubstrateReview: true, providerResolved: payload.providerResolved } : payload });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
     if (head) {
@@ -2417,13 +2418,68 @@ describePrisma("Substrate signed MR preview", () => {
     const input = { targetSha, baseSha: "a".repeat(40), targetBranch: "main", browserArtifactsVersion: 1 as const,
       prompt: "Review", repositoryUrl: "https://git.example.test/sample/project.git", reviewMode: "updated" as const };
     expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);
-    const actor = { atespace: "ci", name: "review-actor", uid: randomUUID() };
+    const actor = runningActor ?? { atespace: "ci", name: "review-actor", uid: randomUUID() };
     const runs = new PrismaActorRunStore(db);
     await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha, planHash: "test", templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "review-template" } });
     await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
     return { db, tasks, task, receipts, actor, root, payload };
   }
+
+  it.runIf(process.env.GITHUB_ACTIONS && process.env.PREVIEW_PAIR_DIR)(
+    "receives a signed gVisor API denial while the same project's Docker owner remains unchanged", async () => {
+    const directory = process.env.PREVIEW_PAIR_DIR!;
+    const save = (name: string, value: unknown) => writeFile(path.join(directory, name), JSON.stringify(value), { mode: 0o600 });
+    const receive = (name: string) => vi.waitFor(async () => JSON.parse(await readFile(path.join(directory, name), "utf8")),
+      { timeout: 240_000, interval: 500 });
+    const { actor: live, manager } = await receive("identity.json");
+    const { db, tasks, task, receipts, actor } = await setup(undefined, live);
+    const other = await tasks.createTask({ trigger: "MR_UPDATED_REVIEW", agent: "codex", project: task.project,
+      triggerActor: task.triggerActor, headSha: task.headSha, mergeRequest: { ...task.mergeRequest!, iid: 18 }, payload: {} });
+    await tasks.updateTask(other.id, { status: "RUNNING", runOwner: "docker", runClaimUntil: "2100-01-01T00:00:00Z" });
+    const origin = "http://127.0.0.1:4173";
+    const { stdout } = await promisify(execFile)("docker", ["run", "--rm", "--network", "none", "--user", "1000:1000",
+      "--entrypoint", "node", "-v", process.cwd() + "/fixtures/substrate-playwright/api-preview.mjs:/tmp/api-preview.mjs:ro",
+      "native-playwright:owner", "/opt/ci-agent/playwright-task-owner.mjs", JSON.stringify({ taskId: other.id,
+        artifactRoot: "/home/node", origins: [origin], proxyUrl: origin, chromiumSandbox: false, recordVideo: false }),
+      "--", "node", "/tmp/api-preview.mjs"], { timeout: 45_000 });
+    const docker = JSON.parse(stdout);
+    expect(docker).toEqual({ taskId: other.id, result: "rejected,rejected", deniedTestApiOrigins: [] });
+    const out = process.env.PLAYWRIGHT_RECEIPT_DIR!;
+    await writeFile(path.join(out, "docker-test-api.json"), JSON.stringify({ ...docker,
+      projectId: other.project.id, gitlabUserId: other.triggerActor?.gitlabUserId }));
+
+    const { headers, verify } = await signedReviewActor(actor);
+    const preview = createNativePlaywrightPreview((id, identity) => receipts.browserPreviewBinding(id, identity, [task.project]));
+    const receiver = Fastify();
+    registerSubstrateReviewIntake(receiver, receipts, verify, preview);
+    onTestFinished(() => receiver.close());
+    const url = "/internal/substrate/runs/" + task.id;
+    const bound = await receiver.inject({ method: "PUT", url: url + "/manager-key", headers, payload: manager });
+    expect(bound.statusCode).toBe(204);
+    const nonce = bound.headers[nativePreviewNonceHeader];
+    expect(nonce).toBeTruthy();
+    await save("binding.json", { runId: task.id, actorUid: actor.uid, targetSha: task.headSha, nonce });
+    const { body, signature } = await receive("report.json");
+    const put = () => receiver.inject({ method: "PUT", url: url + "/browser-preview", payload: Buffer.from(body),
+      headers: { ...headers, "x-dev-agent-manager-signature": signature } });
+    expect((await put()).statusCode).toBe(204);
+    expect((await put()).statusCode).toBe(409);
+    const lease = { taskId: task.id, generation: task.generation ?? 1, runOwner: "owner" };
+    const observed = await preview.testApiDenials(lease);
+    expect(observed).toEqual({ taskId: task.id, runId: task.id, actorUid: live.uid, projectId: other.project.id,
+      gitlabUserId: 7, origins: ["https://blocked.example.invalid"] });
+    expect(await preview.testApiDenials({ ...lease, taskId: other.id, runOwner: "docker" })).toBeUndefined();
+    expect(await tasks.getLogs(task.id)).toEqual([]);
+    await db.task.update({ where: { id: task.id }, data: { triggerActorJson: { gitlabUserId: 8, username: "different" } } });
+    expect(await preview.testApiDenials(lease)).toBeUndefined();
+    expect((await put()).statusCode).toBe(409);
+    await tasks.updateTask(task.id, { status: "CANCELLED" });
+    expect((await put()).statusCode).toBe(404);
+    await writeFile(path.join(out, "live-test-api.json"), JSON.stringify({ ...observed, acceptedWhileRunning: true,
+      replay: 409, changedRequester: 409, cancelled: 404 }));
+    await save("received.json", {});
+  }, 360_000);
 
   it("consumes an approved signed IP request once and denies stale, cross-project and revoked access", async () => {
     const { registerTestIpIntake } = await import("../apps/server/src/runtime/substrate/test-ip-intake.ts");

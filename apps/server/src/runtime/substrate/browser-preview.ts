@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { isTestApiOrigin, maxApiOrigins } from "../../../../../docker/substrate-review/browser-resources.mjs";
 import type { PlaywrightPreviewFrameSource, PlaywrightPreviewLease } from "../../ports/playwright-preview.ts";
 import { verifyManagerProof, type ManagerProof } from "./review-manager-proof.ts";
 import type { SubstrateActorIdentity } from "./review-receipt.ts";
@@ -19,18 +20,22 @@ const common = z.object({
 const update = z.discriminatedUnion("kind", [
   common.extend({ kind: z.literal("frame"), jpegBase64: z.string().min(4).max(base64Limit) }).strict(),
   common.extend({ kind: z.literal("clear") }).strict(),
+  common.extend({ kind: z.literal("test-api-denials"),
+    origins: z.array(z.string().refine(isTestApiOrigin)).min(1).max(maxApiOrigins) }).strict(),
 ]);
 
 export interface NativePreviewBinding extends PlaywrightPreviewLease {
   targetSha: string;
   managerKey: string;
   running: boolean;
+  testApiRequester?: { projectId: number; gitlabUserId: number } | null;
 }
 
 type BindingFor = (runId: string, actor: SubstrateActorIdentity) => Promise<NativePreviewBinding | undefined>;
 type Slot = {
   runId: string; actor: SubstrateActorIdentity; binding: NativePreviewBinding; sequence: number;
   lastFrameAt?: number; expiresAt: number; jpeg?: Buffer; timer?: NodeJS.Timeout;
+  deniedOrigins?: string[];
 };
 
 function browserJpeg(base64: string): Buffer | undefined {
@@ -66,6 +71,7 @@ export function createNativePlaywrightPreview(bindingFor: BindingFor) {
   const makeNonce = (runId: string, actor: SubstrateActorIdentity, binding: NativePreviewBinding) =>
     createHash("sha256").update(JSON.stringify([
       processEpoch, runId, actor.uid, binding.taskId, binding.generation, binding.runOwner, binding.targetSha, binding.managerKey,
+      binding.testApiRequester,
     ])).digest("base64url");
 
   async function nonceFor(runId: string, actor: SubstrateActorIdentity) {
@@ -92,35 +98,60 @@ export function createNativePlaywrightPreview(bindingFor: BindingFor) {
     const input = decode(proof.rawBody);
     if (!input || input.targetSha !== binding.targetSha) return 400;
     if (input.nonce !== makeNonce(runId, actor, binding)) return 409;
+    const requester = binding.testApiRequester;
+    if (input.kind === "test-api-denials" && (!requester || !Number.isSafeInteger(requester.gitlabUserId) ||
+        requester.gitlabUserId <= 0)) return 404;
     const jpeg = input.kind === "frame" ? browserJpeg(input.jpegBase64) : undefined;
     if (input.kind === "frame" && !jpeg) return 400;
     if (!slots.has(binding.taskId) && slots.size >= slotLimit) await discardClosedSlots();
     if (!await stillAuthenticated() || !isDeepStrictEqual(binding, await bindingFor(runId, actor))) return 404;
     const now = performance.now();
     const previous = slots.get(binding.taskId);
-    let lastFrameAt: number | undefined;
-    if (previous && previous.runId === runId && previous.actor.uid === actor.uid && isDeepStrictEqual(previous.binding, binding)) {
-      if (input.sequence <= previous.sequence) return 409;
-      lastFrameAt = previous.lastFrameAt;
+    const same = previous?.runId === runId && previous.actor.uid === actor.uid && isDeepStrictEqual(previous.binding, binding)
+      ? previous : undefined;
+    const lastFrameAt = same?.lastFrameAt;
+    if (same) {
+      if (input.sequence <= same.sequence) return 409;
       if (jpeg && lastFrameAt !== undefined && now - lastFrameAt < frameInterval) return 429;
     }
     if (!previous && slots.size >= slotLimit) return 503;
+    if (input.kind === "test-api-denials") {
+      // A diagnostic must neither clear the last frame nor extend its visibility.
+      const slot: Slot = same ?? { runId, actor, binding, sequence: input.sequence, expiresAt: 0 };
+      const merged = new Set([...(slot.deniedOrigins ?? []), ...input.origins]);
+      if (merged.size > maxApiOrigins) return 400;
+      if (!same) clearTimeout(previous?.timer);
+      slot.sequence = input.sequence;
+      slot.deniedOrigins = [...merged];
+      slots.set(binding.taskId, slot);
+      return 204;
+    }
     clearTimeout(previous?.timer);
     const slot: Slot = { runId, actor, binding, sequence: input.sequence, lastFrameAt: jpeg ? now : lastFrameAt,
-      expiresAt: now + frameTtl, jpeg };
+      expiresAt: now + frameTtl, jpeg, deniedOrigins: same?.deniedOrigins };
     if (jpeg) slot.timer = setTimeout(() => { slot.jpeg = undefined; }, frameTtl).unref();
     slots.set(binding.taskId, slot);
     return 204;
   }
 
+  async function current(slot: Slot, lease: Readonly<PlaywrightPreviewLease>) {
+    if (slot.binding.runOwner !== lease.runOwner || slot.binding.generation !== lease.generation) return false;
+    const binding = await bindingFor(slot.runId, slot.actor);
+    return slots.get(lease.taskId) === slot && isDeepStrictEqual(binding, slot.binding);
+  }
+
+  async function testApiDenials(lease: Readonly<PlaywrightPreviewLease>) {
+    const slot = slots.get(lease.taskId);
+    if (!slot?.deniedOrigins || !slot.binding.testApiRequester || !await current(slot, lease)) return;
+    return { taskId: lease.taskId, runId: slot.runId, actorUid: slot.actor.uid,
+      ...slot.binding.testApiRequester, origins: [...slot.deniedOrigins] };
+  }
+
   const source: PlaywrightPreviewFrameSource = {
     async latestFrame(lease, signal) {
       const slot = slots.get(lease.taskId);
-      if (!slot?.jpeg || slot.expiresAt <= performance.now() || slot.binding.runOwner !== lease.runOwner
-        || slot.binding.generation !== lease.generation || signal.aborted) return;
-      const current = await bindingFor(slot.runId, slot.actor);
-      if (signal.aborted || slots.get(lease.taskId) !== slot || !slot.jpeg || slot.expiresAt <= performance.now()
-        || !isDeepStrictEqual(current, slot.binding)) return;
+      if (!slot?.jpeg || slot.expiresAt <= performance.now() || signal.aborted) return;
+      if (!await current(slot, lease) || signal.aborted || !slot.jpeg || slot.expiresAt <= performance.now()) return;
       return { ...lease, jpeg: slot.jpeg };
     },
     stillCurrent(frame) {
@@ -128,7 +159,7 @@ export function createNativePlaywrightPreview(bindingFor: BindingFor) {
       return slot?.jpeg === frame.jpeg && slot.expiresAt > performance.now();
     },
   };
-  return { source, receive, nonceFor };
+  return { source, receive, nonceFor, testApiDenials };
 }
 
 export type NativePlaywrightPreview = ReturnType<typeof createNativePlaywrightPreview>;

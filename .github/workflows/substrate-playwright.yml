@@ -28,6 +28,13 @@ jobs:
   playwright-browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    services:
+      postgres:
+        image: ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7
+        env:
+          POSTGRES_PASSWORD: integration
+        ports:
+          - 5432/tcp
     env:
       KIND_CLUSTER_NAME: substrate-playwright
       KUBECTL_CONTEXT: kind-substrate-playwright
@@ -37,15 +44,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Distinguish browser allowlist denials from upstream failures
-        run: node --test fixtures/substrate-playwright/api-policy.test.mjs
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @ci-agent/server prisma:generate
+      - run: pnpm typecheck
+      - name: Distinguish browser allowlist denials from upstream failures
+        run: node --test fixtures/substrate-playwright/api-policy.test.mjs
       - name: Check signed live preview intake
         run: pnpm exec vitest run tests/substrate-latest-playwright-preview.test.ts
       - name: Prepare pinned source and screenshot fixture
@@ -91,30 +98,32 @@ jobs:
           COPY --from=index /opt/ci-agent-hover /opt/ci-agent-hover
           COPY --from=index /opt/review-index/ci-agent-*.mjs /fixture/
           COPY fixtures/project-capacity/pressure.mjs /fixture/
-          COPY docker/substrate-review/actor-io.mjs docker/substrate-review/browser-*.mjs fixtures/substrate-playwright/guest.mjs fixtures/substrate-playwright/api-preview.mjs /fixture/
+          COPY docker/substrate-review/actor-io.mjs docker/substrate-review/manager-preview.mjs docker/substrate-review/browser-*.mjs fixtures/substrate-playwright/guest.mjs fixtures/substrate-playwright/api-preview.mjs /fixture/
           ENTRYPOINT ["node", "/fixture/guest.mjs"]
           DOCKERFILE
           docker push "$image"
           immutable="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
           [[ "$immutable" =~ ^localhost:5001/substrate-playwright@sha256:[a-f0-9]{64}$ ]]
           echo "SUBSTRATE_PLAYWRIGHT_FIXTURE_IMAGE=$immutable" >> "$GITHUB_ENV"
-      - name: Run the same denied preview requests under the isolated Docker browser owner
-        run: |
-          set -o pipefail
-          docker run --rm --network none --user 1000:1000 --entrypoint node \
-            -v "$PWD/fixtures/substrate-playwright/api-preview.mjs:/tmp/api-preview.mjs:ro" \
-            native-playwright:owner /opt/ci-agent/playwright-task-owner.mjs \
-            '{"taskId":"docker-preview","artifactRoot":"/home/node","origins":["http://127.0.0.1:4173"],"proxyUrl":"http://127.0.0.1:4173","chromiumSandbox":false,"recordVideo":false}' \
-            -- node /tmp/api-preview.mjs | tee "$PLAYWRIGHT_RECEIPT_DIR/docker-test-api.json"
-          jq -e '.result == "rejected,rejected" and .deniedTestApiOrigins == []' "$PLAYWRIGHT_RECEIPT_DIR/docker-test-api.json"
-      - name: Verify CLI isolation, masked preview, PNG and WebM in one gVisor Actor
+      - name: Verify live signed intake, Docker and gVisor ownership, masked preview, PNG and WebM
         working-directory: substrate
         run: |
-          set -o pipefail
+          set -euo pipefail
           endpoint=$(kubectl --context "$KUBECTL_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
           [[ "$endpoint" =~ ^https://127\.0\.0\.1:[0-9]+$ ]]
+          export PREVIEW_PAIR_DIR="$(mktemp -d "$RUNNER_TEMP/preview-pair.XXXXXX")"
+          (
+            cd "$GITHUB_WORKSPACE"
+            export TEST_DATABASE_URL="postgresql://postgres:integration@127.0.0.1:${{ job.services.postgres.ports[5432] }}/ci_agent_test"
+            export ALLOW_TEST_DATABASE_RESET=1
+            pnpm exec vitest run tests/prisma-store.integration.test.ts -t 'signed gVisor API denial' --reporter=verbose
+          ) &
+          intake=$!
           log="$PLAYWRIGHT_RECEIPT_DIR/test.log"
           hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestSubstratePlaywright$' -count=1 2>&1 | tee "$log"
+          wait "$intake"
+          jq -e '.result == "rejected,rejected" and .deniedTestApiOrigins == []' "$PLAYWRIGHT_RECEIPT_DIR/docker-test-api.json"
+          jq -e '.acceptedWhileRunning and .origins == ["https://blocked.example.invalid"]' "$PLAYWRIGHT_RECEIPT_DIR/live-test-api.json"
           LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$log" | grep -E '^--- PASS: TestSubstratePlaywright( |$)'
           jq -e '.result == "rejected,rejected" and .deniedTestApiOrigins == ["https://blocked.example.invalid"]' "$PLAYWRIGHT_RECEIPT_DIR/substrate-test-api.json"
           video="$PLAYWRIGHT_RECEIPT_DIR/session.webm"

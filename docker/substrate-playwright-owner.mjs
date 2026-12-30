@@ -113,7 +113,8 @@ try {
         return;
       }
       if (preview) return;
-      preview = publishProtectedPlaywrightPreview(artifactRoot, browser.protectedPreviewFrame, previewController.signal)
+      preview = publishProtectedPlaywrightPreview(artifactRoot, browser.protectedPreviewFrame, previewController.signal,
+        policy.deniedTestApiOrigins)
         .catch(() => console.error("Protected Playwright preview is unavailable"));
     });
   } else {

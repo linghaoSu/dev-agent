@@ -1,3 +1,6 @@
+export const deniedApiFile: string;
+export const maxApiOrigins: number;
+export function isTestApiOrigin(value: unknown): value is string;
 export interface BrowserResource {
   name: string;
   createdAt: string;

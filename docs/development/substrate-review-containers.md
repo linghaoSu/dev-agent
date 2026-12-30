@@ -101,7 +101,11 @@ All containers inside a review Actor share network access. A local development s
 
 When a project test API list is loaded, `ci-agent-playwright status` reports `deniedTestApiOrigins` after the browser blocks a preview fetch or XHR to an unlisted HTTP(S) hostname. The task's browser owner keeps the first eight distinct origins in memory. Paths, queries, literal IPs, and navigation attempts are excluded. DNS, TLS, timeout, CORS and upstream HTTP failures on a listed target do not add entries.
 
-This signal describes the browser policy only. The browser capability identifies the local owner. Server-side attribution requires the active Actor UID and run bound to the task, project and triggering user. The status output alone cannot authorize access or establish a gateway denial.
+For a same-project MR with live preview enabled, the browser writes a cumulative origin list in its protected volume. The Manager sends a separate signed `test-api-denials` update through the live preview route. The server binds the nonce to the current lease, project and triggering GitLab user. It verifies the Actor UID, run, commit, signature and sequence. Only the current execution can retrieve the deduplicated list through `testApiDenials`. A missing requester leaves the signal local. Docker keeps its existing browser behavior.
+
+The list is a process-local diagnostic. It can be lost on restart or if the task ends before sampling. It never grants access or establishes a gateway denial. Final recordings arrive too late to resume a step. The diagnostic stays out of preview images, task logs and the final bundle.
+
+Before offering decisions in the console or Feishu, verify the current effective policy and destination, purpose, active run and requester. Both clients need the same expiring request and first valid decision. The verified requester can choose this task or their future tasks in this project until revoked. Project-wide access requires the existing project egress write permission. Rejection suppresses repeat requests for that target in the current task. Cancellation and expiry close the request. Any later implementation must verify a new connection under both browser and Actor policies before resuming a safe step.
 
 ### Signed literal test requests
 
