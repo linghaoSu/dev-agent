@@ -26,7 +26,9 @@ import { App } from "./src/App.tsx";
 // This shell fixture checks the Chinese accessibility labels and captures them.
 Object.defineProperty(navigator, "language", { configurable: true, value: "zh-CN" });
 const retiredSource = location.pathname === "/sources";
-const manager = retiredSource || location.pathname === "/skills";
+const simulateRefresh = new URL(location.href).searchParams.has("agy-reload");
+const reloaded = simulateRefresh && performance.getEntriesByType("navigation")[0].type === "reload";
+const manager = retiredSource || location.pathname === "/skills" || simulateRefresh;
 const skillsEnabled = retiredSource || !manager;
 const lifecycle = new URL(location.href).searchParams.has("credentials-lifecycle");
 const verifiedToday = new Date();
@@ -43,7 +45,7 @@ const responses = {
   "/api/auth/gitlab/me": {
     user: { id: 42, username: "alice", profileUrl: "https://gitlab.example.com/alice" },
     canWrite: manager, canManageAgentAuth: manager, skillRegistryEnabled: skillsEnabled,
-    codingAgentAddons: location.pathname === "/skills" && !lifecycle
+    codingAgentAddons: simulateRefresh || (location.pathname === "/skills" && !lifecycle)
       ? [{ id: "addon-agy", displayName: "Google Antigravity CLI", login: ["apikey", "interactive"] }] : [],
     docsUrl: "https://example.com/docs",
   },
@@ -61,7 +63,11 @@ const responses = {
   "/api/credentials": { credentials: [
     { id: "healthy", label: "alice-codex", method: "apikey", agent: "codex",
       verifiedOk: true, verifiedAt: verifiedToday.toISOString(), createdAt: "2026-11-20T08:00:00Z", bindingCount: 1 },
-    lifecycle
+    simulateRefresh
+      ? { id: "stopped", label: "example-agy", method: "oauth", agent: "addon-agy", addonLoginMethod: "interactive",
+          resumeLoginId: reloaded ? "existing" : undefined,
+          createdAt: "2026-11-20T08:00:00Z" }
+      : lifecycle
       ? { id: "stopped", label: "alice-claude", method: "oauth", agent: "claude", createdAt: "2026-11-20T08:00:00Z",
         disabledReason: "ax_backend_stopped_without_auth_sync" }
       : { id: "claude", label: "alice-claude", method: "oauth", agent: "claude", createdAt: "2026-11-20T08:00:00Z",
@@ -167,6 +173,25 @@ const keyEscape = (control) => control.dispatchEvent(new KeyboardEvent("keydown"
 
 async function runFixture() {
 try {
+  if (simulateRefresh) {
+    interactiveSession = { sessionId: "existing", credentialId: "stopped", agent: "addon-agy", status: "running",
+      websocketPath: "/api/credentials/stopped/interactive-login/session?sessionId=existing",
+      expiresAt: new Date(Date.now() + 600000).toISOString() };
+    const open = () => document.querySelector('[data-testid="cred-login-stopped"]');
+    await waitFor(open, "AGY login control missing");
+    check(open().textContent.trim() === (reloaded ? "继续原登录" : "交互登录"), "AGY login action did not reflect the active session");
+    check(!document.querySelector('[data-testid="cred-login-dialog-stopped"]'), "Reopened the terminal without a click");
+    open().click();
+    await waitFor(() => document.querySelector('[data-testid="cred-login-finish-stopped"]')?.textContent === "完成并验证",
+      "AGY terminal did not connect");
+    check(!interactiveStarts && !interactiveStops.length, "Reload started or stopped a second login");
+    if (!reloaded) {
+      location.reload();
+      return;
+    }
+    await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
+    return;
+  }
   if (managementEntry) {
     await checkManagement();
     await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
@@ -468,6 +493,7 @@ await runFixture();
 `;
 
 it.skipIf(!chrome).each([
+  ["/settings/credentials?credentials-lifecycle=1&agy-reload=1", true],
   ["/tasks?scope=all&filter=failed#queue", false],
   ["/settings/credentials", false],
   ["/settings/project?label=untrusted&slot=review&skill=example%3Acheck", false],
@@ -665,7 +691,7 @@ it.skipIf(!chrome).each([
   const loginConnections: string[] = [];
   sockets.on("connection", (socket: { terminate(): void }, request: { url: string }) => {
     loginConnections.push(new URL(request.url, "http://localhost").search);
-    if (loginConnections.length === 1) socket.terminate();
+    if (loginConnections.length === 1 && !entry.includes("agy-reload")) socket.terminate();
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -687,7 +713,9 @@ it.skipIf(!chrome).each([
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No shell fixture receipt")), 24_000); }),
     ])).toEqual({ manager });
-    if (entry.includes("credentials-lifecycle")) {
+    if (entry.includes("agy-reload")) {
+      expect(loginConnections).toEqual(["?sessionId=existing", "?sessionId=existing"]);
+    } else if (entry.includes("credentials-lifecycle")) {
       expect(loginConnections).toEqual(["?sessionId=original", "?sessionId=original", "?sessionId=discard"]);
     }
   } finally {

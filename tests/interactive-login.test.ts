@@ -928,10 +928,12 @@ describe("InteractiveLoginManager.attach", () => {
         return socket;
       };
       const first = await attach();
+      expect(h.manager.resumableSessionId(h.credential.id, USER.id)).toBeUndefined();
       first.emit("message", "continue\r");
       first.emit("close");
       h.processes[0]!.emit("data", "Enter code SYNTHETIC-CODE\n");
       await vi.advanceTimersByTimeAsync(20_000);
+      expect(h.manager.resumableSessionId(h.credential.id, USER.id)).toBe(login.sessionId);
       const second = await attach();
       first.emit("message", "late\r");
       second.emit("close");

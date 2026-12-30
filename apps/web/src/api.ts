@@ -816,6 +816,7 @@ export interface CredentialView {
   disabledReason?: string;
   disabledReasonText?: string;
   interactiveLoginBlocked?: boolean;
+  resumeLoginId?: string;
   /** Migration output that cannot verify itself; the console disables its 验证 button. */
   readOnlyMigrated?: boolean;
   /** A copilot row whose device flow never completed: no material, nothing to verify. */

@@ -559,6 +559,16 @@ export function MyCredentialsSection({
     try {
       const rows = await fetchMyCredentials();
       setCredentials(rows);
+      // Refreshing the page loses the dialog. A resume click must still refer to the same attempt.
+      setRowNotice((current) => {
+        const notices = { ...current };
+        for (const { id, resumeLoginId } of rows) {
+          if (resumeLoginId && !notices[id]) {
+            notices[id] = { tone: "ok", text: "登录尚未完成，请点「继续原登录」返回终端。", pausedSessionId: resumeLoginId };
+          }
+        }
+        return notices;
+      });
       setListState("loaded");
       setListError(null);
       setSessionExpired(false);

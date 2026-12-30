@@ -211,6 +211,9 @@ describe("POST /api/credentials/:id/interactive-login", () => {
       });
       expect(harness.startInteractiveLogin).toHaveBeenCalledTimes(1);
 
+      const listed = async () => (await harness.app.inject({ url: "/api/credentials", headers: HEADERS(cookie) })).json().credentials;
+      expect(await listed()).toMatchObject([{ id: credential.id, resumeLoginId: response.json().sessionId }]);
+
       // A previous dialog may close after the new attempt started.
       const stale = await harness.app.inject({
         method: "DELETE",
@@ -230,6 +233,7 @@ describe("POST /api/credentials/:id/interactive-login", () => {
         headers: HEADERS(cookie),
       });
       expect(stopped.statusCode).toBe(204);
+      expect((await listed())[0]).not.toHaveProperty("resumeLoginId");
     } finally {
       await harness.close();
     }

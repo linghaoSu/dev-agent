@@ -115,7 +115,7 @@ export interface CredentialRoutesDeps {
    * Interactive login (#82 P2-9). Optional: only app.ts wires it, and a
    * deployment without it simply has no login routes to offer.
    */
-  interactiveLogin?: Pick<InteractiveLoginManager, "start" | "stop" | "get" | "abort">;
+  interactiveLogin?: Pick<InteractiveLoginManager, "start" | "stop" | "get" | "abort" | "resumableSessionId">;
 }
 
 /** Outbound view. Never carries storageDir / fingerprint / raw verificationCode / material. */
@@ -139,6 +139,7 @@ export interface CredentialView {
   /** `disabledReason` rendered for operators; the console must not print the raw enum. */
   disabledReasonText?: string;
   interactiveLoginBlocked?: boolean;
+  resumeLoginId?: string;
   /** Migration-produced row that cannot verify itself; the console must disable its 验证 button. */
   readOnlyMigrated?: boolean;
   /**
@@ -269,7 +270,8 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
           store.listCredentialBindingsByCredential(row.id).then((items) => items.length),
           enrichCodexQuotaPlanType(row, config, store),
         ]);
-        return { ...currentView(row, bindingCount), ...(quota ? { quota } : {}) };
+        const resumeLoginId = hasWriteScope(user) && deps.interactiveLogin?.resumableSessionId(row.id, user.id);
+        return { ...currentView(row, bindingCount), ...(quota ? { quota } : {}), ...(resumeLoginId ? { resumeLoginId } : {}) };
       }));
       return { credentials };
     }));
