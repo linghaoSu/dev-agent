@@ -43,7 +43,7 @@ if (native) {
     console.log(JSON.stringify({ type: "turn.completed", thread_id: "synthetic-thread", usage }));
   };
 }
-const sha = ref => execFileSync("git", ["rev-parse", ref], { cwd, encoding: "utf8" }).trim();
+const sha = ref => execFileSync("git", ["-c", "safe.directory=" + cwd, "rev-parse", ref], { cwd, encoding: "utf8" }).trim();
 const identity = { headSha: sha("HEAD"), baseSha: sha("HEAD^"), pid: process.pid };
 async function post(target, body) {
   const response = await fetch(target, { method: "POST", redirect: "error",

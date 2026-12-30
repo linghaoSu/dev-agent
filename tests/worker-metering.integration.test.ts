@@ -198,7 +198,9 @@ it.runIf(backend)("traces real Worker cancellations and retries to a shared cred
         await vi.waitFor(() => expect(Boolean(seen || finished)).toBe(true), { timeout: native ? 165_000 : 45_000, interval: 250 });
         const running = await reader.getTask(taskId);
         if (running?.status !== "RUNNING" || !running.runOwner || running.workerPhase !== "EXECUTING") {
-          console.log("Worker ended early", running?.status, running?.workerPhase, upstream.stats(), running?.errorMessage?.slice(0, 160));
+          const errors = (await reader.getLogs(taskId)).filter(log => log.stream === "stderr").slice(-6)
+            .map(log => log.message.replace(/[A-Za-z0-9._-]{25,}/g, "[id]").slice(0, 190));
+          console.log("Worker ended early", running?.status, running?.workerPhase, upstream.stats(), running?.errorMessage?.slice(0, 160), errors);
           throw Error("No live Worker execution");
         }
         const frame = seen as Seen | undefined;
