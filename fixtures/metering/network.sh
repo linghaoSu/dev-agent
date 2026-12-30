@@ -46,4 +46,8 @@ endpoints:
   conditions:
     ready: true
 END
-pnpm exec vitest run --reporter=verbose tests/native-credential-reservation.integration.test.ts -t 'cancellation and failed attempts'
+if [[ "${METER_WORKER:-}" == substrate ]]; then
+  pnpm exec vitest run --reporter=verbose tests/worker-metering.integration.test.ts
+else
+  pnpm exec vitest run --reporter=verbose tests/native-credential-reservation.integration.test.ts -t 'cancellation and failed attempts'
+fi

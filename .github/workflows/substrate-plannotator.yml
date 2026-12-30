@@ -29,6 +29,9 @@ on:
         default: plannotator
   workflow_call:
     inputs:
+      workerMetering:
+        type: boolean
+        default: false
       scenario:
         type: string
         default: plannotator
@@ -48,7 +51,7 @@ jobs:
           persist-credentials: false
       - &editor-image
         name: Build the editor from this checkout
-        if: inputs.scenario != 'agy'
+        if: inputs.scenario != 'agy' && !inputs.workerMetering
         run: |
           checkout=$(git rev-parse HEAD)
           echo "Editor source $checkout"
@@ -122,6 +125,9 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter @ci-agent/server prisma:generate
+      - name: Build the same guest used by the Docker Worker
+        if: inputs.workerMetering
+        run: bash fixtures/metering/worker-image.sh
       - name: Prepare the AGY server and runner dependencies
         if: inputs.scenario == 'agy'
         run: |
@@ -160,15 +166,20 @@ jobs:
         timeout-minutes: 14
         env: *database
         run: bash fixtures/substrate-plannotator/exercise.sh
-      - name: Measure live Docker and gVisor clients through both gateways
+      - name: Measure live metering clients in the native cluster
         if: inputs.scenario == 'metering'
         timeout-minutes: 12
         env:
+          METER_WORKER: ${{ inputs.workerMetering && 'substrate' || '' }}
           TEST_DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/ci_agent_test
           ALLOW_TEST_DATABASE_RESET: "1"
         run: |
           source fixtures/substrate-project-tools/cluster.sh
-          METER_GUEST_IMAGE=$(publish_fixture_image ci-agent-plannotator:check metering)
+          if [[ "$METER_WORKER" == substrate ]]; then
+            METER_GUEST_IMAGE=$(publish_fixture_image ci-agent-worker-meter:check worker-client)
+          else
+            METER_GUEST_IMAGE=$(publish_fixture_image ci-agent-plannotator:check metering)
+          fi
           export METER_GUEST_IMAGE
           with_fixture_cluster bash fixtures/metering/network.sh
       - name: Use one interactive credential on Docker and a native AGY Actor

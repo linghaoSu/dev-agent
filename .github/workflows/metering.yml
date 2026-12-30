@@ -1,7 +1,7 @@
-name: R15 and E15 gateway metering
+name: R15 E15 W15 Worker metering
 on:
   push:
-    branches: [codex/next-metercancel-1230]
+    branches: [codex/paired-usage-worker-1230]
 permissions:
   contents: read
 jobs:
@@ -30,17 +30,33 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @ci-agent/server prisma:generate
-      - name: Two synthetic clients through the HTTP gateways and PostgreSQL
+      - run: bash fixtures/metering/worker-image.sh
+      - name: Cancel and retry through the Worker, Docker and PostgreSQL
         env:
+          METER_WORKER: docker
           TEST_DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/ci_agent_test
           ALLOW_TEST_DATABASE_RESET: "1"
         run: |
-          pnpm exec vitest run --reporter=verbose tests/native-credential-reservation.integration.test.ts -t 'cancellation and failed attempts'
-          pnpm exec vitest run tests/store-parity.integration.test.ts tests/store-contract.test.ts tests/prisma-store.integration.test.ts -t 'model receipts|native round total|gateway run twice|backfills token usage'
-      - name: Check gateway and usage regressions
-        if: ${{ !cancelled() }}
+          docker network create --internal review-proof
+          export USAGE_HOST="$(docker network inspect review-proof --format '{{(index .IPAM.Config 0).Gateway}}')"
+          pnpm exec vitest run --reporter=verbose tests/worker-metering.integration.test.ts
+      - name: Remove disposable Docker resources
+        if: always()
         run: |
-          pnpm exec vitest run tests/model-request.test.ts tests/codex-api-key-gateway.test.ts tests/substrate-codex-gateway.test.ts tests/plan-question-model.test.ts tests/credential-usage-api.test.ts tests/token-usage-dashboard.test.ts
+          docker ps -aq --filter "ancestor=ci-agent-worker-meter:check" | xargs -r docker rm -f
+          if docker network inspect review-proof >/dev/null 2>&1; then docker network rm review-proof; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: metering-docker-${{ github.sha }}
+          path: ${{ runner.temp }}/meter-docker.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Typecheck repository
         if: ${{ !cancelled() }}
         run: pnpm exec tsc --noEmit
+  native:
+    needs: metering
+    uses: ./.github/workflows/substrate-plannotator.yml
+    with:
+      scenario: metering
+      workerMetering: true
