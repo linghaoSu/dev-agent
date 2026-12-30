@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, fork, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -20,6 +20,7 @@ import { SessionManager } from "../../apps/server/src/session.ts";
 import { InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
+import { tryAcquireWorkspaceLease, tryAcquireMergeRequestLease } from "../../apps/server/src/workspace-lease.ts";
 import { workspaceContainerPathForTask } from "../../apps/server/src/workspace-container-path.ts";
 import { PROTECTED_GIT_HOOKS_PATH, WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
@@ -34,7 +35,9 @@ import { startFixtureCodexOAuthWire } from "../docker-issue-plan/codex-oauth-wir
 const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof import("@xterm/headless");
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
-const agy = process.argv[2] === "--agy";
+const native = process.argv[2] === "--agy-native";
+const agyOAuth = native || process.argv[2] === "--agy-oauth";
+const agy = process.argv[2] === "--agy" || agyOAuth;
 const runnerImage = agy ? process.env.AGY_DOCKER_CANDIDATE : process.env.INTEGRATED_RUNNER_IMAGE;
 assert(runnerImage && (agy || /^sha256:[a-f0-9]{64}$/.test(runnerImage)));
 
@@ -42,7 +45,7 @@ const ownerReplicaRoot = process.argv[2] === "--docker-lease-owner" ? process.ar
 const root = ownerReplicaRoot ?? await mkdtemp(join(tmpdir(), "docker-webtty-oauth-"));
 await mkdir(join(root, "credentials", enforceCredentialId("claude")), { recursive: true, mode: 0o700 });
 const origin = "http://console.fixture.invalid";
-const durableHead = "a".repeat(40);
+const durableHead = agyOAuth ? process.env.AGY_REVISION! : "a".repeat(40);
 const gitlab = createServer(async (request, reply) => {
   const path = request.url?.split("?", 1)[0];
   if (path === "/oauth/token") {
@@ -72,7 +75,7 @@ const gitlab = createServer(async (request, reply) => {
   }
   const durableMr = "/api/v4/projects/123/merge_requests/3";
   if (path === durableMr) {
-    reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: 901, iid: 3, project_id: 123,
+    reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: 901, iid: 3, project_id: 123, source_project_id: 123, target_project_id: 123,
       state: "opened", source_branch: "feature", target_branch: "main", sha: durableHead, diff_refs: { head_sha: durableHead } }));
     return;
   }
@@ -104,7 +107,9 @@ const config = loadConfig({
   RUNNER_DOCKER_NETWORK: "none",
   RUNNER_IMAGE: runnerImage,
   ...(agy && { CODING_AGENT_ADDONS: JSON.stringify([{
-    id: "addon-agy", displayName: "AGY", image: runnerImage, login: ["apikey"], serviceId: "gemini",
+    id: "addon-agy", displayName: "AGY", image: runnerImage, login: ["apikey", "interactive"], serviceId: "gemini",
+    ...(native && { operations: ["review", "session"], substrateGeminiImage: "example.test/unused-review@sha256:" + "a".repeat(64),
+      substrateGeminiSession: { projectId: 123, projectPath: "synthetic/project", image: process.env.AGY_SESSION_IMAGE } }),
   }]) }),
   CLAUDE_EXECUTABLE: "/fixture-native",
   CODEGRAPH_INSTALL_ENABLED: "0",
@@ -121,7 +126,10 @@ class FixtureStore extends InMemoryStore {
   }
 }
 
-const store = new FixtureStore();
+if (native) assert.match(process.env.DATABASE_URL!, /^postgresql:\/\/postgres:fixture@127\.0\.0\.1:[0-9]+\/plan_editor$/);
+const db = native ? await openDurableFixtureDatabase() : undefined;
+let disposeNative: (() => Promise<void>) | undefined;
+const store = db ? new PrismaTaskStore(db) : new FixtureStore();
 const runner = new DockerAgentRunner();
 const startInteractive = runner.startInteractive.bind(runner);
 const sessions = createEnforceSessionManager(store, config, runner);
@@ -444,17 +452,104 @@ async function verifyAgySession(address: string, owner: string, other: string) {
   const credentialId = "fixture-agy";
   const credentials = join(root, "credentials", credentialId);
   await mkdir(credentials, { mode: 0o700 });
-  await writeFile(join(credentials, "auth.json"), JSON.stringify({ apiKey: "synthetic-agy" }), { mode: 0o600 });
-  await store.createCredential({ id: credentialId, agent, addonServiceId: "gemini", method: "apikey",
+  if (agyOAuth) {
+    assert(process.env.AGY_SESSION_AUTH_DIR);
+    await copyFile(join(process.env.AGY_SESSION_AUTH_DIR, "auth.json"), join(credentials, "auth.json"));
+  } else await writeFile(join(credentials, "auth.json"), JSON.stringify({ apiKey: "synthetic-agy" }), { mode: 0o600 });
+  let starts = 0;
+  if (agyOAuth && !native) {
+    // Keep the production PTY and Session command, with a loopback-only Google simulator in this container.
+    const tls = join(process.env.RUNNER_TEMP!, "agy-tls");
+    Object.assign(runner, { startInteractive(options: InteractiveSessionOptions) {
+      starts++;
+      assert(options.nativeTerminal && options.dockerNetwork === "none" && options.command?.length);
+      return startInteractive({ ...options, command: ["/usr/local/bin/node", "/fixture/session-oauth.mjs", ...options.command],
+        volumeMounts: [...(options.volumeMounts ?? []),
+          { source: join(process.cwd(), "fixtures/agy-addon"), destination: "/fixture" },
+          { source: tls, destination: "/fixture-tls" }, { source: join(tls, "hosts"), destination: "/etc/hosts" }] });
+    } });
+  }
+  await store.createCredential({ id: credentialId, agent, addonServiceId: "gemini", method: agyOAuth ? "oauth" : "apikey",
+    ...(agyOAuth && { addonLoginMethod: "interactive" as const }),
     label: "Synthetic AGY", storageDir: credentialId, ownerGitlabUserId: 1, ownerUsername: "owner" });
-  await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "project", targetRef: "123", boundByUserId: 1 });
-  const task = await store.createTask({ trigger: "SESSION_OPEN", agent, payload: {}, triggerActor: { gitlabUserId: 1, username: "owner" },
-    project: { id: 123, pathWithNamespace: "synthetic/project" }, workspacePath: join(process.env.RUNNER_TEMP!, "agy-workspace") });
+  const binding = await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "project", targetRef: "123", boundByUserId: 1 });
+  const project = { id: 123, pathWithNamespace: "synthetic/project" };
+  const workspacePath = join(process.env.RUNNER_TEMP!, "agy-workspace");
+  const workspace = { workspacePath, containerId: "fixture-completed-review" };
+  const task = await store.createTask({ agent, project, triggerActor: { gitlabUserId: 1, username: "owner" },
+    ...(agyOAuth ? { trigger: "SLASH_REVIEW" as const, headSha: durableHead, generation: 1,
+      mergeRequest: { iid: 3, sourceBranch: "feature", targetBranch: "main", title: "Fixture" },
+      ...(!native && workspace), payload: {
+        ...(native ? { runnerSubstrateReview: true } : { runnerRoute: "docker" }),
+        providerResolved: { credentialId, addonBindingId: binding.id, ...(native
+          ? { actual: "custom", gateway: "agy-native-oauth", model: "agy-default" } : { actual: "default" }) } } }
+      : { trigger: "SESSION_OPEN" as const, payload: {}, workspacePath }) });
   tasks.push(task.id);
-  await sessions.open(task);
-  const first = attach(address, task.id, owner);
-  assert.equal((await until("AGY terminal readiness", () => first.control("ready"))).resize, true);
-  await until("AGY terminal output", () => first.text(/\x1b\[/));
+  const post = async (action: string, cookie: string, sessionId?: string, status = 200) => {
+    const response = await app.inject({ method: "POST", url: "/api/tasks/" + task.id + "/session/" + action,
+      headers: { origin, cookie }, payload: sessionId ? { sessionId } : {} });
+    assert.equal(response.statusCode, status, action + " " + response.statusCode + " " + response.json().reason);
+    return response.json().session;
+  };
+  const terminal = db && await (await import("../substrate-agy/terminal.mts")).installNativeTerminal(
+    db, store, config, sessions, task, credentialId);
+  disposeNative = terminal?.dispose;
+  if (agyOAuth) {
+    await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: 3, generation: 1, headSha: durableHead,
+      status: "OPEN", ...(native ? { workspacePath: "", containerId: "" } : workspace) });
+    if (!native) await store.updateTask(task.id, { status: "COMPLETED", startedAt: new Date().toISOString() });
+    assert.equal((await post("open", owner)).status, "OPEN");
+  } else await sessions.open(task);
+
+  async function connect(cols: number) {
+    const peer = attach(address, task.id, owner);
+    assert.equal((await until("AGY terminal readiness", () => {
+      if (peer.ws.readyState === WebSocket.CLOSED) throw new Error("WebTTY closed before readiness");
+      return peer.control("ready");
+    }, 100_000)).resize, true);
+    await until("AGY terminal output", () => peer.text(/\x1b\[/));
+    const size = { sequence: 1, cols, rows: 31 };
+    peer.ws.send(JSON.stringify({ type: "resize", ...size }));
+    assert.deepEqual(await until("AGY PTY resize", () => peer.control("resized")), { type: "resized", ...size });
+    return peer;
+  }
+  const first = await connect(99);
+  const opening = await store.getSession(task.id);
+  assert(opening && opening.status === "OPEN" && opening.gitlabUserId === 1);
+  const reconnect = async () => {
+    first.ws.terminate();
+    assert.equal((await first.closed)[0], 1006);
+    assert.equal((await attach(address, task.id, other).closed)[0], 4403);
+    if (agyOAuth) {
+      await post("close", other, opening.id, 403);
+      assert.equal((await post("open", owner)).id, opening.id);
+    }
+    const again = await connect(98);
+    assert.equal((await store.getSession(task.id))?.id, opening.id);
+    return again;
+  };
+  const close = async (peer: typeof first) => {
+    if (agyOAuth) assert.equal((await post("close", owner, opening.id)).status, "CLOSED");
+    else await sessions.close(task.id);
+    await peer.closed;
+    const closed = await store.getSession(task.id);
+    assert.equal(closed?.id, opening.id);
+    assert.equal(closed?.status, "CLOSED");
+    assert.equal(sessions.hasActiveProcess(task.id), false);
+    assert.equal(sessions.hasPendingProcess(task.id), false);
+    assert.equal((await store.getCredential(credentialId))?.agent, agent);
+    assert.equal((await attach(address, task.id, owner).closed)[0], 4404);
+  };
+  const receipt = { source: process.env.GITHUB_SHA, revision: durableHead, sessionId: opening.id, owner: 1, disconnect: 1006,
+    foreignAttach: 4403, foreignClose: 403, sameSession: true, resized: [99, 98], status: "CLOSED", lateAttach: 4404 };
+  if (terminal) {
+    await terminal.observe(opening.id, 1);
+    const again = await reconnect();
+    await terminal.observe(opening.id, 2);
+    await close(again);
+    await terminal.collect(opening.id, receipt);
+    return;
+  }
   const container = containerId(task.id);
   const details = JSON.parse(execFileSync("docker", ["inspect", "--format",
     '{"network":{{json .HostConfig.NetworkMode}},"mounts":{{json .Mounts}}}', container], { encoding: "utf8" }));
@@ -475,26 +570,33 @@ async function verifyAgySession(address: string, owner: string, other: string) {
   `], { encoding: "utf8", timeout: 5000 }).trim();
   const original = identity();
   assert.match(original, /^\d+ \d+ \/tmp\/dev-agent-agy-[A-Za-z0-9]+$/);
-  first.ws.close(1000);
-  await first.closed;
-  assert.equal((await attach(address, task.id, other).closed)[0], 4403);
-  const again = attach(address, task.id, owner);
-  await until("AGY reconnect", () => again.control("ready"));
-  again.ws.send(JSON.stringify({ type: "resize", sequence: 1, cols: 98, rows: 31 }));
-  assert.deepEqual(await until("AGY PTY resize", () => again.control("resized")),
-    { type: "resized", sequence: 1, cols: 98, rows: 31 });
+  const checkAccount = () => execFileSync("docker", ["exec", container, "/usr/local/bin/node",
+    "/fixture/session-oauth.mjs", "check", original.split(" ")[2]!], { timeout: 5_000 });
+  if (agyOAuth) checkAccount();
+  assert.equal(tryAcquireWorkspaceLease(workspacePath), undefined);
+  if (agyOAuth) assert.equal(tryAcquireMergeRequestLease(project.id, 3, 1), undefined);
+  const again = await reconnect();
   assert.equal(containerId(task.id), container);
   assert.equal(identity(), original);
-  assert.equal((await store.getSession(task.id))?.gitlabUserId, 1);
-  await sessions.close(task.id);
+  if (agyOAuth) checkAccount();
+  await close(again);
   assert.equal((await again.closed)[0], 4403);
-  assert.equal((await store.getSession(task.id))?.status, "CLOSED");
   assert.equal(hasContainer(container), false);
-  assert.equal(sessions.hasActiveProcess(task.id), false);
-  assert.equal(sessions.hasPendingProcess(task.id), false);
-  assert.equal((await store.getCredential(credentialId))?.agent, agent);
-  assert.equal((await attach(address, task.id, owner).closed)[0], 4404);
-  console.log("AGY WebTTY rejected another user, preserved the CLI PID and start time on reconnect, and removed its container and temporary HOME");
+  const releaseWorkspace = tryAcquireWorkspaceLease(workspacePath);
+  assert(releaseWorkspace);
+  releaseWorkspace();
+  if (agyOAuth) {
+    assert.equal(starts, 1);
+    const releaseMr = tryAcquireMergeRequestLease(project.id, 3, 1);
+    assert(releaseMr);
+    releaseMr();
+    const result = { ...receipt, backend: "docker", starts, pid: original.split(" ")[0], startTime: original.split(" ")[1],
+      sameCliAndHome: true, containerRemoved: true, homeOnRemovedLayer: true, workspaceAndMrLocksReleased: true };
+    console.log(JSON.stringify(result));
+    await writeFile(join(process.env.RUNNER_TEMP!, "agy-docker.json"), JSON.stringify(result, null, 2));
+  }
+  console.log("AGY WebTTY", agyOAuth ? "OAuth" : "API Key",
+    "rejected another user, preserved the session, CLI PID and start time on reconnect, and removed its container and temporary HOME");
 }
 
 async function verifyNativeSessions(address: string, owner: string, other: string) {
@@ -505,7 +607,7 @@ async function verifyNativeSessions(address: string, owner: string, other: strin
       agent: "claude", payload: {}, workspacePath, dedupeSuffix: expires ? "expiry" : "reconnect",
     });
     tasks.push(task.id);
-    if (expires) store.deadline = { taskId: task.id, expiresAt: new Date(Date.now() + 15_000).toISOString() };
+    if (expires && store instanceof FixtureStore) store.deadline = { taskId: task.id, expiresAt: new Date(Date.now() + 15_000).toISOString() };
     await sessions.open(task);
     if (!expires) {
       const url = `/web/tasks/${task.id}/terminal`;
@@ -721,6 +823,8 @@ try {
   } finally {
     await app.close();
     await queue.close();
+    await disposeNative?.();
+    await db?.$disconnect();
     gitlab.close();
     await once(gitlab, "close");
     await rm(root, { force: true, recursive: true });

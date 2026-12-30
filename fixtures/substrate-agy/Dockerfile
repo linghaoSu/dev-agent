@@ -14,6 +14,10 @@ FROM fixture AS docker
 COPY fixtures/agy-addon/verify-login.mjs /fixture/
 ENTRYPOINT ["/usr/local/bin/dev-agent-addon"]
 
+FROM fixture AS substrate-session
+COPY fixtures/substrate-agy/terminal-guest.mjs fixtures/agy-addon/session-oauth.mjs /fixture/
+ENTRYPOINT ["/usr/local/bin/node", "/fixture/terminal-guest.mjs"]
+
 FROM fixture AS substrate
 COPY docker/substrate-review/review-activity.mjs /fixture/
 COPY --from=agy-fixture:supervisor /out/ci-agent-runner /usr/local/bin/ci-agent-runner

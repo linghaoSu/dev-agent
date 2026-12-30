@@ -6,7 +6,8 @@ import { googleFixture, plan } from "./google.mjs";
 
 // The cluster uses the same Docker login and plan, but supplies its own native intake.
 const cluster = process.argv[2] === "cluster";
-const dir = cluster ? "/credential" : mkdtempSync("/tmp/agy-login-");
+const session = process.argv[2] === "session";
+const dir = cluster || session ? "/credential" : mkdtempSync("/tmp/agy-login-");
 const adapter = "/usr/local/bin/dev-agent-addon";
 const { server, state } = googleFixture({
   cert: readFileSync("/fixture-tls/roots.pem"),
@@ -43,7 +44,7 @@ try {
   const before = state.refreshes;
   assert.equal(await run("check"), 0, "restore the profile in a fresh home");
   assert.ok(state.refreshes > before, "the CLI used the saved refresh token");
-  for (const native of cluster ? [false] : [false, true]) {
+  for (const native of session ? [] : cluster ? [false] : [false, true]) {
     const credentials = native ? {
       CI_AGENT_AGY_OAUTH: "1", ANTHROPIC_AUTH_TOKEN: "substrate-egress-placeholder",
       ANTHROPIC_BASE_URL: "https://gateway.example.test/internal/substrate/claude",
@@ -65,7 +66,7 @@ try {
     if (cluster) process.stdout.write(output);
     else console.log("AGY OAuth Issue plan after read_file via", native ? "native intake" : "Docker mount");
   }
-  if (!cluster) {
+  if (!cluster && !session) {
     state.rejectRefresh = true;
     assert.equal(await run("check"), 1, "a revoked refresh token must fail verification");
   }

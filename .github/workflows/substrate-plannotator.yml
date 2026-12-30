@@ -27,6 +27,10 @@ on:
         type: choice
         options: [plannotator, agy]
         default: plannotator
+      reconnect:
+        description: Run the isolated AGY task terminal pair in the agy scenario
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       scenario:
@@ -92,6 +96,7 @@ jobs:
     # The shared certificate helper is restricted to these exact names.
     # This job has a fresh hosted runner, its own cluster and no project credentials.
     env:
+      AGY_RECONNECT: ${{ inputs.reconnect }}
       KIND_CLUSTER_NAME: substrate-project-tools
       KUBECTL_CONTEXT: kind-substrate-project-tools
       ATE_CREDENTIAL_PROVIDER: '{"name":"k8s.io"}'
@@ -127,6 +132,9 @@ jobs:
         env: &database
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/plan_editor
         run: pnpm --filter @ci-agent/server exec prisma migrate deploy
+      - name: Disconnect and reattach to the original Docker AGY terminal
+        if: inputs.scenario == 'agy' && inputs.reconnect
+        run: bash fixtures/substrate-agy/exercise.sh docker-session
       - name: Pin the Substrate v1.1.0 source used by the project tools fixture
         run: |
           mkdir substrate
@@ -154,11 +162,19 @@ jobs:
         timeout-minutes: 14
         env: *database
         run: bash fixtures/substrate-plannotator/exercise.sh
+      - name: Verify the native AGY task terminal and wait for the Actor sweep
+        if: inputs.scenario == 'agy' && inputs.reconnect
+        timeout-minutes: 10
+        env: *database
+        run: bash fixtures/substrate-agy/exercise.sh native-session
       - name: Use one interactive credential on Docker and a native AGY Actor
-        if: inputs.scenario == 'agy'
+        if: inputs.scenario == 'agy' && !inputs.reconnect
         timeout-minutes: 12
         env: *database
         run: bash fixtures/substrate-agy/exercise.sh run
+      - name: Discard temporary AGY credentials
+        if: always() && inputs.scenario == 'agy' && inputs.reconnect
+        run: rm -rf "$RUNNER_TEMP/agy-session" "$RUNNER_TEMP/agy-tls"
       - name: Remove the temporary identity, Kind cluster and registry
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure' || steps.cluster.outcome == 'cancelled')
         timeout-minutes: 4
@@ -181,6 +197,8 @@ jobs:
         if: inputs.scenario == 'agy'
         with:
           name: agy-native
-          path: ${{ runner.temp }}/agy-native.json
+          path: |
+            ${{ runner.temp }}/agy-docker.json
+            ${{ runner.temp }}/agy-native.json
           if-no-files-found: error
           retention-days: 7
