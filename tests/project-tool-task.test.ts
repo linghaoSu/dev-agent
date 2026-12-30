@@ -130,6 +130,10 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
       expect(backend.open).toHaveBeenCalledTimes(1);
       expect(leases.size).toBe(1);
       expect(close).not.toHaveBeenCalled();
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(leases.size).toBe(0);
     } finally {
       const closing = session.close();
       release();
@@ -261,6 +265,35 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     expect((await third.run({ ...check, env: "helm", use: { helm: "3" } }, signal)).exitCode).toBe(125);
     expect(leases.size).toBe(2);
     await Promise.all([third.close(), second.close(), session.close()]);
+    expect(leases.size).toBe(0);
+  });
+
+  it("keeps the active version when a cancelled version switch finishes opening late", async () => {
+    const { session, backend, run, close, leases } = setup(kind);
+    const client = new AbortController();
+    const lateClose = vi.fn(async () => {});
+    try {
+      for (const version of ["3", "4"]) expect((await session.run(install(version), signal)).exitCode).toBe(0);
+      const active = [...leases.entries()];
+      vi.mocked(backend.open).mockImplementationOnce(async () => {
+        client.abort();
+        return { run, close: lateClose };
+      });
+      const result = await session.run({ op: "prepare", env: "helm", tool: "helm", use: { helm: "3" } }, client.signal);
+      expect(result.stderr).toContain("环境准备已取消");
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(lateClose).toHaveBeenCalledTimes(1);
+      expect([...leases.entries()]).toEqual(active);
+      expect(run).not.toHaveBeenCalled();
+      const list = await session.run({ op: "list" }, signal);
+      expect(JSON.parse(list.stdout).environments[1].installed).toMatchObject([{ tool: "helm", version: "4" }]);
+      expect((await session.run({ ...check, env: "helm", argv: ["helm", "lint"] }, signal)).exitCode).toBe(0);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(backend.open).toHaveBeenCalledTimes(3);
+    } finally {
+      await session.close();
+    }
+    expect(close).toHaveBeenCalledTimes(2);
     expect(leases.size).toBe(0);
   });
 

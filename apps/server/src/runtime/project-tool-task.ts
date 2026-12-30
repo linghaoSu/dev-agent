@@ -203,6 +203,12 @@ export function createProjectToolTask(input: Execution) {
       const ready: Prepared = { version, available, session, initialized: false, async close() {
         try { await session.close(); } finally { await release(false); }
       } };
+      // A cancelled prepare can return to its caller before open settles. Its
+      // late session must not replace the task's active version or keep a lease.
+      if (signal.aborted && preparing?.budget === signal) {
+        await ready.close();
+        signal.throwIfAborted();
+      }
       resources.set(env.name, ready);
       await current?.close();
       await log(env.name + " " + pinned.digest + (hit ? " 缓存命中" : " 缓存未命中，" + reason));
