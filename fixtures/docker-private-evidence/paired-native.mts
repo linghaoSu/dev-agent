@@ -36,7 +36,7 @@ export async function nativeRecovery(app: FastifyInstance, db: PrismaClient, ima
   });
   const actorKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
   const receipts: Array<{ taskId: string; runId: string; actorUid: string; workerUid: string; signed: string;
-    accepted: number; responses: number; sandbox: string; released?: boolean }> = [];
+    accepted: number; responses: number; sandbox: string; workerImageId: string; released?: boolean }> = [];
   let failure: unknown;
   const execute: ExecuteSubstratePrivateQuestion = async ({ taskId, runId, targetSha, signal, assertLive, settle }) => {
     const plan = { taskId, runId, targetSha, rules: [], actorTemplate: template, atespace: template.atespace, templateVersion: image };
@@ -53,9 +53,10 @@ export async function nativeRecovery(app: FastifyInstance, db: PrismaClient, ima
       const workerUid = live.status.workerAssignment.workerPodUid;
       const kube = (...args: string[]) => JSON.parse(execFileSync("kubectl", ["get", ...args, "-o", "json"], { encoding: "utf8" }));
       const pod = kube("pods", "-A", "-l", "ate.dev/worker-pool").items.find(p => p.metadata.uid === workerUid);
-      assert(pod?.status.containerStatuses.some(c => c.name === "ateom" && c.ready));
-      const pool = kube("workerpools.ate.dev", pod.metadata.labels["ate.dev/worker-pool"], "-n", pod.metadata.namespace);
-      assert.equal(pool.spec.sandboxClass ?? "gvisor", "gvisor");
+      const worker = pod?.spec.containers.find(c => /\/ateworker-gvisor[:@]/.test(c.image));
+      const ready = pod?.status.containerStatuses.find(c => c.name === worker?.name && c.ready);
+      assert(ready?.imageID, "The assigned Pod must run the disposable cluster's gVisor worker");
+      const workerImageId = ready.imageID;
       const { headers } = await signedReviewActor(actor, PRIVATE_QUESTION_AUDIENCE, actorKey);
       const exchange = (body?: object) => new Promise<any>((resolve, reject) => {
         const req = request("https://127.0.0.1:18443/turn", { signal, agent: router, method: body ? "POST" : "GET",
@@ -81,6 +82,7 @@ export async function nativeRecovery(app: FastifyInstance, db: PrismaClient, ima
         if (kind !== "input") assert.match(signature, /^[A-Za-z0-9_-]{86}$/);
         const response = await app.inject({ method, url, payload, headers: { ...headers,
           ...(control && { "x-ci-agent-private-control": control }), ...(signature && { "x-ci-agent-signature": signature }) } });
+        if (kind !== "direction") console.log("gVisor private question", { kind, status: response.statusCode });
         if (kind === "input") {
           assert.equal(response.statusCode, 200);
           assert.equal(response.json().actorUid, actor.uid);
@@ -95,7 +97,7 @@ export async function nativeRecovery(app: FastifyInstance, db: PrismaClient, ima
         turn = await exchange({ status: response.statusCode, media: response.headers["content-type"], body: response.body });
       }
       assert(result && responses === 1 && await settle());
-      receipts.push({ taskId, runId, actorUid: actor.uid, workerUid, sandbox: "gvisor", signed: result, accepted: 204, responses });
+      receipts.push({ taskId, runId, actorUid: actor.uid, workerUid, workerImageId, sandbox: "gvisor", signed: result, accepted: 204, responses });
     } catch (error) {
       failure = error;
       throw error;
