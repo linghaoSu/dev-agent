@@ -239,7 +239,7 @@ describe("Worker", () => {
   });
 
   it.each([
-    "docker", "substrate", "reclaimed", "key", "docker-cancel", "substrate-cancel", "docker-unmetered", "substrate-unmetered",
+    "docker", "docker-claim-lost", "substrate", "reclaimed", "key", "docker-cancel", "substrate-cancel", "docker-unmetered", "substrate-unmetered",
   ] as const)("runs an explicit read-only AGY Issue plan with an account (%s)", async backend => {
     const root = await mkdtemp(path.join(tmpdir(), "agy-issue-"));
     const artifactDir = path.join(root, "plans");
@@ -311,11 +311,25 @@ describe("Worker", () => {
           startAnnotation: async () => ({ url: "https://ci-agent.example/plan", json: {} }),
         } as unknown as WorkerPreparationDependencies["plannotatorProxy"],
       });
+      if (backend === "docker-claim-lost") {
+        // Lose only the reply to the real claim, after the credential gate but before any runner work.
+        const claim = store.claimProcessTask.bind(store);
+        vi.spyOn(store, "claimProcessTask").mockImplementationOnce(async input => {
+          await claim(input);
+          throw new Error("claim acknowledgement lost");
+        });
+        await expect(worker.processTask(task.id)).rejects.toThrow("claim acknowledgement lost");
+        expect(await store.getTask(task.id)).toMatchObject({ status: "RUNNING", workerPhase: "PREPARING" });
+        expect(prepareIssue).not.toHaveBeenCalled();
+        expect(executePrompt).not.toHaveBeenCalled();
+        await store.updateTask(task.id, { runClaimUntil: new Date(0).toISOString() });
+        expect(await store.listRecoverableProcessTasks(new Date().toISOString())).toMatchObject([{ id: task.id }]);
+      }
       await worker.processTask(task.id);
       const saved = (await store.getTask(task.id))!;
       const plan = await store.getIssuePlanArtifactForTask(task.id);
       expect(dispatch).toHaveBeenCalledTimes(native ? 1 : 0);
-      expect(executePrompt).toHaveBeenCalledTimes(backend.startsWith("docker") ? 1 : 0);
+      expect(executePrompt, saved.errorMessage).toHaveBeenCalledTimes(backend.startsWith("docker") ? 1 : 0);
       const ledger = await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z", { credentialId });
       expect(ledger).toMatchObject(usage ? [{ agent, taskId: task.id, credentialId, usageActorGitlabUserId: triggerActor.gitlabUserId,
         inputTokens: 252, cachedInputTokens: 24, outputTokens: 58, totalTokens: 310 }] : []);
