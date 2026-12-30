@@ -84,6 +84,19 @@ it.each(["oauth", "apikey"] as const)("sends only a read-only plan turn through 
     history: input.history, question: input.prompt });
 });
 
+it.each(["en", "zh-CN", "none", undefined] as const)("keeps the plan's %s choice on the first question and follow-up", async promptLanguage => {
+  const { ask, fetch } = await fixture("apikey");
+  for (const history of [[], input.history]) {
+    expect(await ask({ ...input, history, promptLanguage })).toBe(answer);
+    const request = JSON.parse(String(fetch.mock.lastCall![1]?.body));
+    const count = (pattern: RegExp) => request.instructions.match(pattern)?.length ?? 0;
+    expect({ language: count(/Final output language contract:/g), en: count(/human-facing JSON text in English/g),
+      zh: count(/使用简体中文/g), implicit: count(/in its language/g), tools: request.tools.length,
+    }).toEqual({ language: Number(promptLanguage === "en" || promptLanguage === "zh-CN"),
+      en: Number(promptLanguage === "en"), zh: Number(promptLanguage === "zh-CN"), implicit: 0, tools: 0 });
+  }
+});
+
 it("observes OAuth usage before the generic-media answer projection removes it", async () => {
   const { ask, fetch, recordPlanQuestionUsage } = await fixture("oauth");
   fetch.mockResolvedValueOnce(new Response(responseStream(answer, CODEX_EVIDENCE_MODEL, "normalized"),
