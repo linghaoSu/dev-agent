@@ -61,10 +61,10 @@ describe("task progress and recovery receipts", () => {
     for (const waitingReason of [undefined, "substrate_worker_ready"] as const) {
       const running = makeWebTask({ status: "RUNNING", waitingReason });
       const html = progress(running, props);
-      expect(html).toContain("仍占用项目运行名额");
+      expect(html).toContain("任务已被领取。如占用项目运行名额");
       expect(html).toContain("进入终态后释放名额");
       expect(html).toContain("执行器退出需另行核对");
-      expect(progress(running, props, "en")).toContain("still held a project slot");
+      expect(progress(running, props, "en")).toContain("had been claimed. Any project slot");
     }
   });
 
