@@ -524,6 +524,23 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     await session.close();
   });
 
+  it("does not prepare project environments for public or private questions or a terminal", async () => {
+    const { input, backend, cache } = setup(kind);
+    const forTask = vi.fn(async () => settings);
+    const runtime = createProjectToolRuntime({ toolCache: cache, backend: () => backend, warn: vi.fn(),
+      settings: { forTask, resolvePullCredential: input.credentials, get: vi.fn(), save: vi.fn() },
+      store: { getTask: vi.fn(), addLog: vi.fn() } });
+    try {
+      const ask = { ...task, trigger: "SESSION_ASK", command: { kind: "ask", message: "Why?" } } as const;
+      for (const candidate of [ask, { ...ask, privateReviewQuestion: true }, { ...task, trigger: "SESSION_OPEN" }] as const) {
+        expect(await runtime.prepare(candidate, "owner", kind, signal, [])).toEqual([]);
+        expect(runtime.enabled(candidate.id, "owner", kind)).toBe(false);
+      }
+      expect(forTask).not.toHaveBeenCalled();
+      expect(backend.prepare).not.toHaveBeenCalled();
+    } finally { await runtime.stop(); }
+  });
+
   it("requires the current worker claim and rejects replays and cross-backend calls", async () => {
     const { input, backend, cache } = setup(kind);
     const other = kind === "docker" ? "substrate" : "docker";

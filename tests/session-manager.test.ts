@@ -1637,7 +1637,7 @@ describe("SessionManager layered run preference wiring", () => {
       expect(instructions).toContain(projectPrompt);
       expect(instructions.match(/## Project instructions/g)).toHaveLength(1);
       expect(instructions.match(/in English/g)).toHaveLength(1);
-      expect(instructions).not.toMatch(/replacement|Playwright/);
+      expect(instructions).not.toMatch(/replacement|Playwright|project-run/);
     } finally {
       await sessions.close(task.id);
     }

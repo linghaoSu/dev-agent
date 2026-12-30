@@ -304,10 +304,10 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
             contracts: count(/Final output language contract:/g), english: count(/human-facing JSON text in English/g),
             chinese: count(/使用简体中文/g), project: count(/^## Project instructions$/gm),
             pilot: count(/pilot-guidance/g), history: count(/Earlier private turns/g),
-            browser: count(/browser|visualVerification|selenium|playwright/gi), tools: body.tools?.length ?? 0,
+            environment: count(/browser|visualVerification|selenium|playwright|project-run/gi), tools: body.tools?.length ?? 0,
           }).toEqual({ contracts: Number(language !== "none"), english: Number(language === "en"),
             chinese: Number(language === "zh-CN"), project: Number(language === "en"), pilot: Number(language === "en"),
-            history: Number(Boolean(replyToQuestionId)), browser: 0, tools: 0 });
+            history: Number(Boolean(replyToQuestionId)), environment: 0, tools: 0 });
           return response.json().id as string;
         };
         await store.updateSystemSettings({ promptLanguage: "zh-CN" });
