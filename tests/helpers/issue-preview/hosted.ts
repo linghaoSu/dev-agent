@@ -13,6 +13,7 @@ import type { NativePlaywrightPreview } from "../../../apps/server/src/runtime/s
 import type { TaskQueueAdapter } from "../../../apps/server/src/task-queue.ts";
 import type { AgentRunner } from "../../../packages/runner/src/index.ts";
 import { createEnforceServerApp } from "../enforce-app.ts";
+import { verifyNextBrowserClaims } from "./project-switch.ts";
 
 const chromium = "dev-agent-playwright:protected-preview";
 const manager = "dev-agent-manager:browser-fixture";
@@ -70,6 +71,7 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
   const app = await createEnforceServerApp({ store, config, userAuth, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter,
     nativePreviewFrames: () => preview.source });
   const detail = "/api/tasks/" + taskId, image = detail + "/playwright-preview.jpg";
+  const toggleBrowserDuringReview = mr && !mr.rsbuild && !api;
   const get = (url: string) => app.inject({ url, headers: { cookie, origin, "sec-fetch-site": "same-origin" } });
   const prefix = "preview-" + randomUUID(), owner = prefix + "-playwright", producer = prefix + "-manager";
   const artifacts = "/run/ci-agent-browser-artifacts", finalize = "/run/ci-agent-browser-finalize";
@@ -149,6 +151,7 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
           await store.updateTask(taskId, { status: "COMPLETED" });
           expect((await get(image)).statusCode).toBe(404);
           await verifyArchive(app, detail, mount, enabled => access.mockResolvedValue(enabled), "COMPLETED", mr.rsbuild);
+          if (toggleBrowserDuringReview) await verifyNextBrowserClaims(store, taskId, "substrate");
           console.log("Verified live MR Chromium JPEG and access revocation with offline Runner and WebM playback");
           return;
         }
@@ -166,6 +169,7 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
           expect(access).toHaveBeenLastCalledWith(viewer, 1, 20);
           expect(frame.rawPayload.length).toBeGreaterThan(1000);
           expect(frame.rawPayload.equals(Buffer.from(sample.jpegBase64, "base64"))).toBe(true);
+          if (toggleBrowserDuringReview) await store.updateProjectSettings(1, { reviewVisualVerification: false });
           expect((await get(detail)).json()).toMatchObject({ browserPreviewStatus: "ready",
             browserPreviewUrl: "/web/tasks/" + taskId + "/playwright-preview" });
           expect((await app.inject({ url: image })).statusCode).toBe(401);
