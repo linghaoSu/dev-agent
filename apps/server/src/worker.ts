@@ -139,7 +139,7 @@ import { autoFixFromTaskPayload } from "./auto-fix-payload.ts";
 import { canReadFixPreview, fixPreviewCheck, previewFailureMessage, previewSummary, readFixPreviewMr, verifyFixPreview, type FixPreviewAttempt, type FixPreviewClient } from "./worker-support/fix-preview.ts";
 import { workspaceAcquiredLog, workspaceBusyRetryDelayMs, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
-import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
+import { dockerArchiveApproval, loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
 import { publishIssueDraft, publishSubstrateApprovedIssueDraft } from "./runtime/substrate/approved-issue-publication.ts";
 import { publishDockerIssueBranch } from "./runtime/docker/approved-issue.ts";
 import { directWriteBinding, isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
@@ -5320,8 +5320,10 @@ export class Worker {
       const readHead = draftClient.getBranchHeadSha?.bind(draftClient);
       const findDraft = draftClient.findIssueImplementationMergeRequest?.bind(draftClient);
       if (!readHead || !findDraft) throw new IssuePolicyError("GitLab Issue publication readback is unavailable");
+      const archiveApproval = !this.preparation.userAuth && !gitlabUserAuthConfigured(this.config) && task.approvalActor?.gitlabUserId === undefined
+        ? dockerArchiveApproval(task) : undefined;
       const branch = await publishDockerIssueBranch(task, runOwner, this.store, targetBranch, commitInput,
-        provider.commitAndPushIssueBranch.bind(provider), readHead, signal);
+        provider.commitAndPushIssueBranch.bind(provider), readHead, signal, archiveApproval);
       commit = branch;
       draft = await publishIssueDraft(task, runOwner, artifact, branch, {
         store: this.store, findDraft, createDraft: request => draftClient.createDraftMergeRequest(request),

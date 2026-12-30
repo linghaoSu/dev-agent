@@ -2747,10 +2747,13 @@ describe("worker-owned task preparation", () => {
     expect(reporter.reportFailure).not.toHaveBeenCalled();
   });
 
-  it.each(["normal", "lost replies", "edited archive", "changed branch"] as const)("finalizes an approved Issue implementation once (%s)", async mode => {
+  it.each([
+    "normal", "lost replies", "edited archive", "changed branch", "archive lost replies", "archive with OAuth",
+  ] as const)("finalizes an approved Issue implementation once (%s)", async mode => {
     const store = new InMemoryStore();
     const base = "a".repeat(40), head = "b".repeat(40);
-    const approvalActor = { gitlabUserId: 7, username: "alice" };
+    const localArchive = mode.startsWith("archive");
+    const approvalActor = localArchive ? { username: "archive" } : { gitlabUserId: 7, username: "alice" };
     const dir = await mkdtemp(path.join(os.tmpdir(), "approved-issue-"));
     onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const sourcePath = path.join(dir, "plan.md");
@@ -2768,6 +2771,7 @@ describe("worker-owned task preparation", () => {
       plannotatorUrl: "https://plannotator.example/a/plan",
       plannotatorJson: { url: "https://plannotator.example/a/plan" },
     });
+    const approvalNoteId = localArchive ? `archive:${artifact.id}:approve` : "456";
     const task = await store.createTask({
       ...createIssueInput(),
       trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
@@ -2779,7 +2783,7 @@ describe("worker-owned task preparation", () => {
           planHash,
           plannotatorUrl: "https://plannotator.example/a/plan",
           publicSourceUrl: "https://ci-agent.example/web/plans/artifact-1/source.md?token=raw-token",
-          approvalNoteId: "456",
+          approvalNoteId,
         },
       },
       rerunReason: "plan_approved",
@@ -2787,8 +2791,8 @@ describe("worker-owned task preparation", () => {
     await store.approveIssuePlanArtifact({
       artifactId: artifact.id,
       approvalActor,
-      approvalNoteId: "456",
-      approvedByUsername: "alice",
+      approvalNoteId,
+      approvedByUsername: approvalActor.username,
       implementationTaskId: task.id,
     });
     const events: string[] = [];
@@ -2843,15 +2847,23 @@ describe("worker-owned task preparation", () => {
     const worker = await createEnforceWorker(store, createConfig(), runner, reporter, {
       workspaceProvider,
       gitlabClient,
+      ...(mode === "archive with OAuth" && { userAuth: { authenticateUserId: async () => undefined, hasWriteScope: () => true } }),
     });
 
     await worker.processTask(task.id);
 
     const branchName = `ci-agent/issue-7-task-${task.id.slice(0, 8)}`;
+    if (mode === "archive with OAuth") {
+      expect((await store.getTask(task.id))?.errorMessage).toContain("numeric user ID");
+      expect(workspaceProvider.commitAndPushIssueBranch).not.toHaveBeenCalled();
+      expect(gitlabClient.createDraftMergeRequest).not.toHaveBeenCalled();
+      return;
+    }
     if (mode !== "normal") {
+      const approval = localArchive ? { archiveApprover: "archive", approvalNoteId } : { approverUserId: 7, approvalNoteId };
       expect(await store.getTask(task.id)).toMatchObject({ status: "RUNNING", payload: {
-        dockerIssuePublication: { baseSha: base, headSha: head, candidateTree: "c".repeat(40) },
-        dockerIssueDraftPublication: { taskId: task.id, planHash, approvalNoteId: "456" },
+        dockerIssuePublication: { ...approval, baseSha: base, headSha: head, candidateTree: "c".repeat(40) },
+        dockerIssueDraftPublication: { ...approval, taskId: task.id, planHash },
       } });
       if (mode === "edited archive") await writeFile(sourcePath, "# Changed plan");
       await store.updateTask(task.id, { processAfter: "2000-01-01T00:00:00Z" });
@@ -2859,7 +2871,7 @@ describe("worker-owned task preparation", () => {
       expect(workspaceProvider.prepareIssue).toHaveBeenCalledOnce();
       expect(workspaceProvider.commitAndPushIssueBranch).toHaveBeenCalledOnce();
       expect(gitlabClient.createDraftMergeRequest).toHaveBeenCalledOnce();
-      if (mode !== "lost replies") {
+      if (mode === "edited archive" || mode === "changed branch") {
         expect((await store.getTask(task.id))?.status).toMatch(/^FAILED/);
         expect((await store.getIssuePlanArtifact(artifact.id))?.draftMergeRequestIid).toBeUndefined();
         return;

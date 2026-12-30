@@ -6,7 +6,7 @@ import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import type { IssuePlanArtifact, TaskStore } from "../../store.ts";
 import { approvedIssueBranchName, approvedIssueCommitSubject, issueImplementationCommitBody, issueImplementationDraftDescription } from "../../worker-support/issue-plan.ts";
 import type { PublishVerifiedRebaseInput, WorkspaceProvider } from "../../workspace.ts";
-import { readApprovedSubstrateIssueTarget } from "./approved-implementation.ts";
+import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget, type DockerArchiveApproval } from "./approved-implementation.ts";
 import { loadPublicationScope, publicationBinding, type PublicationBinding } from "./direct-implementation.ts";
 import { withVerifiedSubstrateGitCandidate, type SubstrateGitCandidate } from "./git-candidate.ts";
 import { SubstratePublicationPending } from "./publication-pending.ts";
@@ -100,7 +100,7 @@ async function publishSubstrateApprovedIssueBranch(
 }
 
 
-type DraftScope = PublicationBinding & { projectId: number; sourceBranch: string; targetBranch: string; headSha: string; taskId: string };
+type DraftScope = (PublicationBinding | DockerArchiveApproval) & { projectId: number; sourceBranch: string; targetBranch: string; headSha: string; taskId: string };
 type IssueDraftDeps = {
   store: Store;
   findDraft(scope: DraftScope): Promise<GitLabCreatedMergeRequest | undefined>;
@@ -140,12 +140,14 @@ export async function publishSubstrateApprovedIssueDraft(
 
 export async function publishIssueDraft(
   task: Task, owner: string, artifact: IssuePlanArtifact | undefined,
-  branch: { branchName: string; targetBranch: string; headSha: string },
+  branch: { branchName: string; targetBranch: string; headSha: string; archiveApproval?: DockerArchiveApproval },
   deps: IssueDraftDeps, signal: AbortSignal, beforeCreate: () => Promise<void>,
 ): Promise<GitLabCreatedMergeRequest> {
   if (!task.issue) throw new Error("Missing Issue for Draft MR");
-  const approval = publicationBinding(task);
-  const verifyApproval = () => loadPublicationScope(deps.store, task.id, owner, undefined, approval);
+  const approval = branch.archiveApproval ?? publicationBinding(task);
+  const verifyApproval = () => "archiveApprover" in approval
+    ? loadSubstrateApprovedImplementation(deps.store, task.id, owner, undefined, approval)
+    : loadPublicationScope(deps.store, task.id, owner, undefined, approval);
   const { targetBranch } = branch;
   const scope = { ...approval, projectId: task.project.id, sourceBranch: branch.branchName, targetBranch, headSha: branch.headSha, taskId: task.id };
   const draftKey = isPinnedSubstrateReview(task) ? "substrateIssueDraftPublication" : "dockerIssueDraftPublication";

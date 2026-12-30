@@ -41,14 +41,15 @@ export type SubstrateApprovedImplementation = ApprovedArtifact & { task: Approve
 
 /** Load the actual source approved for this Task. Reuse the same guard before publishing its candidate. */
 export async function loadSubstrateApprovedImplementation(
-  store: ApprovedStore, taskId: string, owner: string, knownPublishedHead?: string, expected?: NativeApprovalBinding,
+  store: ApprovedStore, taskId: string, owner: string, knownPublishedHead?: string,
+  expected?: NativeApprovalBinding | DockerArchiveApproval,
 ): Promise<SubstrateApprovedImplementation> {
   const task = await store.getTask(taskId);
   if (!task || task.status !== "RUNNING" || task.runOwner !== owner || !task.headSha || !sha.test(task.headSha)
-    || !task.approvalActor?.gitlabUserId || !(Date.parse(task.runClaimUntil ?? "") > Date.now())) {
+    || !task.approvalActor || !(Date.parse(task.runClaimUntil ?? "") > Date.now())) {
     throw new Error("Native implementation requires the current approved task claim and fixed Git head");
   }
-  const approved = nativeApprovalBinding(task);
+  const approved = expected && "archiveApprover" in expected ? dockerArchiveApproval(task) : nativeApprovalBinding(task);
   if (expected && !isDeepStrictEqual(approved, expected)) {
     throw new Error("Native implementation no longer has the authorization bound to the candidate");
   }
@@ -71,8 +72,12 @@ export async function loadSubstrateApprovedImplementation(
   }
 
   const { artifact } = scope;
+  const sameApprover = "archiveApprover" in approved
+    ? artifact.approvalActor?.username === approved.archiveApprover && artifact.approvalActor.gitlabUserId === undefined
+      && artifact.approvedByUsername === approved.archiveApprover
+    : artifact.approvalActor?.gitlabUserId === approved.approverUserId;
   if (artifact.approvalStatus !== "APPROVED" || artifact.implementationTaskId !== task.id
-    || artifact.approvalActor?.gitlabUserId !== approved.approverUserId || artifact.approvalNoteId !== approved.approvalNoteId
+    || !sameApprover || artifact.approvalNoteId !== approved.approvalNoteId
     || artifact.id !== approved.artifactId || artifact.planHash !== approved.planHash || !artifact.approvedAt) {
     throw new Error("Approved plan does not belong to the task and approving GitLab user");
   }
@@ -103,11 +108,29 @@ export async function readApprovedSubstrateIssueTarget(
   return { targetBranch: branch, targetSha: planned.headSha };
 }
 
+function approvalNote(task: Task) {
+  const payload = isRecord(task.payload) && isRecord(task.payload["approvedPlan"]) ? task.payload["approvedPlan"] : undefined;
+  return payload?.["approvalNoteId"];
+}
+
+/** Without GitLab OAuth the console records a local approval on the selected archive. */
+export function dockerArchiveApproval(task: Task) {
+  const pin = approvedPlanPayload(task);
+  const approvalNoteId = `archive:${pin.artifactId}:approve`;
+  if (task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" || isPinnedSubstrateReview(task)
+    || task.approvalActor?.username !== "archive" || task.approvalActor.gitlabUserId !== undefined
+    || approvalNote(task) !== approvalNoteId) {
+    throw new Error("Docker Issue implementation requires its original archive approval");
+  }
+  return { ...pin, approvalNoteId, archiveApprover: task.approvalActor.username };
+}
+
+export type DockerArchiveApproval = ReturnType<typeof dockerArchiveApproval>;
+
 /** Server-side receipt pin, sourced only from the captured GitLab approval. */
 export function nativeApprovalBinding(task: Task) {
   const pin = approvedPlanPayload(task);
-  const payload = isRecord(task.payload) && isRecord(task.payload["approvedPlan"]) ? task.payload["approvedPlan"] : undefined;
-  const approvalNoteId = payload?.["approvalNoteId"];
+  const approvalNoteId = approvalNote(task);
   const approverUserId = task.approvalActor?.gitlabUserId;
   if (typeof approvalNoteId !== "string" || !approvalNoteId || typeof approverUserId !== "number"
     || !Number.isSafeInteger(approverUserId) || approverUserId <= 0) {

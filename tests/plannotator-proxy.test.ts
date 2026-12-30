@@ -652,11 +652,15 @@ describe("local Plannotator proxy", () => {
         approvalStatus: "APPROVED",
         approvedByUsername: "archive",
       });
-      await expect(store.getTask(actions[0]?.resultTaskId ?? "")).resolves.toMatchObject({
+      const implementation = await store.getTask(actions[0]?.resultTaskId ?? "");
+      expect(implementation).toMatchObject({
         trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
         command: { kind: "plan", action: "approve" },
+        approvalActor: { username: "archive" },
+        payload: { approvedPlan: { artifactId, approvalNoteId: `archive:${artifactId}:approve` } },
         statusNoteId: "source-note",
       });
+      expect(implementation?.approvalActor?.gitlabUserId).toBeUndefined();
       await expect(store.getTask(task.id)).resolves.toMatchObject({ statusNoteId: "source-note" });
       expect(statusReporter.reportQueued).toHaveBeenCalledTimes(1);
     } finally {

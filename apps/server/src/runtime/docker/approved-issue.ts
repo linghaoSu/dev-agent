@@ -4,7 +4,7 @@ import type { Task } from "@ci-agent/shared";
 import type { TaskStore } from "../../store.ts";
 import type { CommitAndPushIssueBranchInput, WorkspaceProvider } from "../../workspace.ts";
 import { IssuePolicyError, isIssuePlanTask } from "../../worker-support/issue-plan.ts";
-import { loadSubstrateApprovedImplementation, nativeApprovalBinding } from "../substrate/approved-implementation.ts";
+import { loadSubstrateApprovedImplementation, nativeApprovalBinding, type DockerArchiveApproval } from "../substrate/approved-implementation.ts";
 import { SubstratePublicationPending } from "../substrate/publication-pending.ts";
 
 const key = "dockerIssuePublication";
@@ -13,8 +13,9 @@ const sha = /^[a-f0-9]{40}$/;
 export async function publishDockerIssueBranch(
   task: Task, owner: string, store: TaskStore, targetBranch: string, input: CommitAndPushIssueBranchInput,
   commit: WorkspaceProvider["commitAndPushIssueBranch"], readHead: GitLabClient["getBranchHeadSha"], signal: AbortSignal,
+  archiveApproval?: DockerArchiveApproval,
 ) {
-  const approval = nativeApprovalBinding(task);
+  const approval = archiveApproval ?? nativeApprovalBinding(task);
   const { branchName } = input;
   const pin = { ...approval, taskId: task.id, projectId: task.project.id, issueIid: input.issue.iid,
     baseSha: task.headSha, branchName, targetBranch };
@@ -62,5 +63,5 @@ export async function publishDockerIssueBranch(
   signal.throwIfAborted();
   if (!remote) throw new SubstratePublicationPending("已登记推送，等待核对 Issue 远端提交。不会再次推送。");
   if (remote !== headSha) throw new IssuePolicyError("Issue branch moved after the recorded push");
-  return { branchName, targetBranch, headSha };
+  return { branchName, targetBranch, headSha, archiveApproval };
 }
