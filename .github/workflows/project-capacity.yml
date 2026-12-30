@@ -130,6 +130,16 @@ jobs:
         if: inputs.auth-source
         env: *queue-env
         run: bash fixtures/docker-private-evidence/paired.sh docker
+      - name: Check credential and private question regressions
+        if: inputs.auth-source
+        env:
+          WEBTTY_TEST_CHROMIUM: /usr/bin/google-chrome
+          TEST_DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/ci_agent_test_first_call
+          ALLOW_TEST_DATABASE_RESET: '1'
+        run: |
+          pnpm exec vitest run tests/settings-effective-api.test.ts tests/credential-bindings.test.ts tests/credentials-verify-api.test.ts tests/credential-resolver.test.ts tests/project-connect-readiness-browser.test.ts tests/substrate-question-access.test.ts tests/substrate-question-intake.test.ts tests/review-view-question-service.test.ts tests/ui-review-view-private-questions.test.ts tests/module-boundary.test.ts
+          pnpm exec vitest run tests/prisma-store.integration.test.ts -t "returns a specific reason after a signed Substrate"
+          pnpm exec tsc --noEmit
       - name: Prepare independent stores and pinned Substrate v1.1.0
         env: *queue-env
         run: |
@@ -164,13 +174,6 @@ jobs:
         timeout-minutes: 15
         env: *queue-env
         run: bash fixtures/docker-private-evidence/paired.sh substrate
-      - name: Check credential and private question regressions
-        if: inputs.auth-source
-        env:
-          WEBTTY_TEST_CHROMIUM: /usr/bin/google-chrome
-        run: |
-          pnpm exec vitest run tests/settings-effective-api.test.ts tests/credential-bindings.test.ts tests/project-connect-readiness-browser.test.ts tests/substrate-question-access.test.ts tests/substrate-question-intake.test.ts tests/ui-review-view-private-questions.test.ts tests/module-boundary.test.ts
-          pnpm exec tsc --noEmit
       - name: Remove temporary identity, cluster and registry
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate
