@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { serveProjectTools } from "../../docker/substrate-review/project-tool-socket.ts";
 import { createProjectToolTask } from "../../apps/server/src/runtime/project-tool-task.ts";
 import type { ProjectToolBackend, ProjectToolPullCredential, ProjectToolReference, ProjectToolSession } from "../../packages/runner/src/project-tools.ts";
+import { verifyCacheCollection } from "./cache-collection.mts";
 
 type Execution = Parameters<typeof createProjectToolTask>[0];
 
@@ -31,7 +32,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
 }) {
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   const signal = AbortSignal.timeout(720_000);
-  const artifacts: ProjectToolReference[] = [];
+  let artifacts: ProjectToolReference[] = [];
   const evidence: object[] = [];
   async function prepare(environment: string, image: string, script: string, probe: string, tools: string[] = [],
     previous?: ProjectToolReference & { bytes: number; fullScript: string }) {
@@ -352,6 +353,12 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
         assert.equal((await session.run({ ...request, argv: helmLint })).exitCode, 0);
       });
     }
+    const collection = await verifyCacheCollection(backend, input.kind, {
+      helm: { ...helm, verify: "helm version --short" }, go: { ...first, verify: firstLayer }, installed: proof,
+    });
+    // Leave the final daemon / Control check independent of emergency cleanup.
+    artifacts = artifacts.filter(ref => !collection.removed.includes(ref.id));
+    evidence.push(collection);
     return evidence;
   } finally {
     for (const ref of artifacts.reverse()) await backend.remove({ ...ref, signal: AbortSignal.timeout(30_000) });

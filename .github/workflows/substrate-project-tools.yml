@@ -41,6 +41,17 @@ jobs:
       ATE_INSTALL_E2E_TUNING: "true"
       SUBSTRATE_REVISION: 16a64bfcacc70d0c151d3a4be810fe87632f34a5
       SUBSTRATE_ARCHIVE_SHA256: 9e9433048370461f5a7dabb9ace3a475c3ad3f94b60dd54a6c507b3bf38d5084
+    services:
+      postgres:
+        image: ${{ inputs.scenario != 'vue-definition' && 'ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7' || '' }}
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: project_tools_fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d project_tools_fixture"
+          --health-interval 5s --health-timeout 3s --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -77,7 +88,12 @@ jobs:
           go run ./cmd/ate-setup --kind deploy demo counter
       - name: Reproduce, correct, recheck and reuse real ROOTFS Tags without the feed
         timeout-minutes: 14
-        run: bash fixtures/substrate-project-tools/exercise.sh
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/project_tools_fixture
+        run: |
+          pnpm --filter @ci-agent/server prisma:generate
+          pnpm --filter @ci-agent/server exec prisma migrate deploy
+          bash fixtures/substrate-project-tools/exercise.sh
       - name: Remove the disposable cluster, registry and temporary identity
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate
