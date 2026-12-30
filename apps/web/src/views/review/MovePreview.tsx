@@ -10,6 +10,7 @@ import { HighlightedLine } from "./HighlightedLine.tsx";
 import { cardPosition } from "./hover.ts";
 import { Icon } from "./icons.tsx";
 import { MAX_REMEMBERED_LINES, backOf, isBackShortcut, isForwardShortcut, pendingReopen, rememberJump, rememberReviewAnchor, requestReopen, subscribeReopen, takeReopen, type ExpandedGap, type JumpReturn } from "./jump-back.ts";
+import { trackJumpPosition } from "./layout.ts";
 import { cardGaps, moveCardRows, moveSeenHunks, movedFromElsewhere, otherChanges, type MoveGroup } from "./move-preview.ts";
 import { filePath } from "./model.ts";
 import { filesSearch } from "./navigation.ts";
@@ -744,6 +745,7 @@ export function useJumpRestore(mainRef: React.RefObject<HTMLElement>, jumpReturn
     if (!pending) return;
     let second = 0;
     let observer: MutationObserver | undefined;
+    let stopTracking: (() => void) | undefined;
     let timeout = 0;
     const stop = () => {
       observer?.disconnect();
@@ -771,7 +773,11 @@ export function useJumpRestore(mainRef: React.RefObject<HTMLElement>, jumpReturn
           if (outdated) outdated.open = true;
           if (!target.getClientRects().length) return;
           stop();
-          main.scrollTop += target.getBoundingClientRect().top - main.getBoundingClientRect().top - anchor.offset;
+          const align = () => {
+            main.scrollTop += target.getBoundingClientRect().top - main.getBoundingClientRect().top - anchor.offset;
+          };
+          align();
+          stopTracking = trackJumpPosition(main, target, align);
           if (anchor.kind === "token") target.focus({ preventScroll: true });
         };
         // The matching file or its comments can arrive after the route.
@@ -788,6 +794,7 @@ export function useJumpRestore(mainRef: React.RefObject<HTMLElement>, jumpReturn
       window.cancelAnimationFrame(first);
       window.cancelAnimationFrame(second);
       stop();
+      stopTracking?.();
     };
   }, [key, pending, mainRef, scope]);
   return saveDiscussion;

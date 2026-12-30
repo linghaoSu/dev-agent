@@ -5,6 +5,8 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { buildCodeIndex } from "./ci-agent-code-index.mjs";
+import { extract } from "./ci-agent-hover-ts.mjs";
+import { navigationFiles, targetToken } from "./navigation.mts";
 import { reviewCases } from "./review/run.mjs";
 
 const bundledTrees = "/opt/reference-index/trees";
@@ -47,6 +49,15 @@ if (mode === "prepare") {
       results.push({ sha: identity.commits[side], compiler: result.typescript.version, volar: result.vue.version, calls });
     }
     const review = await reviewCases(mode, scratch, join(trees, "previous"));
+    const dir = join(scratch, "navigation");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "tsconfig.json"), '{"compilerOptions":{"types":[],"noLib":true}}');
+    for (const file of navigationFiles) writeFileSync(join(dir, file.newPath), file.lines.join("\n"));
+    const hover = extract({ head: { dir, files: [{ path: "a.ts", lines: [1] }] },
+      fallbackTypescript: join(trees, "previous"), bundledOnly: mode === "gvisor", diagnostics: false });
+    const token = hover.head.files["a.ts"].tokens[0];
+    assert.partialDeepStrictEqual(token, targetToken);
+    review.navigation = { path: "a.ts", token };
     // Retain the byte-for-byte Vue check. Timing observations travel separately.
     process.stdout.write(JSON.stringify({ project: identity.project, lock: identity.lock, results }) + "\n" +
       gzipSync(JSON.stringify(review)).toString("base64"));

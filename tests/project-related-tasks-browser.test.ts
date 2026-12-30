@@ -526,6 +526,9 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   await waitFor(() => !document.querySelector(".task-table"), "Previous queue still mounted");
   const review = referenceTask("review-47", 300, "COMPLETED", "SLASH_REVIEW", "codex", frontend, "mr", 47, "Review 47");
   const view = { ...review, id: "view-47", trigger: "MR_REVIEW_VIEW" };
+  const patch = ["~~~diff", "@@ -0,0 +1,512 @@", ...Array.from({ length: 512 }, (_, i) => "+const value" + i + " = " + i + ";"), "~~~"].join("\n");
+  const viewLogs = [{ id: "view-diff", taskId: view.id, stream: "stdout", timestamp: view.createdAt,
+    message: JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: patch } }) }];
   const group = { ...galleryGroups[2], key: "mr:203:47", iid: 47, title: review.mergeRequest.title,
     latestTask: review, lastActivityAt: review.createdAt };
   const head = Array.from({ length: 50 }, (_, i) => {
@@ -573,7 +576,7 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
         readingReview = true;
         await detail;
       }
-      if (task) return Response.json({ task, logs: [], ...verification.get(task.id) });
+      if (task) return Response.json({ task, logs: task === view ? viewLogs : [], ...verification.get(task.id) });
     }
     return original(input, options);
   };
@@ -608,6 +611,11 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   await waitFor(() => !attention.hidden && attention.querySelectorAll("li").length === 100, "Pending plans did not refresh");
   const sizes = await networkFetch("/queue-capture/attention");
   if (!sizes.ok) throw new Error(await sizes.text());
+  document.getElementById("task-detail-tab-transcript").click();
+  await waitFor(() => document.querySelector('.detail-body [data-language="diff"] pre')?.textContent.includes("value511"),
+    "Long diff did not render next to pending plans");
+  const afterDiff = await networkFetch("/queue-capture/attention");
+  if (!afterDiff.ok) throw new Error(await afterDiff.text());
   myPlans = [plan];
   await waitFor(() => attention.querySelectorAll("li").length === 1,
     "Approved plans remained in the open task queue until the next background refresh");
