@@ -141,7 +141,8 @@ async function exercise() {
     const signature = sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
       manager.privateKey).toString("base64url");
     assert.equal(await receipts.recordResult(taskId, actor, result, { rawBody, signature }), "accepted");
-    assert.deepEqual(await receipts.result(taskId, taskId), result);
+    // The CLI results above must match byte for byte. The receipt stores trimmed Markdown.
+    assert.deepEqual(await receipts.result(taskId, taskId), { ...result, markdown: completed.answer.trim() });
     assert.equal((await claim()).statusCode, 403, "a signed receipt closes the login claim");
     await store.updateTask(taskId, { status: "COMPLETED" });
     assert.equal((await claim()).statusCode, 403);
