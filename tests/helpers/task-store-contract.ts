@@ -13,7 +13,7 @@ import {
   type TaskStore,
 } from "../../apps/server/src/store.ts";
 import { publicMrQuestionDedupeSuffix } from "../../apps/server/src/review-question/public-task.ts";
-import { modelRequestEvidence, modelRequestReceipt } from "../../apps/server/src/model-request.ts";
+import { modelRequestEvidence, modelRequestReceipt, modelRequestSummary } from "../../apps/server/src/model-request.ts";
 import { resolvePromptLanguage } from "../../apps/server/src/prompt-language.ts";
 import { mergeProviderResolvedPayload, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { REDACT_STORED_TEXT_LOG_PAGE } from "../../apps/server/src/prisma-store.ts";
@@ -650,10 +650,10 @@ export function defineTaskStoreContract({
     it.each(["task_token", "substrate_actor"] as const)("deduplicates %s model receipts by task and response, without adding to the token ledger", async gateway => {
       await withStore(createStore, async store => {
         const task = await store.createTask(createReviewInput());
-        const processed = (id: string) => modelRequestReceipt(task.id, gateway, 12, {
+        const processed = (id: string, ref: string | null = null) => modelRequestReceipt(task.id, gateway, 12, {
           result: "processed", responseId: id, totalTokens: 17,
-        });
-        const rejected = modelRequestReceipt(task.id, gateway, 1, { result: "rejected" });
+        }, ref);
+        const rejected = modelRequestReceipt(task.id, gateway, 1, { result: "rejected" }, null);
         const missing = modelRequestReceipt(task.id, gateway, 8, { result: "usage_missing", responseId: "resp_private" });
         await Promise.all([
           processed("resp_1"), processed("resp_1"), processed("resp_retry"), rejected, rejected, missing, missing,
@@ -674,6 +674,22 @@ export function defineTaskStoreContract({
         expect(replayed).toHaveLength(4);
         expect(modelRequestEvidence(task, replayed).find(row => row.requestRef === missing.id))
           .toMatchObject({ outcome: "processed", totalTokens: 17 });
+        // Only the original interrupted receipt predates dispatch tracking.
+        expect(modelRequestSummary(task, replayed)).toMatchObject({ retryCount: null, expiredAuthorizationCount: null });
+
+        const first = modelRequestReceipt(task.id, gateway, 8, { result: "usage_missing", responseId: "resp_pair" }, "first");
+        const second = processed("resp_pair", "second");
+        await store.recordModelRequest(first);
+        await Promise.all([second, second].map(receipt => store.recordModelRequest(receipt)));
+        const pair = (await store.listAuditEvents({ taskId: task.id })).filter(event => event.id === first.id);
+        expect(pair).toMatchObject([{ result: "processed" }]);
+        const summary = (...ids: string[]) => modelRequestSummary(task, [...pair, ...ids.map(id => ({
+          ...pair[0]!, id, action: "model_dispatch" as const, result: "observed",
+          detail: JSON.stringify({ gateway, retryCount: 1, expiredAuthorizationCount: 0 }),
+        }))]);
+        expect(summary("second").retryCount).toBeNull();
+        expect(summary("first").retryCount).toBeNull();
+        expect(summary("first", "second")).toMatchObject({ retryCount: 2, expiredAuthorizationCount: 0 });
         expect(await store.listTokenUsageEvents(new Date(0).toISOString(), new Date().toISOString())).toEqual([]);
       });
     });
@@ -2572,6 +2588,7 @@ export function defineTaskStoreContract({
         expect(JSON.stringify(rows)).not.toContain(usage.responseId);
         expect(await store.listTokenUsageEvents(...range, { credentialId: "original" })).toEqual([]);
         expect(await store.listTokenUsageEvents(...range, { projectId: task.project.id })).toEqual([]);
+        expect(await store.listTaskUsageSamples(task.project.id, task.id)).toEqual([]);
         expect(await store.getLogs(task.id)).toEqual([]);
         expect((await store.getTask(task.id))?.status).toBe("COMPLETED");
       });

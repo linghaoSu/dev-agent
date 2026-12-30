@@ -58,6 +58,7 @@ case "$component" in
     ;;
   web)
     docker run --rm --add-host server:127.0.0.1 "$image" nginx -t
+    bash fixtures/web-proxy/rebind.sh "$image"
     ;;
   runner)
     codex_labels='{{ index .Config.Labels "io.dev-agent.private-question.responses" }} {{ index .Config.Labels "io.dev-agent.native-codex-peer" }} {{ index .Config.Labels "io.dev-agent.codex-cli.version" }} {{ index .Config.Labels "io.dev-agent.private-question.reads" }}'

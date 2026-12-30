@@ -69,6 +69,7 @@ export function TaskDetail({
   onRerunTask,
   onSessionChange,
   currentUsername,
+  sessionRef,
   onSelectTask,
   onReturnToQueue,
 }: {
@@ -89,6 +90,7 @@ export function TaskDetail({
   onRerunTask: (task: Task, agent?: Task["agent"], workspaceMode?: "inherit" | "fresh") => void;
   onSessionChange?: () => Promise<TaskDetailData | void>;
   currentUsername?: string;
+  sessionRef?: string | null;
   onSelectTask?: (taskId: string) => void;
   onReturnToQueue?: () => void;
 }) {
@@ -442,6 +444,13 @@ export function TaskDetail({
           }}>
             {activeTab === "overview" ? (
               <>
+                {sessionRef && selectedDetail && !stale && (
+                  <div className="pref-row" data-testid="usage-session" role="status">
+                    {session?.sessionRef === sessionRef && (!session.gitlabUsername || session.gitlabUsername === currentUsername)
+                      ? <><strong>{text.myTerminal}</strong><span>{session.status === "OPEN" ? text.sessionOpen : text.sessionClosed}</span></>
+                      : text.sessionReplaced}
+                  </div>
+                )}
                 {selectedDetail?.substrateVisualVerification && <div className="pref-row" data-testid="visual-result">
                   <strong>{text.visual}</strong><span>{visualReviewStatus(selectedDetail, locale)}</span>
                 </div>}

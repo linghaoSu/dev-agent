@@ -12,6 +12,18 @@ New tasks skip a Codex or Copilot credential when an active subscription window 
 
 If quota blocks the launch, check the task notice or the launch response’s `quotaRetryAt` field (UTC). It shows the last reset among the blocking windows of the first otherwise eligible credential. If any of those windows lacks a reset time, the response omits the field. Trigger a new task after capacity returns. The blocked task stays closed. When a worker pool is busy, the original task waits for a slot.
 
+## See who used a credential
+
+Open the credential's **使用历史** (usage history) and choose **用量明细** (usage details). Select a date range and a person to see their token usage by task. Task links open in a new tab so the report keeps both filters.
+
+Plan questions count toward the original task under the person who asked. Work started by approval counts toward the approver. Other work counts toward the person who triggered it. Totals cover recorded usage attributable to this credential in visible projects. The report lists historical tasks that cannot be split among multiple credentials separately.
+
+The task detail shows execution tokens only. It excludes plan questions. If the logs no longer contain usage samples, the detail shows recorded execution amounts labeled **执行账本** (execution ledger). Missing counts for individual requests remain unknown.
+
+To investigate a task, expand its execution record in project usage. It includes retained Codex Responses receipts across all dates. **Retries** count additional sends of the same request to the upstream service. **Authorization expired before dispatch** counts expirations detected by the gateway, even when renewal succeeded. A 401 alone does not establish expiry. **Unknown usage** counts responses without complete usage data. Missing counters appear as unrecorded. These counts do not add tokens to the ledger.
+
+If your terminal session is still on record, **查看我的会话** (view my session) opens its status in the task overview without connecting to the terminal. If the session was replaced, the old link tells you so.
+
 ## Step 1: enter a credential
 
 Open the avatar menu in the top right and choose **Credentials**. If a project, group or deployment has no credentials to route, you can also follow **My credentials** from the empty state and use the sidebar arrow to return to that page. Select **New credential** and pick the credential source. Codex, Claude Code, opencode, GitHub Copilot and Custom Provider are peers; after choosing a native runner, pick its credential type:

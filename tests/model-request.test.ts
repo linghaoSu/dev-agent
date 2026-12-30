@@ -1,8 +1,9 @@
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
+import type { NativeCodexModelAuthorization } from "../apps/server/src/agents/codex/native-oauth-gateway.ts";
 import { registerCodexApiKeyGateway, registerSubstrateCodexGateway } from "../apps/server/src/http/gateway-proxy.ts";
 import { registerTokenUsageRoute } from "../apps/server/src/http/token-usage.ts";
-import { modelRequestEvidence, usageTaskRef, type ModelRequestReceipt } from "../apps/server/src/model-request.ts";
+import { modelRequestEvidence, modelRequestReceipt, modelRequestSummary, usageTaskRef, type ModelRequestReceipt } from "../apps/server/src/model-request.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { responseStream } from "./helpers/codex-responses-fixture.mjs";
@@ -67,7 +68,7 @@ describe("bound Codex Responses evidence", () => {
         store, userAuth: { enabled: false }, filterByProjectAccess: async (_request, items) => items,
       });
       const model = "fixture-model";
-      const authorization = { bearer: "synthetic-upstream" };
+      const authorization: NativeCodexModelAuthorization = { bearer: "synthetic-upstream" };
       const result = (id: string) => Response.json({
         id, status: "completed", usage: { input_tokens: 8, output_tokens: 3 },
       });
@@ -111,10 +112,12 @@ describe("bound Codex Responses evidence", () => {
         method: "POST", url, headers: { authorization: `Bearer ${value}` },
         payload: { model, stream: true, taskId: "foreign", usage: { input_tokens: 999 }, input: "private-prompt" },
       });
+      const read = async () => (await app.inject({ method: "GET", url: `/api/token-usage/tasks/${usageTaskRef(task)}?taskId=${task.id}` })).json();
       try {
         expect((await post("wrong-token")).statusCode).toBe(401);
         expect(fetcher).not.toHaveBeenCalled();
         expect(await store.listAuditEvents({ taskId: task.id })).toEqual([]);
+        expect(await read()).toMatchObject({ retryCount: null, expiredAuthorizationCount: null });
         expect((await post()).statusCode).toBe(200);
         expect((await post()).statusCode).toBe(200);
         const limited = new Date(Date.now() + 120_000).toUTCString();
@@ -155,7 +158,6 @@ describe("bound Codex Responses evidence", () => {
         expect(attempts.filter(attempt => attempt.totalTokens === null).map(attempt => attempt.outcome).sort())
           .toEqual(["rejected", "unconfirmed", "usage_missing"]);
 
-        const read = async () => (await app.inject({ method: "GET", url: `/api/token-usage/tasks/${usageTaskRef(task)}?taskId=${task.id}` })).json();
         await store.updateTask(task.id, { status: "RUNNING", startedAt: new Date(1_000).toISOString() });
         expect(await read()).toMatchObject({ requestCount: 6, durationMs: null, resources: { queueSlotHeld: true } });
         expect((await read()).requests).toEqual(expect.arrayContaining([
@@ -179,9 +181,37 @@ describe("bound Codex Responses evidence", () => {
         expect(rejected.filter(row => !("rateLimitRetryAt" in row))).toHaveLength(1);
         expect(rejected.some(row => row.rateLimitRetryAt && Date.parse(row.rateLimitRetryAt) >= before + 6500 &&
           Date.parse(row.rateLimitRetryAt) <= after + 6500)).toBe(true);
+        // Neither a second incoming request, a duplicate response, a rate limit
+        // nor a bare 401 proves that the gateway retried or a bearer expired.
+        next = () => new Response(null, { status: 401 });
+        expect((await post()).statusCode).toBe(401);
+        expect(await read()).toMatchObject({ requestCount: 10, retryCount: 0, expiredAuthorizationCount: 0 });
+
+        authorization.refreshAfterUnauthorized = async () => ({ bearer: "refreshed", expiresAt: Date.now() + 60_000 });
+        fetcher.mockResolvedValueOnce(new Response(null, { status: 401 }));
+        next = () => result("resp_private"); // Same response ID, but the second dispatch actually occurred.
+        expect((await post()).statusCode).toBe(200);
+        expect(await read()).toMatchObject({ requestCount: 11, retryCount: 1, expiredAuthorizationCount: 0 });
+        const missing = await store.listAuditEvents({ taskId: task.id, actions: ["model_request"] });
+        expect(modelRequestSummary(task, missing)).toMatchObject({ retryCount: null, expiredAuthorizationCount: null });
+
+        authorization.expiresAt = Date.now() - 1;
+        const calls = fetcher.mock.calls.length;
+        expect((await post()).statusCode).toBe(200);
+        expect(fetcher).toHaveBeenCalledTimes(calls + 1);
+        expect(await read()).toMatchObject({ retryCount: 1, expiredAuthorizationCount: 1 });
+
+        authorization.expiresAt = Date.now() + 60_000;
+        fetcher.mockImplementationOnce(async () => {
+          authorization.expiresAt = Date.now() - 1;
+          throw new TypeError("timeout", { cause: Object.assign(new Error(), { code: "UND_ERR_CONNECT_TIMEOUT" }) });
+        });
+        expect((await post()).statusCode).toBe(200);
+        expect(fetcher).toHaveBeenCalledTimes(calls + 3);
+        expect(await read()).toMatchObject({ requestCount: 12, retryCount: 2, expiredAuthorizationCount: 2 });
         await store.updateTask(task.id, { status: "CANCELLED", completedAt: new Date(1_200).toISOString() });
         expect(await read()).toMatchObject({
-          requestCount: 9, durationMs: 200, resources: { queueSlotHeld: false, runnerReceipt: "unconfirmed" },
+          requestCount: 12, durationMs: 200, resources: { queueSlotHeld: false, runnerReceipt: "unconfirmed" },
         });
         const backend = docker ? "docker" : "substrate";
         await store.createAuditEvent({
@@ -189,6 +219,9 @@ describe("bound Codex Responses evidence", () => {
           result: backend, detail: "a".repeat(64),
         });
         expect(await read()).toMatchObject({ backend, resources: { queueSlotHeld: false, runnerReceipt: "observed" } });
+        const gateway = docker ? "task_token" : "substrate_actor";
+        await store.recordModelRequest(modelRequestReceipt(task.id, gateway, 1, { result: "unconfirmed" }));
+        expect(await read()).toMatchObject({ requestCount: 13, retryCount: null, expiredAuthorizationCount: null });
       } finally { await app.close(); }
     },
   );

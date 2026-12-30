@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { exhausted } from "./credential-quota.ts";
+import { completedModelRequestDetail } from "./model-request.ts";
 import { projectCapacityDelay, runningProjectTasks } from "./project-capacity.ts";
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import { visualRules } from "./review-visual-verification.ts";
@@ -309,6 +310,7 @@ import {
   hasRecoverableReportState,
   hasTerminalStatusNoteRecoveryState,
   taskUsageAttribution,
+  taskUsageSample,
   type TokenUsageCredential,
 } from "./store.ts";
 import { assertTaskControlledRetired, hasTaskControlledRetentionState, type TaskControlledRetentionRow } from "./task-controlled-retention.ts";
@@ -1044,9 +1046,11 @@ export class PrismaTaskStore implements TaskStore {
     const { count } = await this.prisma.auditEvent.createMany({ data: { ...receipt, projectId: task.projectId }, skipDuplicates: true });
     // An interrupted stream can identify the response before a replay supplies its usage.
     if (!count && receipt.result === "processed") {
+      const where = { id: receipt.id, taskId: receipt.taskId, action: receipt.action, result: "usage_missing" };
+      const [prior] = await this.prisma.auditEvent.findMany({ where, select: { detail: true } });
+      if (!prior) return;
       await this.prisma.auditEvent.updateMany({
-        where: { id: receipt.id, taskId: receipt.taskId, action: receipt.action, result: "usage_missing" },
-        data: { result: receipt.result, detail: receipt.detail },
+        where, data: { result: receipt.result, detail: completedModelRequestDetail(prior.detail, receipt.detail) },
       });
     }
   }
@@ -2350,6 +2354,14 @@ export class PrismaTaskStore implements TaskStore {
       orderBy: [{ timestamp: "asc" }, { id: "asc" }],
     });
     return rows.map(row => tokenUsageEventFromRow(row, false));
+  }
+
+  async listTaskUsageSamples(projectId: number, taskId: string) {
+    const rows = await this.prisma.tokenUsageEvent.findMany({
+      where: { ...executionUsage, projectId, taskId },
+      orderBy: [{ timestamp: "asc" }, { id: "asc" }],
+    });
+    return rows.map(row => taskUsageSample(tokenUsageEventFromRow(row, false)));
   }
 
   async listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>> {

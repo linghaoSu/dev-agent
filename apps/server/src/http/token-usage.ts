@@ -1,13 +1,14 @@
 // Console token usage dashboard, scoped to the projects the requesting user can
 // read. Moved out of createServerApp (app.ts) (consolidation-plan-2026-11 §5 1.1).
 import { getTokenUsageDashboard, getTokenUsageRange, parseShanghaiUsageRange, taskDurationMs } from "../token-usage-dashboard.ts";
-import { modelRequestEvidence, usageTaskRef } from "../model-request.ts";
+import { modelRequestSummary, usageTaskRef } from "../model-request.ts";
 import { taskExecutionEvidence } from "../task-execution-evidence.ts";
 import { taskAuthSource } from "../auth-sources.ts";
 import type { FastifyInstance } from "fastify";
 import type { TaskStore } from "../store.ts";
 import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { DEVELOPER_ACCESS, REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
+import { sessionOpeningRef } from "./task-session.ts";
 
 export interface TokenUsageRouteDeps {
   store: TaskStore;
@@ -25,25 +26,26 @@ export function registerTokenUsageRoute(fastify: FastifyInstance, { store, userA
     const [task] = await filterByProjectAccess(request, matches, item => item.project.id, REPORTER_ACCESS);
     if (!task) return reply.code(404).send({ error: "Task not found" });
     const events = await store.listAuditEvents({
-      taskId: task.id, projectId: task.project.id, actions: ["model_request", "execution_receipt", "execution_failure"],
+      taskId: task.id, projectId: task.project.id, actions: ["model_request", "model_dispatch", "execution_receipt", "execution_failure"],
     });
     const execution = taskExecutionEvidence(task, events);
-    const requests = modelRequestEvidence(task, events);
+    const { requests, retryCount, expiredAuthorizationCount } = modelRequestSummary(task, events);
     // Task billing does not identify a terminal owner. Only show the caller's
-    // own retained session status under the task detail terminal access gate.
+    // own retained opening under the task detail terminal access gate.
     const user = oauthUserFromRequest(request);
     const session = user && hasWriteScope(user) ? await store.getSession(task.id) : undefined;
-    const sessionStatus = session && user && session.gitlabUserId === user.id &&
-      (await filterByProjectAccess(request, [task], item => item.project.id, DEVELOPER_ACCESS)).length > 0 ? session.status : null;
+    const ownSession = session && user && session.gitlabUserId === user.id &&
+      (await filterByProjectAccess(request, [task], item => item.project.id, DEVELOPER_ACCESS)).length > 0 ? session : undefined;
     return {
       taskRef, status: task.status, durationMs: taskDurationMs(task) ?? null,
       authorizationSource: taskAuthSource(task)?.source ?? null,
-      sessionStatus,
+      sessionStatus: ownSession?.status ?? null,
+      sessionRef: ownSession ? sessionOpeningRef(ownSession) : null,
       backend: execution.backend, failureStage: execution.failure?.stage ?? null,
       // A cancelled queue slot is independent of the runner's observed exit.
       resources: { queueSlotHeld: task.status === "RUNNING", runnerReceipt: execution.runId ? "observed" : "unconfirmed" },
       scope: "retained_codex_responses_receipts",
-      requestCount: requests.length || null, requests,
+      requestCount: requests.length || null, retryCount, expiredAuthorizationCount, requests,
     };
   });
 

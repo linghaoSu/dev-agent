@@ -85,7 +85,7 @@ describe("GET /api/credentials/:id/usage", () => {
     }
   });
 
-  it("groups plan generation and questions by the actual user while keeping one plan task", async () => {
+  it("groups plan questions by user but keeps task usage execution-only before and after log retention", async () => {
     const ctx = await setup();
     try {
       await ctx.signInAs({ id: 9, username: "bob" });
@@ -113,6 +113,26 @@ describe("GET /api/credentials/:id/usage", () => {
       expect((await ctx.read("", ctx.headers.cookie, ctx.other.id)).json()).toMatchObject({
         totalTokens: 15, tasks: [{ taskId: task.id, actorUsername: "dana", planQuestionTokens: 15 }],
       });
+
+      const detail = async () => {
+        const response = await ctx.app.inject({ url: "/api/tasks/" + task.id, headers: ctx.headers });
+        expect(response.statusCode).toBe(200);
+        return response.json().tokenUsage;
+      };
+      const ledger = vi.spyOn(ctx.store, "listTaskUsageSamples");
+      expect((await detail()).total.totalTokens).toBe(25);
+      expect(ledger).not.toHaveBeenCalled();
+      await ctx.usage((await ctx.task(8, ctx.credential.id)).id, 100);
+      await ctx.store.addLog(task.id, "system", "Task completed");
+      await ctx.store.applyRetention({
+        terminalTaskCompletedBefore: now, closedLifecycleClosedBefore: now,
+        closedSessionExpiredBefore: now, promptTextCreatedBefore: now, maxLogsPerTask: 1,
+      });
+      const retained = await detail();
+      expect(ledger).toHaveBeenCalledWith(project.id, task.id);
+      expect(retained.total.totalTokens).toBe(25);
+      expect(retained.samples).toEqual([{ label: "执行账本", timestamp: now,
+        inputTokens: 25, outputTokens: 0, cachedInputTokens: 0, totalTokens: 25 }]);
     } finally {
       await ctx.cleanup();
     }

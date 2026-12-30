@@ -1,4 +1,5 @@
 import { exhausted } from "./credential-quota.ts";
+import { completedModelRequestDetail } from "./model-request.ts";
 import { projectCapacityDelay, type ProjectCapacity } from "./project-capacity.ts";
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import type { VisualRules } from "./review-visual-verification.ts";
@@ -21,6 +22,7 @@ import type {
   ActorIdentity,
   ConnectedProject,
   AgentTokenUsageParserState,
+  AgentTokenUsageSample,
   AgentTokenUsageTotals,
   GitLabContextSnapshot,
   DiffSnapshot,
@@ -865,6 +867,12 @@ export interface TokenUsageEvent extends AgentTokenUsageTotals {
   /** Optional breakdown, e.g. review comparison, profile embedding or plan questions. */
   phase?: string;
   timestamp: string;
+}
+
+/** Ledger increments have no transcript position or reliable per-turn attribution. */
+export function taskUsageSample(event: TokenUsageEvent): AgentTokenUsageSample {
+  const { timestamp, inputTokens, outputTokens, cachedInputTokens, totalTokens } = event;
+  return { timestamp, label: "执行账本", inputTokens, outputTokens, cachedInputTokens, totalTokens };
 }
 
 export interface OpenMergeRequestSession {
@@ -1783,6 +1791,7 @@ export const AUDIT_ACTIONS = [
   "runner_auth_checked",
   "execution_receipt",
   "model_request",
+  "model_dispatch",
   "execution_failure",
   "credential_create",
   "credential_update",
@@ -2725,6 +2734,7 @@ export interface TaskLogStore {
   getLogPage(taskId: string, input?: GetLogPageInput): Promise<TaskLogPage>;
   /** `filter.projectId` drops events without a project id (ingested before the column existed). */
   listTokenUsageEvents(startAt: string, endAt: string, filter?: TokenUsageEventFilter): Promise<TokenUsageEvent[]>;
+  listTaskUsageSamples(projectId: number, taskId: string): Promise<AgentTokenUsageSample[]>;
   /** Current local OAuth identities only, without loading token material. */
   listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>>;
   backfillTokenUsage(): Promise<number>;
@@ -3219,7 +3229,10 @@ export class InMemoryStore implements TaskStore {
     const prior = this.auditEvents.get(receipt.id);
     if (prior && (prior.taskId !== receipt.taskId || prior.action !== receipt.action ||
       prior.result !== "usage_missing" || receipt.result !== "processed")) return;
-    this.auditEvents.set(receipt.id, { ...receipt, projectId: task.project.id, createdAt: prior?.createdAt ?? new Date().toISOString() });
+    this.auditEvents.set(receipt.id, {
+      ...receipt, projectId: task.project.id, createdAt: prior?.createdAt ?? new Date().toISOString(),
+      detail: prior ? completedModelRequestDetail(prior.detail, receipt.detail) : receipt.detail,
+    });
   }
 
   async listAuditEvents(filter: AuditEventFilter): Promise<AuditEvent[]> {
@@ -4177,6 +4190,13 @@ export class InMemoryStore implements TaskStore {
       // Stable sort + Map insertion order keeps same-millisecond events in
       // ingestion order; the previous id tie-break was random (UUID-derived).
       .sort((left, right) => left.timestamp.localeCompare(right.timestamp));
+  }
+
+  async listTaskUsageSamples(projectId: number, taskId: string): Promise<AgentTokenUsageSample[]> {
+    return [...this.tokenUsageEvents.values()]
+      .filter(event => event.projectId === projectId && event.taskId === taskId && event.phase !== PLAN_QUESTION_TOKEN_PHASE)
+      .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+      .map(taskUsageSample);
   }
 
   async listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>> {

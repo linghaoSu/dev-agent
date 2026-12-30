@@ -85,7 +85,7 @@ export function UsageTaskDetails({ taskId, taskRef, taskHref }: { taskId: string
   }, [taskId, taskRef]);
   if (evidence === undefined) return <p role="status">正在读取执行记录…</p>;
   if (!evidence) return <p role="alert">执行记录不可用。请核对项目权限，或收起后重新查看。</p>;
-  const { authorizationSource, sessionStatus, requestCount, requests } = evidence;
+  const { authorizationSource, sessionStatus, sessionRef, requestCount, requests } = evidence;
   const missing = requestCount === null ? "未记录" : requests.filter(row => row.outcome === "usage_missing").length;
   const rows = outcome ? requests.filter(row => row.outcome === outcome) : requests;
   return <section aria-label="任务执行记录">
@@ -93,13 +93,15 @@ export function UsageTaskDetails({ taskId, taskRef, taskHref }: { taskId: string
       {taskHref && <a className="text-button" href={taskHref} target="_blank" rel="noreferrer">打开任务详情</a>}
       <span>{taskStatusLabel(evidence.status)} · {backendNames[evidence.backend]}</span>
       <span>启动授权来源 <strong>{authorizationSource ? credentialSourceLabel(authorizationSource) : "未记录"}</strong></span>
-      {sessionStatus && <span>我的终端会话 <strong>{sessionStatus === "OPEN" ? "已打开" : "已关闭"}</strong> · 可在任务详情的终端查看</span>}
+      {sessionStatus && <span>我的终端会话 <strong>{sessionStatus === "OPEN" ? "已打开" : "已关闭"}</strong></span>}
+      {taskHref && sessionRef && <a className="text-button" href={`${taskHref}&session=${encodeURIComponent(sessionRef)}`}
+        target="_blank" rel="noreferrer">查看我的会话</a>}
     </div>
-    <p>仅列出该任务留存的 Codex Responses 网关回执，含终端请求，跨全部日期。回执用量不重复计入汇总。</p>
+    <p>含该任务所有日期的 Codex Responses 网关回执和终端请求。同一响应只计一次。重试只统计网关向上游重发同一请求的次数。</p>
     <div className="token-task-counts">
       <span>请求回执 <strong>{requestCount ?? "未记录"}</strong></span>
-      <span>重复请求 <strong>次数未记录</strong> · 同一响应只计一次</span>
-      <span>过期授权 <strong>未单独记录</strong></span>
+      <span>重试 <strong>{evidence.retryCount ?? "未记录"}</strong></span>
+      <span>派发前授权到期 <strong>{evidence.expiredAuthorizationCount ?? "未记录"}</strong></span>
       <span>用量未知 <strong>{missing}</strong></span>
     </div>
     {requestCount !== null && <>

@@ -11,7 +11,7 @@ import { credentialAuditToStoreInput, credentialUsedAuditRecord } from "../apps/
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { registerCodexApiKeyGateway, registerSubstrateCodexGateway, SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from "../apps/server/src/http/gateway-proxy.ts";
 import { createProviderAssembly } from "../apps/server/src/http/provider-assembly.ts";
-import { modelRequestEvidence, type ModelRequestReceipt } from "../apps/server/src/model-request.ts";
+import { modelRequestEvidence, modelRequestSummary, type ModelRequestReceipt } from "../apps/server/src/model-request.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { mergeProviderResolvedPayload } from "../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
@@ -522,9 +522,13 @@ integration("Native credential ownership in PostgreSQL", () => {
 
       const audits = await store.listAuditEvents({ projectId: project.id, actions: ["model_request"] });
       expect(audits).toHaveLength(4);
+      const dispatches = await store.listAuditEvents({ projectId: project.id, actions: ["model_dispatch"] });
+      expect(dispatches).toHaveLength(1);
       for (const row of [originalTask, rollbackTask]) {
         expect(modelRequestEvidence(row, audits)).toMatchObject([{ gateway: "task_token", outcome: "processed", totalTokens: 15 }]);
+        expect(modelRequestSummary(row, [...audits, ...dispatches])).toMatchObject({ retryCount: 0, expiredAuthorizationCount: 0 });
       }
+      expect(modelRequestSummary(nativeTask, [...audits, ...dispatches])).toMatchObject({ retryCount: 1, expiredAuthorizationCount: 0 });
       expect(modelRequestEvidence(nativeTask, audits)).toEqual(expect.arrayContaining([
         expect.objectContaining({ gateway: "substrate_actor", outcome: "rejected", totalTokens: null }),
         expect.objectContaining({ gateway: "substrate_actor", outcome: "processed", totalTokens: 15 }),
