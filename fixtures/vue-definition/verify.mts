@@ -67,10 +67,10 @@ async function dockerRun(task, record, signal) {
   }
 }
 
-async function measure(record, source) {
+async function measure(record) {
   const store = new InMemoryStore();
   const app = Fastify();
-  const scope = { projectId: 7, mergeRequestIid: 1, generation: 1 };
+  const scope = { projectId: 7, mergeRequestIid: record.iid, generation: record.generation };
   app.addHook("preHandler", async request => setOauthUser(request, {
     id: 7, username: "fixture", scopes: ["read_api"], accessToken: "synthetic", accessTokenExpiresAt: "2099-01-01T00:00:00Z",
   }));
@@ -97,7 +97,7 @@ async function measure(record, source) {
       ...(native && { scopedExtract: (targets, remaining) => {
         assert.ok(config.backfillTimeoutMs > 300_000 && remaining > 0 && remaining <= 300_000);
         record.extractionBudgetMs = remaining;
-        return native.extract(record, config, targets, remaining, source, signal);
+        return native.extract(record, config, targets, remaining, signal);
       } }),
     });
     assert.equal(index?.status, "ready", index?.unavailableReason);
@@ -116,9 +116,11 @@ async function measure(record, source) {
     assert.ok(record.elapsedMs <= 300_000);
     record.installs = record.events.filter(e => e.phase === "install").length;
     record.extractions = record.events.filter(e => e.phase === "extract").length;
-    assert.equal(record.installs, native ? 2 : record.warm ? 0 : 1);
+    if (!native) record.cacheHit = record.installs === 0;
+    assert.equal(record.cacheHit, native ? record.repeat : record.round > 1 || record.repeat);
+    assert.equal(record.installs, native ? 2 : record.cacheHit ? 0 : 1);
     assert.equal(record.extractions, native ? 2 : 1);
-    assert.equal(record.archives > 0, !record.warm);
+    assert.equal(record.archives > 0, !record.cacheHit);
     if (!native) {
       assert.deepEqual(readdirSync(join(config.root, "work")), []);
       record.workspaceRemoved = true;
@@ -135,47 +137,48 @@ async function measure(record, source) {
 
 const rows = [];
 const file = join(out, backend + ".json");
+let retired = 0;
 try {
-  for (const round of [1, 2, 3]) {
-    const tag = "vue-pair-" + round;
-    let source;
-    try {
-      if (!native) assert.deepEqual(await listCacheUnits(cacheRoot), []);
-      for (const warm of [false, true]) {
-        const id = tag + (warm ? "-warm" : "-cold");
-        const row = { backend, round, warm, id, imageId, image, revision: process.env.GITHUB_SHA, baseSha, headSha, lock,
-          input: { path: newPath, line: 4, col: 10 }, archives: 0, events: [], ...(!native && { removedContainers: [] }) };
-        rows.push(row);
-        try {
-          await measure(row, source);
-          if (native && !warm) source = await native.publish(row, tag);
-          if (!native && warm) assert.equal(row.cacheEntry, rows.at(-2).cacheEntry);
-          row.passed = true;
-        } finally {
-          if (native) {
-            await native.remove("Actor", id);
-            row.actorRemoved = true;
-          }
-          console.log(row);
-        }
+  if (!native) assert.deepEqual(await listCacheUnits(cacheRoot), []);
+  // Keep every cache live through the second MR and its reopen.
+  for (const [index, [iid, generation]] of [[3, 1], [4, 1], [4, 2]].entries()) {
+    for (const repeat of [false, true]) {
+      const id = "vue-pair-" + (index + 1) + (repeat ? "-repeat" : "-first");
+      const row = { backend, round: index + 1, iid, generation, repeat, id, imageId, image, revision: process.env.GITHUB_SHA,
+        baseSha, headSha, lock, input: { path: newPath, line: 4, col: 10 }, archives: 0, events: [], ...(!native && { removedContainers: [] }) };
+      rows.push(row);
+      try {
+        await measure(row);
+        if (native && repeat) assert.equal(row.restoredTag, rows.at(-2).savedTag);
+        if (!native) assert.equal(row.cacheEntry, rows[0].cacheEntry);
+        row.passed = true;
+      } finally {
+        await native?.release(row);
+        writeFileSync(file, JSON.stringify(rows, null, 2));
       }
-    } finally {
-      if (native) await native.remove("Tag", tag);
-      else {
-        await evictHoverCache({ cacheRoot, maxBytes: 0, all: true });
-        assert.deepEqual(await listCacheUnits(cacheRoot), []);
-      }
-      for (const row of rows.filter(row => row.round === round)) row.cacheRemoved = true;
-      writeFileSync(file, JSON.stringify(rows, null, 2));
     }
   }
   if (native) {
     const dockerRows = JSON.parse(readFileSync(join(out, "docker.json"), "utf8"));
-    const facts = values => values.map(({ round, warm, revision, imageId, baseSha, headSha, lock, input, compiler, definition }) =>
-      ({ round, warm, revision, imageId, baseSha, headSha, lock, input, compiler, definition }));
+    const facts = values => values.map(({ iid, generation, repeat, revision, imageId, baseSha, headSha, lock, input, compiler, definition }) =>
+      ({ iid, generation, repeat, revision, imageId, baseSha, headSha, lock, input, compiler, definition }));
     assert.equal(dockerRows.length, 6);
     assert.deepEqual(facts(rows), facts(dockerRows));
     assert.equal(new Set(rows.map(row => row.actorUid)).size, 6);
-    console.log("12 cross-file definitions verified through the review view API within 300 seconds each");
+    assert.equal(new Set(rows.map(row => row.dependencyDigest)).size, 1);
+    assert.equal(new Set(rows.filter(row => row.savedTag).map(row => row.savedTag)).size, 3);
+    assert(rows.every(row => row.actorRemoved));
   }
-} finally { await native?.close(); }
+} finally {
+  if (native) retired = await native.close();
+  else {
+    await evictHoverCache({ cacheRoot, maxBytes: 0, all: true });
+    assert.deepEqual(await listCacheUnits(cacheRoot), []);
+  }
+}
+if (native) assert.equal(retired, 3);
+for (const row of rows) row.cacheRemoved = true;
+writeFileSync(file, JSON.stringify(rows, null, 2));
+console.log(JSON.stringify({ backend, definitions: rows.length, cacheHits: rows.filter(row => row.cacheHit).length,
+  runsWithDownloads: rows.filter(row => row.archives > 0).length, retiredTags: retired,
+  removed: rows.reduce((total, row) => total + (native ? Number(row.actorRemoved) : row.removedContainers.length), 0) }));

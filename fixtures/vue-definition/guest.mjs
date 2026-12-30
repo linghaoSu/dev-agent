@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { createServer as https } from "node:https";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { combinedDigest, inspectVueWorkspace } from "../../docker/substrate-vue-hover/prepare.ts";
+import { combinedDigest, inspectVueWorkspace, prewarmReviewRoot } from "../../docker/substrate-vue-hover/prepare.ts";
 import { extractVueSnapshots, vueHoverSnapshots } from "../../docker/substrate-vue-hover/snapshots.ts";
 
 const exec = promisify(execFile);
@@ -68,11 +68,29 @@ async function extract(input) {
       return { root: side.dir, cache, registry, deadline, scratchRoot: workspace, files: side.files.map(file => file.path),
         cacheMode: hot ? "offline" : "prepare", ...(!hot && { caFile }) };
     });
-    // On restore extractVueSnapshots already checks both sides against this digest.
-    const digest = input.preparedCache?.dependencyDigest ??
-      combinedDigest((await Promise.all(dependencies.map(inspectVueWorkspace))).map(row => row.dependencyDigest));
+    const install = async (cwd, args, env, timeout) => {
+      const start = performance.now();
+      assert.equal(args.includes("--offline"), hot);
+      await exec(pnpm, args, { cwd, env, timeout });
+      events.push({ phase: "install", side: cwd === snapshots.head.dir ? "head" : "base",
+        offline: hot, ms: Math.ceil(performance.now() - start) });
+    };
+    // Browser stores describe the head root. This fixture only changes Card.vue,
+    // so both checkouts must have the exact same dependency descriptor.
+    const [head, base] = await Promise.all(dependencies.map(inspectVueWorkspace));
+    assert.equal(head.dependencyDigest, base.dependencyDigest);
+    const digest = combinedDigest([head.dependencyDigest]);
+    const prewarm = hot ? undefined : await prewarmReviewRoot(workspace, { cache, registry, deadline, caFile }, install);
+    if (hot) assert.equal(input.preparedCache.dependencyDigest, digest);
+    else {
+      assert.equal(prewarm.status, "prewarmed", prewarm.vueFailure);
+      assert.equal(prewarm.dependencyDigest, digest);
+    }
     const output = await extractVueSnapshots(snapshots, {
-      dependencies, restoredDigest: input.preparedCache?.dependencyDigest, signal: AbortSignal.timeout(input.budgetMs),
+      // On a producer prewarmReviewRoot has already installed the head.
+      dependencies: hot ? dependencies : dependencies.slice(1),
+      restoredDigest: hot ? combinedDigest([head.dependencyDigest, head.dependencyDigest]) : undefined,
+      signal: AbortSignal.timeout(input.budgetMs),
       async extract(request) {
         const start = performance.now();
         const budgetMs = Math.floor(deadline - start);
@@ -85,17 +103,11 @@ async function extract(input) {
         events.push({ phase: "extract", side: request.base ? "base" : "head", ms: Math.ceil(performance.now() - start) });
         return JSON.parse(stdout);
       },
-    }, async (cwd, args, env, timeout) => {
-      const start = performance.now();
-      assert.equal(args.includes("--offline"), hot);
-      await exec(pnpm, args, { cwd, env, timeout });
-      events.push({ phase: "install", side: cwd === snapshots.head.dir ? "head" : "base",
-        offline: hot, ms: Math.ceil(performance.now() - start) });
-    });
+    }, install);
     assert.equal(output.status, "ready", output.vueFailure);
     assert.ok(output.result.base);
     assert.equal(archives > 0, !hot);
-    return { digest, archives, events, output: { ...output, headSha: commits[0], baseSha: commits[1] } };
+    return { digest, prewarm, archives, events, output: { ...output, headSha: commits[0], baseSha: commits[1] } };
   } finally {
     server?.close();
     server?.closeAllConnections();

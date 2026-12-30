@@ -49,7 +49,7 @@ jobs:
       SUBSTRATE_ARCHIVE_SHA256: 9e9433048370461f5a7dabb9ace3a475c3ad3f94b60dd54a6c507b3bf38d5084
     services:
       postgres:
-        image: ${{ inputs.scenario != 'vue-definition' && 'ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7' || '' }}
+        image: ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7
         env:
           POSTGRES_PASSWORD: fixture
           POSTGRES_DB: project_tools_fixture
@@ -68,7 +68,7 @@ jobs:
           node-version: '26'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Prepare one Vue change and measure three cold and warm Docker pairs
+      - name: Verify one Docker install across two Vue MRs and a reopen
         if: inputs.scenario == 'vue-definition'
         timeout-minutes: 42
         run: |
@@ -111,10 +111,14 @@ jobs:
           pnpm --filter @ci-agent/server prisma:generate
           pnpm --filter @ci-agent/server exec prisma migrate deploy
           bash fixtures/substrate-project-tools/exercise.sh
-      - name: Measure the same Vue definition on six gVisor Actors and compare receipts
+      - name: Publish three separate stores and resolve the same Vue definition on six gVisor Actors
         if: inputs.scenario == 'vue-definition'
         timeout-minutes: 37
-        run: bash fixtures/vue-definition/exercise.sh substrate
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/project_tools_fixture
+        run: |
+          pnpm --filter @ci-agent/server exec prisma migrate deploy
+          bash fixtures/vue-definition/exercise.sh substrate
       - name: Remove the disposable cluster, registry and temporary identity
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate

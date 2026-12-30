@@ -23,6 +23,6 @@ DOCKERFILE
 else
   [[ "$1" == substrate ]]
   source fixtures/substrate-project-tools/cluster.sh
-  image=$(publish_fixture_image vue-definition:current vue-definition)
+  image=$(publish_fixture_image vue-definition:current dev-agent-substrate-vue-hover-durable)
   with_fixture_cluster pnpm exec tsx "$fixture/verify.mts" substrate "$image"
 fi
