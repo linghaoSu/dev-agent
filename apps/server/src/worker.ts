@@ -908,7 +908,8 @@ export class Worker {
     }
     const pinnedSubstrate = isPinnedSubstrateReview(task);
     const nativeReview = this.preparation.substrateReview?.forTask?.(task) ?? this.preparation.substrateReview;
-    const selectRoute = task.status === "PENDING" && !savedRunnerRoute(task);
+    // Docker has no route marker. A claim returned to the queue keeps its original startedAt.
+    const selectRoute = task.status === "PENDING" && !task.startedAt && !savedRunnerRoute(task);
     const nativeAddon = selectRoute && this.preparation.substrateReview?.requiresAddonRoute?.(task);
     const substrateReview = pinnedSubstrate || nativeAddon || (selectRoute
       && (agentHandler ? (nativeReview?.requiresProjectChangeNotice?.(task) || nativeReview?.requiresViewTask?.(task) || (agentHandler.runAgent && nativeReview?.supportsViewGeneration?.(task)) || (task.trigger === "MR_REVIEW_VIEW_COMPARE" && nativeReview?.supports(task))) : (nativeReview?.requiresInitialReview?.(task) || nativeReview?.requiresRebase?.(task) || nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task) || nativeReview?.requiresApprovedMrImplementation?.(task) || nativeReview?.requiresApprovedIssueImplementation?.(task)

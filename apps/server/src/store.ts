@@ -314,7 +314,7 @@ export function newTaskIdentity(input: CreateTaskInput) {
 }
 
 // Read the current payload under the same lock as the lease. A stale claimant
-// must not change an expired RUNNING task from Docker to Substrate or vice versa.
+// must not change the route of a running task or a claim returned to PENDING.
 export function processClaimRoute(
   input: ClaimProcessTaskInput,
   { status, startedAt }: { status: string; startedAt?: string | Date | null },
@@ -322,7 +322,7 @@ export function processClaimRoute(
 ): { payload?: unknown; processAfter?: undefined } | undefined {
   if (input.substrateReview === undefined) return {};
   const pinned = isPinnedSubstrateReview({ payload });
-  if (pinned !== input.substrateReview && (pinned || status !== "PENDING" || savedRunnerRoute({ payload }))) return undefined;
+  if (pinned !== input.substrateReview && (pinned || status !== "PENDING" || startedAt || savedRunnerRoute({ payload }))) return undefined;
   const newRoute = input.substrateReview && status === "PENDING";
   const newLanguage = taskPromptLanguage({ id: input.taskId, payload }) ? undefined : input.promptLanguage;
   // A busy workspace can return an already claimed, pre-pilot review to PENDING.
