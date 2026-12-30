@@ -821,8 +821,9 @@ export class SubstrateReviewReceipts {
       if (activity) {
         storedResult = { ...storedResult, activity: summary(activity) };
       }
-      const [row] = await tx.$queryRaw<{ taskId: string; result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string; gitCandidate: Prisma.JsonValue | null }[]>(Prisma.sql`
-        SELECT receipt."taskId", receipt.result, receipt."managerKey", receipt."gitCandidate", receipt.input->>'outputKind' AS "outputKind", task.trigger
+      const [row] = await tx.$queryRaw<{ taskId: string; result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string; gitCandidate: Prisma.JsonValue | null; agyIssuePlan: boolean }[]>(Prisma.sql`
+        SELECT receipt."taskId", receipt.result, receipt."managerKey", receipt."gitCandidate", receipt.input->>'outputKind' AS "outputKind", task.trigger,
+          ${agyIssuePlanScope} AS "agyIssuePlan"
         ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
         ${activity ? Prisma.sql`AND ${activityScope}` : Prisma.empty}
         AND (task.trigger NOT IN ('MR_REVIEW_VIEW', 'MR_REVIEW_VIEW_COMPARE', 'SLASH_FIX', 'SLASH_BATCH', 'ISSUE_PLANNED_IMPLEMENTATION', 'MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED', 'MR_FIX_PLAN_REVISED', 'PROFILE_CHANGE_NOTICE', 'PROFILE_HARVEST', 'CI_REBASE', 'CI_COMMITS', 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')
@@ -847,8 +848,10 @@ export class SubstrateReviewReceipts {
         && row.trigger !== "MR_UPDATED_REVIEW") return "conflict";
       if (row.result !== null) return isDeepStrictEqual(row.result, storedResult) ? "accepted" : "conflict";
       if (activity) {
-        // The Worker renders top-level usage as turn.completed. Keep the signed receipt intact.
-        const transcript = "usage" in result && result.usage ? { ...activity, usage: undefined } : activity;
+        // The Worker records AGY Issue totals and top-level usage as turn.completed.
+        // Retain the signed totals without also displaying a second transcript sample.
+        const workerUsage = ("usage" in result && result.usage) || (row.agyIssuePlan && result.status === "planned");
+        const transcript = workerUsage ? { ...activity, usage: undefined } : activity;
         await appendActivity(tx, row.taskId, runId, transcript);
       }
       if (declineReason) await tx.agentLog.create({ data: {

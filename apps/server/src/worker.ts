@@ -1680,20 +1680,19 @@ export class Worker {
     } else if (result.status === "view-round-completed") {
       throw new Error("A native view round requires the review-view orchestrator");
     } else if (result.status === "explained" || result.status === "profile-harvest") {
-      if (result.usage) {
-        const usage = JSON.stringify({ type: "turn.completed", usage: result.usage, thread_id: task.id });
-        if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === usage)) {
-          await this.store.addLog(task.id, "stdout", usage);
-        }
-      }
       message = substrateAssistantLog(result.status === "explained" ? result.explanation : result.draft, task.id);
     } else {
       if (approvedMr || approvedIssue || rebase) throw new Error("Native publication requires a signed Git candidate");
       message = result.status === "planned" || result.status === "answered" ? substrateAssistantLog(result.markdown, task.id)
         : result.status === "profile-draft" ? substrateAssistantLog(result.draft, task.id) : substrateReviewLog(result.review, task.id, task.agent);
     }
-    if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === message)) {
-      await this.store.addLog(task.id, "stdout", message);
+    // AGY calls Google directly. Only the signed plan's final usage covers the whole turn.
+    const usage = result.status === "explained" || result.status === "profile-harvest" ? result.usage
+      : result.status === "planned" && isAgyIssuePlan(task) ? result.activity?.usage : undefined;
+    const logs = await this.store.getLogs(task.id);
+    const frames = usage ? [JSON.stringify({ type: "turn.completed", usage, thread_id: task.id }), message] : [message];
+    for (const frame of frames) {
+      if (!logs.some(log => log.stream === "stdout" && log.message === frame)) await this.store.addLog(task.id, "stdout", frame);
     }
     return 0;
   }

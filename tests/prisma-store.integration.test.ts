@@ -1294,7 +1294,7 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.stagedInput(task.id, "owner", task.id)).toBeUndefined();
   });
 
-  it("binds the explicit AGY Issue plan to its native OAuth account and original project grant", async () => {
+  it.each(["revoked", "metered"])("binds the explicit AGY Issue plan to its native OAuth account and original project grant (%s)", async scenario => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const receipts = new SubstrateReviewReceipts(db);
@@ -1309,8 +1309,9 @@ describePrisma("Substrate review intake receipts", () => {
     const payload = { runnerSubstrateReview: true, substrateIssueBranch: "main", providerRequest: { agent },
       providerResolved: { actual: "custom", gateway: "agy-native-oauth", model: "agy-default",
         credentialId: credential.id, addonBindingId: grant.id } };
+    const triggerActor = { gitlabUserId: 42, username: "alice" };
     const task = await tasks.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent, command: { kind: "issue-plan", agent },
-      project, headSha, issue: { iid: 9, title: "Plan export" }, payload });
+      project, headSha, issue: { iid: 9, title: "Plan export" }, triggerActor, payload });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
     expect(await receipts.stageInput(task.id, "owner", task.id, { targetSha: headSha, baseSha: headSha, targetBranch: "main",
       prompt: "Write an Issue plan", repositoryUrl: "https://git.example.test/sample/project.git",
@@ -1319,7 +1320,7 @@ describePrisma("Substrate review intake receipts", () => {
     await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: headSha, planHash: "test", templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "review-template" } });
     await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
-    const { publicKey } = generateKeyPairSync("ed25519");
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     expect(await receipts.bindManagerKey(task.id, actor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
     const binding = () => receipts.modelBinding(actor, project, "agy-native-oauth");
     expect(await binding()).toMatchObject({ taskId: task.id, agentAddon: agent, credentialId: credential.id, model: "agy-default" });
@@ -1328,8 +1329,28 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await binding()).toBeUndefined();
     await tasks.updateTask(task.id, { payload });
     expect(await binding()).toBeDefined();
-    await tasks.deleteCredentialBinding(grant.id);
-    expect(await binding()).toBeUndefined();
+    if (scenario === "revoked") {
+      await tasks.deleteCredentialBinding(grant.id);
+      expect(await binding()).toBeUndefined();
+      return;
+    }
+    const usage = { input_tokens: 252, cached_input_tokens: 24, output_tokens: 58 };
+    const result = { targetSha: headSha, status: "planned", markdown: "# Issue plan",
+      activity: { steps: [], usage } } satisfies SubstrateReviewResult;
+    const rawBody = Buffer.from(JSON.stringify(result));
+    const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${actor.uid}\n`);
+    const signature = sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]), privateKey).toString("base64url");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await receipts.recordResult(task.id, actor, result, { rawBody, signature })).toBe("accepted");
+    }
+    expect(await receipts.result(task.id, task.id)).toEqual(result);
+    // The signed receipt supplies the counters, while the Worker owns the only usage frame.
+    expect(parseAgentTokenUsage(await tasks.getLogs(task.id)).samples).toEqual([]);
+    await tasks.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", usage, thread_id: task.id }));
+    expect(parseAgentTokenUsage(await tasks.getLogs(task.id)).total.totalTokens).toBe(310);
+    const ledger = await tasks.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z", { credentialId: credential.id });
+    expect(ledger).toMatchObject([{ taskId: task.id, agent, credentialId: credential.id, usageActorGitlabUserId: triggerActor.gitlabUserId,
+      inputTokens: 252, cachedInputTokens: 24, outputTokens: 58, totalTokens: 310 }]);
   });
 
   it.each(["ISSUE_ASSIGNED_PLAN", "ISSUE_PLAN_REVISED"] as const)("requires the pinned Issue and branch claim for %s", async trigger => {

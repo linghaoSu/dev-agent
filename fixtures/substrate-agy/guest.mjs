@@ -7,6 +7,7 @@ import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, statSy
 import { createServer } from "node:http";
 import { createServer as createTLS } from "node:https";
 import { googleFixture, plan } from "./google.mjs";
+import { withReviewActivity } from "./review-activity.mjs";
 
 process.chdir("/workspace");
 const uid = readFileSync("/run/ci-agent-identity/actor-uid", "utf8").trim();
@@ -19,7 +20,7 @@ execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days
   "-keyout", root + "/fixture.key", "-out", root + "/roots.pem"], { stdio: "ignore" });
 chmodSync(root, 0o755);
 chmodSync(root + "/roots.pem", 0o644);
-let state = "ready", pending, answer, stage;
+let state = "ready", pending, answer, usage, stage;
 const tls = { cert: readFileSync(root + "/roots.pem"), key: readFileSync(root + "/fixture.key") };
 const gateway = createTLS(tls, (req, res) => {
   if (state !== "running" || req.method !== "GET" || req.url !== "/internal/substrate/claude/agy/auth" ||
@@ -58,6 +59,10 @@ async function run() {
   assert.equal(readdirSync("/tmp").some(name => name.startsWith("dev-agent-agy-")), false);
   answer = readFileSync("/run/ci-agent-output/answer/final.txt", "utf8");
   assert.equal(answer.trim(), plan);
+  stage = "manager usage";
+  const { activity } = await withReviewActivity({}, "/run/ci-agent-output");
+  usage = activity?.usage;
+  assert.ok(usage);
   state = "completed";
 }
 
@@ -77,5 +82,5 @@ createServer(async (req, res) => {
     state = "delivered";
     pending.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(Buffer.concat(chunks));
   } else if (path !== "GET /status") return res.writeHead(404).end();
-  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ state, uid, sha, answer, stage }));
+  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ state, uid, sha, answer, usage, stage }));
 }).listen(80, "0.0.0.0");

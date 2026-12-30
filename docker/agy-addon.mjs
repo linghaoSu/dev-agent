@@ -100,7 +100,16 @@ async function check(apiKey) {
   if (!Array.isArray(models) || !models.length) throw new Error();
 }
 
-function result(output, secrets) {
+function planUsage(usage) {
+  // AGY 1.6.4 excludes cache reads from input and total. Output already includes thinking.
+  const { input_tokens, output_tokens, cache_read_tokens = 0 } = usage ?? {};
+  if (![input_tokens, output_tokens, cache_read_tokens].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+  const total = input_tokens + cache_read_tokens + output_tokens;
+  if (!Number.isSafeInteger(total) || total === 0) return;
+  return { input_tokens: input_tokens + cache_read_tokens, cached_input_tokens: cache_read_tokens, output_tokens };
+}
+
+function result(output, secrets, accountPlan) {
   // Discard intermediate tool output. Only one completed turn can be published.
   const lines = output.trimEnd().split("\n").filter(Boolean);
   const last = JSON.parse(lines.pop());
@@ -111,7 +120,8 @@ function result(output, secrets) {
   const { status, response, error } = last.result;
   if (last.event !== "result" || status !== "SUCCESS" || error || typeof response !== "string" ||
       !response.trim() || secrets.some(value => value && response.includes(value)) || Buffer.byteLength(response) > 1024 * 1024) throw new Error();
-  return { type: "result", subtype: "success", is_error: false, result: response };
+  const usage = accountPlan && planUsage(last.result.usage);
+  return { type: "result", subtype: "success", is_error: false, result: response, ...(usage && { usage }) };
 }
 
 function launch(env, secrets) {
@@ -129,12 +139,13 @@ function launch(env, secrets) {
         !/^(?:AGY_|ANTIGRAVITY_|GOOGLE_|GEMINI_|DEV_AGENT_|SSL_|NODE_|BROWSER_|SELENIUM_|(?:HTTP|HTTPS|ALL|NO)_PROXY$)/i.test(name)) env[name] = value;
     if (/^(TERM$|COLORTERM$|GIT_|GITLAB_|GL_|GLAB_|CI_AGENT_|AGENT_|CODEGRAPH_|PNPM_|NPM_CONFIG_|BROWSER_TASK_ARTIFACT_DIR$|PLAYWRIGHT_)/.test(name)) env[name] = value;
   }
+  const issuePlan = process.env.DEV_AGENT_AGY_ISSUE_PLAN === "1";
   let io = { stdio: "inherit" };
   if (command === "run") {
     const content = readFileSync(0, "utf8");
     if (!content.trim()) throw new Error();
     // An Issue plan is the final answer. Keep the planning turn read-only on both backends.
-    if (process.env.DEV_AGENT_AGY_ISSUE_PLAN === "1") {
+    if (issuePlan) {
       flags.push("--mode", "plan");
       // The read-only checkout can have a different owner on both runners.
       // Append the actual working directory without replacing core.hooksPath.
@@ -157,7 +168,7 @@ function launch(env, secrets) {
   if (nativeTerminal) return process.execve(cli, [cli, ...flags], env);
   const child = spawnSync(cli, flags, { env, ...io });
   if (child.error || child.status !== 0) throw new Error();
-  if (command === "run") return result(child.stdout, secrets);
+  if (command === "run") return result(child.stdout, secrets, issuePlan && !env.GEMINI_API_KEY);
 }
 
 async function main(home) {

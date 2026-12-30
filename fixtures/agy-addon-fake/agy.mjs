@@ -89,6 +89,9 @@ if (!args.includes("--input-format")) {
   if (planning) {
     const plan = "# Sum plan\n\nInspect sum.js, add the two arguments and run the arithmetic tests.";
     result.response = content === "JSON plan" ? JSON.stringify({ plan }) : plan;
+    if (content === "JSON plan") result.usage = {
+      input_tokens: 228, cache_read_tokens: 24, output_tokens: 58, thinking_tokens: 16, total_tokens: 286,
+    };
   }
   if (content === "canceled") result.status = "CANCELED";
   if (content === "empty") result.response = " ";
