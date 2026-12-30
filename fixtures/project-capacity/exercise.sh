@@ -15,10 +15,13 @@ CAPACITY_IMAGE=$(publish_fixture_image capacity:check capacity)
 export CAPACITY_IMAGE
 docker pull --platform linux/amd64 "$CAPACITY_IMAGE"
 
+scenario=fixtures/project-capacity/paired.mts
+if [[ "${1:-}" == "personal-status" ]]; then scenario=fixtures/project-capacity/personal-status.mts; fi
+
 compare_backends() {
   local status=0 native finished result retries=0
-  pnpm exec tsx fixtures/project-capacity/paired.mts docker || status=1
-  pnpm exec tsx fixtures/project-capacity/paired.mts substrate &
+  pnpm exec tsx "$scenario" docker || status=1
+  pnpm exec tsx "$scenario" substrate &
   native=$!
   # A reset can also kill kubectl while its selected Pod is still healthy.
   # Supervise only the tunnel. The same Worker owns every guest throughout.
@@ -47,3 +50,7 @@ compare_backends() {
   return "$status"
 }
 with_fixture_cluster compare_backends
+if [[ "${1:-}" == "personal-status" ]]; then
+  diff -u <(jq -S .results "$RUNNER_TEMP/capacity/personal-docker.json") \
+    <(jq -S .results "$RUNNER_TEMP/capacity/personal-substrate.json")
+fi

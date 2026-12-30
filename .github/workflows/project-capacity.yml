@@ -11,12 +11,18 @@ on:
       - 'fixtures/docker-workspace/session-lifecycle.mts'
       - 'fixtures/docker-workspace/interactive-child.mjs'
   workflow_dispatch:
+    inputs:
+      personal_status:
+        description: Run only personal task status in the paired sandboxes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   admission:
+    if: inputs.personal_status != true
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     services: &queue-services
@@ -144,10 +150,10 @@ jobs:
           hack/create-kind-cluster.sh
           go run ./cmd/ate-setup --kind deploy ate-system
           go run ./cmd/ate-setup --kind deploy demo counter
-      - name: Verify admission, cancellation, handoff and replay in both sandboxes
+      - name: Verify selected scenario in Docker and native gVisor
         timeout-minutes: 15
         env: *queue-env
-        run: bash fixtures/project-capacity/exercise.sh
+        run: bash fixtures/project-capacity/exercise.sh ${{ inputs.personal_status && 'personal-status' || 'admission' }}
       - name: Remove temporary identity, cluster and registry
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate
