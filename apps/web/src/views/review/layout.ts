@@ -218,6 +218,25 @@ export function jumpOffset(main: HTMLElement, element: Element): number {
   return stickyTop(main) + (coversTarget ? header.offsetHeight : 0) + (headingCovers ? heading.offsetHeight : 0);
 }
 
+/** Keep a jump or return aligned as discussions load and lines wrap, until the reader takes over. */
+export function trackJumpPosition(main: HTMLElement, target: HTMLElement, align: () => void) {
+  const content = target.closest(".rv-main-inner");
+  if (!content) return;
+  const input = new AbortController();
+  const observer = new ResizeObserver(() => {
+    if (main.contains(target)) align();
+  });
+  const stop = () => {
+    observer.disconnect();
+    input.abort();
+  };
+  observer.observe(content);
+  for (const event of ["wheel", "pointerdown", "keydown"]) {
+    window.addEventListener(event, stop, { passive: true, capture: true, signal: input.signal });
+  }
+  return stop;
+}
+
 /** §18.10.10 the sidebar's dragged width: whole pixels inside the range. */
 export function clampSidebarWidth(px: number): number {
   return Math.round(Math.min(SIDEBAR_WIDTH_RANGE.max, Math.max(SIDEBAR_WIDTH_RANGE.min, px)));

@@ -1,4 +1,4 @@
-import { approvedMrPlanReference } from "./plan-artifacts.ts";
+import { approvedPlanReference } from "./plan-artifacts.ts";
 import { isAgyIssuePlan } from "./coding-agent-addons.ts";
 import { buildPlanArchiveUrl } from "./worker-support/misc.ts";
 import { isPublicMergeRequestAsk, savedRunnerRoute } from "./runner-route.ts";
@@ -1412,17 +1412,18 @@ export function formatGitLabTaskNote(input: {
   const logs = input.logs ?? linesToLogs(input.lines ?? []);
   const transcript = parseAgentTranscript(logs);
   const tokenUsage = parseAgentTokenUsage(logs, { baselineLogs: input.baselineLogs });
-  const approved = approvedMrPlanReference(input.task);
-  const planArtifactLinks = input.task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"
-    ? {} : extractPlanArtifactLinks(transcript);
+  const approved = approvedPlanReference(input.task);
+  const mrImplementation = input.task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
+  const implementation = mrImplementation || input.task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION";
+  const planArtifactLinks = implementation ? {} : extractPlanArtifactLinks(transcript);
   const planApprovalHint = (
     (input.task.trigger === "MR_FIX_PLAN" || input.task.trigger === "MR_FIX_PLAN_REVISED") &&
     (input.status === "COMPLETED" || input.status === "COMPLETED_WITH_POLICY_VIOLATION") &&
     planArtifactLinks.archiveUrl
   ) ? "- 下一步: 审阅计划后使用 `/plan approve` 审批。" : "";
-  const retryApprovalHint = approved && (input.status === "FAILED" || input.status === "CANCELLED")
+  const retryApprovalHint = mrImplementation && approved && (input.status === "FAILED" || input.status === "CANCELLED")
     ? "- 可从当前实施任务的详情页重跑，系统会核对原审批和推送状态。" : (
-    (input.task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || input.task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") &&
+    implementation &&
     ["FAILED", "FAILED_POLICY", "BLOCKED_AUTH", "BLOCKED_CREDENTIAL_SCOPE"].includes(input.status)
   ) ? "- 修复失败原因后，先用 `/plan status` 确认计划仍适用，再用新评论发送 `/plan approve` 重试。重投原评论不会重新实施。" : "";
   const nativeResumeWarning = formatNativeResumeWarning(input.task);

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { buildBundledCodeIndex, buildCodeIndex } from "../ci-agent-code-index.mjs";
 import { CodeIndexStore, CODE_INDEX_VERSION } from "./services/code-index/code-index.js";
@@ -30,10 +31,11 @@ function seed(cwd, large) {
   const base = commit("empty repository"), empty = commit("still empty");
   const modules = large ? ["fees", "limits"] : ["fees"];
   mkdirSync(join(cwd, "src"));
-  write("tsconfig.json", JSON.stringify({ compilerOptions: {
+  const compilerOptions = {
     target: "ES2022", module: "ESNext", moduleResolution: "Bundler", noLib: true, types: [],
     paths: { "@fixture/*": ["./packages/*/index.ts"] },
-  } }));
+  };
+  write("tsconfig.json", JSON.stringify({ compilerOptions }));
   for (const name of modules) {
     mkdirSync(join(cwd, "packages", name), { recursive: true });
     write("packages/" + name + "/package.json", JSON.stringify({ name: "@fixture/" + name, exports: "./index.ts" }));
@@ -71,6 +73,33 @@ function seed(cwd, large) {
     cases.push(["empty-repo", base, empty, "没有改动"], ["no-change", current, unchanged, "没有改动"],
       ["rename", unchanged, moved, "重命名"], ["obsolete-index", previous, current, "没有代码索引"],
       ["script-caller", legacy, gap, "未覆盖 src/legacy.cjs"]);
+  } else {
+    // Keep the original eight commit pairs intact. These changes compile cleanly.
+    write("tsconfig.json", JSON.stringify({ compilerOptions: {
+      ...compilerOptions, allowImportingTsExtensions: true, noEmit: true,
+    } }));
+    write("src/fees.ts", 'import { shipping } from "../packages/fees/index.ts";\n' +
+      "export function checkout(cents: number) {\n  return cents + shipping(511);\n}\n");
+    write("src/limits.ts", 'import { capacity } from "../packages/limits/index.ts";\n' +
+      "export function reserve(units: number) {\n  return units <= capacity();\n}\n");
+    const rates = price => write("packages/fees/index.ts",
+      "export function shipping(zone: number) {\n  switch (zone) {\n" +
+      Array.from({ length: 512 }, (_, zone) => "    case " + zone + ": return " + price(zone) + ";\n").join("") +
+      "    default: return 0;\n  }\n}\n" + body);
+    const capacity = units => write("packages/limits/index.ts", "export function capacity() {\n  return " + units + ";\n}\n");
+    rates(zone => zone === 511 ? 0 : 100 + zone);
+    capacity(10);
+    const reviewed = commit("free shipping for zone 511 and ten units in stock");
+    rates(zone => 200 + zone);
+    const largeChange = commit("replace 512 rates including the exempt zone");
+    capacity(100);
+    const multi = commit("inflate stock limit");
+    for (const [name, head, changed] of [["rates", largeChange, ["fees"]], ["rates-stock", multi, modules]]) {
+      for (const [index, expected] of [["complete", "incremental"], ["missing", "当前 head 没有代码索引"],
+        ["obsolete", "上次审查的提交没有代码索引"], ["partial", "未覆盖 src/fees.ts"]]) {
+        cases.push([name + "-" + index, reviewed, head, expected, { index, changed }]);
+      }
+    }
   }
   return { base, modules, cases };
 }
@@ -94,6 +123,22 @@ function diagnostics(ts, dir, paths) {
     }
   }
   return found.sort();
+}
+
+// Execute contracts only at caller paths selected for review. The old and new
+// trees are separate Git archives, so an import cannot reuse the other revision.
+async function regressions(dir, paths) {
+  const found = [];
+  for (const test of [
+    { rule: "free-shipping", path: "src/fees.ts", entry: "checkout", input: 1000, expected: 1000 },
+    { rule: "stock-limit", path: "src/limits.ts", entry: "reserve", input: 11, expected: false },
+  ]) {
+    if (!paths.includes(test.path)) continue;
+    const caller = await import(pathToFileURL(join(dir, test.path)));
+    const actual = caller[test.entry](test.input);
+    if (actual !== test.expected) found.push({ ...test, actual });
+  }
+  return found;
 }
 
 export async function reviewCases(mode, root, compiler) {
@@ -129,34 +174,47 @@ export async function reviewCases(mode, root, compiler) {
       built.set(sha, tree);
       return tree;
     };
-    for (const [name, previous, head, expected] of cases) {
+    for (const [name, previous, head, expected, scenario] of cases) {
       const old = snapshot(previous);
       const current = snapshot(head, old);
-      const changed = name === "large-file" ? ["fees"] : modules;
+      const changed = scenario?.changed ?? (name === "large-file" ? ["fees"] : modules);
+      const before = scenario && await regressions(old.dir, old.files);
+      if (scenario) assert.deepEqual(before, []);
+      const review = async paths => {
+        const errors = diagnostics(ts, current.dir, paths);
+        if (!scenario) return errors;
+        assert.deepEqual(errors, [], name + " must be type-correct");
+        return regressions(current.dir, paths);
+      };
       const storage = new CodeIndexStore({ root: join(root, "index-" + name) });
-      await storage.publishNewTransferred(1, head, current.index, 128 << 20);
-      if (name === "obsolete-index") {
+      let index = current.index;
+      if (scenario?.index === "partial") {
+        const partial = JSON.parse(gunzipSync(index));
+        delete partial.files["src/fees.ts"];
+        index = gzipSync(JSON.stringify(partial));
+      }
+      if (scenario?.index !== "missing") await storage.publishNewTransferred(1, head, index, 128 << 20);
+      if (name === "obsolete-index" || scenario?.index === "obsolete") {
         const stale = { ...JSON.parse(gunzipSync(old.index)), version: CODE_INDEX_VERSION - 1 };
         writeFileSync(storage.file(1, previous), gzipSync(JSON.stringify(stale)));
         assert.equal(await storage.has(1, previous), false);
       } else await storage.publishNewTransferred(1, previous, old.index, 128 << 20);
       const impact = codeImpactProvider(storage);
       const input = { config, task: { trigger: "MR_UPDATED_REVIEW", headSha: head }, cwd, baseSha: base,
-        previous: { headSha: previous, findings: [
+        previous: { headSha: previous, findings: scenario ? [] : [
           { title: "Custom configuration cannot be exported", body: "Export failed", location: { path: "src/fees.ts", line: 3 } },
         ], streak: 0 } };
       let first;
       for (const round of [1, 2]) {
+        const fullStart = performance.now();
         const full = await decideIncrementalReview({ ...input, config: { ...config, enabled: false } });
+        const fullDecisionMs = elapsed(fullStart);
         assert.equal(full.kind, "full");
-        const start = performance.now();
-        const baseline = diagnostics(ts, current.dir, current.files);
-        const fullCheckMs = elapsed(start);
         const decisionStart = performance.now();
         const decision = await decideIncrementalReview({ ...input, ...(native ? {
           readGitEvidence: () => readSubstrateIncrementalGit({ previousHead: previous, head, base,
             signal: AbortSignal.timeout(60_000), prepare: async dir => { git(dir, "fetch", "--quiet", "--no-tags", cwd, head); } }),
-          // Simulate no rebuild capacity for the unsupported previous format.
+          // No replacement index is available in the fallback cases.
           readCodeImpact: () => impact.snapshot(1, head, previous, async () => new Map()),
         } : { codeImpact: await impact.snapshot(1, head, previous) }) });
         const decisionMs = elapsed(decisionStart);
@@ -167,28 +225,44 @@ export async function reviewCases(mode, root, compiler) {
         const selected = narrowed ? [...new Set([...scope.files, ...scope.affected].map(entry => entry.path))].sort() : current.files;
         if (narrowed) {
           const prompt = incrementalReviewStatement(scope);
-          assert(prompt.includes("outside the scope of verified /fix decisions"));
-          assert(prompt.includes("Custom configuration cannot be exported"));
-          assert.equal(selected.length, 2 * changed.length);
-          for (const mod of changed) {
-            assert(prompt.includes("packages/" + mod + "/index.ts: lines 2"));
-            assert(prompt.includes("src/" + mod + ".ts#receipt calls packages/" + mod + "/index.ts#amount"));
+          assert.deepEqual(selected, changed.flatMap(mod => ["packages/" + mod + "/index.ts", "src/" + mod + ".ts"]).sort());
+          if (scenario) {
+            assert(prompt.includes("packages/fees/index.ts: lines 3-514"));
+            assert(prompt.includes("src/fees.ts#checkout calls packages/fees/index.ts#shipping"));
+            if (changed.includes("limits")) assert(prompt.includes("src/limits.ts#reserve calls packages/limits/index.ts#capacity"));
+          } else {
+            assert(prompt.includes("outside the scope of verified /fix decisions"));
+            assert(prompt.includes("Custom configuration cannot be exported"));
+            for (const mod of changed) {
+              assert(prompt.includes("packages/" + mod + "/index.ts: lines 2"));
+              assert(prompt.includes("src/" + mod + ".ts#receipt calls packages/" + mod + "/index.ts#amount"));
+            }
           }
         }
-        const check = performance.now();
-        const found = diagnostics(ts, current.dir, selected);
-        const selectedCheckMs = elapsed(check);
-        assert.deepEqual(baseline, name === "empty-repo" ? [] : changed.map(mod =>
+        // Reverse the order on the second pass so the full check is not always first.
+        const checks = {};
+        for (const key of round === 1 ? ["full", "selected"] : ["selected", "full"]) {
+          const start = performance.now();
+          const issues = await review(key === "full" ? current.files : selected);
+          checks[key] = { issues, ms: elapsed(start) };
+        }
+        const { issues: baseline, ms: fullCheckMs } = checks.full;
+        const { issues: found, ms: selectedCheckMs } = checks.selected;
+        if (scenario) {
+          assert.deepEqual(baseline.map(issue => [issue.rule, issue.actual]),
+            changed.includes("limits") ? [["free-shipping", 1711], ["stock-limit", true]] : [["free-shipping", 1711]]);
+        } else assert.deepEqual(baseline, name === "empty-repo" ? [] : changed.map(mod =>
           "src/" + (name === "rename" ? "moved" : mod) + ".ts:3:TS2322"));
         assert.deepEqual(found, baseline, name + " omitted a seeded regression");
         const row = { name, previous, head, mode: decision.kind, reason: decision.reason,
           tracked: current.tracked, typeScriptFiles: current.files.length,
+          ...(scenario && { index: scenario.index, fullFiles: current.files, before, fullReason: full.reason }),
           selected: narrowed ? selected : "all", changedRanges: scope?.files, calls: scope?.affected, baseline, found };
         if (first) assert.deepEqual(row, first);
         else { first = row; facts.push(row); }
-        measurements.push({ name, round, fullCheckMs, decisionMs, selectedCheckMs });
+        measurements.push({ name, round, fullDecisionMs, fullCheckMs, decisionMs, selectedCheckMs });
       }
     }
   }
-  return { backend: mode, oracle: "synthetic TypeScript diagnostics", compiler: ts.version, facts, measurements };
+  return { backend: mode, oracle: "TypeScript diagnostics and synthetic caller contracts", compiler: ts.version, facts, measurements };
 }

@@ -74,8 +74,9 @@ grep -F 'synthetic reference actor released' "$out/gvisor.txt"
 sed -nE 's/^.*synthetic review measurements=([A-Za-z0-9+\/=]+).*$/\1/p' "$out/gvisor.txt" |
   base64 --decode | gzip -dc > "$out/gvisor-review.json"
 for backend in docker gvisor; do
-  jq -Se 'select((.facts | length) == 8 and ([.measurements[] | select(.round)] | length) == 16)
-    | {compiler, facts}' "$out/$backend-review.json" > "$out/$backend-facts.json"
+  jq -Se --arg backend "$backend" 'select(.backend == $backend and (.facts | length) == 16
+    and ([.measurements[] | select(.round)] | length) == 32)
+    | {compiler, oracle, facts, navigation}' "$out/$backend-review.json" > "$out/$backend-facts.json"
 done
 diff -u "$out/docker-facts.json" "$out/gvisor-facts.json"
 

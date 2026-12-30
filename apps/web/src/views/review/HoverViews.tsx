@@ -521,7 +521,7 @@ export function useHoverCard(): HoverCardController {
   );
 
   const setPeekTab = useCallback((tab: PeekTab) => {
-    setPeek((current) => (current && current.side !== "old" ? { ...current, tab } : current));
+    setPeek((current) => (current ? { ...current, tab } : current));
   }, []);
   const pushChain = useCallback((entry: LookupChainEntry, tab: PeekTab) => {
     setPeek((current) => (current ? { ...current, tab, chain: [...(current.chain ?? []), entry] } : current));
