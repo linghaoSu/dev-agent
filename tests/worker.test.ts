@@ -3692,8 +3692,12 @@ describe("Worker", () => {
       const updateIssueNote = vi.fn();
       const reporter = new GitLabReporter({ createIssueNote: vi.fn(), createMergeRequestNote: vi.fn(), updateIssueNote },
         "https://example.test");
-      const expectedNote = expect.objectContaining({ noteId: "41",
-        body: expect.stringContaining(`[已批准计划 · ${plan.planHash.slice(0, 8)}](https://example.test/web/plans/${plan.id})`) });
+      const expectTerminalNote = (status: string) => {
+        const note = updateIssueNote.mock.lastCall?.[0];
+        expect(note?.noteId).toBe("41");
+        expect(note.body).toContain(`- 状态: \`${status}\``);
+        expect(note.body).toContain(`[已批准计划 · ${plan.planHash.slice(0, 8)}](https://example.test/web/plans/${plan.id})`);
+      };
       const worker = await createEnforceWorker(store, createConfig(), {} as DockerAgentRunner, reporter, {
           substrateReview: { supports: () => true, requiresApprovedIssueImplementation: () => true,
             modelProvider: "codex-native-oauth", resolveIssueHead, dispatch },
@@ -3728,7 +3732,7 @@ describe("Worker", () => {
       expect(legacyPush).not.toHaveBeenCalled();
       if (mode === "advanced default branch") {
         expect(await store.getTask(task.id)).toMatchObject({ status: "FAILED" });
-        expect(updateIssueNote).toHaveBeenCalledWith(expectedNote);
+        expectTerminalNote("FAILED");
         expect(dispatch).not.toHaveBeenCalled();
         expect(push).not.toHaveBeenCalled();
         expect(createDraft).not.toHaveBeenCalled();
@@ -3743,7 +3747,7 @@ describe("Worker", () => {
       expect(createDraft).toHaveBeenCalledOnce();
       expect(resolveIssueHead).toHaveBeenCalledOnce();
       expect(await store.getTask(task.id)).toMatchObject({ status: "COMPLETED", headSha: base });
-      expect(updateIssueNote).toHaveBeenCalledWith(expectedNote);
+      expectTerminalNote("COMPLETED");
       expect(await store.getIssuePlanArtifact(plan.id)).toMatchObject({ draftMergeRequestIid: draft.iid });
       const finished = (await store.getTask(task.id))!;
       expect(taskExecutionEvidence(finished, []).effect).toEqual({ stage: "pushed", source: "source-branch", headSha: candidateSha });

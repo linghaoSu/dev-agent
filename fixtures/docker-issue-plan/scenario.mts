@@ -36,7 +36,7 @@ import { createDockerMrWorkspaceFence } from "../../apps/server/src/runtime/dock
 import { prepareDockerRetainedExecAssembly } from "../../apps/server/src/runtime/docker/retained-exec-assembly.ts";
 import { dockerApprovedIssuePlanPath } from "../../apps/server/src/runtime/docker/task-runtime.ts";
 import { readCommitsPublication } from "../../apps/server/src/runtime/substrate/rebase-publication.ts";
-import { hasRecoverableReportState, InMemoryStore } from "../../apps/server/src/store.ts";
+import { hasRecoverableReportState, InMemoryStore, type IssuePlanArtifact } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.ts";
 import { encrypt } from "../../apps/server/src/token-cipher.ts";
@@ -724,7 +724,7 @@ async function queueMergeRequestNote(note: string) {
   return queued.taskId;
 }
 
-async function assertIssueImplementationCleanup(task: Task, fileName: string, approved: { id: string; planHash: string }) {
+async function assertIssueImplementationCleanup(task: Task, fileName: string, approved: IssuePlanArtifact) {
   assert(task.workspacePath);
   const filePath = join(task.workspacePath, fileName);
   step = "verify-implementation-workspace-discard";
@@ -735,8 +735,18 @@ async function assertIssueImplementationCleanup(task: Task, fileName: string, ap
   assert.equal(reported.reportStatus, "REPORTED");
   const note = git.notes.find(note => String(note.id) === reported.statusNoteId);
   assert(note?.body.includes(task.id) && note.body.includes(`- 状态: \`${task.status}\``));
-  assert(note.body.includes(`[已批准计划 · ${approved.planHash.slice(0, 8)}](${config.publicBaseUrl}/web/plans/${approved.id})`));
-  console.log(`Ordinary Docker Issue implementation ${task.status} discarded its workspace and reported on its original note with the approved version`);
+  step = "verify-implementation-plan-links";
+  const detail = await app.inject({ url: `/api/tasks/${task.id}?expectedBackend=docker` });
+  assert.equal(detail.statusCode, 200);
+  const visible = detail.json().task;
+  assert.equal(visible.id, task.id);
+  assert.equal(visible.headSha, task.headSha);
+  assert.equal(visible.payload.approvedPlan.publicSourceUrl, approved.publicSourceUrl);
+  const archivePath = `/web/plans/${approved.id}`;
+  assert.deepEqual(visible.approvedIssuePlan, { artifactId: approved.id, planHash: approved.planHash, archivePath });
+  assert(note.body.includes(`[已批准计划 · ${approved.planHash.slice(0, 8)}](${config.publicBaseUrl}${archivePath})`));
+  assert(!note.body.includes(approved.publicSourceUrl));
+  console.log(`Ordinary Docker Issue implementation ${task.status} discarded its workspace and retained the approved version in the original note and task detail`);
 }
 
 async function verifyIssuePlan() {

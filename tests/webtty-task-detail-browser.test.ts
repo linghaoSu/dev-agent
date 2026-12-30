@@ -186,11 +186,14 @@ const checkLayout = String.raw`
           Boolean(fixture.querySelector(".detail-plan button")) === archived)
         throw Error("Read-only plan lost its archive link or exposed an obsolete action");
     }
-    await render("ISSUE_PLAN_APPROVED_IMPLEMENTATION", "codex", {}, {
+    await render("ISSUE_PLAN_APPROVED_IMPLEMENTATION", "codex", {
+      approvedPlan: { publicSourceUrl: "https://example.org/source.md?token=fixture" },
+    }, {
       approvedIssuePlan: { artifactId: "issue-v1", planHash: "b".repeat(64), archivePath: "/web/plans/issue-v1" },
     });
     const archive = fixture.querySelector('.detail-plan a[href="/web/plans/issue-v1"]');
-    if (!archive?.textContent.includes("已批准计划 · bbbbbbbb") || fixture.querySelector(".mr-workspace-mode, .detail-plan button"))
+    if (!archive?.textContent.includes("已批准计划 · bbbbbbbb") || archive.target !== "_blank" ||
+        fixture.innerHTML.includes("token=fixture") || fixture.querySelector(".mr-workspace-mode, .detail-plan button"))
       throw Error("Missing approved Issue archive or unexpected MR controls");
     const trigger = "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
     await render(trigger, "codex", {}, { approvedMrPlan: { planHash: "e".repeat(64), archivePath: "/web/plans/v1" } });

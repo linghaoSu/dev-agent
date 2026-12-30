@@ -39,7 +39,7 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
   if (payload && typeof payload === "object") {
     const data = payload as Record<string, unknown>;
     const pin = data.axPublicMrQuestion as Record<string, unknown> | undefined;
-    if (mrImplementation || issueImplementation || Object.hasOwn(data, "taskBranchReadback") ||
+    if (mrImplementation || Object.hasOwn(data, "taskBranchReadback") ||
         Object.hasOwn(data, PUBLIC_MR_QUESTION_EVIDENCE_KEY) || Object.hasOwn(data, LEGACY_LIVE_QUESTION_DISPATCH_KEY) ||
         Object.hasOwn(data, DOCKER_LIVE_TURN_APPROVAL_KEY) || Object.hasOwn(data, DOCKER_LIVE_QUESTION_KEY) ||
         Object.hasOwn(data, DOCKER_LIVE_QUESTION_EXECUTION_KEY) || Object.hasOwn(data, SUBSTRATE_WORKER_WAIT_KEY) || Object.hasOwn(data, PROJECT_CAPACITY_WAIT_KEY) || pin?.liveSelection ||
@@ -49,7 +49,7 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
       delete visible[LEGACY_LIVE_QUESTION_DISPATCH_KEY];
       delete visible[DOCKER_LIVE_TURN_APPROVAL_KEY];
       delete visible.taskBranchReadback;
-      if (mrImplementation || issueImplementation) {
+      if (mrImplementation) {
         delete visible.approvedPlan;
         delete visible.mrPublication;
         delete visible.mrImplementation;
