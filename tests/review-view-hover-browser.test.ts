@@ -196,8 +196,11 @@ if (location.pathname === "/reviews/signed-out") {
     pressKey(document.querySelector(".rv-def-peek"), "Escape");
     await wait(() => !document.querySelector(".rv-def-peek") && document.activeElement === anchor, "file peek failed to restore focus");
   }
-  const oldToken = document.querySelector('[data-tok="origin#o0"]');
-  pressKey(oldToken, "Enter", { altKey: true });
+  document.getElementById("rv-file-middle").scrollIntoView({ block: "start", behavior: "instant" });
+  await wait(middleTable, "the skipped file did not mount when scrolled into view");
+  const oldToken = () => document.querySelector('[data-tok="middle#o0"]');
+  await wait(oldToken, "missing deleted token");
+  pressKey(oldToken(), "Enter", { altKey: true });
   const oldDefinition = () => document.querySelector(".rv-def-peek-code")?.textContent.includes("function legacy()");
   await wait(oldDefinition, "missing base definition");
   const oldTabs = document.querySelectorAll('.rv-def-peek [role="tab"]');
@@ -208,8 +211,6 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(oldDefinition, "could not return to base definition");
   pressKey(document.querySelector(".rv-def-peek"), "Escape");
   await wait(() => !document.querySelector(".rv-def-peek"), "base peek did not close");
-  document.getElementById("rv-file-middle").scrollIntoView({ block: "start", behavior: "instant" });
-  await wait(middleTable, "the skipped file did not mount when scrolled into view");
   // Headless Chromium has no pointing device. Exercise the desktop pointer path.
   const media = window.matchMedia.bind(window);
   window.matchMedia = query => media(query === "(hover: hover)" ? "all" : query);
@@ -897,8 +898,8 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
   const position = { headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha };
   const navFiles = ([["origin", "a.ts"], ["middle", "aa.ts"], ["destination", "b.ts"]] as const).map(([fileId, newPath], i): DiffFile => {
     const count = i ? 160 : 96;
-    const removed = i ? [] : [{ kind: "del" as const, oldLine: 1, text: "legacy();" }];
-    return { ...renamed, fileId, change: i ? "added" : "modified", oldPath: i ? null : newPath, newPath,
+    const removed = fileId === "middle" ? [{ kind: "del" as const, oldLine: 1, text: "legacy();" }] : [];
+    return { ...renamed, fileId, change: removed.length ? "modified" : "added", oldPath: removed.length ? newPath : null, newPath,
       additions: count, deletions: removed.length, oldLineCount: removed.length, newLineCount: count, hunks: [{
         hunkId: fileId + "-hunk", oldStart: removed.length, oldLines: removed.length, newStart: 1, newLines: count, header: "",
         lines: [...removed, ...Array.from({ length: count }, (_, row) => ({ kind: "add" as const, newLine: row + 1,
@@ -908,7 +909,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
   });
   const navigationView = { ...withoutIndex, capabilities: { ...base.capabilities, rebuildTypes: true }, view: { ...base.view, id: "jump-navigation", mergeRequestIid: 17, status: "READY" },
     diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: navFiles }, hover: { ...hover!, status: "ready", headSha: base.view.headSha,
-      source: { ts: { tool: "TypeScript", version: "5.9" } }, indexedFileIds: ["origin"], unindexedFiles: [] } };
+      source: { ts: { tool: "TypeScript", version: "5.9" } }, indexedFileIds: ["origin", "middle"], unindexedFiles: [] } };
   const fileId = "fold-file";
   const gap = { fileId, side: "new", line: 2, endLine: 3 };
   const foldView = { ...withoutIndex, view: { ...base.view, id: "fold-comments", mergeRequestIid: 16, status: "READY" },
@@ -961,13 +962,15 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
         typeRebuild = "pending";
         return send({ status: "pending" });
       }
+      if (url.pathname.endsWith("/files/middle")) return send({ hunks: navFiles[1]!.hunks,
+        hover: { diagnostics: [], tokens: [], oldTokens: [{ line: 1, col: 1, len: 6, hover: "function legacy(): void",
+          def: { path: "src/api.ts", line: 1, side: "base" } }] } });
       if (url.pathname.endsWith("/files/origin")) return send({ hunks: navFiles[0]!.hunks,
-        hover: { diagnostics: [], oldTokens: [{ line: 1, col: 1, len: 6, hover: "function legacy(): void",
-          def: { path: "src/api.ts", line: 1, side: "base" } }], tokens: [{ line: 1, col: 1, len: 6, hover: "function target(): void",
+        hover: { diagnostics: [], tokens: [{ line: 1, col: 1, len: 6, hover: "function target(): void",
           def: { fileId: "destination", path: "b.ts", line: 96 } },
           { line: 2, col: 9, len: 3, hover: 'module "b.ts"', def: { fileId: "destination", path: "b.ts", line: 1, module: true } }] } });
       const file = url.searchParams.get("fileId"), token = url.searchParams.get("token");
-      if (file === "origin" && token === "0" && url.searchParams.get("side") === "old") {
+      if (file === "middle" && token === "0" && url.searchParams.get("side") === "old") {
         const version = { side: "old", sha: navigationView.diff.baseSha };
         if (url.pathname.endsWith("/references")) return send({ ...version, status: "ready", source: "index", total: 1, listed: 1, changed: 0,
           files: [{ path: "src/deleted.ts", refs: [{ id: 0, where: "outside", line: 2 }] }] });
