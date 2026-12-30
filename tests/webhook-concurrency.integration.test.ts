@@ -91,6 +91,63 @@ describePrisma("concurrent merge request webhooks on Postgres", () => {
     const reserved = (await stores[0]!.listTasks()).filter((task) => iids.includes(task.mergeRequest?.iid ?? -1));
     expect(reserved).toHaveLength(iids.length);
   }, 60_000);
+
+  it.each([
+    ["docker", 2001, 2002],
+    ["substrate", 3001, 3002],
+  ] as const)("joins concurrent %s /review notes per project and commit while retaining each requester", async (backend, project, other) => {
+    const store = new PrismaTaskStore(newClient());
+    const queue = createQueue();
+    const config = { ...createConfig(), webhookSecret: "test-token" };
+    const app = await createEnforceServerApp({
+      config, store, queue, runner: createRunner(), nativeReviewScope: () => backend === "substrate",
+    });
+    const post = async (projectId: number, headSha: string, noteId: number, gitlabUserId: number) => {
+      const payload: GitLabWebhookPayload = {
+        object_kind: "note", event_type: "note",
+        project: { id: projectId, path_with_namespace: `fixture/project-${projectId}` },
+        user: { id: gitlabUserId, username: `requester-${gitlabUserId}` },
+        object_attributes: { id: noteId, note: "/review --agent codex" },
+        merge_request: { iid: 45, state: "opened", source_branch: "feature", target_branch: "main", last_commit: { id: headSha } },
+      };
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: { "x-gitlab-token": config.webhookSecret }, payload });
+      expect(response.statusCode).toBe(200);
+      const { status, taskId, deduped = false } = response.json<{ status: string; taskId: string; deduped?: boolean }>();
+      expect(status).toBe("queued");
+      return { projectId, headSha, noteId, gitlabUserId, taskId, deduped };
+    };
+    try {
+      const a = "a".repeat(40), b = "b".repeat(40);
+      // Reuse the MR and note numbers across projects, then advance only the first project's head.
+      const pairs = [
+        await Promise.all([post(project, a, 741, 7), post(project, a, 742, 8)]),
+        await Promise.all([post(other, a, 741, 9), post(other, a, 742, 10)]),
+        await Promise.all([post(project, b, 743, 11), post(project, b, 744, 12)]),
+      ];
+      const tasks = (await store.listTasks()).filter(task => task.project.id === project || task.project.id === other);
+      expect(tasks).toHaveLength(pairs.length);
+      // A duplicate may re-offer a pending job under its original ID.
+      expect(new Set(vi.mocked(queue.enqueue).mock.calls.map(([id]) => id))).toEqual(new Set(tasks.map(task => task.id)));
+      for (const [first, second] of pairs) {
+        const { projectId, headSha, taskId } = first;
+        expect(second.taskId).toBe(taskId);
+        expect(second.deduped).not.toBe(first.deduped);
+        expect(tasks.find(task => task.id === taskId)).toMatchObject({
+          project: { id: projectId }, headSha, status: "PENDING", generation: backend === "substrate" ? 1 : undefined,
+          triggerActor: { gitlabUserId: (first.deduped ? second : first).gitlabUserId },
+        });
+        for (const { noteId, gitlabUserId, deduped } of [first, second]) {
+          const trace = await app.inject({ method: "GET", url: `/api/projects/${projectId}/gitlab-notes/${noteId}` });
+          expect(trace.json()).toMatchObject({
+            tasks: [{ id: taskId, status: "PENDING" }],
+            events: expect.arrayContaining([expect.objectContaining({ taskId, gitlabUserId, result: deduped ? "duplicate" : "queued" })]),
+          });
+        }
+      }
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
 });
 
 function assignedMergeRequestPayload(mergeRequestIid: number, headSha: string): GitLabWebhookPayload {
