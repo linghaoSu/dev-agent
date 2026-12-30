@@ -93,7 +93,7 @@ async function verify() {
     await verifyLauncher(privateRoot);
     const env = { CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: ready };
     stage = "browser operations";
-    const operations = await measureOperations(env, ownerReadyMs);
+    const operations = await measureOperations(env, ownerReadyMs, action => { stage = "browser " + action; });
     stage = "task isolation";
     await assert.rejects(cli({ ...capability, CI_AGENT_PLAYWRIGHT_TASK: "foreign" }, "end"),
       { code: 1, stderr: /outside this task/ });
@@ -142,7 +142,14 @@ createServer((req, res) => {
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
 }).listen(80, "0.0.0.0");
 // Never print the socket capability or a child command's environment.
-verify().then(proof => { result = proof; }, async () => {
+verify().then(proof => { result = proof; }, async error => {
+  if (stage.startsWith("browser ")) {
+    const line = error.stack?.match(/operations[.]mjs:(\d+)/)?.[1] ?? "none";
+    const kind = ["outside this task", "closing or busy", "Browser command failed", "Browser command limit",
+      "Invalid browser batch", "Unsupported browser command", "No Playwright supervisor", "timeout"]
+      .find(fragment => error.stderr?.includes(fragment)) ?? (error.code === "ERR_ASSERTION" ? "assert" : "other");
+    stage += " at " + line + " " + kind;
+  }
   if (layout && !layout.includes(" root=")) layout += " root=" + await permissions("/");
   result = { failed: true };
 });

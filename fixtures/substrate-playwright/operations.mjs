@@ -28,7 +28,8 @@ export async function startSite(marker) {
 export const elapsed = start => Math.round((performance.now() - start) * 100) / 100;
 
 // Measure complete CLI calls. Docker launches on open, the Actor warms Chromium before ready.
-export async function measureOperations(env, ownerReadyMs) {
+export async function measureOperations(env, ownerReadyMs, stage = () => {}) {
+  stage("open");
   const started = performance.now();
   const opened = await cli(env, "open", origin);
   const openMs = elapsed(started);
@@ -44,12 +45,14 @@ export async function measureOperations(env, ownerReadyMs) {
     assert.ok(pages[0].active && pages[0].id);
     return { sessionId: status.sessionId, pageId: pages[0].id };
   };
+  stage("before session");
   const initial = await current();
   const rounds = [], batchRounds = [];
   // Alternate which mode leads each pair. Only this live page holds the cumulative click count.
   const order = Array(5).fill(["single", "batch", "batch", "single"]).flat();
   for (const [index, mode] of order.entries()) {
     const clicks = index + 1;
+    stage("step-" + clicks + "-" + mode);
     const value = "synthetic-" + clicks;
     const expected = clicks + ":" + value;
     const commands = [["fill", "#field", value], ["click", "#apply"], ["text", "#result"]];
@@ -77,12 +80,19 @@ export async function measureOperations(env, ownerReadyMs) {
   }
   const click = ["click", "#apply"];
   const batch = (...steps) => cli(env, "batch", JSON.stringify(steps));
+  stage("preflight");
   await assert.rejects(batch(click, ["text", false]), { code: 1, stdout: "", stderr: /Invalid browser batch/ });
-  await assert.rejects(batch(click, ["focus", "missing"], click), {
-    code: 1, stdout: "{}\n", stderr: /Browser command failed/,
+  stage("execution failure");
+  await assert.rejects(batch(click, ["focus", "missing"], click), error => {
+    stage("stop check code=" + (error.code === 1) + " stdout=" + (error.stdout === "{}\n") +
+      " stderr=" + /Browser command failed/.test(error.stderr));
+    return error.code === 1 && error.stdout === "{}\n" && /Browser command failed/.test(error.stderr);
   });
+  stage("verify count");
   const clicks = (await cli(env, "text", "#result")).stdout.trim();
+  stage("count " + Number(clicks.split(":")[0]));
   assert.equal(clicks, (order.length + 1) + ":synthetic-" + order.length);
+  stage("after session");
   assert.deepEqual(await current(), initial);
   return { ownerReadyMs, openMs, rounds, batchRounds, sameSession: true, samePage: true,
     capability: true, preflightAndStop: true, finalClickCount: order.length + 1 };
