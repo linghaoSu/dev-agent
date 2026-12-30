@@ -174,21 +174,61 @@ const keyEscape = (control) => control.dispatchEvent(new KeyboardEvent("keydown"
 async function runFixture() {
 try {
   if (simulateRefresh) {
+    let transport;
+    const input = [];
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args);
+        if (this.url.includes("/interactive-login/session")) transport = this;
+      }
+      send(data) {
+        if (this === transport) input.push(data);
+        super.send(data);
+      }
+    };
     interactiveSession = { sessionId: "existing", credentialId: "stopped", agent: "addon-agy", status: "running",
       websocketPath: "/api/credentials/stopped/interactive-login/session?sessionId=existing",
       expiresAt: new Date(Date.now() + 600000).toISOString() };
     const open = () => document.querySelector('[data-testid="cred-login-stopped"]');
+    const finish = () => document.querySelector('[data-testid="cred-login-finish-stopped"]');
+    const abandon = () => document.querySelector('[data-testid="cred-login-abandon-stopped"]');
+    const paste = text => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      document.querySelector(".terminal-frame .xterm-helper-textarea")
+        .dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    };
     await waitFor(open, "AGY login control missing");
     check(open().textContent.trim() === (reloaded ? "继续原登录" : "交互登录"), "AGY login action did not reflect the active session");
     check(!document.querySelector('[data-testid="cred-login-dialog-stopped"]'), "Reopened the terminal without a click");
+    if (open().closest("details")) open().closest("details").open = true;
     open().click();
-    await waitFor(() => document.querySelector('[data-testid="cred-login-finish-stopped"]')?.textContent === "完成并验证",
-      "AGY terminal did not connect");
+    await waitFor(() => transport?.readyState === WebSocket.OPEN && finish() && abandon(), "AGY socket did not open");
+    check(finish().disabled && abandon().disabled, "WebSocket upgrade alone enabled stopping another terminal");
+    finish().click();
+    abandon().click();
+    paste("before");
+    check(!input.length && !interactiveStops.length, "The unaccepted terminal forwarded input or stopped the session");
+    await fetch("/login-accept");
+    await waitFor(() => finish()?.textContent === "完成并验证" && !finish().disabled && !abandon().disabled,
+      "AGY terminal did not accept the first server frame");
+    paste("after");
+    check(input.join("") === "after", "Terminal input was lost or replayed");
     check(!interactiveStarts && !interactiveStops.length, "Reload started or stopped a second login");
     if (!reloaded) {
       location.reload();
       return;
     }
+    interactiveSession.status = "closed";
+    interactiveSession.verified = { ok: true, code: "verified", message: "原登录验证成功" };
+    delete responses["/api/credentials"].credentials.find(row => row.id === "stopped").resumeLoginId;
+    await fetch("/login-complete");
+    await waitFor(() => finish()?.textContent === "关闭并验证" && !finish().disabled && abandon().disabled,
+      "A completed login could not be inspected");
+    finish().click();
+    await waitFor(() => document.querySelector('[data-testid="cred-row-stopped"] .cred-note')?.textContent === "原登录验证成功",
+      "The original session verdict was not displayed");
+    check(!interactiveStarts && !interactiveStops.length, "Reading the completed login issued a write");
     await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
     return;
   }
@@ -400,6 +440,13 @@ try {
       document.querySelector('[data-testid="cred-login-abandon-stopped"]').click();
       await waitFor(() => !dialog() && notice() === "已放弃本次登录", "Abandon offered to resume a closed login");
       check(interactiveStops.join() === "?sessionId=discard&abandon=1", "Abandon stopped the wrong attempt");
+      interactiveSession = login("elsewhere");
+      document.querySelector('[data-testid="cred-login-stopped"]').click();
+      const detach = () => document.querySelector('[data-testid="cred-login-detach-stopped"]');
+      await waitFor(detach, "A second viewer was not refused");
+      detach().click();
+      await waitFor(() => !dialog() && notice()?.includes("其他页面"), "Second viewer could not leave safely");
+      check(interactiveStops.length === 1 && interactiveSession.status === "running", "Second viewer stopped the original login");
       // Add the second pending row on the next list refresh, after the existing verification capture.
       responses["/api/credentials"].credentials.push({
         id: "second", label: "alice-second", method: "copilot", ownerUsername: "alice", ownerGitlabUserId: 42,
@@ -514,9 +561,18 @@ it.skipIf(!chrome).each([
   ]);
   let report!: (value: unknown) => void;
   const receipt = new Promise<unknown>((resolve) => { report = resolve; });
+  type LoginSocket = { send(text: string): void; close(code: number, reason: string): void; terminate(): void };
+  let loginSocket: LoginSocket | undefined;
+  const loginConnections: string[] = [];
   const server = createServer(async (request, response) => {
     const url = request.url ?? "/";
-    if (url === "/fixture.js") {
+    if (url === "/login-accept" && loginSocket) {
+      loginSocket.send(loginConnections.length === 1 ? "" : "Continue signing in");
+      response.writeHead(204).end();
+    } else if (url === "/login-complete" && loginSocket) {
+      loginSocket.close(1000, "Login session closed");
+      response.writeHead(204).end();
+    } else if (url === "/fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
     } else if (url === "/console.css") {
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet + systemStylesheet);
@@ -688,10 +744,13 @@ it.skipIf(!chrome).each([
     }
   });
   const sockets = new WebSocketServer({ server, path: "/api/credentials/stopped/interactive-login/session" });
-  const loginConnections: string[] = [];
-  sockets.on("connection", (socket: { terminate(): void }, request: { url: string }) => {
-    loginConnections.push(new URL(request.url, "http://localhost").search);
-    if (loginConnections.length === 1 && !entry.includes("agy-reload")) socket.terminate();
+  sockets.on("connection", (socket: LoginSocket, request: { url: string }) => {
+    const query = new URL(request.url, "http://localhost").search;
+    loginConnections.push(query);
+    if (entry.includes("agy-reload")) loginSocket = socket;
+    else if (loginConnections.length === 1) socket.terminate();
+    else if (query === "?sessionId=elsewhere") socket.close(4409, "Login session already attached");
+    else socket.send("");
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -716,7 +775,7 @@ it.skipIf(!chrome).each([
     if (entry.includes("agy-reload")) {
       expect(loginConnections).toEqual(["?sessionId=existing", "?sessionId=existing"]);
     } else if (entry.includes("credentials-lifecycle")) {
-      expect(loginConnections).toEqual(["?sessionId=original", "?sessionId=original", "?sessionId=discard"]);
+      expect(loginConnections).toEqual(["?sessionId=original", "?sessionId=original", "?sessionId=discard", "?sessionId=elsewhere"]);
     }
   } finally {
     clearTimeout(timer);

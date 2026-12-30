@@ -992,7 +992,7 @@ describe("verifyBlockReason and the rendered row", () => {
     expect(finish.indexOf("await stopInteractiveLogin")).toBeLessThan(finish.indexOf("onClose(session)"));
     // The button cannot be pressed twice, and it names what is happening.
     expect(finish).toContain("正在结束会话并验证…");
-    expect(finish).toContain("disabled={closing !== null}");
+    expect(finish).toContain("disabled={closing !== null || !connected");
     expect(loginDialogSource).toContain("if (closing) return;");
   });
 

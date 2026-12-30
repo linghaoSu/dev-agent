@@ -754,10 +754,12 @@ describe("InteractiveLoginManager.attach", () => {
     const first = new FakeSocket();
     await h.manager.attach(h.credential.id, USER, first as never);
     expect(first.closes).toHaveLength(0);
+    expect(first.sent).toEqual([""]);
 
     const second = new FakeSocket();
     await h.manager.attach(h.credential.id, USER, second as never);
     expect(second.closes[0]).toMatchObject({ code: 4409 });
+    expect(second.sent).toEqual([]);
 
     const missing = new FakeSocket();
     await h.manager.attach("nope", USER, missing as never);
@@ -928,12 +930,10 @@ describe("InteractiveLoginManager.attach", () => {
         return socket;
       };
       const first = await attach();
-      expect(h.manager.resumableSessionId(h.credential.id, USER.id)).toBeUndefined();
       first.emit("message", "continue\r");
       first.emit("close");
       h.processes[0]!.emit("data", "Enter code SYNTHETIC-CODE\n");
       await vi.advanceTimersByTimeAsync(20_000);
-      expect(h.manager.resumableSessionId(h.credential.id, USER.id)).toBe(login.sessionId);
       const second = await attach();
       first.emit("message", "late\r");
       second.emit("close");

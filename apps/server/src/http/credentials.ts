@@ -115,7 +115,7 @@ export interface CredentialRoutesDeps {
    * Interactive login (#82 P2-9). Optional: only app.ts wires it, and a
    * deployment without it simply has no login routes to offer.
    */
-  interactiveLogin?: Pick<InteractiveLoginManager, "start" | "stop" | "get" | "abort" | "resumableSessionId">;
+  interactiveLogin?: Pick<InteractiveLoginManager, "start" | "stop" | "get" | "abort">;
 }
 
 /** Outbound view. Never carries storageDir / fingerprint / raw verificationCode / material. */
@@ -270,8 +270,10 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
           store.listCredentialBindingsByCredential(row.id).then((items) => items.length),
           enrichCodexQuotaPlanType(row, config, store),
         ]);
-        const resumeLoginId = hasWriteScope(user) && deps.interactiveLogin?.resumableSessionId(row.id, user.id);
-        return { ...currentView(row, bindingCount), ...(quota ? { quota } : {}), ...(resumeLoginId ? { resumeLoginId } : {}) };
+        // A refresh may reach this route before the previous socket disconnects.
+        const login = hasWriteScope(user) ? deps.interactiveLogin?.get(row.id, user.id) : undefined;
+        return { ...currentView(row, bindingCount), ...(quota ? { quota } : {}),
+          ...(login?.status === "running" ? { resumeLoginId: login.sessionId } : {}) };
       }));
       return { credentials };
     }));

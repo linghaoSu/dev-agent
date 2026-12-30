@@ -215,12 +215,6 @@ export class InteractiveLoginManager {
     return this.deps.now?.() ?? Date.now();
   }
 
-  resumableSessionId(credentialId: string, ownerGitlabUserId: number): string | undefined {
-    if (this.sessions.get(credentialId)?.socket) return;
-    const attempt = this.get(credentialId, ownerGitlabUserId);
-    return attempt?.status === "running" ? attempt.sessionId : undefined;
-  }
-
   get(credentialId: string, ownerGitlabUserId: number): InteractiveLoginView | undefined {
     const session = this.sessions.get(credentialId);
     if (session) {
@@ -491,6 +485,8 @@ export class InteractiveLoginManager {
     // sequence; the reset keeps that from tinting the rest of the screen.
     if (session.backlogTrimmed) socket.send(TERMINAL_RESET);
     for (const chunk of session.backlog) socket.send(chunk);
+    // The first frame confirms attachment even if the CLI has not printed anything yet.
+    if (!session.backlog.length) socket.send("");
     const process = session.process;
     socket.on("message", (message, isBinary) => {
       if (session.socket !== socket || !this.isLive(session)) return;
