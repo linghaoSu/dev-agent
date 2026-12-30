@@ -27,11 +27,12 @@ export function reviewStoreFor(task: Task, review: SubstrateReviewOptions, hover
     playwright: browser, testOrigins, skillStore: Boolean(review.skillCheckoutImage),
     modelGateway: { model: model.model, effort: model.modelEffort },
   }, review, hover, new URL(gitlabBaseUrl).origin);
-  // A hover-only Tag for identical refs must never contend for this review template's cache key.
+  // Match reviewStoreDigest's producer scope. Only reviews of this MR generation
+  // can borrow its Tag, even when other MRs have identical refs and dependencies.
   return { ...built, imageDigest: (hover.mixed?.vueImage ?? hover.image).split("@sha256:")[1]!,
     preparerDigest: vue.durableVueCache.preparerDigest,
     networkDigest: createHash("sha256").update(JSON.stringify(["review-vue", built.templateVersion,
-      new URL(vue.vueRegistry).href])).digest("hex") };
+      new URL(vue.vueRegistry).href, task.mergeRequest.iid, task.generation])).digest("hex") };
 }
 
 export type ReviewStoreRecipe = NonNullable<ReturnType<typeof reviewStoreFor>>;
