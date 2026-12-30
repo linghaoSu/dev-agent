@@ -585,7 +585,7 @@ integration("Native credential ownership in PostgreSQL", () => {
     } finally { await app.close(); }
   }, 15_000);
 
-  it.each(["docker", "substrate"] as const)("reports each %s task's usage once to the credential owner despite repeated use records", async backend => {
+  it.each(["docker", "substrate"] as const)("reports %s cancellation and failed attempts once despite repeated use records", async backend => {
     const store = new PrismaTaskStore(first);
     const reader = new PrismaTaskStore(second);
     const owner = await credentialsApp({ store: reader, projectAccess: () => 40 });
@@ -605,8 +605,13 @@ integration("Native credential ownership in PostgreSQL", () => {
       const reviewActor = (uid: string) => ({ atespace: "ci", name: "review-" + uid, uid });
       const tokens = createProxyTaskTokenService(store);
       const authorization = { bearer: "synthetic-upstream" };
+      const frame = (status: string, output: number | null) => `data: ${JSON.stringify({
+        type: "response." + status, response: { id: "resp_" + status, status, model,
+          usage: output === null ? null : { input_tokens: 8, output_tokens: output } },
+      })}\n\n`;
+      let wire = "";
       const common = {
-        modelUpstream: { fetch: async () => new Response(responseStream("answer", model), { headers: { "content-type": "text/event-stream" } }) },
+        modelUpstream: { fetch: async () => new Response(wire, { headers: { "content-type": "text/event-stream" } }) },
         recordModelRequest: (receipt: ModelRequestReceipt) => store.recordModelRequest(receipt),
       };
       if (native) {
@@ -669,32 +674,51 @@ integration("Native credential ownership in PostgreSQL", () => {
         await store.createAuditEvent(used);
         await store.createAuditEvent(used);
         const url = native ? SUBSTRATE_CODEX_GATEWAY_BASE_PATH + "/responses" : "/proxy/openai/" + credentialId + "/v1/responses";
-        const response = await gateway.inject({ method: "POST", url, headers: { authorization: "Bearer " + token },
-          payload: { model, input: "fixture", store: false, stream: true } });
-        expect(response.statusCode).toBe(200);
-        if (!native) await store.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", thread_id: task.id,
-          usage: { input_tokens: 10, output_tokens: 5, cached_input_tokens: 0 } }));
+        const post = async (body: string) => {
+          wire = body;
+          const response = await gateway.inject({ method: "POST", url, headers: { authorization: "Bearer " + token },
+            payload: { model, input: "fixture", store: false, stream: true } });
+          expect(response.statusCode).toBe(200);
+          expect(response.body).toBe(body);
+        };
+        if (!approvalActor) {
+          await post(frame("in_progress", 1) + frame("in_progress", 3).repeat(2));
+          await store.updateTaskIfStatus(task.id, "RUNNING", { status: "CANCELLED", completedAt: new Date().toISOString() });
+        } else {
+          await post(frame("failed", 4).repeat(2));
+          await post(responseStream("answer", model));
+          if (!native) await store.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", thread_id: task.id,
+            usage: { input_tokens: 10, output_tokens: 5, cached_input_tokens: 0 } }));
+          await post(frame("incomplete", null));
+          await store.updateTask(task.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+        }
         const requests = await reader.listAuditEvents({ taskId: task.id, actions: ["model_request"] });
-        expect(modelRequestEvidence(task, requests)).toMatchObject([
-          { gateway: native ? "substrate_actor" : "task_token", outcome: "processed", totalTokens: 15 },
-        ]);
-        expected.push({ taskId: task.id, actor });
+        const evidence = modelRequestEvidence(task, requests);
+        expect(evidence.every(row => row.gateway === (native ? "substrate_actor" : "task_token"))).toBe(true);
+        expect(evidence.map(row => [row.outcome, row.totalTokens]).sort()).toEqual(approvalActor
+          ? [["processed", 12], ["processed", 15], ["usage_missing", null]] : [["processed", 11]]);
+        const totalTokens = approvalActor ? 27 : 11;
+        expected.push({ taskId: task.id, actor, totalTokens });
       }
       expect(await reader.listAuditEvents({ credentialId, actions: ["credential_used"] })).toHaveLength(4);
       const events = await reader.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z", { credentialId });
-      expect(events).toHaveLength(2);
+      expect(events.map(row => row.totalTokens).sort()).toEqual([11, 12, 15]);
       const to = shanghaiDay();
       const result = await owner.app.inject({ method: "GET", headers: owner.headers,
         url: `/api/credentials/${credentialId}/usage?from=${from}&to=${to}` });
       expect(result.statusCode).toBe(200);
       const report = result.json();
-      expect(report).toMatchObject({ from, to, totalTokens: 30, unallocatedTaskCount: 0 });
+      expect(report).toMatchObject({ from, to, totalTokens: 38, unallocatedTaskCount: 0 });
       expect(report.tasks).toHaveLength(2);
-      for (const { taskId, actor } of expected) {
-        expect(events).toContainEqual(expect.objectContaining({ taskId, credentialId, usageActorGitlabUserId: actor.gitlabUserId,
-          inputTokens: 10, outputTokens: 5, totalTokens: 15 }));
+      for (const { taskId, actor, totalTokens } of expected) {
+        const rows = events.filter(row => row.taskId === taskId);
+        expect(rows.every(row => row.credentialId === credentialId && row.usageActorGitlabUserId === actor.gitlabUserId)).toBe(true);
+        expect(rows.reduce((sum, row) => sum + row.totalTokens, 0)).toBe(totalTokens);
         expect(report.tasks).toContainEqual(expect.objectContaining({ taskId, actorUsername: actor.username,
-          projectPath: project.pathWithNamespace, totalTokens: 15, retained: true }));
+          projectPath: project.pathWithNamespace, totalTokens, retained: true }));
+        const detail = await owner.app.inject({ url: "/api/tasks/" + taskId, headers: owner.headers });
+        expect(detail.statusCode).toBe(200);
+        expect(detail.json().tokenUsage.total.totalTokens).toBe(totalTokens);
       }
     } finally { await Promise.all([gateway.close(), owner.cleanup()]); }
   });

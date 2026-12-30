@@ -1,0 +1,37 @@
+name: R15 and E15 gateway metering
+on:
+  push:
+    branches: [codex/next-metercancel-1230]
+permissions:
+  contents: read
+jobs:
+  metering:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: ci_agent_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d ci_agent_test"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ci-agent/server prisma:generate
+      - name: Two synthetic clients through the HTTP gateways and PostgreSQL
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/ci_agent_test
+          ALLOW_TEST_DATABASE_RESET: "1"
+        run: pnpm exec vitest run --reporter=verbose tests/native-credential-reservation.integration.test.ts -t 'cancellation and failed attempts'
