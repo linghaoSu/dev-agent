@@ -1,5 +1,6 @@
 import { taskRecordingProjection } from "./task-recording.ts";
 import { projectExecutionChecks } from "./project-execution-checks.ts";
+import { heldProjectSlots } from "../project-capacity.ts";
 // Console task queue: the paged task list and the task groups (list, locate,
 // a group's tasks). Moved out of createServerApp (app.ts)
 // (consolidation-plan-2026-11 §5 1.1).
@@ -35,6 +36,9 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
   moduleParentTaskId, moduleParentRowFields, describeModuleChildTask,
 }: TaskListRouteDeps): void {
   const projectRuns = taskRecordingProjection(browserArtifactRoot);
+  const listOptions = async (tasks: Task[]): Promise<TaskApiOptions> => ({
+    ...taskApiOptions(), heldProjectSlots: await heldProjectSlots(store, tasks),
+  });
   fastify.get<{ Params: { projectId: string } }>("/api/projects/:projectId/execution-checks", async (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
     const projectId = scopedProjectId(request.params.projectId);
@@ -144,7 +148,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
     // the caller can read, or the totals would disclose activity in projects
     // they have no access to.
     const visibleCounts = await keepReadable(projectCounts, (counts) => counts.projectId);
-    const apiOptions = taskApiOptions();
+    const apiOptions = await listOptions(tasks);
     const visibleTasks = tasks.map((item) => taskForOperatorApi(item, apiOptions));
     await projectRuns(visibleTasks);
     return {
@@ -224,7 +228,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
     const lastSent = groups.at(-1);
     const nextCursor = reachedEnd || !lastSent ? undefined : { lastActivityAt: storePosition.get(lastSent.key) ?? lastSent.lastActivityAt, key: lastSent.key };
     const countsAllowed = await Promise.all(projectCounts.map((counts) => canRead(counts.projectId)));
-    const apiOptions = taskApiOptions();
+    const apiOptions = await listOptions(groups.map(group => group.latestTask));
     const visibleGroups = groups.map((group) => taskGroupForOperatorApi(group, apiOptions));
     await projectRuns(visibleGroups.map(group => group.latestTask));
     return {
@@ -340,7 +344,6 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
       const allowed = await Promise.all(all.map((task) => scanReader(task)));
       all = all.filter((_, index) => allowed[index]);
     }
-    const apiOptions = taskApiOptions();
     const ids = new Set(all.map((task) => task.id));
     // A module task the module hangs under another task of the group (a review view comparison: the review whose
     // view it explains), read through the module's console hook.
@@ -368,6 +371,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
       }
     }
     visible.sort((left, right) => right.task.createdAt.localeCompare(left.task.createdAt));
+    const apiOptions = await listOptions(visible.flatMap(row => [row.task, ...row.viewTasks]));
     const rows = await Promise.all(visible.map(async (row): Promise<ConsoleTaskGroupRow> => {
       const task = taskForOperatorApi(row.task, apiOptions);
       const viewTasks = await Promise.all(row.viewTasks.map((viewTask) => describeModuleChildTask(viewTask, apiOptions)));

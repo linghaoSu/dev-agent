@@ -61,6 +61,27 @@ describe("task group API", () => {
     } finally { await app.close(); }
   });
 
+  it("checks live native cleanups once per group and marks only the outstanding run", async () => {
+    const { store, seed: { fix, failedReview, review } } = await seededStore();
+    const now = Date.now();
+    for (const task of [fix, failedReview, review]) {
+      await store.updateTask(task.id, { status: "CANCELLED", startedAt: task.createdAt, payload: {
+        runnerSubstrateReview: true, projectCapacityWait: { taskId: task.id, workerSettledAt: now,
+          stoppingUntil: task === review ? now : now + 60_000 },
+      } });
+    }
+    const actors = vi.spyOn(store, "projectSlotActors").mockResolvedValue(new Map<string, Date | null>([
+      [fix.id, null], [failedReview.id, new Date(now)],
+    ]));
+    const app = await createApp(store);
+    try {
+      const rows = (await app.inject({ method: "GET", url: "/api/task-groups/mr%3A123%3A45/tasks" })).json<GroupTasksResponse>();
+      expect(actors).toHaveBeenCalledTimes(1);
+      expect(actors).toHaveBeenCalledWith([fix.id, failedReview.id]);
+      expect(rows.tasks.filter(row => row.task.projectSlotHeld).map(row => row.task.id)).toEqual([fix.id]);
+    } finally { await app.close(); }
+  });
+
   it("projects only the current run’s recording after it is available", async () => {
     const { store, seed } = await seededStore();
     const root = await mkdtemp(join(tmpdir(), "task-recording-"));

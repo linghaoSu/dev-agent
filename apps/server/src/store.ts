@@ -2857,7 +2857,8 @@ export interface TaskQueueStore {
   claimProcessTask(input: ClaimProcessTaskInput): Promise<Task | undefined>;
   /** Advance one capacity retry after the owning worker finishes. The claim still checks capacity. */
   releaseProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined>;
-  projectSlotActor(taskId: string): Promise<{ releasedAt: Date | null } | undefined>;
+  /** Matching execution Actors only. A null release time means cleanup is still pending. */
+  projectSlotActors(taskIds: string[]): Promise<Map<string, Date | null>>;
   listRecoverableProcessTasks(now: string): Promise<Task[]>;
   /** Every PENDING or RUNNING task, oldest first, whatever its claim (read-only; the startup warning about AX tasks left without AX reads it). */
   listUnfinishedTasks(): Promise<Task[]>;
@@ -3873,8 +3874,8 @@ export class InMemoryStore implements TaskStore {
     return next;
   }
 
-  async projectSlotActor(_taskId: string): Promise<{ releasedAt: Date | null } | undefined> {
-    return undefined;
+  async projectSlotActors(_taskIds: string[]): Promise<Map<string, Date | null>> {
+    return new Map();
   }
 
   async releaseProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined> {

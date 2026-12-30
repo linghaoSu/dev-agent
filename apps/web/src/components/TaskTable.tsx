@@ -386,7 +386,7 @@ const queueStatusIcons: Record<string, typeof CheckCircle2> = {
 function ChildRow({ active, row, onSelect }: { active: boolean; row: TaskGroupChildRow; onSelect: (taskId: string) => void }) {
   const { task, reviewView } = row;
   const { locale } = useTaskMessages();
-  const waiting = taskWaitReason(task);
+  const waiting = taskWaitReason(task) || task.projectSlotHeld;
   const status = operationalStatusLabel(task, locale);
   const readyChild = reviewView?.status === "READY" &&
     row.viewTasks?.some((child) => child.task.id === reviewView.viewTaskId && child.status === "READY");

@@ -96,12 +96,13 @@ export function TaskProgress({ task, detail, stale, approval, canCancel, cancelP
   if (cancelled) {
     const completedAt = Date.parse(task.completedAt ?? "");
     const slot = detail?.projectSlot;
-    const unclaimed = detail && !slot && !task.startedAt;
-    const [occupancy, timeLabel] = slot ? {
+    const state = slot?.state ?? (task.projectSlotHeld ? "held" : undefined);
+    const unclaimed = detail && !state && !task.startedAt;
+    const [occupancy, timeLabel] = state ? {
       held: en ? ["project slot still held", "Lease expires at"] : ["仍占用项目运行名额", "租约截止时间"],
       released: en ? ["project slot released", "Slot released at"] : ["项目运行名额已释放", "名额释放时间"],
       expired: en ? ["lease expired, project slot no longer held", "Lease expired at"] : ["租约已到期，不再占用项目运行名额", "租约到期时间"],
-    }[slot.state] : unclaimed
+    }[state] : unclaimed
       ? [en ? "never claimed, no project slot held" : "任务未被领取，未占用项目运行名额"]
       : [en ? "project slot status unknown" : "项目运行名额状态未知"];
     return <InlineNotice tone={stale ? "warning" : "info"} testId="task-cancellation"

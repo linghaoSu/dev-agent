@@ -185,7 +185,7 @@ export function operationalStatusLabel(task: Task, locale: TaskLocale = "zh-CN",
   if (wait === "substrate_worker_ready") {
     return locale === "en" ? "Waiting for worker" : "等待 Worker 就绪";
   }
-  if (task.status === "CANCELLED" && slot?.state === "held") {
+  if (task.status === "CANCELLED" && (slot ? slot.state === "held" : task.projectSlotHeld)) {
     return locale === "en" ? "Cancelling" : "正在取消";
   }
   if (task.status === "IGNORED" || task.status === "CANCELLED") {

@@ -22,6 +22,7 @@ export const API_LOG_OUTPUT_FIELDS = new Set(["aggregated_output", "output", "st
  * pre-#82 behaviour.
  */
 export interface TaskApiOptions {
+  heldProjectSlots?: ReadonlySet<string>;
   /** See `TaskAuthSource.preferenceDisabled`. */
   preferenceDisabled?: boolean;
 }
@@ -88,6 +89,7 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
     triggerActor: publicActor(task.triggerActor),
     approvalActor: publicActor(task.approvalActor),
     ...(authSource ? { authSource } : {}),
+    ...(options?.heldProjectSlots?.has(task.id) && { projectSlotHeld: true }),
     waitingReason: isWaitingForSubstrateWorker(task) ? "substrate_worker_ready"
       : projectCapacityWaitAttempts(task) ? "project_capacity" : undefined,
   };

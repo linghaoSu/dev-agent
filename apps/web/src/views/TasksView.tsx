@@ -37,6 +37,23 @@ export interface TasksViewProps {
   currentUsername?: string;
 }
 
+// The selected detail polls more often than either queue snapshot.
+function queueWithCancellation(queue: TaskGroupQueue, detail: TaskDetailData | null) {
+  if (detail?.task.status !== "CANCELLED") return queue;
+  const { task, projectSlot } = detail;
+  const update = (row: Task): Task => ({
+    ...row, status: task.status, projectSlotHeld: projectSlot ? projectSlot.state === "held" : row.projectSlotHeld,
+  });
+  const groups = queue.groups.map(group => group.latestTask.id === task.id
+    ? { ...group, latestTask: update(group.latestTask) } : group);
+  const selected = queue.selectedRow;
+  if (selected?.row.task.id !== task.id) return { groups, rowsByKey: queue.rowsByKey };
+  const rowsByKey = new Map(queue.rowsByKey);
+  rowsByKey.set(selected.groupKey, rowsByKey.get(selected.groupKey)!.map(row =>
+    row.task.id === task.id ? { ...row, task: update(row.task) } : row));
+  return { groups, rowsByKey };
+}
+
 export function TasksView({
   detail,
   attention,
@@ -72,6 +89,7 @@ export function TasksView({
   const tableState = !queue.loaded ? "loading" : queue.error && queue.groups.length === 0 ? "error" : "ready";
   const totalCount = statusCounts ? (filter === "all" ? statusCounts.all : statusCounts[filter]) : null;
   const selectedRow = queue.selectedRow;
+  const { groups, rowsByKey } = queueWithCancellation(queue, stale ? null : detail);
 
   return (
     <div className="tasks-view">
@@ -85,12 +103,12 @@ export function TasksView({
           projectId={projectId}
           projectScope={projectScope}
           filter={filter}
-          groups={queue.groups}
+          groups={groups}
           hasMore={queue.hasMore}
           loadingMore={queue.loadingMore}
           loadMoreFailed={queue.loadMoreFailed}
           locatedNotice={queue.locatedNotice}
-          rowsByKey={queue.rowsByKey}
+          rowsByKey={rowsByKey}
           selectedId={selectedId}
           selectedRowTaskId={selectedRow?.activeTaskId}
           state={tableState}
