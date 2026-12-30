@@ -215,7 +215,7 @@ try {
   await assert.rejects(batch(click, ["text", false]), { code: 1, stdout: "", stderr: /Invalid browser batch/ });
   assert.equal((await batch(count, click, count)).stdout, "1\n{}\n2\n");
   await assert.rejects(batch(click, ["focus", "missing"], click), {
-    code: 1, stdout: "{}\n", stderr: /Browser command failed/,
+    code: 1, stdout: "{}\n", stderr: /Batch stopped at step 2 of 3: Browser command failed/,
   });
   assert.equal((await cli(count)).stdout.trim(), "3");
   await popupPage.close();
