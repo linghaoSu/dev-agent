@@ -11,13 +11,15 @@ function check() {
 }
 
 createServer((req, res) => {
-  const start = /^\/start\/([0-9a-f-]+)\/(ask|review)$/.exec(req.url);
+  const start = /^\/start\/([0-9a-f-]+)\/(ask|review|plan|implement|terminal)$/.exec(req.url);
   if (req.url === "/ready") return res.end("{}");
   if (start && !work) {
     const [, taskId, kind] = start;
     const summary = "The example now adds the arguments.";
-    work = { taskId, rounds: 0, output: kind === "ask" ? { markdown: summary } :
-      { review: { changeSummary: summary, comments: [] } } };
+    const markdown = { ask: summary, plan: "# Fix addition\n\nReturn the sum and check negative inputs.\n\n" + taskId,
+      implement: "export const sum = (a, b) => a + b; // " + taskId, terminal: "terminal " + taskId };
+    work = { taskId, rounds: 0, output: kind === "review" ?
+      { review: { changeSummary: summary, comments: [] } } : { markdown: markdown[kind] } };
     check();
     timer = setInterval(check, 10);
   } else if (req.url === "/finish" && timer) {
