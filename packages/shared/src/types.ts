@@ -144,6 +144,10 @@ export interface RunnerExecutionCheckpoint {
   exitCode?: number;
 }
 
+/** Cancellation detail only. For a held slot, at is the lease deadline.
+ * A slot release or expiry does not certify that the runner exited. */
+export type ProjectSlot = { state: "held" | "released" | "expired"; at: string };
+
 /** Task detail only. No other task IDs, timestamps or queue positions. */
 export interface QueueWaitAdvice {
   canCancel: boolean;

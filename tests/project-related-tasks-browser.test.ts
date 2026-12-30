@@ -321,6 +321,7 @@ let cancelWrites = 0;
 let queueUnavailable = false;
 let runningDetailReads = 0;
 let recordingState;
+let projectSlot;
 let scopeScenario;
 const headReads = [];
 window.fetch = (input, options) => {
@@ -405,8 +406,9 @@ window.fetch = (input, options) => {
         return new Promise(resolve => { releaseRunningRead = () => resolve(Response.json({ task, logs: [] })); });
       }
       if (recordingState) {
-        const cancelled = { ...task, status: "CANCELLED", trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", agent: "codex" };
-        return Promise.resolve(Response.json({ task: cancelled, logs: [], ...(recordingState === "pending"
+        const cancelled = { ...task, status: "CANCELLED", startedAt: task.createdAt,
+          trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", agent: "codex" };
+        return Promise.resolve(Response.json({ task: cancelled, projectSlot, logs: [], ...(recordingState === "pending"
           ? { browserRecordingPending: true }
           : { browserArtifacts: { available: true, operations: [{ action: "open", status: "ok" }] } }) }));
       }
@@ -935,9 +937,10 @@ try {
   await waitFor(() => releaseCancel && cancel.disabled && cancellation()?.includes("正在申请取消"), "No cancellation progress");
   cancel.click();
   recordingState = "pending";
+  projectSlot = { state: "held", at: new Date(Date.now() + 120_000).toISOString() };
   releaseCancel();
   await waitFor(() => !document.querySelector('.detail-toolbar [aria-label="取消"]') &&
-    cancellation()?.includes("不再占用项目运行名额") && document.querySelector("#task-detail-tab-recording"),
+    cancellation()?.includes("仍占用项目运行名额") && document.querySelector("#task-detail-tab-recording"),
     "Cancelled Issue detail was not applied");
   releaseRunningRead();
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -948,10 +951,17 @@ try {
   recordingState = "ready";
   refreshDetailPoll();
   await waitFor(() => document.querySelector("#task-detail-tab-recording .tab-dot"), "Late recording did not reach the selected task");
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (!cancellation()?.includes("仍占用项目运行名额")) throw new Error("Recording readiness implied slot release");
+  projectSlot = { state: "released", at: new Date().toISOString() };
+  refreshDetailPoll();
+  await waitFor(() => cancellation()?.includes("项目运行名额已释放") && cancellation()?.includes("尚无执行器退出的确认记录"),
+    "A held project slot stopped polling when the recording settled");
+  if (cancelWrites !== 3) throw new Error("Checking project slot release repeated the cancellation");
   const finalReads = runningDetailReads;
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   refreshDetailPoll();
-  if (runningDetailReads !== finalReads) throw new Error("Settled recording kept polling");
+  if (runningDetailReads !== finalReads) throw new Error("Released project slot and settled recording kept polling");
   recordingState = undefined;
   document.querySelector(".task-mobile-return").click();
   queueUnavailable = false;

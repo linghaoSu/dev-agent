@@ -88,19 +88,32 @@ export function TaskProgress({ task, detail, stale, approval, canCancel, cancelP
     return <InlineNotice tone="info" testId="task-cancellation" title={reply} action={pendingCancel !== "sending" && observe}>
       {task.status === "PENDING"
         ? (en ? "At the last check, this task was queued and held no project slot." : "上次核对时，任务仍在排队，未占用项目运行名额。")
-        : (en ? "At the last check, this task had been claimed. Any project slot it uses is released when the task reaches a final state."
-          : "上次核对时，任务已被领取。如占用项目运行名额，任务进入终态后释放名额。")}
+        : (en ? "At the last check, this task had been claimed. Any project slot it holds is released after cleanup or when the lease expires."
+          : "上次核对时，任务已被领取。如占用项目运行名额，收尾完成或租约到期后才会释放。")}
       {en ? " Runner exit is checked separately." : "执行器退出需另行核对。"}
     </InlineNotice>;
   }
   if (cancelled) {
     const completedAt = Date.parse(task.completedAt ?? "");
-    return <InlineNotice tone="info" testId="task-cancellation"
-      title={en ? "Cancelled · no longer counted against the project limit" : "已取消 · 不再占用项目运行名额"}>
-      {Number.isFinite(completedAt) && <time dateTime={task.completedAt}>{new Date(completedAt).toLocaleString(locale)} · </time>}
-      {task.runnerExecution?.phase === "exited"
+    const slot = detail?.projectSlot;
+    const unclaimed = detail && !slot && !task.startedAt;
+    const [occupancy, timeLabel] = slot ? {
+      held: en ? ["project slot still held", "Lease expires at"] : ["仍占用项目运行名额", "租约截止时间"],
+      released: en ? ["project slot released", "Slot released at"] : ["项目运行名额已释放", "名额释放时间"],
+      expired: en ? ["lease expired, project slot no longer held", "Lease expired at"] : ["租约已到期，不再占用项目运行名额", "租约到期时间"],
+    }[slot.state] : unclaimed
+      ? [en ? "never claimed, no project slot held" : "任务未被领取，未占用项目运行名额"]
+      : [en ? "project slot status unknown" : "项目运行名额状态未知"];
+    return <InlineNotice tone={stale ? "warning" : "info"} testId="task-cancellation"
+      title={(stale ? (en ? "Last known state · " : "上次记录 · ") : "") + (en ? "Cancelled · " : "已取消 · ") + occupancy}>
+      {Number.isFinite(completedAt) && <>{en ? "Cancelled at " : "取消时间 "}
+        <time dateTime={task.completedAt}>{new Date(completedAt).toLocaleString(locale)}</time> · </>}
+      {slot && <>{timeLabel}{" "}
+        <time dateTime={slot.at}>{new Date(slot.at).toLocaleString(locale)}</time>
+        {slot.state === "held" && (en ? " (cleanup can release it sooner)" : "（收尾完成可提前释放）")} · </>}
+      {!unclaimed && (task.runnerExecution?.phase === "exited"
         ? (en ? "The execution has an exit receipt." : "已收到本次执行的退出回执。")
-        : (en ? "There is no confirmation of runner exit." : "尚无执行器退出的确认记录。")}
+        : (en ? "There is no confirmation of runner exit." : "尚无执行器退出的确认记录。"))}
       {en ? " This task will not rejoin the queue automatically." : " 本任务不会自动重新入队。"}
       {(checking || pendingReport) && (en ? " Unconfirmed writes still need checking." : " 未确认的写入仍待核对。")}
     </InlineNotice>;

@@ -1,7 +1,8 @@
-import type { Task, TriggerType } from "@ci-agent/shared";
+import type { ProjectSlot, Task, TriggerType } from "@ci-agent/shared";
 import { Prisma } from "@prisma/client";
 import type { PrismaTaskStoreTransactionClient } from "./prisma-store.ts";
-import { PROJECT_CAPACITY_WAIT_KEY } from "./runner-route.ts";
+import { isPinnedSubstrateReview, PROJECT_CAPACITY_WAIT_KEY } from "./runner-route.ts";
+import type { TaskStore } from "./store.ts";
 import type { TransactionRetryPolicy } from "./transaction-retry.ts";
 
 export interface ProjectCapacity {
@@ -26,6 +27,30 @@ export function projectStopPatch(task: Pick<Task, "id" | "status" | "workerPhase
   return { payload: { ...payload, [PROJECT_CAPACITY_WAIT_KEY]: {
     taskId: task.id, stoppingOwner: task.runOwner, stoppingUntil: Date.parse(task.runClaimUntil),
   } } };
+}
+
+/** Only the selected task detail needs this read. Capacity and runner exit are
+ * separate observations. Older tasks have no reliable release timestamp. */
+export async function cancelledProjectSlot(store: Pick<TaskStore, "projectSlotActor">, task: Task,
+  now = Date.now()): Promise<ProjectSlot | undefined> {
+  if (task.status !== "CANCELLED" || !task.startedAt || task.privateReviewQuestion) return;
+  const wait = (task.payload as Record<string, {
+    taskId?: string; stoppingOwner?: string; stoppingUntil?: number; workerSettledAt?: number;
+  }> | undefined)?.[PROJECT_CAPACITY_WAIT_KEY];
+  if (wait?.taskId !== task.id || typeof wait.stoppingUntil !== "number" ||
+      !Number.isFinite(new Date(wait.stoppingUntil).getTime())) return;
+  const until = wait.stoppingUntil;
+  let settled: number | undefined;
+  if (!wait.stoppingOwner) {
+    if (typeof wait.workerSettledAt !== "number" || !Number.isFinite(new Date(wait.workerSettledAt).getTime())) return;
+    settled = wait.workerSettledAt;
+    if (settled < until && isPinnedSubstrateReview(task)) {
+      const actor = await store.projectSlotActor(task.id);
+      if (actor) settled = actor.releasedAt ? Math.max(settled, actor.releasedAt.getTime()) : undefined;
+    }
+  }
+  if (settled !== undefined && settled < until) return { state: "released", at: new Date(settled).toISOString() };
+  return { state: now >= until ? "expired" : "held", at: new Date(until).toISOString() };
 }
 
 /** Public and private claims must read the same set in their Serializable transactions. */

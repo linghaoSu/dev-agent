@@ -2855,6 +2855,7 @@ export interface TaskQueueStore {
   claimProcessTask(input: ClaimProcessTaskInput): Promise<Task | undefined>;
   /** Return one delayed task made eligible by this cancelled execution's exit. */
   releaseCancelledProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined>;
+  projectSlotActor(taskId: string): Promise<{ releasedAt: Date | null } | undefined>;
   listRecoverableProcessTasks(now: string): Promise<Task[]>;
   /** Every PENDING or RUNNING task, oldest first, whatever its claim (read-only; the startup warning about AX tasks left without AX reads it). */
   listUnfinishedTasks(): Promise<Task[]>;
@@ -3843,8 +3844,9 @@ export class InMemoryStore implements TaskStore {
     if (capacity && task.status === "PENDING") {
       const running = [...this.tasks.values()].filter(other => {
         if (other.project.id !== task.project.id || capacity.excludedTriggers.includes(other.trigger)) return false;
-        const wait = (other.payload as Record<string, { stoppingUntil?: number }> | undefined)?.[PROJECT_CAPACITY_WAIT_KEY];
-        return other.status === "RUNNING" || (other.status === "CANCELLED" && (wait?.stoppingUntil ?? 0) > Date.parse(input.now));
+        const wait = (other.payload as Record<string, { stoppingOwner?: string; stoppingUntil?: number }> | undefined)?.[PROJECT_CAPACITY_WAIT_KEY];
+        return other.status === "RUNNING" || (other.status === "CANCELLED" && !!wait?.stoppingOwner &&
+          (wait.stoppingUntil ?? 0) > Date.parse(input.now));
       });
       if (running.length >= capacity.limit) {
         this.tasks.set(task.id, { ...task, ...projectCapacityDelay(task.id, task.payload, capacity) });
@@ -3869,13 +3871,18 @@ export class InMemoryStore implements TaskStore {
     return next;
   }
 
+  async projectSlotActor(_taskId: string): Promise<{ releasedAt: Date | null } | undefined> {
+    return undefined;
+  }
+
   async releaseCancelledProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined> {
     const task = this.tasks.get(taskId);
-    const payload = task?.payload as Record<string, { stoppingOwner?: string }> | undefined;
-    if (task?.status !== "CANCELLED" || payload?.[PROJECT_CAPACITY_WAIT_KEY]?.stoppingOwner !== runOwner) return;
-    const cleaned = { ...payload };
-    delete cleaned[PROJECT_CAPACITY_WAIT_KEY];
-    this.tasks.set(taskId, { ...task, payload: cleaned });
+    const payload = task?.payload as Record<string, { stoppingOwner?: string; stoppingUntil?: number }> | undefined;
+    const wait = payload?.[PROJECT_CAPACITY_WAIT_KEY];
+    if (task?.status !== "CANCELLED" || wait?.stoppingOwner !== runOwner) return;
+    this.tasks.set(taskId, { ...task, payload: { ...payload, [PROJECT_CAPACITY_WAIT_KEY]: {
+      taskId, stoppingUntil: wait.stoppingUntil, workerSettledAt: now.getTime(),
+    } } });
     const retryAt = now.toISOString();
     const waiting = [...this.tasks.values()].filter(row => row.project.id === task.project.id &&
       projectCapacityWaitAttempts(row) && row.processAfter! > retryAt)

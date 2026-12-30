@@ -27,7 +27,7 @@ import { createRouteAccess } from "../apps/server/src/http/route-access.ts";
 import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
 import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
-import { LIMITED_RUN_PREFIX } from "../apps/server/src/project-capacity.ts";
+import { cancelledProjectSlot, LIMITED_RUN_PREFIX } from "../apps/server/src/project-capacity.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { attachReservedPlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
@@ -2859,6 +2859,8 @@ describePrisma("process route and lease", () => {
     const cancelled = (await second.getTask(active.id))!;
     expect(cancelled.runOwner).toBeUndefined();
     expect(cancelled.runClaimUntil).toBeUndefined();
+    const held = { state: "held", at: new Date(start + 60_000).toISOString() };
+    expect(await cancelledProjectSlot(second, cancelled, start + 10)).toEqual(held);
     expect(await second.claimProcessTask(claim(next.id, "while-stopping", 10))).toBeUndefined();
     expect(await second.claimProcessTask(claim(other.id, "other", 10))).toBeDefined();
     const exit = new Date(start + 20);
@@ -2866,11 +2868,15 @@ describePrisma("process route and lease", () => {
     expect(await first.releaseCancelledProjectSlot(active.id, owner, exit)).toBe(next.id);
     expect(await first.releaseCancelledProjectSlot(active.id, owner, exit)).toBeUndefined();
     expect((await second.getTask(next.id))?.processAfter).toBe(exit.toISOString());
+    const stopped = (await second.getTask(active.id))!;
+    const releasedAt = native ? new Date(start + 40) : exit;
     if (native) {
       // The native observer has returned, but the reaper still owns the Actor.
+      expect(await cancelledProjectSlot(second, stopped, exit.getTime())).toEqual(held);
       expect(await second.claimProcessTask(claim(next.id, "during-cleanup", 20))).toBeUndefined();
-      await db.substrateActorRun.update({ where: { runId: active.id }, data: { state: "released" } });
+      await db.substrateActorRun.update({ where: { runId: active.id }, data: { state: "released", updatedAt: releasedAt } });
     }
+    expect(await cancelledProjectSlot(second, stopped, releasedAt.getTime())).toEqual({ state: "released", at: releasedAt.toISOString() });
     const due = native ? 30_020 : 20;
     const claims = await Promise.all([first.claimProcessTask(claim(next.id, "one", due)),
       second.claimProcessTask(claim(next.id, "duplicate", due))]);
@@ -3459,7 +3465,9 @@ describePrisma("private review view questions", () => {
     expect(await cancel(viewer, active.questionId)).toBe(true);
     expect(await native.live(active.taskId, "active-owner", activeRun, headSha)).toBe(false);
     expect(await native.settle(active.taskId, "active-owner")).toBeUndefined();
-    expect((await store.getTask(active.taskId))?.status).toBe("CANCELLED");
+    const cancelledQuestion = (await store.getTask(active.taskId))!;
+    expect(cancelledQuestion.status).toBe("CANCELLED");
+    expect(await cancelledProjectSlot(store, cancelledQuestion)).toBeUndefined();
     expect(await questions.listForOwner(viewer)).toContainEqual(expect.objectContaining({
       id: active.questionId, canFollowUp: true, status: "CANCELLED", answer: null,
       selection: expect.objectContaining({ replyToQuestionId: first.questionId }),

@@ -6,7 +6,7 @@ import { loadConfig } from "../apps/server/src/config.ts";
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { taskForOperatorApi } from "../apps/server/src/http/operator-api.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
-import { LIMITED_RUN_PREFIX } from "../apps/server/src/project-capacity.ts";
+import { cancelledProjectSlot, LIMITED_RUN_PREFIX } from "../apps/server/src/project-capacity.ts";
 import { createRouteAccess } from "../apps/server/src/http/route-access.ts";
 import { registerTaskDetailRoutes } from "../apps/server/src/http/task-detail.ts";
 import { estimateQueueWait } from "../apps/server/src/queue-wait.ts";
@@ -48,6 +48,8 @@ describe("project queue wait", () => {
     });
     expect(await claim(active!.id, owner, 0)).toBeDefined();
     expect(await cancelTaskIfActive(active!.id, store)).toBe(true);
+    const slot = async (at: number) => cancelledProjectSlot(store, (await store.getTask(active!.id))!, Date.parse(iso(at)));
+    expect(await slot(1)).toEqual({ state: "held", at: iso(10) });
     const cancelled = taskForOperatorApi((await store.getTask(active!.id))!);
     expect(cancelled.status).toBe("CANCELLED");
     expect(cancelled.payload).not.toHaveProperty("projectCapacityWait");
@@ -55,10 +57,14 @@ describe("project queue wait", () => {
     expect(await claim(next!.id, "third", 2)).toBeUndefined();
     if (end === "exit") {
       expect(await store.releaseCancelledProjectSlot(active!.id, owner, new Date(iso(3)))).toBe(next!.id);
+      expect(await slot(3)).toEqual({ state: "released", at: iso(3) });
       expect(await claim(next!.id, "early", 3)).toBeDefined();
     } else {
       // The worker was lost. Its original lease ends while the other run is still live.
+      expect(await slot(10)).toEqual({ state: "expired", at: iso(10) });
       expect(await claim(next!.id, "recovered", 10)).toBeDefined();
+      await store.releaseCancelledProjectSlot(active!.id, owner, new Date(iso(11)));
+      expect(await slot(11)).toEqual({ state: "expired", at: iso(10) });
     }
   });
 
@@ -162,8 +168,28 @@ describe("project queue wait", () => {
       const fallback = (await detail(1)).json();
       expect(fallback.queueWait).toEqual({ canCancel: true });
       expect(fallback.task.waitingReason).toBe("project_capacity");
-      read.mockResolvedValue({ ...pending, status: "CANCELLED", completedAt: iso(0) });
-      expect((await detail(1)).json()).not.toHaveProperty("queueWait");
+      const cancelled: Task = { ...pending, status: "CANCELLED", completedAt: iso(-1) };
+      read.mockResolvedValue(cancelled);
+      const unclaimed = (await detail(1)).json();
+      expect(unclaimed).not.toHaveProperty("queueWait");
+      expect(unclaimed).not.toHaveProperty("projectSlot");
+      const actor = vi.spyOn(store, "projectSlotActor");
+      const stopping = { taskId: task.id, stoppingUntil: now + minute };
+      const stopped = { ...cancelled, startedAt: iso(-2) };
+      read.mockResolvedValue({ ...stopped, payload: {} });
+      expect((await detail(1)).json()).not.toHaveProperty("projectSlot");
+      read.mockResolvedValue({ ...stopped, payload: { ...pending.payload, projectCapacityWait: {
+        ...stopping, stoppingOwner: LIMITED_RUN_PREFIX + "owner",
+      } } });
+      const held = (await detail(1)).json();
+      expect(held.projectSlot).toEqual({ state: "held", at: iso(1) });
+      expect(held.task.payload).not.toHaveProperty("projectCapacityWait");
+      expect(actor).not.toHaveBeenCalled();
+      read.mockResolvedValue({ ...stopped, payload: { ...pending.payload, projectCapacityWait: {
+        ...stopping, workerSettledAt: now,
+      } } });
+      expect((await detail(1)).json().projectSlot).toEqual({ state: "released", at: iso(0) });
+      expect(actor).toHaveBeenCalledTimes(backend === "substrate" ? 1 : 0);
       expect(history).toHaveBeenCalledTimes(3);
     } finally { await app.close(); }
   });

@@ -561,7 +561,8 @@ export function App() {
   }, [handleMissingTask, handleUnauthorized, loadDetail, selectedId]);
 
   const refreshActiveDetail = usePolling({
-    enabled: Boolean(auth && selectedId && (!visibleDetail || !isTaskDetailStable(visibleDetail.task) || visibleDetail.browserRecordingPending)),
+    enabled: Boolean(auth && selectedId && (!visibleDetail || !isTaskDetailStable(visibleDetail.task)
+      || visibleDetail.browserRecordingPending || visibleDetail.projectSlot?.state === "held")),
     intervalMs: 5_000,
     load: loadDetail,
     onData: applyPolledDetail,

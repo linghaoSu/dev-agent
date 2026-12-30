@@ -62,9 +62,35 @@ describe("task progress and recovery receipts", () => {
       const running = makeWebTask({ status: "RUNNING", waitingReason });
       const html = progress(running, props);
       expect(html).toContain("任务已被领取。如占用项目运行名额");
-      expect(html).toContain("进入终态后释放名额");
+      expect(html).toContain("收尾完成或租约到期后才会释放");
       expect(html).toContain("执行器退出需另行核对");
       expect(progress(running, props, "en")).toContain("had been claimed. Any project slot");
+    }
+  });
+
+  it("keeps cancellation, project capacity and runner exit independent", () => {
+    const queued = makeWebTask({ status: "CANCELLED" });
+    expect(progress(queued)).toContain("任务未被领取，未占用项目运行名额");
+    expect(progress(queued)).not.toContain("执行器退出");
+    const claimed = { ...queued, startedAt: queued.createdAt, completedAt: "2026-05-26T10:00:04.000Z" };
+    const at = "2026-05-26T10:01:00.000Z";
+    for (const [state, zh, label, en] of [
+      ["held", "仍占用项目运行名额", "租约截止时间", "project slot still held"],
+      ["released", "项目运行名额已释放", "名额释放时间", "project slot released"],
+      ["expired", "租约已到期，不再占用项目运行名额", "租约到期时间", "lease expired"],
+    ] as const) {
+      const props = { detail: { task: claimed, projectSlot: { state, at } } };
+      const html = progress(claimed, props);
+      expect(html).toContain(zh);
+      expect(html).toContain(label);
+      expect(html).toContain(at);
+      expect(html).toContain(claimed.completedAt);
+      expect(html).toContain("尚无执行器退出的确认记录");
+      expect(progress(claimed, props, "en")).toContain(en);
+      if (state === "held") {
+        expect(html).not.toContain("名额已释放");
+        expect(progress(claimed, { ...props, stale: true })).toContain("上次记录");
+      }
     }
   });
 
@@ -91,8 +117,9 @@ describe("task progress and recovery receipts", () => {
       expect(html).not.toContain("private fixture");
       expect(html).not.toContain("容器启动");
       expect(html).not.toContain("任务执行、GitLab 回报");
-      const cancelled = progress({ ...snapshot, status: "CANCELLED", completedAt: task.createdAt });
-      expect(cancelled).toContain("不再占用项目运行名额");
+      const cancelled = progress({ ...snapshot, status: "CANCELLED", startedAt: task.createdAt, completedAt: task.createdAt });
+      expect(cancelled).toContain("项目运行名额状态未知");
+      expect(cancelled).not.toContain("名额已释放");
       expect(cancelled).toContain(task.createdAt);
       expect(cancelled).toContain(backend === "ax" ? "已收到本次执行的退出回执" : "尚无执行器退出的确认记录");
       expect(cancelled).toContain("写入仍待核对");
