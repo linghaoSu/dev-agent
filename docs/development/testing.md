@@ -78,6 +78,18 @@ The retired Selenium checks cover different boundaries. `runner-image` checks im
 
 Record skipped or unsupported routes separately. With simulated GitLab, model or Actor calls, leave live publication, deployed inference and cluster cleanup unverified. Keep only redacted references, categories and counts in the comparison.
 
+### Check notification recipients for a shared review (FS-01)
+
+**The synthetic cases verified requesters and stored task state.** The [PostgreSQL concurrency cases](https://github.com/linghaoSu/dev-agent/actions/runs/52736713961/job/163219995764) distinguish verified `/review` comments by project and commit. In the [paired queue run](https://github.com/linghaoSu/dev-agent/actions/runs/52737235673/job/163221290995), match `concurrentReview.taskId` to `timings[].id` in each result. Docker and Substrate each recorded one waiting Redis job, requesters 22 and 23, and original owner 22. Both tasks moved from `PENDING` to `RUNNING` and remained `COMPLETED` after terminal redelivery. In a separate project, the running review shared by 7 and 8 ended as `CANCELLED` on each backend.
+
+For the same project and task, select `gitlab_note` events from `gitlab` with result `queued` or `duplicate` and a verified numeric user ID. Count each `actor.gitlabUserId` once. Both a second requester and a replay can produce `duplicate`. Cross-check each comment against `events[].gitlabUserId` in the note trace. Read the current state from `task.status` and check GitLab publication separately via `reportStatus`. Console `rerun` audit events reference the original task and cannot establish who joined the new task.
+
+**Feishu direct messages remain unverified.** Account linking, server-side delivery and receipts are missing. Browser notifications cover new approvals while the console is open. Use synthetic data for the following checks in order.
+
+1. Verify ownership of the linked GitLab and Feishu accounts. With only 23 linked, only 23 should receive updates. With neither linked, expect zero deliveries. Skip anyone without a verified identity or task access. Approval, membership and credential ownership alone grant no subscription.
+2. Persist requesters when they create or join a task and record state changes. The server writes the audit event with the requester ID after enqueueing a new task and only logs a warning on failure. The record can arrive late or be missing. Start a new requester's updates at the current state.
+3. With both accounts linked, expect one task card in each private chat. Deduplicate by task, user and transition version so replays, restarts and stale events cannot repeat an alert or roll back a card. Alert once per required action. Keep the console usable on failure and retry only the notification.
+
 ### Hand off a minimal regression
 
 In **CI and release images** at the revision under review, check that `validate` ran `pnpm test` and included `tests/webhook-async-prepare.test.ts`. A documentation-only run can skip that step. Use `slash_fix` under `automatic MR repair on docker` and `automatic MR repair on substrate` as the smallest paired example.

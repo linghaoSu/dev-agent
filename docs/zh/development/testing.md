@@ -66,6 +66,18 @@ Docker 根据本次 Worker 认领期间的进程退出结果或已恢复的回�
 
 跳过和不支持的路径分别记录。使用 GitLab、模型或 Actor 替身时，对应的真实发布、部署环境推理和集群清理仍待验证。对照记录只保留脱敏引用、类别和计数。
 
+### 核对多人触发的任务通知（FS-01）
+
+**合成用例已验证发起人和任务状态。** [PostgreSQL 并发用例](https://github.com/linghaoSu/dev-agent/actions/runs/52736713961/job/163219995764)按项目和提交区分已验证的 `/review` 评论。在[双端队列用例](https://github.com/linghaoSu/dev-agent/actions/runs/52737235673/job/163221290995)中，按 `concurrentReview.taskId` 匹配同一份结果的 `timings[].id`。Docker 和 Substrate 各有一个 Redis 等待项，发起人为 22、23，原任务归属仍为 22。两端任务从 `PENDING` 进入 `RUNNING`，完成后重投仍为 `COMPLETED`。另一项目中，7 和 8 共用的审查任务在运行中取消，两端均为 `CANCELLED`。
+
+在同一项目、同一任务的 `gitlab_note` 审计中，只取来源为 `gitlab`、结果为 `queued` 或 `duplicate` 且有已验证用户 ID 的记录，按 `actor.gitlabUserId` 去重。第二人加入和原评论重投都可能记为 `duplicate`。用评论追踪接口的 `events[].gitlabUserId` 逐条核对。任务状态看 `task.status`，GitLab 回报状态看 `reportStatus`。控制台重跑的 `rerun` 审计指向原任务，不能据此推断新任务的发起人。
+
+**飞书单聊待接入。** 目前缺少本人账号绑定、服务端投递和回执。浏览器待审批提醒只覆盖打开页面时的新审批。后续按以下顺序用合成数据验收。
+
+1. 验证 GitLab 用户与飞书账号的本人绑定。仅 23 绑定时，只向 23 投递。两人均未绑定时，投递数为零。身份不明或无权查看时不发。审批人、项目成员和凭证持有人不自动订阅。
+2. 在创建或加入任务时可靠保存发起人，记录状态变化。新任务入队后才写入带发起人 ID 的评论审计，写入失败只记警告，因此记录可能晚于任务启动或缺失。后来加入的人从当前状态开始接收更新。
+3. 两人均绑定时，每人的单聊中应有一张任务卡。按任务、用户和状态变更版本去重，重投或重启后不重复提醒，旧事件不能回退卡片状态。每项待办只主动提醒一次。投递失败时保留站内操作，只重试通知。
+
 ### 移交最小回归样例
 
 在待验版本的 **CI and release images** 中确认 `validate` 实际执行了 `pnpm test`，且包含 `tests/webhook-async-prepare.test.ts`。仅改文档时可能跳过这一步。最小对照取 `automatic MR repair on docker` 和 `automatic MR repair on substrate` 下的 `slash_fix`。
