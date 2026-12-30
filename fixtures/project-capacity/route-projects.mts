@@ -79,7 +79,7 @@ export async function projects(root: string) {
     await git(cwd, "bundle", "create", "candidate.bundle", "refs/ci-agent/candidate", "^main");
     const bytes = await readFile(cwd + "/candidate.bundle");
     return { targetSha: head, baseSha: head, candidateSha, candidateTree,
-      bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64") };
+      bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64url") };
   }
   async function workspace(name: string) {
     const workspacePath = root + "/" + name;

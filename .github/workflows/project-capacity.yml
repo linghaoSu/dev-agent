@@ -127,6 +127,12 @@ jobs:
         run: |
           pnpm --filter @ci-agent/server exec prisma migrate deploy
           KUBECONFIG="$RUNNER_TEMP/project-tools.kubeconfig" CAPACITY_IMAGE="simulated@sha256:simulated" pnpm exec tsx fixtures/project-capacity/route-choice.mts
+      - name: Check route claims and worker setup
+        if: ${{ !cancelled() }}
+        run: pnpm exec vitest run tests/runner-route-claim.test.ts tests/runner-route.test.ts tests/substrate-review-dispatch.test.ts tests/worker.test.ts tests/substrate-console-session.test.ts
+      - name: Typecheck the server and route regression
+        if: ${{ !cancelled() }}
+        run: pnpm exec tsc --noEmit
   paired-admission:
     if: ${{ !inputs.simulated }}
     runs-on: ubuntu-24.04

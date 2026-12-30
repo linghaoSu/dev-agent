@@ -328,13 +328,12 @@ try {
   for (const id of ids) await store.upsertRunPreference({ scopeKind: "project", scopeRef: String(id) },
     { perAgent: { codex: { model: "gpt-5.5" } } });
   const initial = await worker("substrate"), switched = await worker("docker");
-  const recovery = await pair("handoff after switching back", await handoff(104, "docker"), "docker", initial, switched)
-    .catch(error => { console.error(error); return error; });
   const queued = await review(102);
   const original = await pair("original", await review(101), "substrate", initial, switched);
   for (const task of queued) assert(!isPinnedSubstrateReview(task) && !savedRunnerRoute(task));
   const fresh = await pair("first claim after switch", queued, "docker", switched, initial);
   await pair("handoff after switching to Docker", await handoff(103, "substrate"), "substrate", switched, initial);
+  await pair("handoff after switching back", await handoff(104, "docker"), "docker", initial, switched);
   await assert.rejects(open(original[0]!, sessionManager(false)), /unavailable/);
   await pair("original terminals after switch", original, "substrate");
   await pair("new terminals after switch", fresh, "docker");
@@ -358,7 +357,6 @@ try {
     assert(draft.description.includes((task.payload as { approvedPlan: { planHash: string } }).approvedPlan.planHash));
   }
   assert.notEqual(drafts.get(11)!.sha, drafts.get(22)!.sha);
-  if (recovery instanceof Error) throw recovery;
   await writeFile(root + "/capacity/route-choice.json", JSON.stringify({
     source: process.env.GITHUB_SHA, image, projects: ids, initialReview: ["substrate", "docker"],
     switchedReview: ["docker", "docker"], issuePlanAndApproval: ["substrate", "docker"],
