@@ -103,21 +103,14 @@ async function check(apiKey) {
 function result(output, secrets) {
   if (process.env.FIXTURE_ABSTRACT_USAGE === "yes") {
     // Never log command inputs, identifiers, tool data, or arbitrary values.
-    const probe = output.trimEnd().split("\n").filter(Boolean).map(line => {
-      const msg = JSON.parse(line);
-      const numbers = [], fields = new Set();
-      function visit(value, path) {
-        if (typeof value === "number" && [101, 13, 114, 151, 29, 180, 252, 42, 294].includes(value)) numbers.push(value);
-        if (!value || typeof value !== "object") return;
-        for (const [key, child] of Object.entries(value)) {
-          if (/^[a-z_]{1,48}$/i.test(key) && /usage|tokens?|billing|cost/i.test(key)) fields.add(key);
-          visit(child, path + 1);
-        }
-      }
-      visit(msg, 0);
-      return { result: msg.event === "result", usageFields: [...fields], fixtureValues: numbers };
-    });
-    console.error("AGY_SAMPLE_SHAPE " + JSON.stringify(probe));
+    const msg = JSON.parse(output.trimEnd().split("\n").at(-1));
+    const select = usage => usage && Object.fromEntries(
+      ["input_tokens","output_tokens","thinking_tokens","cache_read_tokens","total_tokens"].map(key =>
+        [key, Number.isSafeInteger(usage[key]) && usage[key] >= 0 && usage[key] <= 500 ? usage[key] : null]),
+    );
+    console.error("AGY_SAMPLE_TOTAL " + JSON.stringify({
+      result: select(msg.result?.usage), root: select(msg.usage), event: msg.event === "result",
+    }));
   }
   // Discard intermediate tool output. Only one completed turn can be published.
   const lines = output.trimEnd().split("\n").filter(Boolean);
