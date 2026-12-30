@@ -76,6 +76,13 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts
+      - name: Interrupt the Issue worker after the receiver accepts the push and the Draft
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/issue_recovery
+        run: |
+          docker exec "$POSTGRES_CONTAINER" createdb -U postgres issue_recovery
+          pnpm exec tsx fixtures/docker-issue-plan/verify.mts --recover-issue
       - name: Verify branch rebase with an isolated Git receiver
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
