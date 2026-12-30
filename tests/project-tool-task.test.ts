@@ -389,6 +389,21 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     await next.close();
   });
 
+  it("tries the command match before its backup when there is no confirmed default", async () => {
+    const { input, backend, run } = setup(kind);
+    const next = createProjectToolTask({ ...input, settings: { ...settings, defaultEnvironment: undefined,
+      candidates: [{ image: "unconfirmed:latest", jobs: [], isDefault: true }] } });
+    vi.mocked(backend.resolve).mockRejectedValueOnce(new Error("offline"));
+    const ready = await next.run({ op: "prepare", tool: "helm", fallback: "compat" }, signal);
+    expect(ready.ready).toBe(true);
+    expect(run).not.toHaveBeenCalled();
+    const result = await next.run({ ...check, argv: ["helm", "lint"], fallback: "compat", ticket: ready.ticket }, signal);
+    expect(result.stderr).toContain("[project-run] compat helm lint exit=0");
+    expect(vi.mocked(backend.resolve).mock.calls.map(([{ image }]) => image)).toEqual(["helm:current", "compat:current"]);
+    expect(run).toHaveBeenCalledTimes(1);
+    await next.close();
+  });
+
   it("rebuilds an unusable restore, records a miss and never publishes a temporary artifact", async () => {
     const { input, backend, session, leases, log } = setup(kind);
     await session.run(check, signal);
