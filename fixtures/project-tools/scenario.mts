@@ -215,7 +215,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
           assert.match(version.stdout, /^go version go/);
           assert.equal(version.stderr, "[project-run] go go version exit=0\n");
           await assert.rejects(invoke("--env", "helm-main", "--fallback", "helm-alt", "--", "helm", "lint", "chart"), {
-            code: 125, stderr: /未验证 .*helm-main、helm-alt 准备或初始化失败/,
+            code: 125, stderr: /未验证 helm 在 helm-main、helm-alt 准备或初始化失败/,
           });
           // A real command failure cannot trigger another image or execution.
           await assert.rejects(invoke("--env", environment, "--fallback", "go-main", "--", "sh", "-c", "exit 7"), {
@@ -226,7 +226,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
           assert.deepEqual(requests.filter(op => op !== "wait"), ["prepare", "run", "prepare", "run", "prepare", "prepare", "run"]);
           assert.deepEqual(dispatched, ["cat", "go", "sh"]);
           assert.equal(logs.filter(line => line.includes("go-main 准备失败，改用 go 复试")).length, 2);
-          assert.ok(logs.some(line => line.includes("未验证") && line.includes("helm-main、helm-alt")));
+          assert.ok(logs.some(line => line.includes("未验证 helm 在 helm-main、helm-alt 准备或初始化失败")));
           assert.equal(opens, 1);
           return;
         }

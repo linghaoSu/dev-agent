@@ -124,7 +124,7 @@ func prepare(socket string, r request) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	step := request{Op: "prepare", Env: r.Env, Fallback: r.Fallback, Use: r.Use}
-	if r.Fallback == "" && environmentName.MatchString(r.Argv[0]) {
+	if environmentName.MatchString(r.Argv[0]) {
 		step.Tool = r.Argv[0]
 	}
 	for {

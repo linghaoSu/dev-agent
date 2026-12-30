@@ -355,7 +355,9 @@ export function createProjectToolTask(input: Execution) {
     }
     if (cmd.op === "run" && cmd.ticket) {
       const prior = previous?.command;
-      const hint = !cmd.fallback && environmentName.safeParse(cmd.argv[0]).success ? cmd.argv[0] : undefined;
+      // Older project-run clients omitted the executable when --fallback was explicit.
+      const needsHint = !cmd.fallback || prior?.tool !== undefined;
+      const hint = needsHint && environmentName.safeParse(cmd.argv[0]).success ? cmd.argv[0] : undefined;
       if (!previous || !prior || cmd.ticket !== previous.ticket || cmd.env !== prior.env || cmd.fallback !== prior.fallback ||
           hint !== prior.tool || !isDeepStrictEqual(cmd.use, prior.use)) return fail("环境准备请求已失效，命令未启动。");
       return execute(cmd, signal, previous.environment);
