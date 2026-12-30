@@ -23,6 +23,9 @@ import { postgresReviewViewHoverDiffStore } from "../apps/server/src/modules/rev
 import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { registerTaskDetailRoutes } from "../apps/server/src/http/task-detail.ts";
+import { registerProjectTestEgressRoutes } from "../apps/server/src/http/project-test-egress.ts";
+import { registerRequestGuards } from "../apps/server/src/http/request-guards.ts";
+import type { ProjectTestEgressDb } from "../apps/server/src/project-test-egress.ts";
 import { createRouteAccess } from "../apps/server/src/http/route-access.ts";
 import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
 import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
@@ -82,7 +85,7 @@ const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const describePrisma = testDatabaseUrl ? describe : describe.skip;
 const prismaClientModule = "../apps/server/node_modules/@prisma/client/index.js";
 
-type PrismaClientForTest = PrismaTaskStoreClient & ConstructorParameters<typeof PrismaActorRunStore>[0]
+type PrismaClientForTest = PrismaTaskStoreClient & ProjectTestEgressDb & ConstructorParameters<typeof PrismaActorRunStore>[0]
   & Parameters<typeof createSubstrateActorSweep>[0] & ConstructorParameters<typeof SubstrateReviewReceipts>[0]
   & Parameters<typeof writeReviewModelUsage>[0] & Parameters<typeof createProjectEnvironment>[0]
   & ConstructorParameters<typeof SubstrateViewPrewarmReceipts>[0] & ConstructorParameters<typeof SubstrateHoverPreparedCache>[0] & {
@@ -2425,6 +2428,62 @@ describePrisma("Substrate signed MR preview", () => {
     await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
     return { db, tasks, task, receipts, actor, root, payload };
   }
+
+  function requestConsole(db: PrismaClientForTest, store: PrismaTaskStore) {
+    const app = Fastify();
+    onTestFinished(() => app.close());
+    const origin = "https://console.example.invalid";
+    const config = loadConfig({ PUBLIC_BASE_URL: origin, AGENT_AUTH_MANAGER_USERS: "manager" });
+    const userAuth = {
+      enabled: true,
+      authenticate: async (request: import("fastify").FastifyRequest) => {
+        const id = Number(request.headers["x-user"]);
+        if (id === 7 || id === 8) return { id, username: id === 7 ? "requester" : "manager",
+          accessToken: "fixture", accessTokenExpiresAt: "2100-01-01T00:00:00Z", scopes: ["api", "write_repository"] };
+      },
+      projectAccessLevel: async (user: AuthenticatedGitLabUser, project: number | string) =>
+        user.id === 8 && project === 2 ? 30 : 40,
+    };
+    const { isSystemManager } = createRouteAccess({ config, store, userAuth: { ...userAuth, hasProjectAccess: async () => true } });
+    registerRequestGuards(app, { userAuth, config, isReaderPost: () => false });
+    registerProjectTestEgressRoutes(app, { db, config, userAuth, isSystemManager });
+    return (task: Task, user = 7) => {
+      const url = "/api/projects/" + task.project.id + "/tasks/" + task.id + "/test-egress-requests";
+      const headers = { origin, "x-user": String(user) };
+      return {
+        list: () => app.inject({ url, headers }),
+        decide: (id: string, decision: string) =>
+          app.inject({ method: "POST", url: url + "/" + id + "/decision", headers, payload: { decision } }),
+      };
+    };
+  }
+
+  const blocked = "https://blocked.example.invalid";
+  async function denialSignal({ task, receipts, actor }: Awaited<ReturnType<typeof setup>>) {
+    const manager = generateKeyPairSync("ed25519");
+    expect(await receipts.bindManagerKey(task.id, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    const preview = createNativePlaywrightPreview((id, identity) => receipts.browserPreviewBinding(id, identity, [task.project]));
+    const nonce = await preview.nonceFor(task.id, actor);
+    const domain = Buffer.from(`ci-agent.substrate.review.browser-preview.v1\n${task.id}\n${actor.uid}\n`);
+    return async (sequence: number, origins = [blocked]) => {
+      const rawBody = Buffer.from(JSON.stringify({ kind: "test-api-denials", policy: "preview-masked-v1",
+        sequence, nonce, targetSha: task.headSha, origins }));
+      const signature = sign(null, Buffer.concat([domain, createHash("sha256").update(rawBody).digest()]),
+        manager.privateKey).toString("base64url");
+      return preview.receive(task.id, actor, { rawBody, signature }, async () => true);
+    };
+  }
+
+  it("merges a repeated test API access request for the current requester", async () => {
+    const fixture = await setup(undefined, { atespace: "ci", name: "actor-one", uid: randomUUID() });
+    const { db, tasks, task } = fixture;
+    const send = await denialSignal(fixture);
+    expect(await send(1)).toBe(204);
+    expect(await send(2)).toBe(204);
+    const response = await requestConsole(db, tasks)(task).list();
+    expect(response.statusCode).toBe(200);
+    expect(response.json().requests).toEqual([expect.objectContaining({ origin: blocked, status: "pending", requesterId: 7 })]);
+  });
 
   it.runIf(process.env.GITHUB_ACTIONS && process.env.PREVIEW_PAIR_DIR)(
     "receives a signed gVisor API denial while the same project's Docker owner remains unchanged", async () => {
