@@ -66,6 +66,7 @@ jobs:
         run: |
           image=localhost:5001/substrate-playwright:fixture
           docker build --target substrate-playwright -f docker/runner.Dockerfile -t native-playwright:owner .
+          docker build --target playwright-runtime -f docker/runner.Dockerfile -t docker-playwright:runtime .
           docker build -f docker/substrate-review-index.Dockerfile -t native-index:fixture .
           docker run --rm --network none --user 1000:1000 --entrypoint node native-playwright:owner --input-type=module -e '
             import { execFileSync } from "node:child_process";
@@ -77,13 +78,19 @@ jobs:
           COPY --from=index /opt/ci-agent-hover /opt/ci-agent-hover
           COPY --from=index /opt/review-index/ci-agent-*.mjs /fixture/
           COPY fixtures/project-capacity/pressure.mjs /fixture/
-          COPY docker/substrate-review/actor-io.mjs docker/substrate-review/browser-*.mjs fixtures/substrate-playwright/guest.mjs /fixture/
+          COPY docker/substrate-review/actor-io.mjs docker/substrate-review/browser-*.mjs fixtures/substrate-playwright/guest.mjs fixtures/substrate-playwright/operations.mjs /fixture/
           ENTRYPOINT ["node", "/fixture/guest.mjs"]
           DOCKERFILE
           docker push "$image"
           immutable="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
           [[ "$immutable" =~ ^localhost:5001/substrate-playwright@sha256:[a-f0-9]{64}$ ]]
           echo "SUBSTRATE_PLAYWRIGHT_FIXTURE_IMAGE=$immutable" >> "$GITHUB_ENV"
+      - name: Measure the same Chromium CLI operations in an isolated Docker runtime
+        run: |
+          set -o pipefail
+          timeout 120s docker run --rm --init --network none --pull never --user 1000:1000 -e FIXTURE_MARKER \
+            -v "$PWD/fixtures/substrate-playwright:/fixture:ro" --entrypoint node docker-playwright:runtime /fixture/docker.mjs \
+            | tee "$PLAYWRIGHT_RECEIPT_DIR/docker-operations.json"
       - name: Verify CLI isolation, masked preview, PNG and WebM in one gVisor Actor
         working-directory: substrate
         run: |
@@ -93,6 +100,7 @@ jobs:
           log="$PLAYWRIGHT_RECEIPT_DIR/test.log"
           hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestSubstratePlaywright$' -count=1 2>&1 | tee "$log"
           LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$log" | grep -E '^--- PASS: TestSubstratePlaywright( |$)'
+          jq -e '.profile.operations | select(.sameSession and (.rounds | length) >= 3)' "$PLAYWRIGHT_RECEIPT_DIR/substrate-pressure.json"
           video="$PLAYWRIGHT_RECEIPT_DIR/session.webm"
           ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=width,height,nb_read_frames -of json "$video" |
             jq -e '.streams[0] | .width == 960 and .height == 540 and (.nb_read_frames | tonumber) > 0'

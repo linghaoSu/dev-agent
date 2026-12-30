@@ -8,10 +8,9 @@ import { poll } from "./actor-io.mjs";
 import { browserRecordingBundle, browserRecordingStarted, finalizeBrowserRecording } from "./browser-artifacts.mjs";
 import { protectedPreviewRequest, protectedPreviewName } from "/opt/ci-agent/substrate-playwright-preview.mjs";
 import { guestSample, pressure } from "./pressure.mjs";
+import { cli, elapsed, measureOperations, origin, startSite } from "./operations.mjs";
 
 const marker = process.env.FIXTURE_MARKER;
-assert.match(marker, /^substrate-playwright-[0-9]+-[0-9]+$/);
-const origin = "http://127.0.0.1:4173";
 const commands = "/run/ci-agent-browser-command";
 const artifacts = "/run/ci-agent-browser-artifacts";
 const finalize = "/run/ci-agent-browser-finalize";
@@ -20,9 +19,6 @@ const preview = artifacts + "/" + protectedPreviewName;
 const optionalJson = file => readFile(file, "utf8").then(JSON.parse, error => {
   if (error.code !== "ENOENT") throw error;
 });
-const cli = (env, ...args) => promisify(execFile)("/usr/local/bin/ci-agent-playwright", args,
-  { env: { PATH: process.env.PATH, ...env }, uid: 1000, gid: 1000, timeout: 30_000 });
-
 const actorNode = (...args) => promisify(execFile)("/usr/bin/setpriv",
   ["--reuid=1000", "--regid=1000", "--clear-groups", process.execPath, ...args], { timeout: 10_000 });
 async function permissions(path) {
@@ -66,14 +62,11 @@ async function verifyLauncher(privateRoot) {
 
 async function verify() {
   const privateRoot = await loaderCheck();
-  const site = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html>
-    <style>body{margin:0} #proof{width:96px;height:64px;background:#1257b0}
-    input{position:absolute;left:120px;top:20px;width:100px;height:40px;background:red}</style>
-    <div id="proof"></div><p id="marker">${marker}</p><input type="password" value="synthetic">`));
-  await once(site.listen(4173, "127.0.0.1"), "listening");
+  const site = await startSite(marker);
   for (const root of [commands, artifacts, finalize]) await mkdir(root);
   // Only this synthetic harness orchestrates both sides of the on-disk protocol.
   // The owner keeps its production UID, Chromium sandbox and localhost policy.
+  const started = performance.now();
   const owner = spawn("/bin/bash", ["/opt/ci-agent/substrate-playwright-start.sh"], {
     env: { ...process.env, CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN: origin, DEBUG: "pw:browser" },
     stdio: ["ignore", "ignore", "pipe"],
@@ -95,11 +88,13 @@ async function verify() {
       assert.equal(owner.exitCode, null);
       return optionalJson(ready);
     }, signal);
+    const ownerReadyMs = elapsed(started);
     stage = "owner traversal";
     await verifyLauncher(privateRoot);
     const env = { CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: ready };
+    stage = "browser operations";
+    const operations = await measureOperations(env, ownerReadyMs);
     stage = "task isolation";
-    await cli(env, "open", origin);
     await assert.rejects(cli({ ...capability, CI_AGENT_PLAYWRIGHT_TASK: "foreign" }, "end"),
       { code: 1, stderr: /outside this task/ });
     await assert.rejects(cli(env, "open", "http://127.0.0.1:4174"), { code: 1, stderr: /outside this task/ });
@@ -132,7 +127,7 @@ async function verify() {
     assert(shot?.pngBase64 && Number.isFinite(shot.videoTimeMs));
     assert.equal(video.length, payload.recording.bytes);
     return { marker, layout, png: shot.pngBase64, preview: frame.jpegBase64, video: video.toString("base64"),
-      profile, afterClose: await guestSample() };
+      profile: { ...profile, operations }, afterClose: await guestSample() };
   } finally {
     if (owner.exitCode === null) owner.kill();
     site.close();
