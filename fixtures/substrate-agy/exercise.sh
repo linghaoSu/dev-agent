@@ -11,7 +11,9 @@ if [[ "$1" == build ]]; then
       base=ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:c94d45661599a235ef61878bc29148e1ccbf016dc272286aa974a19cf0656042
     fi
     docker build --target "$target" --build-arg RUNNER_IMAGE="$base" -f docker/agy-addon.Dockerfile -t "agy-subject:$target" .
-    docker build --network none --target "$target" --build-arg BASE="agy-subject:$target" \
+    stage=$target
+    if [[ "${AGY_PREVIEW:-}" == true && "$target" == substrate ]]; then stage=substrate-preview; fi
+    docker build --network none --target "$stage" --build-arg BASE="agy-subject:$target" \
       -f fixtures/substrate-agy/Dockerfile -t "agy-fixture:$target" .
   done
   exit 0

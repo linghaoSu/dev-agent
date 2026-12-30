@@ -33,7 +33,7 @@ try {
   }
   assert(response?.ok, "Substrate supervisor did not accept the synthetic head");
   let receipt = await response.json();
-  for (let i = 0; i < (issuePlan ? 1200 : 200) && receipt.state === "running"; i++) {
+  for (let i = 0; i < (issuePlan || proposal ? 1200 : 200) && receipt.state === "running"; i++) {
     await delay(50);
     receipt = await (await fetch(url, { headers })).json();
   }

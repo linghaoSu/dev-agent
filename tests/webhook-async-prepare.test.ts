@@ -431,7 +431,12 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     }
     const ref = "refs/heads/" + source;
     const file = join(root, "sum.js");
-    const proposal = JSON.parse(await readFile("fixtures/agy-addon/proposal.json", "utf8"));
+    const previewDir = scenario === "agy_proposal" ? process.env.AGY_PREVIEW_DIR : undefined;
+    const observed = previewDir && JSON.parse(await readFile(join(previewDir,
+      native ? "agy-native.json" : "agy-preview-docker-input.json"), "utf8"));
+    const fixture = JSON.parse(await readFile("fixtures/agy-addon/proposal.json", "utf8"));
+    const proposal = observed ? observed.proposal : fixture;
+    if (previewDir) expect(observed).toMatchObject({ backend, proposal: fixture, cleanCheckout: true, readFile: 1 });
     const before = agy ? proposal.before : "module.exports = (a, b, count) => a + b + count;";
     const after = agy ? proposal.after : "module.exports = (a, b, count) => a + b;";
     const markdown = agy ? JSON.stringify(proposal)
@@ -478,10 +483,13 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     const inspectMrExecution = vi.fn<DockerAgentRunner["inspectMrExecution"]>().mockResolvedValue("stopped");
     const runner = { inspectMrExecution, executePrompt, executePromptInContainer, ensurePersistentContainer: vi.fn(), stopPersistentContainer: vi.fn() } as unknown as DockerAgentRunner;
     await git(root, "init", "--initial-branch=main", "--template=");
-    await writeFile(file, before + "\n");
+    const original = previewDir ? before : before + "\n";
+    await writeFile(file, original);
     await git(root, "add", "sum.js");
-    await git(root, "commit", "-m", "Fixture");
+    if (previewDir) await git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "fixture");
+    else await git(root, "commit", "-m", "Fixture");
     const base = await git(root, "rev-parse", "HEAD");
+    if (previewDir) expect(base).toBe(observed.sha);
     const docker = { containerId: "retained-mr-45", workspacePath: native ? join(root, "retained-checkout") : root };
     if (retained) await store.upsertMergeRequestLifecycle({
       projectId: 123, mergeRequestIid: 45, generation: 1, status: "OPEN", headSha: base, ...docker,
@@ -667,6 +675,19 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       const prompt = inputs.get(plan.id)?.prompt ?? executePrompt.mock.calls[0]?.[0].prompt ?? executePromptInContainer.mock.calls[0]?.[0].prompt;
       expect(prompt).toContain(finding);
       const artifact = (await store.getMergeRequestPlanArtifactForTask(plan.id))!;
+      const preview = async (status: "PENDING" | "APPROVED") => {
+        const page = await app.inject({ url: "/web/plans/" + artifact.id });
+        expect(page.statusCode).toBe(200);
+        expect(page.body).toContain("<code>" + status + "</code>");
+        expect(page.body).toContain(artifact.planHash);
+        const rendered = page.body.split('<article class="plan-markdown">')[1]!.split("</article>")[0]!.replaceAll("&gt;", ">");
+        const archive = await readFile(artifact.sourcePath, "utf8");
+        expect(planHash(archive)).toBe(artifact.planHash);
+        const diff = archive.split("```diff\n")[1]!.split("\n```")[0]!;
+        const candidateTree = /^Tree: ([a-f0-9]{40})$/m.exec(archive)![1]!;
+        for (const text of ["Merge Request !45", "Head: " + base, "Tree: " + candidateTree, diff]) expect(rendered).toContain(text);
+        return { diff, candidateTree };
+      };
       if (agy) {
         const support = createAddonRunnerSupport(config, native ? dispatcher : undefined);
         expect(await support(plan)).toMatchObject({ status: "supported" });
@@ -684,7 +705,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         expect(logs).toContain("sum.js:1");
         expect(logs).not.toContain(after);
         expect(pushes).toEqual([]);
-        expect(await readFile(file, "utf8")).toBe(before + "\n");
+        expect(await readFile(file, "utf8")).toBe(original);
       }
       expect(artifact).toMatchObject({ approvalStatus: "PENDING", headSha: base, generation: 1 });
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ status: "OPEN", generation: 1, headSha: base });
@@ -692,6 +713,8 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(await post({ ...approval, user: { id: 8, username: "observer" } })).toMatchObject({ reason: "developer_access_required" });
       expect(queue.enqueue).toHaveBeenCalledOnce();
       expect(await head()).toBe(base);
+      const pendingPreview = previewDir ? await preview("PENDING") : undefined;
+      if (previewDir) expect(pushes).toHaveLength(0);
       const approved = await post(approval);
       expect(approved.status).toBe("queued");
       expect(await effect(approved.taskId)).toBeUndefined();
@@ -955,6 +978,26 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         expect(implementation.payload).toMatchObject({ fixPreview: { taskId: approved.taskId, sha: await head(), source: "playwright", count: 2 } });
         expect(reportSuccess.mock.calls.at(-1)?.[2]?.footerLines).toContainEqual(expect.stringContaining("复验通过 2 项"));
         expect(gitlabClient.listPipelineJobsWithArtifacts).not.toHaveBeenCalled();
+        if (previewDir) {
+          const approvedPreview = await preview("APPROVED");
+          expect(approvedPreview).toEqual(pendingPreview);
+          expect(await git(root, "rev-parse", ref + "^{tree}")).toBe(approvedPreview.candidateTree);
+          expect(await git(root, "diff", "--numstat", base, ref)).toBe("1\t1\tsum.js");
+          const bound = (await store.getMergeRequestPlanArtifact(artifact.id))!;
+          expect(bound).toMatchObject({ approvalActor: { gitlabUserId: approver.id }, implementationTaskId: approved.taskId,
+            approvalNoteId: "42", planHash: artifact.planHash });
+          const strict = await app.inject({ url: "/api/tasks/" + approved.taskId + "?expectedBackend=" + backend });
+          expect(strict.statusCode).toBe(409);
+          const receipt = { source: process.env.GITHUB_SHA, backend, base, ...approvedPreview, generation: artifact.generation,
+            projectId: artifact.projectId, mergeRequest: artifact.mergeRequestIid, sourceBranch: source, path: proposal.path,
+            plan: plan.id, artifactId: artifact.id, planHash: bound.planHash, approvalNoteId: bound.approvalNoteId,
+            approver: bound.approvalActor!.gitlabUserId, implementation: approved.taskId, publisher: "server",
+            beforeApproval: { pushes: 0, observer: "developer_access_required" }, pushes: pushes.length, head: await head(),
+            authorIsApprover: true, strictBackendStatus: strict.statusCode, executionBackend: strict.json().execution.backend,
+            effect: await effect(approved.taskId), previewRequests: requests.length,
+            synthetic: ["GitLab webhook and permissions", "runner handoff", "local Git ref", "preview verifier"] };
+          await writeFile(join(previewDir, "agy-preview-" + backend + ".json"), JSON.stringify(receipt, null, 2));
+        }
       } else if (pipeline) {
         expect(implementation.payload).toMatchObject({ fixPreview: { taskId: approved.taskId, sha: await head(), pipelineId: 1234, count: 1 } });
         expect(gitlabClient.getPipelineTestReport).toHaveBeenCalledTimes(1);

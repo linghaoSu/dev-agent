@@ -27,6 +27,10 @@ on:
         type: choice
         options: [plannotator, agy]
         default: plannotator
+      agy_preview:
+        description: Exercise the isolated AGY MR proposal and server publication (scenario agy)
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       scenario:
@@ -93,6 +97,7 @@ jobs:
     # This job has a fresh hosted runner, its own cluster and no project credentials.
     env:
       KIND_CLUSTER_NAME: substrate-project-tools
+      AGY_PREVIEW: ${{ inputs.scenario == 'agy' && inputs.agy_preview }}
       KUBECTL_CONTEXT: kind-substrate-project-tools
       ATE_CREDENTIAL_PROVIDER: '{"name":"k8s.io"}'
       ATE_INGRESS_ALLOWED_SPIFFE_IDS: spiffe://cluster.local/ns/ate-project-tools/sa/tool-runner
@@ -123,6 +128,13 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter @ci-agent/server prisma:generate
           bash fixtures/substrate-agy/exercise.sh build
+      - name: Verify the packaged Docker proposal and approved archive before starting Kind
+        if: inputs.scenario == 'agy' && inputs.agy_preview
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash fixtures/substrate-agy/preview.sh docker
+          pnpm exec vitest run tests/agy-mr-patch.test.ts --reporter=verbose
+          pnpm exec tsc --noEmit
       - name: Migrate the disposable PostgreSQL database
         env: &database
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/plan_editor
@@ -155,10 +167,15 @@ jobs:
         env: *database
         run: bash fixtures/substrate-plannotator/exercise.sh
       - name: Use one interactive credential on Docker and a native AGY Actor
-        if: inputs.scenario == 'agy'
+        if: inputs.scenario == 'agy' && !inputs.agy_preview
         timeout-minutes: 12
         env: *database
         run: bash fixtures/substrate-agy/exercise.sh run
+      - name: Check the gVisor proposal, signed intake and approved single-line publication
+        if: inputs.scenario == 'agy' && inputs.agy_preview
+        timeout-minutes: 12
+        env: *database
+        run: bash fixtures/substrate-agy/preview.sh substrate
       - name: Remove the temporary identity, Kind cluster and registry
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure' || steps.cluster.outcome == 'cancelled')
         timeout-minutes: 4
@@ -181,6 +198,8 @@ jobs:
         if: inputs.scenario == 'agy'
         with:
           name: agy-native
-          path: ${{ runner.temp }}/agy-native.json
+          path: |
+            ${{ runner.temp }}/agy-native.json
+            ${{ runner.temp }}/agy-preview-*.json
           if-no-files-found: error
           retention-days: 7
