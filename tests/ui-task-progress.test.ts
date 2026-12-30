@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cancelTask, fetchTaskDetail, type Task } from "../apps/web/src/api.ts";
 import { reportMatchesTask, TaskProgress } from "../apps/web/src/components/TaskProgress.tsx";
+import { TaskLocaleContext, type TaskLocale } from "../apps/web/src/components/task-i18n.ts";
 import { operationalStatusLabel } from "../apps/web/src/task-status.ts";
 import { makeWebTask } from "./helpers/web-task.ts";
 
@@ -10,13 +11,14 @@ const { createElement } = require("../apps/web/node_modules/react/index.js");
 const { renderToStaticMarkup } = require("../apps/web/node_modules/react-dom/server.node.js");
 afterEach(() => vi.unstubAllGlobals());
 
-function progress(task: Task, props: object = {}): string {
+function progress(task: Task, props: object = {}, locale: TaskLocale = "zh-CN"): string {
   const detail = { task, logs: [], skills: [], auditEvents: [
     { taskId: task.id, action: "runner_auth_checked", result: "ok", detail: "private fixture" },
     { taskId: task.id, action: "phase_entered", result: "REPORTING" },
     { taskId: "other", action: "container_started", result: "ok" },
   ] };
-  return renderToStaticMarkup(createElement(TaskProgress, { task, detail, onObserve: () => {}, ...props }));
+  return renderToStaticMarkup(createElement(TaskLocaleContext.Provider, { value: locale },
+    createElement(TaskProgress, { task, detail, onObserve: () => {}, ...props })));
 }
 
 describe("task progress and recovery receipts", () => {
@@ -49,6 +51,21 @@ describe("task progress and recovery receipts", () => {
     expect(progress(worker)).not.toContain("项目并发名额");
     expect(progress({ ...worker, status: "CANCELLED" })).not.toContain("等待 Worker");
     expect(operationalStatusLabel({ ...worker, status: "CANCELLED", reportStatus: "SUPPRESSED" })).toBe("已取消");
+  });
+
+  it("distinguishes an unclaimed queue entry from a claimed worker wait while cancellation is unconfirmed", () => {
+    const queued = makeWebTask({ status: "PENDING", waitingReason: "project_capacity" });
+    const props = { cancelPhase: "sending" };
+    expect(progress(queued, props)).toContain("未占用项目运行名额");
+    expect(progress(queued, props, "en")).toContain("held no project slot");
+    for (const waitingReason of [undefined, "substrate_worker_ready"] as const) {
+      const running = makeWebTask({ status: "RUNNING", waitingReason });
+      const html = progress(running, props);
+      expect(html).toContain("仍占用项目运行名额");
+      expect(html).toContain("进入终态后释放名额");
+      expect(html).toContain("执行器退出需另行核对");
+      expect(progress(running, props, "en")).toContain("still held a project slot");
+    }
   });
 
   it("links a pending plan to the actual task and project, including plans submitted by others", () => {
