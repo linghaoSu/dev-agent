@@ -119,6 +119,12 @@ export type IncrementalReviewGitEvidence = { ancestor: false } | {
   ancestor: true; incremental: string; full: string; sources?: ReviewSources;
 };
 
+/** Both diffs target the same head. Reuse the read when their starting commits also match. */
+export function reviewDiffs(previous: string, base: string, diff: (from: string) => Promise<string>) {
+  const delta = diff(previous);
+  return Promise.all([delta, base === previous ? delta : diff(base)]);
+}
+
 /** Match the archive indexer's expectedSources. Older checkout indexes can
  * omit a script entirely, leaving no file note to flag a missing caller. */
 export async function reviewSourceTrees(
@@ -172,7 +178,8 @@ export async function decideIncrementalReview(input: DecideIncrementalReviewInpu
     }
     const diff = (from: string) => git(["diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames",
       "--src-prefix=a/", "--dst-prefix=b/", from, head, "--"]);
-    return { ancestor: true, incremental: await diff(previous.headSha), full: await diff(input.baseSha) };
+    const [incremental, full] = await reviewDiffs(previous.headSha, input.baseSha, diff);
+    return { ancestor: true, incremental, full };
   };
   const evidence = await (input.readGitEvidence ?? readLocalGit)();
   if (!evidence.ancestor) {

@@ -11,7 +11,7 @@ import { CodeIndexStore, CODE_INDEX_VERSION } from "./services/code-index/code-i
 import { codeImpactProvider } from "./services/code-index/code-impact.js";
 import { decideIncrementalReview, incrementalReviewStatement } from "./review-incremental.js";
 import { readSubstrateIncrementalGit } from "./runtime/substrate/review-incremental-git.js";
-import { compareLookups, countSources, elapsed, timeGit } from "./measure.mjs";
+import { compareDiffs, compareLookups, countSources, elapsed, timeGit } from "./measure.mjs";
 
 const config = { enabled: true, maxChangedRatio: 0.3, fullEvery: 5, affectedMaxFiles: 30 };
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: {
@@ -209,12 +209,7 @@ export async function reviewCases(mode, root, compiler) {
         previous: { headSha: previous, findings: scenario ? [] : [
           { title: "Custom configuration cannot be exported", body: "Export failed", location: { path: "src/fees.ts", line: 3 } },
         ], streak: 0 } };
-      let first;
-      for (const round of [1, 2]) {
-        const fullStart = performance.now();
-        const full = await decideIncrementalReview({ ...input, config: { ...config, enabled: false } });
-        const fullDecisionMs = elapsed(fullStart);
-        assert.equal(full.kind, "full");
+      const measureDecision = async baseSha => {
         const stages = {};
         let ranges;
         const readImpact = async () => {
@@ -235,8 +230,8 @@ export async function reviewCases(mode, root, compiler) {
           return result;
         };
         const decisionStart = performance.now();
-        const decision = await timeGit(stages, async () => decideIncrementalReview({ ...input, ...(native ? {
-          readGitEvidence: () => readSubstrateIncrementalGit({ previousHead: previous, head, base,
+        const { decision, diffs } = await timeGit(stages, async () => decideIncrementalReview({ ...input, baseSha, ...(native ? {
+          readGitEvidence: () => readSubstrateIncrementalGit({ previousHead: previous, head, base: baseSha,
             signal: AbortSignal.timeout(60_000), prepare: async dir => {
               const start = performance.now();
               git(dir, "fetch", "--quiet", "--no-tags", cwd, head);
@@ -244,7 +239,15 @@ export async function reviewCases(mode, root, compiler) {
             } }),
           readCodeImpact: readImpact,
         } : { codeImpact: await readImpact() }) }));
-        const decisionMs = elapsed(decisionStart);
+        return { decision, diffs, stages, ranges, decisionMs: elapsed(decisionStart) };
+      };
+      let first;
+      for (const round of [1, 2]) {
+        const fullStart = performance.now();
+        const full = await decideIncrementalReview({ ...input, config: { ...config, enabled: false } });
+        const fullDecisionMs = elapsed(fullStart);
+        assert.equal(full.kind, "full");
+        const { decision, diffs, stages, ranges, decisionMs } = await measureDecision(base);
         const narrowed = decision.kind === "incremental";
         assert.equal(narrowed, expected === "incremental", name + ": " + decision.reason);
         if (!narrowed) assert(decision.reason.includes(expected), name + ": " + decision.reason);
@@ -292,6 +295,14 @@ export async function reviewCases(mode, root, compiler) {
         if (large && narrowed) {
           stages.lookups = await compareLookups(storage, head, previous, ranges, round);
           if (scenario) assert(stages.lookups.rangeVisits < stages.lookups.lineVisits);
+          stages.diffs = await compareDiffs(cwd, diffs, previous, base, head, round);
+          if (name === "rates-stock-complete") {
+            const shared = await measureDecision(previous);
+            assert.equal(shared.decision.kind, "full");
+            assert(shared.decision.reason.includes("100%"));
+            stages.sameBase = { ...shared.stages, base: previous, decisionMs: shared.decisionMs, reason: shared.decision.reason,
+              diffs: await compareDiffs(cwd, shared.diffs, previous, previous, head, round) };
+          }
         }
         measurements.push({ name, round, fullDecisionMs, fullCheckMs, decisionMs, selectedCheckMs,
           ...(large && narrowed && { stages }) });

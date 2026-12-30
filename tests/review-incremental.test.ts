@@ -314,6 +314,19 @@ describe("§19.6.2 incremental re-review", () => {
     expect(statement).not.toContain("report again, with the same title");
   });
 
+  it("reads a shared previous head and MR base once and still applies the full change ratio", async () => {
+    const { cwd, git, reviewed, head } = repo();
+    const run = vi.fn(async (args: string[]) => git(...args));
+    const result = await decideIncrementalReview({
+      config: enabled, cwd, git: run, baseSha: reviewed,
+      task: { trigger: "MR_UPDATED_REVIEW", headSha: head },
+      previous: { headSha: reviewed, findings: [], streak: 0 },
+      codeImpact: codeImpactSnapshotOf(index, previousIndex),
+    });
+    expect(run.mock.calls.map(([args]) => args[0])).toEqual(["merge-base", "diff"]);
+    expect(result).toMatchObject({ kind: "full", reason: expect.stringContaining("100%") });
+  });
+
   it("builds only missing indexes after Git validation and keeps another builder's published result", async () => {
     const { cwd, git, base, reviewed, head } = repo();
     const store = new CodeIndexStore({ root: path.join(cwd, "indexes") });
