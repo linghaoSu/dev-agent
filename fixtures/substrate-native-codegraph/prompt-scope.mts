@@ -64,6 +64,8 @@ export async function workerInputs(kind: "docker" | "substrate") {
       return 0;
     };
     const readers = questionReaders(45, headSha)(config.botUsername);
+    await store.upsertRunPreference({ scopeKind: "project", scopeRef: String(scope.id) },
+      { perAgent: { codex: { model: "gpt-5.5" } } });
     const worker = await createEnforceWorker(store, config, {
       ensurePersistentContainer: async ({ containerName }) => containerName,
       executePrompt: docker, executePromptInContainer: docker,
