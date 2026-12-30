@@ -461,10 +461,10 @@ describe("TaskQueueAdapter", () => {
     await queue.close();
   });
 
-  it("stops Redis admission immediately and waits for the active worker before disconnecting", async () => {
+  it("stops Redis admission immediately but lets the draining worker hand off a project slot", async () => {
     const dependencies = createQueueDependencies();
     const restoreDependencies = installQueueDependencies(dependencies);
-    const queue = createTaskQueue("redis://localhost:6379");
+    const queue = productionCreateTaskQueue("redis://localhost:6379");
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
     dependencies.workerClose.mockImplementation(() => pending);
@@ -480,11 +480,19 @@ describe("TaskQueueAdapter", () => {
       expect(dependencies.queueClose).not.toHaveBeenCalled();
       expect(dependencies.connection.disconnect).not.toHaveBeenCalled();
       await expect(queue.enqueue("task-late")).rejects.toThrow("Task queue is closed");
+      await expect(queue.enqueue("task-late", { delayMs: 1 })).rejects.toThrow("Task queue is closed");
+      await expect(queue.enqueue("task-late", { recoverPending: true })).rejects.toThrow("Task queue is closed");
       await expect(queue.enqueueReportRetry("report-late", 0)).rejects.toThrow("Task queue is closed");
       expect(dependencies.queueAdd).not.toHaveBeenCalled();
 
+      const handoff = { delayMs: 1, projectSlotHandoff: true } as const;
+      await queue.enqueue("waiting", handoff);
+      expect(dependencies.queueAdd).toHaveBeenCalledWith("process-task", { taskId: "waiting" },
+        expect.objectContaining({ delay: 1, jobId: expect.stringMatching(/^waiting:delay:/) }));
       release();
       await closing;
+      await expect(queue.enqueue("waiting", handoff)).rejects.toThrow("Task queue is closed");
+      expect(dependencies.queueAdd).toHaveBeenCalledOnce();
       await queue.close();
       expect(dependencies.workerClose).toHaveBeenCalledTimes(1);
       expect(dependencies.queueClose).toHaveBeenCalledTimes(1);

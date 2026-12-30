@@ -181,7 +181,7 @@ describe("Worker", () => {
     expect((await store.getTask(active.id))?.status).toBe(exit ? "FAILED" : "COMPLETED");
     expect(executePrompt).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();
-    expect(enqueueTask).toHaveBeenCalledWith(waiting.id, { delayMs: 1 });
+    expect(enqueueTask).toHaveBeenCalledWith(waiting.id, { delayMs: 1, projectSlotHandoff: true });
     const next = (await store.getTask(waiting.id))!;
     expect(next.status).toBe("PENDING");
     expect(Date.parse(next.processAfter!)).toBeLessThanOrEqual(Date.now());
@@ -1238,16 +1238,22 @@ describe("Worker", () => {
     expect(await store.getTask(task.id)).toMatchObject({ status: "PENDING", runOwner: undefined });
   });
 
-  it("drains a Docker runner without cancelling it and restores the unclaimed task on restart", async () => {
+  it("drains a Docker runner without cancelling it, hands off its slot and restores pending tasks on restart", async () => {
     const store = new InMemoryStore();
     const active = await store.createTask(createStatusInput());
+    const waiting = await store.createTask({ ...createStatusInput(), dedupeSuffix: "capacity-waiter" });
     const pending = await store.createTask({ ...createStatusInput(), dedupeSuffix: "pending-during-drain" });
     let finish!: (exit: number) => void;
     const execution = new Promise<number>(resolve => { finish = resolve; });
     const executePrompt = vi.fn(async (_options: { abortSignal: AbortSignal }) => execution);
-    const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner);
+    const enqueueTask = vi.fn(async () => undefined);
+    const worker = await createEnforceWorker(store, { ...createConfig(), taskQueueProjectConcurrency: 1 },
+      { executePrompt } as unknown as DockerAgentRunner, undefined, { enqueueTask });
     const processing = worker.processTask(active.id);
     await vi.waitFor(() => expect(executePrompt).toHaveBeenCalledOnce());
+    await worker.processTask(waiting.id);
+    expect(taskForOperatorApi((await store.getTask(waiting.id))!).waitingReason).toBe("project_capacity");
+    enqueueTask.mockClear();
     let drained = false;
     const stopped = worker.shutdown().then(() => { drained = true; });
     try {
@@ -1255,14 +1261,18 @@ describe("Worker", () => {
       expect(drained).toBe(false);
       expect(executePrompt.mock.calls[0]![0].abortSignal.aborted).toBe(false);
       expect(await store.getTask(pending.id)).toMatchObject({ status: "PENDING" });
+      expect(enqueueTask).not.toHaveBeenCalled();
     } finally {
       finish(0);
       await Promise.all([processing, stopped]);
     }
     expect(await store.getTask(active.id)).toMatchObject({ status: "COMPLETED" });
+    expect(enqueueTask).toHaveBeenCalledOnce();
+    expect(enqueueTask).toHaveBeenCalledWith(waiting.id, { delayMs: 1, projectSlotHandoff: true });
     const enqueue = vi.fn(async () => undefined);
     await reconcileProcessTasks({ store, queue: { enqueue } });
-    expect(enqueue).toHaveBeenCalledOnce();
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(enqueue).toHaveBeenCalledWith(waiting.id, { delayMs: 0, recoverPending: true });
     expect(enqueue).toHaveBeenCalledWith(pending.id, { delayMs: 0, recoverPending: true });
   });
 

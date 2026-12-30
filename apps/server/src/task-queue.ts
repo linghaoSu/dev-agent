@@ -10,6 +10,8 @@ export interface TaskQueueAdapter {
 
 interface ProcessQueueOptions {
   delayMs?: number;
+  /** Wake a persisted capacity waiter when the active worker releases its slot. */
+  projectSlotHandoff?: true;
   recoverPending?: true;
   /** An expired claim with a persisted publication may only reconcile the original push. */
   recoverPublication?: true;
@@ -267,7 +269,7 @@ class BullMqTaskQueue implements TaskQueueAdapter {
   }
 
   async enqueue(taskId: string, options: ProcessQueueOptions = {}): Promise<void> {
-    if (this.closed) {
+    if (this.closed && !(options.projectSlotHandoff && this.worker)) {
       throw new Error("Task queue is closed");
     }
     const delayMs = Math.max(0, options.delayMs ?? 0);
@@ -330,7 +332,12 @@ class BullMqTaskQueue implements TaskQueueAdapter {
   close(): Promise<void> {
     this.closed = true;
     this.closePromise ??= (async () => {
-      await this.worker?.close();
+      // Active jobs can still hand off a slot to another consumer until they settle.
+      try {
+        await this.worker?.close();
+      } finally {
+        this.worker = undefined;
+      }
       await this.queue.close();
       this.connection.disconnect();
     })();

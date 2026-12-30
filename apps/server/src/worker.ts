@@ -299,7 +299,7 @@ export interface WorkerPreparationDependencies {
     | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
-  enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
+  enqueueTask?: TaskQueueAdapter["enqueue"];
   /**
    * The capability modules' review result input hooks and the platform ports handed to them (ports/review-lifecycle.ts,
    * 1.2 M8a). index.ts passes the review view's hooks from the composition root and the process's one set of ports;
@@ -425,7 +425,7 @@ export function createWorkerPreparationDependencies({
     workspaceProvider,
     ...(privateQuestions ? { privateQuestions } : {}),
     skillResolver,
-    enqueueTask: (taskId: string, options?: { delayMs?: number }) => queue.enqueue(taskId, options),
+    enqueueTask: (taskId, options) => queue.enqueue(taskId, options),
     enqueueReportRetry: (taskId: string, delayMs: number) => queue.enqueueReportRetry(taskId, delayMs),
     contextProvider,
     gitlabClient,
@@ -3612,7 +3612,7 @@ export class Worker {
           const next = await this.store.releaseProjectSlot(taskId, runOwner, new Date());
           // A positive delay advances a pending in-memory timer and gives BullMQ
           // a distinct job ID even if the previous delivery has not yet returned.
-          if (next && !this.shuttingDown) await this.preparation.enqueueTask?.(next, { delayMs: 1 });
+          if (next) await this.preparation.enqueueTask?.(next, { delayMs: 1, projectSlotHandoff: true });
         } catch {
           // The saved expiry and the original retry timer survive lost notifications.
           await this.store.addLog(taskId, "system", "Project capacity handoff deferred to reconciliation").catch(() => undefined);
