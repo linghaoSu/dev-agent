@@ -1491,6 +1491,8 @@ export class Worker {
     // Snapshot it before the dispatcher verifies this new command's GitLab refs.
     const prior = task.trigger === "CI_COMMITS" && task.mergeRequest
       ? await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid) : undefined;
+    const projectTools = this.preparation.projectToolRuntime?.forReview(task, runOwner, signal,
+      () => this.taskRedactionSecrets([...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction]));
     const result = await substrateReview!.dispatch(task, runOwner, async verifiedSourceBranch => {
       if (publicAnswerPrompt !== undefined) return publicAnswerPrompt;
       // The dispatcher has verified the pinned MR and project. Only now can
@@ -1562,8 +1564,7 @@ export class Worker {
         ? ["Project instructions omitted for credential safety. Report any checks requiring unavailable credentials as unverified."]
         : [];
       if (visual.warning) warnings.push(visual.warning);
-      warnings.push(...await this.preparation.projectToolRuntime?.prepare(task, runOwner, "substrate", signal,
-        this.taskRedactionSecrets([...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction])) ?? []);
+      warnings.push(...await projectTools?.prepare() ?? []);
       const { prompt, composition, blockTexts } = buildPromptWithComposition(task, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, contextReuse, undefined, warnings, {
         ...(isAgyPatchTask(task, "plan") ? { agyPatchInstructions } : {}),
         promptLanguage, incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
@@ -1615,7 +1616,7 @@ export class Worker {
       return readReviewSkillPackages(skillPackages);
     }, identity && { name: identity.name, email: identity.email }, prepared.viewExplanation, onWorkerWait,
     async (message) => { await this.store.addLog(task.id, "system", message); },
-    (runId, actorUid) => { state.observedRun = observedRun("substrate", task.id, runId, actorUid); });
+    (runId, actorUid) => { state.observedRun = observedRun("substrate", task.id, runId, actorUid); }, projectTools);
     if (result.status === "failed" && result.stage) {
       state.executionFailure = executionFailure(result.stage, result.exitCode, result.finalAnswerFailure);
     }

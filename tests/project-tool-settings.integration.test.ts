@@ -1,8 +1,13 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { GitLabUserAuth, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { createProjectTools, projectToolPolicy } from "../apps/server/src/project-tools.ts";
+import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
+import { createProjectToolCache } from "../apps/server/src/runtime/project-tool-cache.ts";
+import { createProjectToolRuntime } from "../apps/server/src/runtime/project-tool-runtime.ts";
+import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
+import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import type { PrismaClientConstructor } from "../apps/server/src/store-factory.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
@@ -89,6 +94,70 @@ integration("Project tool environments", () => {
       expect(audit[0].detail).toContain("prewarmSha256");
       expect(audit[0].detail).not.toMatch(/install-tools|make deps|\/run\/pull/);
     } finally { await app.close(); }
+  });
+
+  it("recovers server-side settings and consumed commands only for the original review", async () => {
+    const service = createProjectTools({ db, policy, gitlab: { getCiLint: async () => lint } });
+    const owner = { username: "owner", gitlabUserId: 7, email: "owner@example.invalid" };
+    expect(await service.save(42, { revision: null, environments: [go] }, owner)).toBe("saved");
+    const store = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const input = { trigger: "MR_ASSIGNED_REVIEW" as const, agent: "codex" as const, headSha: sha,
+      project: { id: 42, pathWithNamespace: "sample/project" }, payload: { runnerSubstrateReview: true },
+      mergeRequest: { iid: 7, sourceBranch: "topic", targetBranch: "main" } };
+    const { id } = await store.createTask(input);
+    const signal = new AbortController().signal;
+    const run = vi.fn(async () => ({ stdout: "checked", stderr: "", exitCode: 0 }));
+    const backend = {
+      resolve: vi.fn(async () => ({ baseId: "fixture", digest: "sha256:" + "a".repeat(64) })),
+      prepare: async () => ({ id: "fixture", bytes: 5 }), verify: async () => true, remove: vi.fn(),
+      open: async () => ({ run, close: vi.fn() }),
+    };
+    const runtime = createProjectToolRuntime({ store, toolCache: createProjectToolCache(db, undefined),
+      backend: () => backend, settings: service, warn: vi.fn() });
+    const bind = async (taskId: string, runOwner: string) => {
+      const task = await store.updateTask(taskId, { status: "RUNNING", runOwner, runClaimUntil: "2100-01-01T00:00:00.000Z" });
+      const tools = runtime.forReview(task, runOwner, signal, () => []);
+      const staged = await receipts.stagedInput(taskId, runOwner, taskId);
+      await tools.prepare(staged?.projectToolSettings);
+      if (!staged) expect(await receipts.stageInput(taskId, runOwner, taskId, {
+        targetSha: sha, baseSha: "c".repeat(40), targetBranch: "main", projectToolSettings: tools.snapshot(),
+        prompt: "Review", repositoryUrl: "https://git.example.test/sample/project.git",
+      })).toBe(true);
+      return tools.snapshot();
+    };
+    const command = { op: "run", env: "go", argv: ["make", "check"], files: [] };
+    const nonce = randomUUID();
+    try {
+      const original = await bind(id, "first");
+      expect(original?.defaultEnvironment).toBe("go");
+      expect(JSON.stringify(original)).not.toContain(ref.dockerConfigDir);
+      expect((await runtime.run(id, "first", "substrate", command, signal, nonce))?.exitCode).toBe(0);
+      await runtime.close(id, "first");
+      expect(await service.save(42, { revision: (await service.get(42)).revision, environments: [go, helm],
+        defaultEnvironment: "helm" }, owner)).toBe("saved");
+      expect(await bind(id, "replacement")).toEqual(original);
+      expect(await runtime.run(id, "replacement", "substrate", command, signal, nonce)).toBeUndefined();
+      expect(run).toHaveBeenCalledOnce();
+      await runtime.close(id, "replacement");
+      const runs = new PrismaActorRunStore(db);
+      const actor = { atespace: "ci", name: "review", uid: randomUUID() };
+      await runs.reserve({ actor, runId: id, taskId: id, targetSha: sha, planHash: "test", templateVersion: "test",
+        actorTemplate: { atespace: "ci", name: "template" } });
+      await runs.compareAndSet(id, 0, { state: "starting", actorUid: actor.uid });
+      const discovery = await receipts.input(actor, id, () => false);
+      expect(discovery?.supportsProjectTools).toBe(true);
+      expect(discovery).not.toHaveProperty("projectToolSettings");
+      const { payload } = await store.updateTask(id, { status: "COMPLETED" });
+      expect(JSON.stringify([payload, discovery])).not.toMatch(/install-tools|make deps|pullCredentialId|\/run\/pull/);
+      const retry = await store.createTask({ ...input, trigger: "SLASH_REVIEW", payload });
+      expect((await bind(retry.id, "retry"))?.defaultEnvironment).toBe("helm");
+      await runtime.close(retry.id, "retry");
+      await bind(retry.id, "retry-owner");
+      expect((await runtime.run(retry.id, "retry-owner", "substrate", command, signal, nonce))?.exitCode).toBe(0);
+      expect(backend.resolve).toHaveBeenCalledTimes(2);
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally { await runtime.stop(); }
   });
 
   it("enforces platform limits and revocation, and never uses stale CI defaults on a failed lookup", async () => {

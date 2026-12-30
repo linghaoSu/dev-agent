@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { reviewModelFailureMessages } from "@ci-agent/shared";
 import { z } from "zod";
+import { projectToolTaskSettings } from "../../project-tools.ts";
 import { stageBrowserRecording } from "./browser-recording.ts";
 import { parseBrowserBundle, stageBrowserBundle, type BrowserBundle } from "./browser-artifacts.ts";
 import { reviewSkillPackages } from "./review-skills.ts";
@@ -46,6 +47,7 @@ const reviewInput = z.object({
   }).strict().optional(),
   browserArtifactsVersion: z.literal(1).optional(),
   projectEnvironmentRevision: z.string().uuid().optional(),
+  projectToolSettings: projectToolTaskSettings.optional(),
   reviewMode: z.literal("updated").optional(),
   commitsRebase: z.literal(true).optional(),
   sourceBranch: z.string().min(1).max(255).optional(),
@@ -178,7 +180,7 @@ export const substrateGitCandidateReceipt = z.object({
 export type SubstrateGitCandidateReceipt = z.infer<typeof substrateGitCandidateReceipt>;
 
 export type SubstrateReviewInput = z.infer<typeof reviewInput>;
-export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan" | "directActorId" | "directNoteId"> & {
+export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan" | "directActorId" | "directNoteId" | "projectToolSettings"> & {
   runId: string; actorUid: string; supportsReviewActivity?: true; supportsLiveReviewActivity?: true;
   supportsProjectTools?: true;
   approvedPlan?: Pick<NonNullable<SubstrateReviewInput["approvedPlan"]>, "artifactId" | "planHash">;
@@ -645,9 +647,10 @@ export class SubstrateReviewReceipts {
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
     `);
     if (!row) return undefined;
-    const { approvedPlan, directActorId: _actor, directNoteId: _note, ...input } = row.input;
+    const { approvedPlan, directActorId: _actor, directNoteId: _note, projectToolSettings, ...input } = row.input;
     return { ...input, runId: row.runId, actorUid: actor.uid,
-      ...(toolsEnabled?.(row.taskId, row.runOwner) && { supportsProjectTools: true as const }),
+      // The Manager can discover its input while a replacement Worker is still binding the new owner.
+      ...(toolsEnabled && (projectToolSettings || toolsEnabled(row.taskId, row.runOwner)) && { supportsProjectTools: true as const }),
       ...(row.activity ? { supportsReviewActivity: true as const, supportsLiveReviewActivity: true as const } : {}),
       ...(approvedPlan ? { approvedPlan: { artifactId: approvedPlan.artifactId, planHash: approvedPlan.planHash } } : {}) };
   }
