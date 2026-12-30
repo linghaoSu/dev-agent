@@ -11,7 +11,8 @@ import { credentialAuditToStoreInput, credentialUsedAuditRecord } from "../apps/
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { registerCodexApiKeyGateway, registerSubstrateCodexGateway, SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from "../apps/server/src/http/gateway-proxy.ts";
 import { createProviderAssembly } from "../apps/server/src/http/provider-assembly.ts";
-import { modelRequestEvidence, modelRequestSummary, type ModelRequestReceipt } from "../apps/server/src/model-request.ts";
+import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
+import { modelRequestEvidence, modelRequestSummary, usageTaskRef, type ModelRequestReceipt } from "../apps/server/src/model-request.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { mergeProviderResolvedPayload } from "../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
@@ -609,14 +610,30 @@ integration("Native credential ownership in PostgreSQL", () => {
         type: "response." + status, response: { id: "resp_" + status, status, model,
           usage: output === null ? null : { input_tokens: 8, output_tokens: output } },
       })}\n\n`;
-      let wire = "";
+      const guests = process.env.METER_GUEST_IMAGE
+        ? await (await import("../fixtures/metering/guests.mts")).meteringGuests(gateway, backend) : undefined;
+      const partial = frame("in_progress", 1) + frame("in_progress", 3).repeat(2) +
+        'data: {"type":"response.output_text.delta","delta":"partial-answer"}\n\n';
+      const replies = [partial, frame("failed", 4).repeat(2), responseStream("answer", model), frame("incomplete", null)];
+      let upstreamCancelled = false;
       const common = {
-        modelUpstream: { fetch: async () => new Response(wire, { headers: { "content-type": "text/event-stream" } }) },
+        modelUpstream: { fetch: async () => {
+          const body = replies.shift();
+          if (!body) throw Error("Unexpected model attempt");
+          const bytes = new TextEncoder().encode(body);
+          return new Response(new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let i = 0; i < bytes.length; i += 37) controller.enqueue(bytes.slice(i, i + 37));
+              if (!guests || body !== partial) controller.close();
+            },
+            cancel() { upstreamCancelled = true; },
+          }), { headers: { "content-type": "text/event-stream" } });
+        } },
         recordModelRequest: (receipt: ModelRequestReceipt) => store.recordModelRequest(receipt),
       };
       if (native) {
         await registerSubstrateCodexGateway(gateway, { ...common, authorize: authorizeSubstrateCodexModel({
-          project, store, receipts, verify: async token => reviewActor(token),
+          project, store, receipts, verify: guests?.verify ?? (async token => reviewActor(token)),
           getAuthorization: async () => authorization,
           recordUsage: (binding, usage) => writeReviewModelUsage(first, { ...binding, project: binding.project ?? project }, usage),
         }) });
@@ -624,6 +641,7 @@ integration("Native credential ownership in PostgreSQL", () => {
         await registerCodexApiKeyGateway(gateway, { ...common, store, config: { credentialsRoot: root },
           taskTokens: tokens, getNativeCodexOAuth: async () => authorization });
       }
+      await guests?.listen();
       const shanghaiDay = () => new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
       const from = shanghaiDay();
       const triggerActor = { gitlabUserId: 8, username: "bob" };
@@ -656,8 +674,7 @@ integration("Native credential ownership in PostgreSQL", () => {
         }
         await store.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
         const token = native ? randomUUID() : (await tokens.issue({ taskId: task.id, credentialId })).token;
-        if (native) {
-          const identity = reviewActor(token);
+        const bind = async (identity: ReturnType<typeof reviewActor>) => {
           expect(await receipts.stageInput(task.id, "owner", task.id, {
             targetSha: headSha, baseSha: headSha, targetBranch: mergeRequest.targetBranch, prompt: "Fixture review",
             repositoryUrl: "https://git.example.test/example/project.git",
@@ -669,37 +686,51 @@ integration("Native credential ownership in PostgreSQL", () => {
           expect(await runs.compareAndSet(task.id, 0, { state: "running", actorUid: identity.uid })).toBeDefined();
           const { publicKey } = generateKeyPairSync("ed25519");
           expect(await receipts.bindManagerKey(task.id, identity, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
-        }
+        };
         const used = credentialAuditToStoreInput(credentialUsedAuditRecord({ task, agent: "codex", credential }));
         await store.createAuditEvent(used);
         await store.createAuditEvent(used);
         const url = native ? SUBSTRATE_CODEX_GATEWAY_BASE_PATH + "/responses" : "/proxy/openai/" + credentialId + "/v1/responses";
-        const post = async (body: string) => {
-          wire = body;
-          const response = await gateway.inject({ method: "POST", url, headers: { authorization: "Bearer " + token },
-            payload: { model, input: "fixture", store: false, stream: true } });
-          expect(response.statusCode).toBe(200);
-          expect(response.body).toBe(body);
+        const cancel = async () => {
+          expect(await cancelTaskIfActive(task.id, store, undefined, undefined, undefined, undefined, {
+            revokeProxyTaskTokens: async taskId => { await tokens.revoke({ taskId }); },
+          })).toBe(true);
         };
-        if (!approvalActor) {
-          await post(frame("in_progress", 1) + frame("in_progress", 3).repeat(2));
-          await store.updateTaskIfStatus(task.id, "RUNNING", { status: "CANCELLED", completedAt: new Date().toISOString() });
+        let usage;
+        if (guests) {
+          usage = await guests.run(url, model, token, approvalActor ? "retry" : "cancel", bind, cancel);
+          if (!approvalActor) await vi.waitFor(async () => {
+            expect(upstreamCancelled).toBe(true);
+            expect(await reader.listTaskUsageSamples(project.id, task.id)).toMatchObject([{ totalTokens: 11 }]);
+          }, { timeout: 5000 });
         } else {
-          await post(frame("failed", 4).repeat(2));
-          await post(responseStream("answer", model));
-          if (!native) await store.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", thread_id: task.id,
-            usage: { input_tokens: 10, output_tokens: 5, cached_input_tokens: 0 } }));
-          await post(frame("incomplete", null));
+          if (native) await bind(reviewActor(token));
+          for (const body of replies.slice(0, approvalActor ? 3 : 1)) {
+            const response = await gateway.inject({ method: "POST", url, headers: { authorization: "Bearer " + token },
+              payload: { model, input: "fixture", store: false, stream: true } });
+            expect(response.statusCode).toBe(200);
+            expect(response.body).toBe(body);
+          }
+          if (!approvalActor) await cancel();
+          else usage = { input_tokens: 10, output_tokens: 5 };
+        }
+        if (approvalActor) {
+          if (!native) await store.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", thread_id: task.id, usage }));
           await store.updateTask(task.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
         }
-        const requests = await reader.listAuditEvents({ taskId: task.id, actions: ["model_request"] });
-        const evidence = modelRequestEvidence(task, requests);
+        const attempts = await owner.app.inject({ url: `/api/token-usage/tasks/${usageTaskRef(task)}?taskId=${task.id}`, headers: owner.headers });
+        expect(attempts.statusCode).toBe(200);
+        const summary = attempts.json();
+        expect(summary).toMatchObject({ status: approvalActor ? "COMPLETED" : "CANCELLED", retryCount: 0 });
+        const evidence: ReturnType<typeof modelRequestEvidence> = summary.requests;
         expect(evidence.every(row => row.gateway === (native ? "substrate_actor" : "task_token"))).toBe(true);
-        expect(evidence.map(row => [row.outcome, row.totalTokens]).sort()).toEqual(approvalActor
+        const outcomes = evidence.map(row => [row.outcome, row.totalTokens]).sort();
+        expect(outcomes).toEqual(approvalActor
           ? [["processed", 12], ["processed", 15], ["usage_missing", null]] : [["processed", 11]]);
         const totalTokens = approvalActor ? 27 : 11;
-        expected.push({ taskId: task.id, actor, totalTokens });
+        expected.push({ taskId: task.id, actor, totalTokens, outcomes, status: summary.status });
       }
+      expect(replies).toEqual([]);
       expect(await reader.listAuditEvents({ credentialId, actions: ["credential_used"] })).toHaveLength(4);
       const events = await reader.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z", { credentialId });
       expect(events.map(row => row.totalTokens).sort()).toEqual([11, 12, 15]);
@@ -720,8 +751,12 @@ integration("Native credential ownership in PostgreSQL", () => {
         expect(detail.statusCode).toBe(200);
         expect(detail.json().tokenUsage.total.totalTokens).toBe(totalTokens);
       }
+      const dashboard = await owner.app.inject({ url: `/api/token-usage?projectId=${project.id}&from=${from}&to=${to}`, headers: owner.headers });
+      expect(dashboard.json().period.total).toMatchObject({ inputTokens: 26, outputTokens: 12, totalTokens: 38 });
+      await guests?.save({ upstreamCancelled, tasks: expected, ledger: events.map(e => e.totalTokens), credential: report.totalTokens,
+        unallocated: report.unallocatedTaskCount, project: dashboard.json().period.total, gatewayRetries: 0, clientRetries: 1 });
     } finally { await Promise.all([gateway.close(), owner.cleanup()]); }
-  });
+  }, process.env.METER_GUEST_IMAGE ? 300_000 : 15_000);
 
   it("does not replay an exchange when the response may have been lost", async () => {
     const store = new PrismaTaskStore(first);
