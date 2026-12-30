@@ -15,12 +15,26 @@ const guest = join(dir, "guest");
 const git = (...args) => execFileSync("git", args, { cwd: seed, encoding: "utf8", env: { ...process.env,
   GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
 } }).trim();
+const commit = (file, message) => git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", message, "--", file);
 const card = join(seed, "src/Card.vue");
 writeFileSync(card, readFileSync(card, "utf8").replace("return label();", "return label().trim();"));
-git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Trim the label", "--", "src/Card.vue");
+commit("src/Card.vue", "Trim the label");
 assert.equal(git("diff", "--name-only", "HEAD^", "HEAD"), "src/Card.vue");
-for (const [side, ref] of [["base", "HEAD^"], ["head", "HEAD"]]) {
-  git("archive", "--output", join(guest, side + ".tar"), ref);
+const head = git("rev-parse", "HEAD");
+// A valid lockfile-only revision keeps the package versions and archive sources constant.
+git("switch", "-qc", "lock-variant", "HEAD^");
+const lock = join(seed, "pnpm-lock.yaml");
+writeFileSync(lock, readFileSync(lock, "utf8") + "\n# lockfile-only revision\n");
+commit("pnpm-lock.yaml", "Update lockfile only");
+git("restore", "--source", head, "--", "src/Card.vue");
+commit("src/Card.vue", "Trim the label");
+git("switch", "-q", "--detach", head);
+for (const side of ["", "^"]) {
+  assert.equal(git("diff", "--name-only", "HEAD" + side, "lock-variant" + side), "pnpm-lock.yaml");
+  for (const ref of ["HEAD", "lock-variant"]) {
+    const sha = git("rev-parse", ref + side);
+    git("archive", "--output", join(guest, sha + ".tar"), sha);
+  }
 }
 
 // Record only public package archives from one frozen install. The guests have
@@ -38,7 +52,7 @@ const mirror = createServer(async (req, res) => {
 });
 const source = join(dir, "prefetch");
 mkdirSync(source);
-execFileSync("tar", ["-xf", join(guest, "head.tar"), "-C", source]);
+execFileSync("tar", ["-xf", join(guest, head + ".tar"), "-C", source]);
 await once(mirror.listen(0, "127.0.0.1"), "listening");
 try {
   await promisify(execFile)("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile",

@@ -19,10 +19,15 @@ COPY *.tar /fixture/
 COPY packages/ /fixture/packages/
 ENTRYPOINT ["node", "/fixture/guest.mjs"]
 DOCKERFILE
-  pnpm exec tsx "$fixture/verify.mts" docker vue-definition:current
+  docker build --network none --provenance=false -t vue-definition:variant -f - "$dir/guest" <<'DOCKERFILE'
+FROM vue-definition:current
+COPY guest.mjs /fixture/image-revision.mjs
+DOCKERFILE
+  pnpm exec tsx "$fixture/verify.mts" docker vue-definition:current vue-definition:variant
 else
   [[ "$1" == substrate ]]
   source fixtures/substrate-project-tools/cluster.sh
-  image=$(publish_fixture_image vue-definition:current vue-definition)
-  with_fixture_cluster pnpm exec tsx "$fixture/verify.mts" substrate "$image"
+  image=$(publish_fixture_image vue-definition:current dev-agent-substrate-vue-hover-durable)
+  variant=$(publish_fixture_image vue-definition:variant dev-agent-substrate-vue-hover-durable)
+  with_fixture_cluster pnpm exec tsx "$fixture/verify.mts" substrate "$image" "$variant"
 fi
