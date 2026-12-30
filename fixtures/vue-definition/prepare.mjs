@@ -1,0 +1,51 @@
+// Reuse the locked Vue workspace, not the preinstalled trees used for caller parity.
+import "../substrate-reference-index/prepare.mjs";
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const dir = process.argv[2];
+const seed = join(dir, "seed");
+const guest = join(dir, "guest");
+const git = (...args) => execFileSync("git", args, { cwd: seed, encoding: "utf8", env: { ...process.env,
+  GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
+} }).trim();
+const card = join(seed, "src/Card.vue");
+writeFileSync(card, readFileSync(card, "utf8").replace("return label();", "return label().trim();"));
+git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Trim the label", "--", "src/Card.vue");
+assert.equal(git("diff", "--name-only", "HEAD^", "HEAD"), "src/Card.vue");
+for (const [side, ref] of [["base", "HEAD^"], ["head", "HEAD"]]) {
+  git("archive", "--output", join(guest, side + ".tar"), ref);
+}
+
+// Record only public package archives from one frozen install. The guests have
+// no network egress or pre-populated store. pnpm checks the lock on every install.
+const archives = join(guest, "packages");
+mkdirSync(archives);
+const mirror = createServer(async (req, res) => {
+  const path = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
+  assert.match(path, /^\/[\w@./+-]+\.tgz$/);
+  const download = await fetch("https://registry.npmjs.org" + path);
+  if (!download.ok) return res.writeHead(download.status).end();
+  const bytes = Buffer.from(await download.arrayBuffer());
+  writeFileSync(join(archives, createHash("sha256").update(path).digest("hex")), bytes);
+  res.end(bytes);
+});
+const source = join(dir, "prefetch");
+mkdirSync(source);
+execFileSync("tar", ["-xf", join(guest, "head.tar"), "-C", source]);
+await once(mirror.listen(0, "127.0.0.1"), "listening");
+try {
+  await promisify(execFile)("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile",
+    "--store-dir", join(dir, "prefetch-store"), "--config.registry=http://127.0.0.1:" + mirror.address().port + "/"],
+  { cwd: source, timeout: 120_000 });
+  assert.ok(readdirSync(archives).length, "no package archives recorded");
+} finally {
+  mirror.close();
+  mirror.closeAllConnections();
+}
