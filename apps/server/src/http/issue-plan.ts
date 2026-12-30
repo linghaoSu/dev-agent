@@ -71,15 +71,17 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     }
   };
 
+  const latest = await input.store.getLatestIssuePlanArtifact(project.id, issue.iid);
+  const sourcePlanTask = latest ? await input.store.getTask(latest.taskId) : undefined;
+  const readOnly = sourcePlanTask && isAgyIssuePlan(sourcePlanTask);
   if (input.command.action === "status") {
-    const latest = await input.store.getLatestIssuePlanArtifact(project.id, issue.iid);
     await writeCommandNote(latest
       ? [
           "### CI Agent 计划状态",
           "",
           `- 计划哈希: \`${latest.planHash}\``,
-          `- 审批状态: \`${latest.approvalStatus}\``,
-          isPlanAnnotationPending(latest) ? "- 批注链接: 生成中" : `- 批注链接: ${planReviewUrl(latest, input.config.publicBaseUrl)}`,
+          readOnly ? "- AGY 只读计划，不支持修订或批准实施。" : `- 审批状态: \`${latest.approvalStatus}\``,
+          !readOnly && (isPlanAnnotationPending(latest) ? "- 批注链接: 生成中" : `- 批注链接: ${planReviewUrl(latest, input.config.publicBaseUrl)}`),
           `- 归档链接: ${buildPlanArchiveUrl(input.config.publicBaseUrl, latest.id)}`,
           latest.implementationTaskId ? `- 实现任务: \`${latest.implementationTaskId}\`` : undefined,
           latest.draftMergeRequestWebUrl ? `- Draft MR: ${latest.draftMergeRequestWebUrl}` : undefined,
@@ -88,7 +90,6 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     return recordAction({ status: "reported" }, latest);
   }
 
-  const latest = await input.store.getLatestIssuePlanArtifact(project.id, issue.iid);
   const expected = input.expectedPendingPlan;
   if (expected && !matchesPendingPlanVersion(latest, expected)) return { status: "ignored", reason: "stale_plan" };
   if (input.expectedArtifactId && latest?.id !== input.expectedArtifactId) {
@@ -99,8 +100,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     return recordAction({ status: "ignored", reason: "stale_plan" }, selected ?? latest);
   }
 
-  const sourcePlanTask = latest ? await input.store.getTask(latest.taskId) : undefined;
-  if (sourcePlanTask && isAgyIssuePlan(sourcePlanTask)) {
+  if (readOnly) {
     const message = "AGY 首份 Issue 计划仅供查看，不能修订或批准实施。";
     await writeCommandNote(message);
     return recordAction({ status: "blocked", reason: "read_only_issue_plan", message }, latest);
@@ -499,6 +499,8 @@ export async function queueInitialIssuePlan(input: TaskCreationDeps & {
 
   const latest = await input.store.getLatestIssuePlanArtifact(project.id, issue.iid);
   if (latest) {
+    const source = await input.store.getTask(latest.taskId);
+    const readOnly = source && isAgyIssuePlan(source);
     await writeIssuePlanCommandNote(
       input.gitlabClient,
       project.id,
@@ -506,8 +508,9 @@ export async function queueInitialIssuePlan(input: TaskCreationDeps & {
       [
         "### CI Agent 计划生成已跳过",
         "",
-        `${command ? "" : "命中自动计划 label，但"}当前 issue 已有计划 \`${latest.planHash}\`，审批状态为 \`${latest.approvalStatus}\`。`,
-        "请使用 `/plan status` 查看详情。",
+        readOnly ? `当前 Issue 已有 AGY 只读计划 \`${latest.planHash}\`。`
+          : `${command ? "" : "命中自动计划 label，但"}当前 issue 已有计划 \`${latest.planHash}\`，审批状态为 \`${latest.approvalStatus}\`。`,
+        readOnly ? "请使用 `/plan status` 查看详情。" : "请使用 `/plan status` 查看详情，或使用 `/plan revise ...` 主动修订。",
       ].join("\n"),
     );
     return {

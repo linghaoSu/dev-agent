@@ -180,7 +180,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
           assert.equal(selected.stderr, "[project-run] go cat exit=0\n");
           const version = await invoke("--env", "go-main", "--fallback", environment, "--", "go", "version");
           assert.match(version.stdout, /^go version go/);
-          assert.equal(version.stderr, "[project-run] go go exit=0\n");
+          assert.equal(version.stderr, "[project-run] go go version exit=0\n");
           await assert.rejects(invoke("--env", "helm-main", "--fallback", "helm-alt", "--", "helm", "lint", "chart"), {
             code: 125, stderr: /未验证 .*helm-main、helm-alt 准备或初始化失败/,
           });

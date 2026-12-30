@@ -26,6 +26,7 @@ const reasons = new Set([
   "webhook_secret_required", "missing_plan", "stale_plan", "annotation_pending", "no_plan_implementation",
   "active_plan_task", "active_implementation_task", "active_plan_or_write_task", "active_issue_context_task",
   "plan_agent_mismatch", "mr_plan_agent_unsupported", "invalid_implementation_source", "missing_head_sha",
+  "issue_only", "issue_closed", "plan_artifact_exists", "read_only_issue_plan",
   "audit_failed", "enqueue_failed", "native_review_head_unavailable", "active_session_agent_mismatch",
   "ask_note_unverified", "ask_note_already_used", "session_note_rate_limited", "unsupported_session_target",
   "no_active_session", "no_resumable_context", "oauth_session_owner_required", "gitlab_webhook_auth_required",

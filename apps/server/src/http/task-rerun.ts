@@ -463,9 +463,12 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     if (input.options?.agent && input.options.agent !== sourceTask.agent) {
       return { statusCode: 409, body: { error: "AGY 只读规划重试需沿用原 Agent。" } };
     }
-    if (await store.getLatestIssuePlanArtifact(sourceTask.project.id, sourceTask.issue.iid)) {
+    if (await store.getLatestIssuePlanArtifact(sourceTask.project.id, sourceTask.issue.iid) ||
+      await store.getIssuePlanArtifactForTask(sourceTask.id)) {
       return { statusCode: 409, body: { error: "此 Issue 已有计划，请先查看原计划。" } };
     }
+    const active = (await store.listActiveIssuePlanTasks(sourceTask.project.id, sourceTask.issue.iid)).find(task => !isAgyIssuePlan(task));
+    if (active) return { statusCode: 409, body: { error: "其他计划任务正在处理此 Issue。", taskId: active.id } };
   }
   const preview = sourceTask.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && isRecord(sourceTask.payload)
     ? sourceTask.payload["fixPreviewRetry"] ?? sourceTask.payload["fixPreview"] : undefined;
@@ -1046,7 +1049,7 @@ export async function issueTaskContext(
   options?: { finishedOnly?: boolean },
 ): Promise<PlanRevisionContext | undefined> {
   const task = await store.getLatestIssueContextTask(projectId, issueIid, options);
-  return task ? taskPlanContext(store, task, false) : undefined;
+  return task && !isAgyIssuePlan(task) ? taskPlanContext(store, task, false) : undefined;
 }
 
 export function contextAfterClearMarker(

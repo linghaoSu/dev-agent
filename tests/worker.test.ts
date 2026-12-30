@@ -212,20 +212,28 @@ describe("Worker", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it.each(["docker", "substrate", "key"] as const)("runs an explicit read-only AGY Issue plan with an account (%s)", async backend => {
+  it.each(["docker", "substrate", "reclaimed", "key"] as const)("runs an explicit read-only AGY Issue plan with an account (%s)", async backend => {
     const root = await mkdtemp(path.join(tmpdir(), "agy-issue-"));
     try {
       const agent = "addon-agy";
       const headSha = "b".repeat(40);
       const store = new InMemoryStore();
       const issue = { iid: 7, title: "Plan CSV export" };
+      const native = backend === "substrate" || backend === "reclaimed";
       const credentialId = await seedEnforceCredential(store, { agent, method: backend === "key" ? "apikey" : "oauth",
         addonLoginMethod: backend === "key" ? undefined : "interactive" });
-      await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
+      const binding = await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
       await writeCredentialMaterial(path.join(root, credentialId), agent, backend === "key" ? "apiKey" : "json",
         backend === "key" ? "synthetic-key" : JSON.stringify({ agyOAuth: "fixture-account" }));
       const task = await store.createTask({ ...createStatusInput(), agent, issue, trigger: "ISSUE_ASSIGNED_PLAN",
         command: { kind: "issue-plan", agent, instruction: "Check delimiters" }, payload: { providerRequest: { agent } } });
+      if (backend === "reclaimed") {
+        await store.updateTask(task.id, { status: "RUNNING", workerPhase: "EXECUTING", headSha,
+          runOwner: "expired-worker", runClaimUntil: new Date(0).toISOString(),
+          payload: { providerRequest: { agent }, runnerSubstrateReview: true, substrateIssueBranch: "main",
+            providerResolved: { actual: "custom", gateway: "agy-native-oauth", model: "agy-default", credentialId,
+              addonBindingId: binding.id } } });
+      }
       const markdown = "# Issue Plan\n\nVerify CSV export against the fixture data.";
       const dispatch = vi.fn<SubstrateReviewDispatcher["dispatch"]>(async () => ({ status: "planned", targetSha: headSha, markdown }));
       const executePrompt = vi.fn(async (_options: unknown, events: RunnerEvents) => {
@@ -239,7 +247,7 @@ describe("Worker", () => {
           login: ["apikey", "interactive"], image: "example.org/agy@sha256:" + "a".repeat(64),
           substrateGeminiImage: "example.org/agy-review@sha256:" + "b".repeat(64) }],
       }, { executePrompt, checkAuth: vi.fn(async () => 0) } as unknown as DockerAgentRunner, undefined, {
-        substrateReview: backend === "substrate" ? {
+        substrateReview: native ? {
           supports: () => true, requiresPlan: () => true, modelProviderFor: () => "gemini-apikey", dispatch,
           resolveIssueHead: async () => ({ targetBranch: "main", targetSha: headSha }),
         } : undefined,
@@ -259,7 +267,7 @@ describe("Worker", () => {
       await worker.processTask(task.id);
       const saved = (await store.getTask(task.id))!;
       const plan = await store.getIssuePlanArtifactForTask(task.id);
-      expect(dispatch).toHaveBeenCalledTimes(backend === "substrate" ? 1 : 0);
+      expect(dispatch).toHaveBeenCalledTimes(native ? 1 : 0);
       expect(executePrompt).toHaveBeenCalledTimes(backend === "docker" ? 1 : 0);
       if (backend === "key") {
         expect(saved.errorMessage).toContain("Google");
@@ -268,7 +276,7 @@ describe("Worker", () => {
       }
       expect(saved.status, saved.errorMessage).toBe("COMPLETED");
       expect(providerResolvedFromTask(saved)?.credentialId).toBe(credentialId);
-      expect(isPinnedSubstrateReview(saved)).toBe(backend === "substrate");
+      expect(isPinnedSubstrateReview(saved)).toBe(native);
       if (backend === "docker") {
         expect(executePrompt.mock.calls[0]![0]).toMatchObject({ workspaceReadOnly: true, env: { DEV_AGENT_AGY_ISSUE_PLAN: "1" } });
       } else {

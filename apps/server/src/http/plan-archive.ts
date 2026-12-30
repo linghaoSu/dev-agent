@@ -11,6 +11,7 @@ import { decodeHTMLAttribute } from "entities";
 import { buildLocalPlannotatorProxyUrl } from "../local-plannotator.ts";
 import { taskConsoleUrl } from "../reporter.ts";
 import { planHash, planReviewUrl } from "../plan-artifacts.ts";
+import { isAgyIssuePlan } from "../coding-agent-addons.ts";
 import type { AppConfig } from "../config.ts";
 import type { IssuePlanAction, IssuePlanArtifact, MergeRequestPlanAction, MergeRequestPlanArtifact, PlanArtifactStore, TaskStore } from "../store.ts";
 import type { FastifyReply } from "fastify";
@@ -342,6 +343,7 @@ export function renderPlanArchivePage(input: PlanArchiveDisplay & {
   scriptNonce: string;
 }): string {
   const artifact = input.artifact;
+  const readOnly = isAgyIssuePlan(input.task);
   const implementation = artifact.implementationTaskId;
   const implementationUrl = implementation && isMergeRequestPlanArtifact(artifact)
     ? taskConsoleUrl(input.publicBaseUrl, implementation) : undefined;
@@ -427,7 +429,7 @@ export function renderPlanArchivePage(input: PlanArchiveDisplay & {
       <div class="muted">${escapeHtml(input.task.project.pathWithNamespace)} ${isMergeRequestPlanArtifact(artifact) ? "merge request" : "issue"} ${escapeHtml(targetTitle)}</div>
     </header>
     <main>
-      ${input.localAnnotationUnavailable
+      ${readOnly ? '<section class="banner">AGY 只读计划 · Read-only plan. You can view or archive this plan. It cannot be revised, approved, or implemented.</section>' : input.localAnnotationUnavailable
         ? '<section class="banner">Interactive annotation is unavailable. The archived plan is shown below.</section>'
         : ""}
       <section>
@@ -435,18 +437,19 @@ export function renderPlanArchivePage(input: PlanArchiveDisplay & {
         <dl>
           <dt>Artifact</dt><dd><code>${escapeHtml(artifact.id)}</code></dd>
           <dt>Plan hash</dt><dd><code>${escapeHtml(artifact.planHash)}</code></dd>
-          <dt>Approval</dt><dd><code>${escapeHtml(artifact.approvalStatus)}</code></dd>
+          ${readOnly ? `<dt>Status</dt><dd>${artifact.approvalStatus === "SUPERSEDED" ? "Archived" : "Read-only"}</dd>`
+            : `<dt>Approval</dt><dd><code>${escapeHtml(artifact.approvalStatus)}</code></dd>`}
           <dt>Created</dt><dd>${escapeHtml(artifact.createdAt)}</dd>
           <dt>Archive</dt><dd><a href="${escapeHtml(input.archiveUrl)}">${escapeHtml(input.archiveUrl)}</a></dd>
-          <dt>Review</dt><dd>${reviewUrl ? `<a href="${escapeHtml(reviewUrl)}">${escapeHtml(reviewUrl)}</a>`
+          ${readOnly ? "" : `<dt>Review</dt><dd>${reviewUrl ? `<a href="${escapeHtml(reviewUrl)}">${escapeHtml(reviewUrl)}</a>`
             : input.localAnnotationUnavailable ? "Unavailable" : "generating"}</dd>
           <dt>Implementation</dt><dd>${implementationUrl && implementation
             ? `<a href="${escapeHtml(implementationUrl)}">${escapeHtml(implementation)}</a>`
             : implementation ? `<code>${escapeHtml(implementation)}</code>` : "not queued"}</dd>
-          ${isMergeRequestPlanArtifact(artifact) ? "" : `<dt>Draft MR</dt><dd>${artifact.draftMergeRequestWebUrl ? `<a href="${escapeHtml(artifact.draftMergeRequestWebUrl)}">${escapeHtml(artifact.draftMergeRequestWebUrl)}</a>` : "not created"}</dd>`}
+          ${isMergeRequestPlanArtifact(artifact) ? "" : `<dt>Draft MR</dt><dd>${artifact.draftMergeRequestWebUrl ? `<a href="${escapeHtml(artifact.draftMergeRequestWebUrl)}">${escapeHtml(artifact.draftMergeRequestWebUrl)}</a>` : "not created"}</dd>`}`}
         </dl>
       </section>
-      <section>
+      ${readOnly ? "" : `<section>
         <h2>Actions</h2>
         <textarea id="feedback" placeholder="Feedback for a revised plan"></textarea>
         <div class="actions">
@@ -454,7 +457,7 @@ export function renderPlanArchivePage(input: PlanArchiveDisplay & {
           <button id="approve" class="secondary" type="button" ${canApprove ? "" : "disabled"}>Approve Plan</button>
           <span id="result" class="muted" role="status"></span>
         </div>
-      </section>
+      </section>`}
       <section>
         <h2>History</h2>
         ${actionRows}
@@ -467,7 +470,7 @@ export function renderPlanArchivePage(input: PlanArchiveDisplay & {
     </main>
     <script nonce="${escapeHtml(input.scriptNonce)}">
       ${input.continued ? CLEAR_PLAN_WAIT : ""}
-      const result = document.getElementById("result");
+      ${readOnly ? "" : `const result = document.getElementById("result");
       const feedback = document.getElementById("feedback");
       async function submitAction(body) {
         result.textContent = "Submitting...";
@@ -491,7 +494,7 @@ export function renderPlanArchivePage(input: PlanArchiveDisplay & {
       });
       document.getElementById("approve").addEventListener("click", () => {
         submitAction({ action: "approve" });
-      });
+      });`}
     </script>
   </body>
 </html>`;

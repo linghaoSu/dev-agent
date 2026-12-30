@@ -1038,6 +1038,20 @@ describe("GitLabReporter", () => {
     expect(note).not.toContain("/plan approve");
   });
 
+  it("links the read-only AGY Issue plan without offering annotation or approval", () => {
+    const note = formatGitLabTaskNote({
+      task: baseTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent: "addon-agy", mergeRequest: undefined,
+        issue: { iid: 7, title: "Plan rollout" }, command: { kind: "issue-plan", agent: "addon-agy" } }),
+      status: "COMPLETED",
+      title: "CI Agent task completed",
+      logs: [agentLog("system", "Plan archive ready: https://bot.example/web/plans/first; annotation: https://example.test/review (plan hash abc123)", 0)],
+      taskUrl: "https://bot.example/tasks/task-1",
+    });
+    expect(note).toContain("AGY 只读计划");
+    expect(note).toContain("https://bot.example/web/plans/first");
+    expect(note).not.toMatch(/\/plan approve|批注链接|example\.test\/review/);
+  });
+
   it.each(["MR_FIX_PLAN", "MR_FIX_PLAN_REVISED"] as const)(
     "includes the approval next step for completed %s artifacts",
     (trigger) => {

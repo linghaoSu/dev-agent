@@ -27,7 +27,7 @@ import type { SessionManager } from "../apps/server/src/session.ts";
 import { createTaskLaunchGate, type LaunchIntent, type PreflightResult, type TaskLaunchGate } from "../apps/server/src/task-launch-request.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
-import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
+import { issueTaskContext, rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import { formatNoResumableSessionOpenNote } from "../apps/server/src/http/slash-commands.ts";
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../apps/server/src/review-question/public-task.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
@@ -4024,7 +4024,8 @@ describe("webhook async preparation", () => {
       if (dispatcher) expect(dispatcher.supportsScope(task)).toBe(true);
       const duplicate = { status: "duplicate", taskId: first.taskId };
       expect(await send(issuePlanNotePayload(note))).toMatchObject(duplicate);
-      await store.updateTask(task.id, { status: "FAILED", completedAt: new Date().toISOString() });
+      await store.updateTask(task.id, { status: "FAILED", completedAt: new Date().toISOString(),
+        ...(dispatcher && { payload: payloadWithSubstrateReview(task.payload) }) });
       expect(await send(issuePlanNotePayload(note))).toMatchObject(duplicate);
       expect(queue.enqueue).toHaveBeenCalledTimes(1);
       const sourceTask = (await store.getTask(task.id))!;
@@ -4035,18 +4036,37 @@ describe("webhook async preparation", () => {
       const again = (await store.getTask(String(retried.body.taskId)))!;
       expect(again.command).toEqual(task.command);
       expect(again.payload).toMatchObject({ providerRequest: { agent } });
+      expect(again.agent).toBe(agent);
       if (dispatcher) expect(dispatcher.supportsScope(again)).toBe(true);
       await store.updateTask(again.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
-      await store.createIssuePlanArtifact({ taskId: again.id, projectId: 123, issueIid: 7,
+      const artifact = await store.createIssuePlanArtifact({ taskId: again.id, projectId: 123, issueIid: 7,
         planHash: "plan-hash", sourcePath: "/synthetic/plan.md", sourceTokenHash: "fixture",
         publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/review" });
       expect(await send(issuePlanNotePayload(note))).toMatchObject({ status: "ignored", reason: "plan_artifact_exists" });
       expect(await send(issuePlanNotePayload("/plan status"))).toMatchObject({ status: "reported" });
+      expect(gitlabClient.createIssueNote).toHaveBeenLastCalledWith(expect.objectContaining({
+        body: expect.stringContaining("AGY 只读计划"),
+      }));
       gitlabClient.getProjectMemberAccessLevel.mockResolvedValue(30);
       for (const action of ["revise update", "approve"]) {
         expect(await send(issuePlanNotePayload("/plan " + action))).toMatchObject({ status: "blocked", reason: "read_only_issue_plan" });
       }
       expect((await retry()).statusCode).toBe(409);
+      const archive = "/web/plans/" + artifact.id;
+      const details = async () => (await app.inject({ method: "GET", url: "/api/tasks/" + again.id })).json();
+      expect((await app.inject({ method: "GET", url: "/api/approvals" })).json()).toEqual({ approvals: [] });
+      expect(await details()).toMatchObject({ readOnlyPlan: {
+        archiveUrl: config.publicBaseUrl + archive, id: artifact.id, archived: false, canArchive: true,
+      } });
+      const page = await app.inject({ method: "GET", url: archive });
+      expect(page.body).toContain("AGY 只读计划");
+      expect(page.body).not.toMatch(/Approve Plan|Send Feedback|id="approve"|id="revise"|PENDING|example\.test\/review/);
+      expect((await app.inject({ method: "POST", url: archive + "/actions", payload: { action: "approve" } })).statusCode).toBe(409);
+      expect((await app.inject({ method: "POST", url: "/api/approvals/" + artifact.id + "/archive" })).statusCode).toBe(204);
+      expect(await details()).toMatchObject({ readOnlyPlan: { archiveUrl: config.publicBaseUrl + archive, archived: true, canArchive: false } });
+      expect(await issueTaskContext(store, 123, 7)).toBeUndefined();
+      const other = await store.createTask(createIssuePlanTaskInput());
+      expect(await retry()).toMatchObject({ statusCode: 409, body: { taskId: other.id } });
       expect(queue.enqueue).toHaveBeenCalledTimes(2);
       expect(await store.getRunPreference(project)).toEqual(previous);
     } finally {

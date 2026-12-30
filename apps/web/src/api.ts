@@ -179,6 +179,7 @@ export interface CodexSubagentThread {
 }
 
 export interface TaskDetail {
+  readOnlyPlan?: { id: string; archiveUrl: string; archived: boolean; canArchive: boolean };
   queueWait?: QueueWaitAdvice;
   substrateVisualVerification?: "off" | "unmatched" | "enabled" | "unavailable" | "settings-error";
   substrateVisualVerificationTrigger?: keyof VisualRules;

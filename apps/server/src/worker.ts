@@ -1057,8 +1057,12 @@ export class Worker {
     // The adapter declaration may have changed while the task was queued.
     const refusal = addonOperationRefusal(this.config, runningTask.agent, runningTask.trigger, admitted.substrateReview ? "substrate" : "docker", runningTask.project, runningTask.command);
     if (refusal) throw new Error(refusal);
-    if (isAgyIssuePlan(runningTask) && (credentialScopeOutcome?.kind !== "allowed" || credentialScopeOutcome.resolution.method !== "oauth")) {
-      throw new Error("AGY 只读 Issue 规划需要绑定已验证的 Google 交互登录凭证。");
+    if (isAgyIssuePlan(runningTask)) {
+      // A reclaimed native run revalidates its saved binding in pinSubstrateReviewModel.
+      const interactive = task.status === "RUNNING" && admitted.substrateReview
+        ? providerResolvedFromTask(runningTask)?.gateway === "agy-native-oauth"
+        : credentialScopeOutcome?.kind === "allowed" && credentialScopeOutcome.resolution.method === "oauth";
+      if (!interactive) throw new Error("AGY 只读 Issue 规划需要绑定已验证的 Google 交互登录凭证。");
     }
     if (!admitted.substrateReview && runningTask.agent === "addon-agy" &&
         (runningTask.trigger === "SLASH_REVIEW" || runningTask.trigger === "MR_ASSIGNED_REVIEW")) {
@@ -5032,7 +5036,7 @@ export class Worker {
   private async publishIssuePlanArtifact(task: Task): Promise<void> {
     const executable = this.config.plannotatorExecutable;
     const readOnly = isAgyIssuePlan(task);
-    if (!task.issue || (!executable && !readOnly)) {
+    if (!task.issue) {
       return;
     }
     // Task recovery may resume after publication: keep the original link.

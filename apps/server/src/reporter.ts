@@ -1,4 +1,5 @@
 import { approvedMrPlanReference } from "./plan-artifacts.ts";
+import { isAgyIssuePlan } from "./coding-agent-addons.ts";
 import { buildPlanArchiveUrl } from "./worker-support/misc.ts";
 import { isPublicMergeRequestAsk, savedRunnerRoute } from "./runner-route.ts";
 import { publicMrQuestionFromTask } from "./review-question/public-task.ts";
@@ -1460,7 +1461,8 @@ export function formatGitLabTaskNote(input: {
       buildPlanArchiveUrl(input.taskUrl, approved.artifactId) + ")" : "",
     planArtifactLinks.planHash ? `- 计划哈希: \`${planArtifactLinks.planHash}\`` : "",
     planArtifactLinks.archiveUrl ? `- 计划归档: ${planArtifactLinks.archiveUrl}` : "",
-    planArtifactLinks.annotationUrl ? `- 批注链接: ${planArtifactLinks.annotationUrl}` : "",
+    isAgyIssuePlan(input.task) ? "- AGY 只读计划，不支持修订或批准实施。"
+      : planArtifactLinks.annotationUrl ? `- 批注链接: ${planArtifactLinks.annotationUrl}` : "",
     planApprovalHint,
     retryApprovalHint,
     nativeResumeWarning,

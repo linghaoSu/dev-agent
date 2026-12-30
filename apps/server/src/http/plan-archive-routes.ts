@@ -8,6 +8,7 @@ import type { SlashCommand } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
 import type { PendingPlanVersion } from "../store.ts";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
+import { isAgyIssuePlan } from "../coding-agent-addons.ts";
 import { hashArtifactAccessToken } from "../plan-artifacts.ts";
 import { type IssuePlanActionResult, type PlanArchiveActionBody, getPlanArtifactForSourceToken, isMergeRequestPlanArtifact, loadPlanArchiveContext, parsePlanArchiveActionBody, renderPlanArchiveReply, syntheticPlanActionPayload } from "./plan-archive.ts";
 import { handleIssuePlanCommand } from "./issue-plan.ts";
@@ -53,6 +54,9 @@ export function registerPlanArchiveRoutes(fastify: FastifyInstance, {
     if (userAuth.enabled && (!operator ||
       !(await userAuth.hasProjectAccess(operator, context.task.project.id, DEVELOPER_ACCESS)))) {
       return { ok: false, statusCode: 404, error: "Plan artifact not found" };
+    }
+    if (isAgyIssuePlan(context.task)) {
+      return { ok: false, statusCode: 409, error: "AGY 只读计划不支持修订或批准实施。" };
     }
     const isMergeRequestPlan = isMergeRequestPlanArtifact(context.artifact);
     if (!(await isCurrentPlanArtifact(store, context.artifact))) {
@@ -160,6 +164,7 @@ export function registerPlanArchiveRoutes(fastify: FastifyInstance, {
       if (!context || !(await hasProjectAccess(request, context.task.project.id, minimumAccessLevel))) {
         return reply.code(404).send({ error: "Plan artifact not found" });
       }
+      if (isAgyIssuePlan(context.task)) return renderPlanArchiveReply(reply, store, config, artifactId);
       if (planActors?.project.id === context.task.project.id) {
         const operator = oauthUserFromRequest(request);
         if (!operator || planActors.project.pathWithNamespace !== context.task.project.pathWithNamespace ||
@@ -208,7 +213,7 @@ export function registerApprovalRoutes(fastify: FastifyInstance, {
     const user = oauthUserFromRequest(request);
     const visible = await filterByProjectAccess(
       request,
-      await store.listPendingPlanArtifacts(),
+      (await store.listPendingPlanArtifacts()).filter(item => !isAgyIssuePlan(item.task)),
       (item) => item.task.project.id,
       REPORTER_ACCESS,
     );

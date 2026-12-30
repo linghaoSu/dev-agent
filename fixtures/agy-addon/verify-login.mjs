@@ -35,18 +35,25 @@ const server = createServer({
 });
 
 async function run(action) {
-  const child = spawn("/usr/local/bin/dev-agent-addon", ["auth", action], {
+  const login = action === "login";
+  const adapter = "/usr/local/bin/dev-agent-addon";
+  const child = spawn(login ? "script" : adapter, login ? ["-qe", "/dev/null", "-c", adapter + " auth login"] : ["auth", action], {
     env: { ...process.env, DEV_AGENT_AUTH_DIR: dir }, timeout: 40_000,
   });
   let output = "";
+  let submitted = false;
   for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => {
     output += chunk;
+    if (login && !submitted && output.includes("https://accounts.google.com/")) {
+      submitted = true;
+      child.stdin.write("fixture-code\n");
+    }
     if (!child.stdin.writableEnded && output.includes("Enter plan number")) child.stdin.end("1\n");
   });
-  if (action === "login") child.stdin.write("fixture-code\n");
-  else child.stdin.end();
+  if (!login) child.stdin.end();
   const [code] = await once(child, "close");
-  assert.doesNotMatch(output, /fixture-(access|refresh)/);
+  assert.equal(submitted, login, "the authorization link reached the terminal");
+  assert.ok(!/fixture-(access|refresh|code)/.test(output), "terminal must not echo the authorization code or tokens");
   return code;
 }
 

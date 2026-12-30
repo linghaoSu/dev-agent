@@ -1,5 +1,6 @@
 #!/usr/local/bin/node
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -54,6 +55,11 @@ if (planning) {
   assert.equal(args.filter(value => value === "--mode").length, 1);
   assert(!args.includes("accept-edits"));
   assert(!args.includes("agy-default"));
+  if (process.env.CI_AGENT_AGY_OAUTH === "1" && existsSync(".git")) {
+    // Use the supervisor's exported safe.directory as the actual native planner.
+    assert.equal(process.getuid(), 1000);
+    assert.match(execFileSync("git", ["rev-parse", "--verify", "HEAD"], { encoding: "utf8" }).trim(), /^[a-f0-9]{40}$/);
+  }
   // One process per isolated home and one input frame per planning process.
   writeFileSync(join(process.env.HOME, ".fixture-plan-started"), "", { flag: "wx" });
   assert.equal(input.trim().split("\n").length, 1);
