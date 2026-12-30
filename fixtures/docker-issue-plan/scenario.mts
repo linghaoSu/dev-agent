@@ -51,6 +51,7 @@ import type { Task, TaskStatus } from "../../packages/shared/src/types.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
+import { verifyNextBrowserClaims } from "../../tests/helpers/issue-preview/project-switch.ts";
 import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
 import { IMPLEMENTATION_FILE_NAME, ISSUE_PLAN_WORKSPACE_OBSERVATION } from "../../tests/e2e/fixtures/fake-agent/scenarios.mjs";
 import { startIssueGitLab } from "./gitlab.mts";
@@ -453,6 +454,7 @@ async function waitForTask(taskId: string, note: string, status: TaskStatus) {
       if (response.statusCode === 200) {
         assert.equal(response.headers["content-type"], "image/jpeg");
         assert.equal(response.rawPayload.subarray(0, 2).toString("hex"), "ffd8");
+        if (dockerReview) await store.updateProjectSettings(task.project.id, { reviewVisualVerification: false });
         const ownerDetail = await app.inject({ url: `/api/tasks/${taskId}`, headers: { ...viewerHeaders, cookie: ownerCookie } });
         assert.equal(ownerDetail.statusCode, 200);
         assert.deepEqual({
@@ -921,6 +923,7 @@ async function verifyDockerReview() {
   const png = await app.inject({ url: opened.screenshotUrl, headers });
   assert.equal(png.statusCode, 200);
   assert.equal(png.rawPayload.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  await verifyNextBrowserClaims(store, taskId, "docker");
   await closeMergeRequest(git.head);
   console.log("Docker MR review verified the pinned checkout, private preview, task PNG and browser shutdown");
 }
