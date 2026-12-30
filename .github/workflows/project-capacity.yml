@@ -11,12 +11,18 @@ on:
       - 'fixtures/docker-workspace/session-lifecycle.mts'
       - 'fixtures/docker-workspace/interactive-child.mjs'
   workflow_dispatch:
+    inputs:
+      route_choice:
+        description: Compare project backend choices with two simultaneous guests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   admission:
+    if: ${{ !inputs.route_choice }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     services: &queue-services
@@ -144,10 +150,10 @@ jobs:
           hack/create-kind-cluster.sh
           go run ./cmd/ate-setup --kind deploy ate-system
           go run ./cmd/ate-setup --kind deploy demo counter
-      - name: Verify admission, cancellation, handoff and replay in both sandboxes
+      - name: Verify paired Worker dispatch and receipts in both sandboxes
         timeout-minutes: 15
         env: *queue-env
-        run: bash fixtures/project-capacity/exercise.sh
+        run: ROUTE_CHOICE=${{ inputs.route_choice }} bash fixtures/project-capacity/exercise.sh
       - name: Remove temporary identity, cluster and registry
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate

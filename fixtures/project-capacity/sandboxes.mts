@@ -10,15 +10,16 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { PrismaActorRunStore } from "../../apps/server/src/runtime/substrate/actor-run-store.ts";
-import { SubstrateActorService } from "../../apps/server/src/runtime/substrate/actor-service.ts";
+import { SubstrateActorService, type ActorRunPlan } from "../../apps/server/src/runtime/substrate/actor-service.ts";
 import { SubstrateControlClient } from "../../packages/runner/src/substrate/control.ts";
 import type { GuestResult } from "./workload.ts";
 
 export const limits = { cpuMillicores: "500", memoryBytes: "536870912" };
 type Work = { taskId: string; rounds: number; output: GuestResult };
+export type WorkKind = "ask" | "review" | "plan" | "implement" | "terminal";
 type Endpoint = { port: number; target?: string; router?: https.Agent };
 
-async function guest({ port, router, target }: Endpoint, taskId: string, kind: "ask" | "review") {
+async function guest({ port, router, target }: Endpoint, taskId: string, kind: WorkKind) {
   const deadline = AbortSignal.timeout(45_000);
   async function call(path: string): Promise<Work> {
     const request = router ? https.request : http.request;
@@ -69,7 +70,7 @@ async function guest({ port, router, target }: Endpoint, taskId: string, kind: "
   }
   const first = await call("/start/" + taskId + "/" + kind);
   assert.equal(first.taskId, taskId);
-  assert.equal("markdown" in first.output, kind === "ask");
+  assert.equal("markdown" in first.output, kind !== "review");
   return async (cancel: boolean) => {
     const result = await call(cancel ? "/progress" : "/finish");
     assert.equal(result.taskId, taskId);
@@ -85,7 +86,7 @@ const docker = async (...args: string[]) => (await exec("docker", args, { timeou
 export async function sandboxes(backend: "docker" | "substrate", db: PrismaClient, image: string) {
   assert.match(image, /^localhost:5001\/fixture\/capacity@sha256:[a-f0-9]{64}$/);
   if (backend === "docker") return {
-    async open(taskId: string, kind: "ask" | "review", _head: string) {
+    async open(taskId: string, kind: WorkKind, _head: string) {
       const uid = await docker("run", "--detach", "--pull=never", "--label", "capacity-run=" + process.env.GITHUB_RUN_ID,
         "--cpus=0.5", "--memory=512m", "--memory-swap=512m", "-p", "127.0.0.1::80", image);
       const remove = async () => {
@@ -132,9 +133,9 @@ export async function sandboxes(backend: "docker" | "substrate", db: PrismaClien
     assert.equal(live?.containers[0]?.image, image);
   } catch (error) { await close(); throw error; }
   return {
-    close,
-    async open(taskId: string, kind: "ask" | "review", targetSha: string) {
-      const plan = { taskId, runId: randomUUID(), targetSha, rules: [], atespace: template.atespace,
+    close, template,
+    async open(taskId: string, kind: WorkKind, targetSha: string, launch?: ActorRunPlan, checkOwner?: () => Promise<void>) {
+      const plan = launch ?? { taskId, runId: randomUUID(), targetSha, rules: [], atespace: template.atespace,
         actorTemplate: template, templateVersion: image.split("@sha256:")[1]! };
       const remove = async () => {
         const signal = AbortSignal.timeout(60_000);
@@ -145,10 +146,10 @@ export async function sandboxes(backend: "docker" | "substrate", db: PrismaClien
       };
       try {
         const signal = AbortSignal.timeout(90_000);
-        let run = await actors.start(plan, signal);
+        let run = await actors.start(plan, signal, checkOwner);
         while (run.progress.state === "starting") {
           await sleep(250, undefined, { signal });
-          run = await actors.start(plan, signal);
+          run = await actors.start(plan, signal, checkOwner);
         }
         assert.equal(run.progress.state, "running");
         const actor = await control.getActor(run.actor, signal);
