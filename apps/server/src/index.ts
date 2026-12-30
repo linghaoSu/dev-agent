@@ -507,6 +507,7 @@ const app = await createServerApp({
   codexGatewayHistory,
   projectEnvironment,
   projectTestEgressDb: prisma,
+  testEgressRequests: reviewIntake?.testEgressRequests,
   isGlabActorLive: async (taskId: string, actorUid: string) => {
     const active = await prisma.substrateActorRun.findFirst({
       where: { taskId, actorUid, state: { in: ["starting", "running"] } },

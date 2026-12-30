@@ -2,11 +2,14 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, RouteShorthandOptio
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import type { AppConfig } from "../config.ts";
 import { parseTestEgressOrigins, readProjectTestEgress, type ProjectTestEgressDb } from "../project-test-egress.ts";
+import { testEgressDecision, type TestEgressRequests } from "../runtime/substrate/test-egress-requests.ts";
+import { REPORTER_ACCESS } from "./route-access.ts";
 import { MAINTAINER_ACCESS } from "./gitlab-project-connect.ts";
 import { oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 
 interface Dependencies {
   db?: ProjectTestEgressDb;
+  requests?: TestEgressRequests;
   userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel">;
   config: Pick<AppConfig, "gitlabUrl" | "publicBaseUrl">;
   isSystemManager(request: FastifyRequest): boolean;
@@ -45,12 +48,21 @@ export function registerProjectTestEgressRoutes(fastify: FastifyInstance, deps: 
     reply.header("cache-control", "no-store");
     const user = userAuth.enabled ? oauthUserFromRequest(request) : undefined;
     if (!user) return reply.code(401).send({ error: "GitLab authentication required" });
-    const raw = (request.params as { projectId: string }).projectId;
+    const { projectId: raw, taskId, requestId } = request.params as { projectId: string; taskId?: string; requestId?: string };
     const projectId = Number(raw);
     if (!/^[1-9][0-9]*$/.test(raw) || projectId > 2_147_483_647) return invalid(reply);
     const level = await userAuth.projectAccessLevel(user, projectId).catch(() => "unavailable" as const);
     if (level === "unavailable" || !db) return unavailable(reply);
-    const canWrite = deps.isSystemManager(request);
+    const canWrite = level >= MAINTAINER_ACCESS && deps.isSystemManager(request);
+    if (taskId && deps.requests) {
+      if (level < REPORTER_ACCESS) return reply.code(403).send({ error: "Insufficient project access" });
+      const actor = { projectId, taskId, userId: user.id, canWriteProject: canWrite };
+      if (request.method !== "POST") return reply.send({ requests: await deps.requests.list(actor) });
+      const body = testEgressDecision.safeParse(request.body);
+      if (!requestId || !body.success) return invalid(reply);
+      const result = await deps.requests.decide(actor, requestId, body.data.decision);
+      return typeof result === "number" ? reply.code(result).send() : reply.send(result);
+    }
     if (level < MAINTAINER_ACCESS || (request.method === "PUT" && !canWrite)) {
       return reply.code(403).send({ error: "Insufficient project test egress access" });
     }
@@ -90,4 +102,9 @@ export function registerProjectTestEgressRoutes(fastify: FastifyInstance, deps: 
   }
   fastify.get(path, options, handle);
   fastify.put(path, options, handle);
+  if (deps.requests) {
+    const requests = "/api/projects/:projectId/tasks/:taskId/test-egress-requests";
+    fastify.get(requests, options, handle);
+    fastify.post(requests + "/:requestId/decision", options, handle);
+  }
 }

@@ -58,6 +58,7 @@ import { SubstrateReviewReceipts, substrateViewRoundRunId, type SubstrateReviewR
 import { SubstrateViewDiffReceipts } from "../apps/server/src/runtime/substrate/view-diff-receipt.ts";
 import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
 import { createNativePlaywrightPreview } from "../apps/server/src/runtime/substrate/browser-preview.ts";
+import { createTestEgressRequests } from "../apps/server/src/runtime/substrate/test-egress-requests.ts";
 import { nativePreviewNonceHeader } from "../apps/server/src/runtime/substrate/browser-preview-intake.ts";
 import { registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier } from "../apps/server/src/runtime/substrate/review-intake.ts";
 import { registerSubstrateAgyOAuth } from "../apps/server/src/runtime/substrate/agy-oauth-intake.ts";
@@ -2389,8 +2390,9 @@ async function prepareIssueStage(browser: boolean) {
 }
 
 describePrisma("Substrate signed MR preview", () => {
-  async function setup(head?: string, runningActor?: { uid: string; atespace: string; name: string }) {
-    const db = await freshPrismaClient();
+  async function setup(head?: string, runningActor?: { uid: string; atespace: string; name: string },
+    secondProjectDb?: PrismaClientForTest) {
+    const db = secondProjectDb ?? await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const root = await mkdtemp(path.join(tmpdir(), "mr-live-preview-"));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
@@ -2401,8 +2403,8 @@ describePrisma("Substrate signed MR preview", () => {
       providerResolved: { actual: "custom", gateway: "codex-native-oauth", model: "fixture", credentialId: "synthetic" } };
     const task = await tasks.createTask({ trigger: "MR_UPDATED_REVIEW", agent: "codex", headSha: targetSha,
       mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
-      project: { id: 1, pathWithNamespace: "sample/project" },
-      ...(runningActor && { triggerActor: { gitlabUserId: 7, username: "requester" } }),
+      project: secondProjectDb ? { id: 2, pathWithNamespace: "sample/second" } : { id: 1, pathWithNamespace: "sample/project" },
+      ...(runningActor && { triggerActor: secondProjectDb ? { gitlabUserId: 8, username: "manager" } : { gitlabUserId: 7, username: "requester" } }),
       payload: head ? { runnerSubstrateReview: true, providerResolved: payload.providerResolved } : payload });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
     if (head) {
@@ -2426,10 +2428,12 @@ describePrisma("Substrate signed MR preview", () => {
     await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha, planHash: "test", templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "review-template" } });
     await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
-    return { db, tasks, task, receipts, actor, root, payload };
+    const requests = createTestEgressRequests(db, receipts, { project: task.project, reserved: ["control.example.invalid"] });
+    return { db, tasks, task, receipts, actor, root, payload, requests };
   }
 
-  function requestConsole(db: PrismaClientForTest, store: PrismaTaskStore) {
+  type PreviewFixture = Awaited<ReturnType<typeof setup>>;
+  function requestConsole({ db, tasks: store, requests }: PreviewFixture) {
     const app = Fastify();
     onTestFinished(() => app.close());
     const origin = "https://console.example.invalid";
@@ -2446,7 +2450,7 @@ describePrisma("Substrate signed MR preview", () => {
     };
     const { isSystemManager } = createRouteAccess({ config, store, userAuth: { ...userAuth, hasProjectAccess: async () => true } });
     registerRequestGuards(app, { userAuth, config, isReaderPost: () => false });
-    registerProjectTestEgressRoutes(app, { db, config, userAuth, isSystemManager });
+    registerProjectTestEgressRoutes(app, { db, config, userAuth, isSystemManager, requests });
     return (task: Task, user = 7) => {
       const url = "/api/projects/" + task.project.id + "/tasks/" + task.id + "/test-egress-requests";
       const headers = { origin, "x-user": String(user) };
@@ -2459,15 +2463,15 @@ describePrisma("Substrate signed MR preview", () => {
   }
 
   const blocked = "https://blocked.example.invalid";
-  async function denialSignal({ task, receipts, actor }: Awaited<ReturnType<typeof setup>>) {
+  async function denialSignal({ task, receipts, actor, requests }: PreviewFixture) {
     const manager = generateKeyPairSync("ed25519");
     expect(await receipts.bindManagerKey(task.id, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
-    const preview = createNativePlaywrightPreview((id, identity) => receipts.browserPreviewBinding(id, identity, [task.project]));
+    const preview = createNativePlaywrightPreview((id, identity) => receipts.browserPreviewBinding(id, identity, [task.project]), requests.record);
     const nonce = await preview.nonceFor(task.id, actor);
     const domain = Buffer.from(`ci-agent.substrate.review.browser-preview.v1\n${task.id}\n${actor.uid}\n`);
-    return async (sequence: number, origins = [blocked]) => {
+    return async (sequence: number, origins = [blocked], newRound = false) => {
       const rawBody = Buffer.from(JSON.stringify({ kind: "test-api-denials", policy: "preview-masked-v1",
-        sequence, nonce, targetSha: task.headSha, origins }));
+        sequence, nonce: newRound ? await preview.nonceFor(task.id, actor) : nonce, targetSha: task.headSha, origins }));
       const signature = sign(null, Buffer.concat([domain, createHash("sha256").update(rawBody).digest()]),
         manager.privateKey).toString("base64url");
       return preview.receive(task.id, actor, { rawBody, signature }, async () => true);
@@ -2476,13 +2480,93 @@ describePrisma("Substrate signed MR preview", () => {
 
   it("merges a repeated test API access request for the current requester", async () => {
     const fixture = await setup(undefined, { atespace: "ci", name: "actor-one", uid: randomUUID() });
-    const { db, tasks, task } = fixture;
+    const { db, task } = fixture;
     const send = await denialSignal(fixture);
+    const owner = requestConsole(fixture)(task);
+    expect(await send(1, [blocked + "/private?param=example"])).toBe(400);
+    expect((await owner.list()).json().requests).toEqual([]);
     expect(await send(1)).toBe(204);
-    expect(await send(2)).toBe(204);
-    const response = await requestConsole(db, tasks)(task).list();
+    expect(await send(2, [blocked, "https://control.example.invalid"])).toBe(204);
+    const response = await owner.list();
     expect(response.statusCode).toBe(200);
     expect(response.json().requests).toEqual([expect.objectContaining({ origin: blocked, status: "pending", requesterId: 7 })]);
+    const [first] = response.json().requests;
+    expect(Date.parse(first.expiresAt) - Date.parse(first.createdAt)).toBe(600_000);
+    expect((await owner.decide(first.id, "project")).statusCode).toBe(403);
+    expect((await owner.decide(first.id, "personal")).json()).toMatchObject({ decision: "personal", decidedBy: 7,
+      projectId: 1, status: "pending_application" });
+    expect(await send(3)).toBe(204);
+    expect((await owner.decide(first.id, "deny")).statusCode).toBe(409);
+    const reopened = await freshPrismaClient({ truncate: false });
+    const persisted = createTestEgressRequests(reopened, new SubstrateReviewReceipts(reopened), { project: task.project, reserved: [] });
+    expect(await persisted.list({ taskId: task.id, projectId: 1, userId: 7, canWriteProject: false }))
+      .toEqual([expect.objectContaining({ id: first.id, decision: "personal", status: "pending_application" })]);
+    expect(await db.projectTestEgress.count()).toBe(0);
+  });
+
+  it("keeps the same test API access request target separate across people and projects", async () => {
+    const first = await setup(undefined, { atespace: "ci", name: "actor-one", uid: randomUUID() });
+    const second = await setup(undefined, { atespace: "ci", name: "actor-two", uid: randomUUID() }, first.db);
+    for (const fixture of [first, second]) expect(await (await denialSignal(fixture))(1)).toBe(204);
+    const projectOne = requestConsole(first);
+    const projectTwo = requestConsole(second);
+    const manager = projectOne(first.task, 8);
+    const owner = projectTwo(second.task, 8);
+    const [a] = (await manager.list()).json().requests;
+    const [b] = (await owner.list()).json().requests;
+    expect([a.origin, a.projectId, a.requesterId, b.origin, b.projectId, b.requesterId]).toEqual([blocked, 1, 7, blocked, 2, 8]);
+    expect((await projectTwo(second.task).list()).json().requests).toEqual([]);
+    expect((await projectTwo(second.task).decide(b.id, "task")).statusCode).toBe(404);
+    expect((await projectOne(second.task, 8).decide(a.id, "project")).statusCode).toBe(404);
+    expect((await owner.decide(a.id, "personal")).statusCode).toBe(404);
+    expect((await owner.decide(b.id, "project")).statusCode).toBe(403);
+    for (const choice of ["deny", "task", "personal"]) expect((await manager.decide(a.id, choice)).statusCode).toBe(403);
+    expect((await manager.decide(a.id, "project")).json()).toMatchObject({ id: a.id, decision: "project", decidedBy: 8,
+      requesterId: 7, projectId: 1, status: "pending_application" });
+    expect((await owner.decide(b.id, "task")).json()).toMatchObject({ id: b.id, decision: "task", status: "pending_application" });
+    await second.tasks.updateTask(second.task.id, { status: "COMPLETED" });
+    expect((await owner.list()).json().requests[0].status).toBe("expired");
+    expect(await first.db.projectTestEgress.count()).toBe(0);
+  });
+
+  it("keeps a refused test API access request closed across retries and rejects stale cards after replacement", async () => {
+    const fixture = await setup(undefined, { atespace: "ci", name: "actor-one", uid: randomUUID() });
+    const { task, db } = fixture;
+    const send = await denialSignal(fixture);
+    const owner = requestConsole(fixture)(task);
+    expect(await send(1, [blocked, blocked + ":8443"])).toBe(204);
+    const records = (await owner.list()).json().requests;
+    const denied = records.find((row: { origin: string }) => row.origin === blocked);
+    const old = records.find((row: { origin: string }) => row.origin !== blocked);
+    expect((await owner.decide(denied.id, "deny")).json()).toMatchObject({ decision: "deny", status: "denied" });
+    expect(await send(2)).toBe(204);
+    expect((await owner.list()).json().requests).toHaveLength(2);
+    expect((await owner.decide(denied.id, "task")).statusCode).toBe(409);
+    await db.task.update({ where: { id: task.id }, data: { runOwner: "replacement", generation: 2 } });
+    expect(await send(3)).toBe(409);
+    expect(await send(1, [old.origin], true)).toBe(204);
+    expect((await owner.decide(old.id, "personal")).statusCode).toBe(409);
+    const next = (await owner.list()).json().requests;
+    expect(next).toContainEqual(expect.objectContaining({ id: old.id, status: "expired" }));
+    expect(next).toContainEqual(expect.objectContaining({ id: expect.not.stringMatching(old.id), origin: old.origin, status: "pending" }));
+  });
+
+  it.each(["CANCELLED", "COMPLETED", "timeout", "lease"] as const)("expires a pending test API access request on %s", async reason => {
+    const fixture = await setup(undefined, { atespace: "ci", name: "actor-one", uid: randomUUID() });
+    const { db, tasks, task } = fixture;
+    const send = await denialSignal(fixture);
+    const owner = requestConsole(fixture)(task);
+    expect(await send(1)).toBe(204);
+    const [row] = (await owner.list()).json().requests;
+    if (reason === "timeout") {
+      await db.$executeRawUnsafe('UPDATE "TestEgressRequest" SET "createdAt" = now() - interval \'11 minutes\' WHERE id = $1', row.id);
+      expect(await send(2)).toBe(204);
+    } else if (reason === "lease") {
+      await db.task.update({ where: { id: task.id }, data: { runClaimUntil: new Date(0) } });
+    } else await tasks.updateTask(task.id, { status: reason });
+    expect((await owner.decide(row.id, "project")).statusCode).toBe(403);
+    expect((await owner.decide(row.id, "task")).statusCode).toBe(409);
+    expect((await owner.list()).json().requests).toEqual([expect.objectContaining({ id: row.id, status: "expired", decision: null })]);
   });
 
   it.runIf(process.env.GITHUB_ACTIONS && process.env.PREVIEW_PAIR_DIR)(
@@ -2492,7 +2576,9 @@ describePrisma("Substrate signed MR preview", () => {
     const receive = (name: string) => vi.waitFor(async () => JSON.parse(await readFile(path.join(directory, name), "utf8")),
       { timeout: 240_000, interval: 500 });
     const { actor: live, manager } = await receive("identity.json");
-    const { db, tasks, task, receipts, actor } = await setup(undefined, live);
+    const fixture = await setup(undefined, live);
+    const { db, tasks, task, receipts, actor, requests } = fixture;
+    const consoleFor = requestConsole(fixture);
     const other = await tasks.createTask({ trigger: "MR_UPDATED_REVIEW", agent: "codex", project: task.project,
       triggerActor: task.triggerActor, headSha: task.headSha, mergeRequest: { ...task.mergeRequest!, iid: 18 }, payload: {} });
     await tasks.updateTask(other.id, { status: "RUNNING", runOwner: "docker", runClaimUntil: "2100-01-01T00:00:00Z" });
@@ -2509,7 +2595,7 @@ describePrisma("Substrate signed MR preview", () => {
       projectId: other.project.id, gitlabUserId: other.triggerActor?.gitlabUserId }));
 
     const { headers, verify } = await signedReviewActor(actor);
-    const preview = createNativePlaywrightPreview((id, identity) => receipts.browserPreviewBinding(id, identity, [task.project]));
+    const preview = createNativePlaywrightPreview((id, identity) => receipts.browserPreviewBinding(id, identity, [task.project]), requests.record);
     const receiver = Fastify();
     registerSubstrateReviewIntake(receiver, receipts, verify, preview);
     onTestFinished(() => receiver.close());
@@ -2530,6 +2616,25 @@ describePrisma("Substrate signed MR preview", () => {
       gitlabUserId: 7, origins: ["https://blocked.example.invalid"] });
     expect(await preview.testApiDenials({ ...lease, taskId: other.id, runOwner: "docker" })).toBeUndefined();
     expect(await tasks.getLogs(task.id)).toEqual([]);
+    const dockerRequests = (await consoleFor(other).list()).json().requests;
+    expect(dockerRequests).toEqual([]);
+    const owner = consoleFor(task);
+    const pending = (await owner.list()).json().requests;
+    expect(pending).toEqual([expect.objectContaining({ taskId: task.id, projectId: 1, requesterId: 7,
+      origin: blocked, status: "pending", decision: null })]);
+    const id = pending[0].id;
+    const responses = await Promise.all([owner.decide(id, "personal"), consoleFor(task, 8).decide(id, "project")]);
+    const codes = responses.map(response => response.statusCode).sort();
+    expect(codes).toEqual([200, 409]);
+    const winner = responses.find(response => response.statusCode === 200)!.json();
+    expect(winner).toMatchObject({ id, status: "pending_application", decidedBy: winner.decision === "project" ? 8 : 7 });
+    expect((await owner.list()).json().requests).toEqual([winner]);
+    expect((await consoleFor(task, 8).list()).json().requests).toEqual([winner]);
+    const rules = await db.projectTestEgress.count();
+    expect(rules).toBe(0);
+    await writeFile(path.join(out, "test-egress-requests.json"), JSON.stringify({ dockerRequests: dockerRequests.length,
+      substrateRequests: pending.length, projectId: winner.projectId, requesterId: winner.requesterId, origin: winner.origin,
+      codes, status: winner.status, decision: winner.decision, decidedBy: winner.decidedBy, rules }));
     await db.task.update({ where: { id: task.id }, data: { triggerActorJson: { gitlabUserId: 8, username: "different" } } });
     expect(await preview.testApiDenials(lease)).toBeUndefined();
     expect((await put()).statusCode).toBe(409);

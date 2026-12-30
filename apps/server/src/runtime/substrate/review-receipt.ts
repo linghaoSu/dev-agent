@@ -920,13 +920,14 @@ export class SubstrateReviewReceipts {
   }
 
   async browserPreviewBinding(runId: string, actor: SubstrateActorIdentity,
-    previewReviews: readonly AdditionalReviewProject[] = [], testIp = false): Promise<NativePreviewBinding | undefined> {
+    previewReviews: readonly AdditionalReviewProject[] = [], testIp = false,
+    db: Pick<PrismaClient, "$queryRaw"> = this.db): Promise<NativePreviewBinding | undefined> {
     const testApiScope = Prisma.sql`task.id = receipt."runId" AND task."mergeRequestIid" IS NOT NULL AND ${reviewOnlyScope}
       AND (task."sourceProjectId" IS NULL OR task."sourceProjectId" = task."projectId")
       AND (task."sourceProjectPath" IS NULL OR task."sourceProjectPath" = task."projectPath")`;
     const scope = previewReviews.length ? Prisma.sql`(${Prisma.join(previewReviews.map(row => Prisma.sql`
       (task."projectId" = ${row.id} AND task."projectPath" = ${row.pathWithNamespace})`), " OR ")})` : Prisma.sql`FALSE`;
-    const [binding] = await this.db.$queryRaw<NativePreviewBinding[]>(Prisma.sql`
+    const [binding] = await db.$queryRaw<NativePreviewBinding[]>(Prisma.sql`
       SELECT task.id AS "taskId", COALESCE(task.generation, 1) AS generation, task."runOwner",
         receipt."targetSha", receipt."managerKey", run.state = 'running' AS running,
         CASE WHEN ${testApiScope} AND jsonb_typeof(task."triggerActorJson"->'gitlabUserId') = 'number'

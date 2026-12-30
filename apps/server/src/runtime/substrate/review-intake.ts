@@ -10,6 +10,7 @@ import { browserBundleBodyLimit, browserRecordingLimit } from "./browser-artifac
 import { nativePreviewNonceHeader, registerNativePlaywrightPreviewIntake } from "./browser-preview-intake.ts";
 import { createNativePlaywrightPreview, type NativePlaywrightPreview } from "./browser-preview.ts";
 import { registerTestIpIntake, type TestIpConfig } from "./test-ip-intake.ts";
+import { createTestEgressRequests } from "./test-egress-requests.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
   activityRequest, isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
@@ -344,11 +345,13 @@ export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: 
   tools?: ProjectToolRuntime) {
   const receipts = new SubstrateReviewReceipts(db, browserArtifactRoot);
   const verify = substrateActorVerifier(issuer);
+  const testEgressRequests = enablePreview && testIp ? createTestEgressRequests(db, receipts, testIp) : undefined;
   const preview = enablePreview ? createNativePlaywrightPreview((runId, actor) =>
-    receipts.browserPreviewBinding(runId, actor, previewReviews)) : undefined;
+    receipts.browserPreviewBinding(runId, actor, previewReviews), testEgressRequests?.record) : undefined;
   return {
     frames: preview?.source,
     testApiDenials: preview?.testApiDenials,
+    testEgressRequests,
     register(app: FastifyInstance) {
       registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets, glabConfigForRun, tools);
       if (testIp && enablePreview) registerTestIpIntake(app, db, verify, testIp, secrets);

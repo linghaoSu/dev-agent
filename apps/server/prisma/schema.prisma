@@ -1826,6 +1826,22 @@ model ProjectTestEgress {
   updatedAt DateTime @updatedAt
 }
 
+/// Decisions are durable intent. They never participate in the effective egress policy.
+model TestEgressRequest {
+  id          String    @id @default(uuid())
+  taskId      String
+  execution   String
+  projectId   Int
+  requesterId Int
+  origin      String
+  createdAt   DateTime  @default(now())
+  decision    String?
+  decidedBy   Int?
+  decidedAt   DateTime?
+
+  @@unique([taskId, execution, origin])
+}
+
 model ProjectToolVersion {
   id          String   @id
   projectId   Int

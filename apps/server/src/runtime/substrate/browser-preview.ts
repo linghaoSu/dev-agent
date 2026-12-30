@@ -65,14 +65,19 @@ function decode(body: Buffer) {
   catch { return undefined; }
 }
 
-export function createNativePlaywrightPreview(bindingFor: BindingFor) {
+export function previewExecution(runId: string, actor: SubstrateActorIdentity, binding: NativePreviewBinding, epoch = "") {
+  return createHash("sha256").update(JSON.stringify([
+    epoch, runId, actor.uid, binding.taskId, binding.generation, binding.runOwner, binding.targetSha, binding.managerKey,
+    binding.testApiRequester,
+  ])).digest("base64url");
+}
+
+export function createNativePlaywrightPreview(bindingFor: BindingFor,
+  onDenials?: (actor: SubstrateActorIdentity, binding: NativePreviewBinding, origins: string[]) => Promise<void>) {
   const slots = new Map<string, Slot>();
   const processEpoch = randomUUID();
   const makeNonce = (runId: string, actor: SubstrateActorIdentity, binding: NativePreviewBinding) =>
-    createHash("sha256").update(JSON.stringify([
-      processEpoch, runId, actor.uid, binding.taskId, binding.generation, binding.runOwner, binding.targetSha, binding.managerKey,
-      binding.testApiRequester,
-    ])).digest("base64url");
+    previewExecution(runId, actor, binding, processEpoch);
 
   async function nonceFor(runId: string, actor: SubstrateActorIdentity) {
     const binding = await bindingFor(runId, actor);
@@ -124,6 +129,7 @@ export function createNativePlaywrightPreview(bindingFor: BindingFor) {
       slot.sequence = input.sequence;
       slot.deniedOrigins = [...merged];
       slots.set(binding.taskId, slot);
+      await onDenials?.(actor, binding, slot.deniedOrigins);
       return 204;
     }
     clearTimeout(previous?.timer);

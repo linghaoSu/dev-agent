@@ -74,6 +74,7 @@ import { registerProjectEnvironmentRoutes } from "./http/project-environment.ts"
 import { registerProjectToolRoutes } from "./http/project-tools.ts";
 import type { ProjectTools } from "./project-tools.ts";
 import type { ProjectTestEgressDb } from "./project-test-egress.ts";
+import type { TestEgressRequests } from "./runtime/substrate/test-egress-requests.ts";
 import { registerProjectTestEgressRoutes } from "./http/project-test-egress.ts";
 import type { ProjectEnvironment } from "./project-environment.ts";
 import { registerGitLabLoginRoutes } from "./http/gitlab-login.ts";
@@ -172,6 +173,7 @@ export interface ServerAppDependencies {
   projectEnvironment?: ProjectEnvironment;
   projectTools?: ProjectTools;
   projectTestEgressDb?: ProjectTestEgressDb;
+  testEgressRequests?: TestEgressRequests;
   testEgressReservedHosts?: readonly string[];
   testEgressCidrs?: readonly string[];
   testEgressProjectId?: number;
@@ -284,7 +286,7 @@ export async function createServerApp({
   planActors,
   autoFixDecider = permissiveMergeRequestAutoFixDecider,
   userAuth = new GitLabUserAuth(config, store),
-  projectEnvironment, projectTools, projectTestEgressDb, testEgressReservedHosts, testEgressCidrs, testEgressProjectId,
+  projectEnvironment, projectTools, projectTestEgressDb, testEgressRequests, testEgressReservedHosts, testEgressCidrs, testEgressProjectId,
   gitlabUserClientFactory = (accessToken) => new GitLabClient({ baseUrl: config.gitlabUrl, token: accessToken, authType: "bearer" }),
   defaultAgentSelection,
   launchGate,
@@ -410,7 +412,7 @@ export async function createServerApp({
   registerHealthRoute(fastify);
   registerProjectTestEgressRoutes(fastify, {
     db: projectTestEgressDb, userAuth, config, isSystemManager, reservedHosts: testEgressReservedHosts,
-    cidrs: testEgressCidrs, ipProjectId: testEgressProjectId,
+    cidrs: testEgressCidrs, ipProjectId: testEgressProjectId, requests: testEgressRequests,
   });
   registerProjectEnvironmentRoutes(fastify, { environment: projectEnvironment, userAuth, store, gitlabUrl: config.gitlabUrl });
   if (projectTools) registerProjectToolRoutes(fastify, { projectTools, userAuth, gitlabUrl: config.gitlabUrl });
