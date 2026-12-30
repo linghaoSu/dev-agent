@@ -26,7 +26,7 @@ assert.equal(KUBECTL_CONTEXT, "kind-substrate-project-tools");
 assert.match(DATABASE_URL!, /^postgresql:\/\/postgres:fixture@127\.0\.0\.1:[0-9]+\/plan_editor$/);
 assert.match(image!, /^localhost:5001\/fixture\/agy@sha256:[a-f0-9]{64}$/);
 assert.match(sha!, /^[a-f0-9]{40}$/);
-const expected = JSON.parse(await readFile(credentialsRoot + "/docker.json", "utf8")).result;
+const expected = JSON.parse(await readFile(credentialsRoot + "/docker.json", "utf8"));
 const identity = RUNNER_TEMP + "/tool-identity";
 const router = new Agent({
   ca: await readFile(identity + "/ca.pem"), cert: await readFile(identity + "/client.pem"),
@@ -110,7 +110,8 @@ async function exercise() {
       payload: { publicKey: manager.publicKey.export({ format: "jwk" }).x } });
     assert.equal(bound.statusCode, 204);
 
-    type State = { uid: string; sha: string; state: string; stage?: string; answer?: string };
+    type State = { uid: string; sha: string; state: string; stage?: string; answer?: string;
+      usage?: { input_tokens: number; cached_input_tokens: number; output_tokens: number } };
     function call(path: string, body?: string): Promise<State | undefined> {
       return new Promise((resolve, reject) => {
         const req = request("https://127.0.0.1:18443" + path, {
@@ -149,9 +150,12 @@ async function exercise() {
     await call("/claim", response.body);
     const completed = await waitFor("completed");
     assert.ok(completed.answer);
-    assert.equal(completed.answer, expected);
+    assert.equal(completed.answer, expected.result);
+    assert.ok(completed.usage);
+    assert.deepEqual(completed.usage, expected.usage);
     // The CLI results above must match byte for byte. The Manager signs trimmed Markdown.
-    const result = { targetSha: input.targetSha, status: "planned", markdown: completed.answer.trim() };
+    const result = { targetSha: input.targetSha, status: "planned", markdown: completed.answer.trim(),
+      activity: { steps: [], usage: completed.usage } };
     const deliver = async (markdown: string) => {
       const payload = JSON.stringify({ ...result, markdown });
       const signature = signManagerBody(manager.privateKey, input, "result", payload);
@@ -172,7 +176,7 @@ async function exercise() {
       docker: "packaged AGY login, check, read_file and read-only Issue plan",
       substrate: "gVisor, mTLS router, authenticated claim, packaged AGY read_file and read-only Issue plan as uid 1000",
       synthetic: ["Google OAuth and model endpoints", "Actor JWT issuer", "HTTPS egress relay", "manager process and key"],
-      identicalResult: true, signedReceipt: result.status, closedClaimStatus,
+      identicalResult: true, usage: completed.usage, signedReceipt: result.status, closedClaimStatus,
       intake: { input: discovery.statusCode, managerKey: bound.statusCode, accepted, replay, conflict } };
   } finally {
     const deadline = AbortSignal.timeout(45_000);
