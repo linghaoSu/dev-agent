@@ -16,27 +16,50 @@ import type { GuestResult } from "./workload.ts";
 
 export const limits = { cpuMillicores: "500", memoryBytes: "536870912" };
 type Work = { taskId: string; rounds: number; output: GuestResult };
-type Endpoint = { port: number; target?: string; tls?: Pick<https.RequestOptions, "cert" | "key" | "ca" | "servername"> };
+type Endpoint = { port: number; target?: string; router?: https.Agent };
 
-async function guest({ port, tls, target }: Endpoint, taskId: string, kind: "ask" | "review") {
-  function call(path: string): Promise<Work> {
-    const request = tls ? https.request : http.request;
-    return new Promise((resolve, reject) => {
-      const req = request({ ...tls, host: "127.0.0.1", port, agent: false, path, method: "POST",
-        headers: target ? { "ate-target-actor": target } : {}, signal: AbortSignal.timeout(8000) }, response => {
-        if (response.statusCode !== 200) {
-          response.resume();
-          reject(new Error("Guest " + path + " returned " + response.statusCode));
-          return;
-        }
-        json(response).then(value => resolve(value as Work), reject);
-      });
-      req.on("error", reject).end();
-    });
+async function guest({ port, router, target }: Endpoint, taskId: string, kind: "ask" | "review") {
+  const deadline = AbortSignal.timeout(45_000);
+  async function call(path: string): Promise<Work> {
+    const request = router ? https.request : http.request;
+    const timeout = AbortSignal.timeout(8000);
+    const signal = path === "/ready" ? AbortSignal.any([timeout, deadline]) : timeout;
+    let sent = false;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await new Promise<Work>((resolve, reject) => {
+          const req = request({ host: "127.0.0.1", port, agent: router ?? false, path, method: "POST",
+            headers: target ? { "ate-target-actor": target } : {}, signal }, response => {
+            if (response.statusCode !== 200) {
+              response.resume();
+              reject(new Error("Guest " + path + " returned " + response.statusCode));
+              return;
+            }
+            json(response).then(value => resolve(value as Work), reject);
+          });
+          req.on("error", error => { req.destroy(); reject(error); });
+          // Never queue a POST on an unconnected tunnel. After end(), even a
+          // reset with no response can mean that the guest started the work.
+          const send = () => {
+            if (req.destroyed || signal.aborted) return;
+            sent = true;
+            req.end();
+          };
+          if (!router) send();
+          else req.once("socket", socket => {
+            if (req.reusedSocket) send();
+            else socket.once("secureConnect", send);
+          });
+        });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (sent || !router || signal.aborted || attempt >= 4 || (code !== "ECONNRESET" && code !== "ECONNREFUSED")) throw error;
+        await sleep(250 * (attempt + 1), undefined, { signal });
+      }
+    }
   }
   // A new Docker port or native router assignment can precede the listener.
   // Only retry /ready. Each workload receives exactly one start.
-  const deadline = AbortSignal.timeout(45_000);
   for (;;) {
     try { await call("/ready"); break; }
     catch (error) {
@@ -82,8 +105,8 @@ export async function sandboxes(backend: "docker" | "substrate", db: PrismaClien
   };
 
   const dir = process.env.RUNNER_TEMP + "/tool-identity";
-  const tls = { ca: await readFile(dir + "/ca.pem"), cert: await readFile(dir + "/client.pem"),
-    key: await readFile(dir + "/client.key"), servername: "atenet-router.ate-system.svc" };
+  const router = new https.Agent({ ca: await readFile(dir + "/ca.pem"), cert: await readFile(dir + "/client.pem"),
+    key: await readFile(dir + "/client.key"), servername: "atenet-router.ate-system.svc", keepAlive: true });
   const control = new SubstrateControlClient({ address: "127.0.0.1:17443", authority: "api.ate-system.svc",
     tokenFile: dir + "/token", caFile: dir + "/ca.pem" });
   const actors = new SubstrateActorService(new PrismaActorRunStore(db), control);
@@ -94,7 +117,7 @@ export async function sandboxes(backend: "docker" | "substrate", db: PrismaClien
       const current = await control.getActorTemplate(template, signal);
       if (current) await control.deleteActorTemplate(current.metadata, signal);
       while (await control.getActorTemplate(template, signal)) await sleep(250, undefined, { signal });
-    } finally { control.close(); }
+    } finally { router.destroy(); control.close(); }
   }
   try {
     await control.createActorTemplate({
@@ -134,7 +157,7 @@ export async function sandboxes(backend: "docker" | "substrate", db: PrismaClien
         assert.equal(actor.status.state, 2);
         assert(actor.status.workerAssignment?.workerPodUid);
         const target = run.actor.atespace + "/" + run.actor.name;
-        return { uid: actor.metadata.uid, read: await guest({ port: 18443, tls, target }, taskId, kind), remove };
+        return { uid: actor.metadata.uid, read: await guest({ port: 18443, router, target }, taskId, kind), remove };
       } catch (error) { await remove(); throw error; }
     },
   };
