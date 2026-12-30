@@ -10,7 +10,7 @@ export interface WebhookReply {
   code(statusCode: number): WebhookReply;
   send(body?: unknown): unknown;
   matched?(command: SlashCommand): Promise<void>;
-  verifiedRequester?(gitlabUserId: number): void;
+  verifiedRequester?(taskId: string, created: boolean): Promise<void>;
   failed?(): Promise<void>;
 }
 
@@ -72,8 +72,8 @@ export async function traceGitLabNote(
   const noteId = gitLabWebhookNoteId(payload);
   const projectId = databaseId(payload.project?.id);
   if (!noteId || !projectId) return;
-  let requesterId: number | undefined;
-  const record = async (result: string, taskId?: string) => {
+  let recorded = false;
+  const record = async (result: string, taskId?: string, requesterId?: number) => {
     await store.createAuditEvent({
       action: "gitlab_note", source: "gitlab", projectId, taskId, result, detail: gitLabNoteDetail(noteId),
       // The audit actor schema requires a string login. Keep only the verified numeric identity.
@@ -84,7 +84,10 @@ export async function traceGitLabNote(
   await record(replay ? "replayed" : "received");
   const traced: WebhookReply = {
     code(statusCode) { reply.code(statusCode); return traced; },
-    verifiedRequester(id) { requesterId = databaseId(id); },
+    async verifiedRequester(taskId, created) {
+      await record(created ? "queued" : "duplicate", taskId, databaseId(payload.user?.id));
+      recorded = true;
+    },
     matched: command => record(`matched:${command.kind === "plan" ? `plan_${command.action}` : command.kind}`),
     failed: () => record("failed:dispatch_error"),
     async send(body) {
@@ -95,7 +98,10 @@ export async function traceGitLabNote(
       const code = noteOutcomeReason(outcome, response?.reason, payload, config);
       const taskId = typeof response?.taskId === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(response.taskId)
         ? response.taskId : undefined;
-      await record(code ? `${outcome}:${code}` : outcome, taskId);
+      // The accepted note was traced before dispatch. Keep any subsequent failure visible.
+      if (!recorded || (outcome !== "queued" && outcome !== "duplicate")) {
+        await record(code ? `${outcome}:${code}` : outcome, taskId);
+      }
       return reply.send(body);
     },
   };

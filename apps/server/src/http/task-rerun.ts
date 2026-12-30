@@ -168,16 +168,28 @@ async function liveMrDetails(input: NativeReviewRerunDeps, lifecycleHead?: strin
   return mr;
 }
 
-export async function rerunReviewTask(input: NativeReviewRerunDeps & {
-  options: ReviewRerunOptions;
+interface RerunDeps extends NativeReviewRerunDeps {
   config: AppConfig;
   store: TaskStore;
   queue: TaskQueueAdapter;
   statusReporter?: StatusReporter;
   actor?: ActorIdentity;
   launchGate?: TaskLaunchGate;
-}): Promise<TaskRerunResult> {
-  const { sourceTask, options, config, store, queue, statusReporter } = input;
+}
+
+async function acceptedRerun(input: RerunDeps, task: Task, created: boolean): Promise<TaskRerunResult> {
+  const status = task.status === "RUNNING" ? "running" : "queued";
+  await input.store.createAuditEvent({
+    actor: input.actor, action: "rerun", source: "console", result: status,
+    taskId: task.id, projectId: task.project.id, mergeRequestIid: task.mergeRequest?.iid, issueIid: task.issue?.iid,
+    detail: `Re-triggered from task ${input.sourceTask.id}`,
+  }).catch(() => console.warn("Could not record rerun requester", { taskId: task.id }));
+  if (created) await enqueueWithQueuedStatusNote(task.id, input.queue, input.store, input.statusReporter);
+  return { statusCode: 200, body: { status, taskId: task.id, deduped: !created } };
+}
+
+export async function rerunReviewTask(input: RerunDeps & { options: ReviewRerunOptions }): Promise<TaskRerunResult> {
+  const { sourceTask, options, config, store } = input;
   if (!sourceTask.mergeRequest) {
     return { statusCode: 400, body: { error: "Task is not a merge request task" } };
   }
@@ -206,16 +218,7 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
   const matchingRerun = activeTasks.find((task) =>
     isMatchingManualReviewRerunTask(task, agent, generation, headSha) && sameReview(task)
   );
-  if (matchingRerun) {
-    return {
-      statusCode: 200,
-      body: {
-        status: matchingRerun.status === "RUNNING" ? "running" : "queued",
-        taskId: matchingRerun.id,
-        deduped: true,
-      },
-    };
-  }
+  if (matchingRerun) return acceptedRerun(input, matchingRerun, false);
   const activeTask = activeTasks.find((task) => task.status === "PENDING" || task.status === "RUNNING");
   if (activeTask) {
     return {
@@ -282,19 +285,11 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
         },
       };
     }
-    return {
-      statusCode: 200,
-      body: {
-        status: reservation.task.status === "RUNNING" ? "running" : "queued",
-        taskId: reservation.task.id,
-        deduped: true,
-      },
-    };
+    return acceptedRerun(input, reservation.task, false);
   }
 
   await store.addLog(reservation.task.id, "system", `Review re-triggered from task ${sourceTask.id}`);
-  await enqueueWithQueuedStatusNote(reservation.task.id, queue, store, statusReporter);
-  return { statusCode: 200, body: { status: "queued", taskId: reservation.task.id, deduped: false } };
+  return acceptedRerun(input, reservation.task, true);
 }
 
 function onlyCodex(value: unknown): boolean {
@@ -438,16 +433,10 @@ async function retryPublishedPreview(input: PlanRerunDeps & { queue: TaskQueueAd
   return { statusCode: 200, body: { status: "verified", taskId: task.id } };
 }
 
-export async function rerunTask(input: NativeReviewRerunDeps & {
+export async function rerunTask(input: RerunDeps & {
   /** 模块触发类型能否重跑（控制台钩子的 rerunnable，1.3 H6b-2）；返回 undefined 时由下面的内核排除表判断。 */
   moduleRerunnable: (trigger: TriggerType) => boolean | undefined;
   options?: TaskRerunOptions;
-  config: AppConfig;
-  store: TaskStore;
-  queue: TaskQueueAdapter;
-  statusReporter?: StatusReporter;
-  actor?: ActorIdentity;
-  launchGate?: TaskLaunchGate;
 }): Promise<TaskRerunResult> {
   const { sourceTask, config, store, queue, gitlabClient, statusReporter } = input;
   if (!isTerminalTaskStatus(sourceTask.status)) {
@@ -718,16 +707,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     }
   }
 
-  if (!reservation.created) {
-    return {
-      statusCode: 200,
-      body: {
-        status: reservation.task.status === "RUNNING" ? "running" : "queued",
-        taskId: reservation.task.id,
-        deduped: true,
-      },
-    };
-  }
+  if (!reservation.created) return acceptedRerun(input, reservation.task, false);
 
   if (noPlan) {
     try {
@@ -753,8 +733,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   }
 
   await store.addLog(reservation.task.id, "system", `Task re-triggered from task ${sourceTask.id}`);
-  await enqueueWithQueuedStatusNote(reservation.task.id, queue, store, statusReporter);
-  return { statusCode: 200, body: { status: "queued", taskId: reservation.task.id, deduped: false } };
+  return acceptedRerun(input, reservation.task, true);
 }
 
 export async function rerunGeneration(

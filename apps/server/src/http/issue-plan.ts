@@ -475,6 +475,7 @@ export async function queueIssueAutomationFromLabel(input: TaskCreationDeps & {
 export async function queueInitialIssuePlan(input: TaskCreationDeps & {
   payload: GitLabWebhookPayload;
   command?: Extract<SlashCommand, { kind: "issue-plan" }>;
+  onAccepted?(taskId: string, created: boolean): Promise<void>;
   gitlabClient: ServerAppDependencies["gitlabClient"];
 }): Promise<Record<string, unknown>> {
   const project = projectFromPayload(input.payload);
@@ -483,7 +484,10 @@ export async function queueInitialIssuePlan(input: TaskCreationDeps & {
   if (command && issue.state === "closed") return { status: "ignored", reason: "issue_closed" };
   const activePlanTask = (await input.store.listActiveIssuePlanTasks(project.id, issue.iid))[0];
   if (activePlanTask) {
-    if (command && isAgyIssuePlan(activePlanTask)) return { status: "duplicate", taskId: activePlanTask.id };
+    if (command && isAgyIssuePlan(activePlanTask)) {
+      await input.onAccepted?.(activePlanTask.id, false);
+      return { status: "duplicate", taskId: activePlanTask.id };
+    }
     await writeIssuePlanCommandNote(
       input.gitlabClient,
       project.id,
@@ -559,6 +563,7 @@ export async function queueInitialIssuePlan(input: TaskCreationDeps & {
     },
     rerunReason: command ? "issue_plan_requested" : "label_plan",
   });
+  await input.onAccepted?.(reservation.task.id, reservation.created);
   if (!reservation.created) {
     if (command) return { status: "duplicate", taskId: reservation.task.id };
     return { status: "deferred", taskId: reservation.task.id, reason: "active_plan_task" };

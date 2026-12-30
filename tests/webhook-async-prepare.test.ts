@@ -142,6 +142,10 @@ describe("verified review attribution", () => {
       expect((await post(742, 8, b)).taskId).toBe(first.taskId);
       expect(await store.listTasks()).toHaveLength(2);
       expect((await store.getTask(first.taskId))?.triggerActor?.gitlabUserId).toBe(7);
+      const requesters = async (taskId: string) =>
+        (await app.inject({ method: "GET", url: `/api/tasks/${taskId}` })).json().requesterGitLabUserIds;
+      expect(await requesters(first.taskId)).toEqual([7, 8]);
+      expect(await requesters(second.taskId)).toEqual([9]);
       for (const [note, gitlabUserId, taskId] of [[741, 7, first.taskId], [742, 8, first.taskId], [743, 9, second.taskId]] as const) {
         const trace = await app.inject({ method: "GET", url: `/api/projects/123/gitlab-notes/${note}` });
         expect(trace.json().events).toContainEqual(expect.objectContaining({ gitlabUserId, taskId }));
@@ -4040,6 +4044,7 @@ describe("webhook async preparation", () => {
       expect(await send(joined)).toMatchObject(duplicate);
       expect(await trace(456)).toContainEqual(expect.objectContaining({ taskId: task.id, result: "queued", gitlabUserId: 7 }));
       expect(await trace(457)).toContainEqual(expect.objectContaining({ taskId: task.id, result: "duplicate", gitlabUserId: 8 }));
+      expect((await app.inject({ method: "GET", url: "/api/tasks/" + task.id })).json().requesterGitLabUserIds).toEqual([7, 8]);
       expect((await store.getTask(task.id))?.triggerActor?.gitlabUserId).toBe(7);
       await store.addLog(task.id, "stdout", JSON.stringify({ session_id: "plan",
         usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } }) + "\n");

@@ -503,12 +503,8 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       if (command.kind === "issue-plan") {
         const result = await queueInitialIssuePlan({
           command, payload, config, store, queue, gitlabClient, statusReporter, launchGate,
+          onAccepted: webhookAuthenticated && payload.object_attributes?.system !== true ? reply.verifiedRequester : undefined,
         });
-        // Deferred and blocked commands can also reference a task without joining it.
-        if (webhookAuthenticated && payload.object_attributes?.system !== true && payload.user?.id &&
-            (result.status === "queued" || result.status === "duplicate")) {
-          reply.verifiedRequester?.(payload.user.id);
-        }
         return commandReply.send(result);
       }
 
@@ -820,7 +816,6 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       const unsignedReviewHead = unsignedReviewNote?.head;
       const verifiedReviewNote = command.kind === "review" && (webhookAuthenticated || unsignedReviewHead !== undefined) &&
         payload.object_attributes?.system !== true && gitLabWebhookNoteId(payload) !== undefined;
-      if (verifiedReviewNote && payload.user?.id) reply.verifiedRequester?.(payload.user.id);
       // A verified /review note stays on the delivered revision while it waits for either runner.
       const reviewHead = webhookAuthenticated && (requireNativeHead || verifiedReviewNote) ? authenticatedReviewHead : unsignedReviewHead;
       if (requireNativeHead && !reviewHead) {
@@ -851,6 +846,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         ? await store.findGitLabReviewNoteTask({ ...taskInput, rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON }) : undefined;
       const createResult = priorReview ? { task: priorReview, created: false } : await store.tryCreateTask(taskInput);
       const task = createResult.task;
+      if (verifiedReviewNote) await reply.verifiedRequester?.(task.id, createResult.created);
       if (command.kind === "session" && command.action === "open") {
         // Creator-only open (a previous review review): a concurrent duplicate webhook
         // dedupes onto the same task. Only the request that CREATED the task

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
+import { taskRequesterGitLabUserIds } from "../apps/server/src/store.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 import type { GitLabWebhookPayload } from "../packages/shared/src/index.ts";
@@ -97,21 +98,47 @@ describePrisma("concurrent merge request webhooks on Postgres", () => {
     const config = { ...createConfig(), webhookSecret: "synthetic-secret" };
     const app = await createEnforceServerApp({ config, store, queue, runner: createRunner(), nativeReviewScope: () => backend === "substrate" });
     const projectId = backend === "docker" ? 4101 : 4102;
+    const requesters = async (taskId: string) => taskRequesterGitLabUserIds((await reader.getTask(taskId))!,
+      await reader.listAuditEvents({ projectId, taskId }));
+    const beforeAudit: number[][] = [];
+    const record = store.createAuditEvent.bind(store);
+    vi.spyOn(store, "createAuditEvent").mockImplementation(async event => {
+      if (event.action === "gitlab_note" && event.taskId && event.actor) {
+        beforeAudit.push(await requesters(event.taskId));
+        if (event.actor.gitlabUserId === 9) throw new Error("audit unavailable");
+      }
+      return record(event);
+    });
     const atDispatch: (number | undefined)[][] = [];
     vi.mocked(queue.enqueue).mockImplementation(async taskId => {
       const events = await reader.listAuditEvents({ projectId, taskId, actions: ["gitlab_note"] });
       atDispatch.push(events.map(e => e.actor?.gitlabUserId).sort());
     });
+    const post = async (id: number, head = "a") => {
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: { "x-gitlab-token": config.webhookSecret },
+        payload: { object_kind: "note", event_type: "note", user: { id, username: "requester-" + id },
+          project: { id: projectId, path_with_namespace: "fixture/review" },
+          object_attributes: { id: (head === "a" ? 700 : 800) + id, note: "/review --agent codex" },
+          merge_request: { iid: 45, state: "opened", source_branch: "feature", target_branch: "main", last_commit: { id: head.repeat(40) } } } });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json<{ taskId: string; deduped?: boolean }>();
+    };
     try {
-      for (const id of [7, 8]) {
-        const response = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: { "x-gitlab-token": config.webhookSecret },
-          payload: { object_kind: "note", event_type: "note", user: { id, username: "requester-" + id },
-            project: { id: projectId, path_with_namespace: "fixture/review" },
-            object_attributes: { id: 700 + id, note: "/review --agent codex" },
-            merge_request: { iid: 45, state: "opened", source_branch: "feature", target_branch: "main", last_commit: { id: "a".repeat(40) } } } });
-        expect(response.statusCode, response.body).toBe(200);
-      }
+      const { taskId } = await post(7);
+      expect(await post(8)).toMatchObject({ taskId, deduped: true });
       expect(atDispatch).toEqual([[7], [7, 8]]);
+      // PENDING recovery reuses the original queue key. RUNNING retries must not enqueue again.
+      expect(vi.mocked(queue.enqueue).mock.calls.map(([id]) => id)).toEqual([taskId, taskId]);
+      expect(beforeAudit).toEqual([[7], [7]]);
+      await store.updateTask(taskId, { status: "RUNNING" });
+      expect(await post(9)).toMatchObject({ taskId, deduped: true });
+      expect(await post(9)).toMatchObject({ taskId, deduped: true });
+      expect(await requesters(taskId)).toEqual([7, 8]);
+      expect(atDispatch).toHaveLength(2);
+      const other = await post(9, "b");
+      expect(other.taskId).not.toBe(taskId);
+      expect(await requesters(other.taskId)).toEqual([9]);
+      expect(atDispatch).toHaveLength(3);
     } finally { await app.close(); }
   });
 });

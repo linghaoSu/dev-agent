@@ -19,7 +19,7 @@ import { dockerPlaywrightPreviewUrl, isDockerVisualTask, usesDockerPlaywright } 
 import { hasBrowserVideo, browserArtifactsWithUrls, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
-import { isDockerSessionSource, type TaskSnapshotStore } from "../store.ts";
+import { isDockerSessionSource, taskRequesterGitLabUserIds, type TaskSnapshotStore } from "../store.ts";
 import { rebuildPromptFromBlocks } from "../prompt-preview.ts";
 import { auditForOperatorApi, browserArtifactContentType, browserArtifactUrl, logsForOperatorApi, parseByteRange, taskForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
 import { hasWriteScope, oauthUserFromRequest } from "./gitlab-user-auth.ts";
@@ -142,6 +142,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       ...(browserRecordingPending && { browserRecordingPending: true }),
       browserPreviewUrl: preview,
       ...(preview ? { browserPreviewStatus: "ready" } : {}),
+      requesterGitLabUserIds: taskRequesterGitLabUserIds(task, events),
       auditEvents: events
         .filter(event => event.action !== "model_dispatch")
         .filter(event => !ownedTerminal || !event.action.startsWith("session_") ||

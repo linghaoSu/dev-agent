@@ -76,6 +76,8 @@ import {
   type TaskQueueFilter,
   DEFAULT_REVIEW_AUTO_RESOLVE_SYSTEM_MODE,
   GITLAB_REVIEW_NOTE_RERUN_REASON,
+  MANUAL_REVIEW_RERUN_REASON,
+  MANUAL_TASK_RERUN_REASON,
   DEFAULT_REVIEW_VIEW_SYSTEM_MODE,
   DEFAULT_REVIEW_VIEW_TIMING,
   REVIEW_VIEW_SCOPE_MODES,
@@ -1857,6 +1859,30 @@ export interface AuditEvent {
 }
 
 export type CreateAuditEventInput = Omit<AuditEvent, "id" | "createdAt">;
+
+/** Verified comment requests and console reruns. Derived tasks can inherit another task's triggerActor. */
+export function taskRequesterGitLabUserIds(task: Task, events: readonly AuditEvent[]): number[] {
+  const ids = new Set<number>();
+  const add = (id?: number) => {
+    if (id && Number.isSafeInteger(id) && id > 0 && id <= 2147483647) ids.add(id);
+  };
+  // The creator can be visible to recovery before the first audit. A rerun may copy the old webhook.
+  if (verifiedGitLabReviewNoteId(task) !== undefined) {
+    add(gitLabReviewNoteSource(task.payload)?.userId);
+  } else if (task.rerunReason === MANUAL_REVIEW_RERUN_REASON || task.rerunReason === MANUAL_TASK_RERUN_REASON) {
+    add(task.triggerActor?.gitlabUserId);
+  }
+  for (const event of events) {
+    if (event.taskId !== task.id || event.projectId !== task.project.id) continue;
+    const note = event.source === "gitlab" && event.action === "gitlab_note" &&
+      (event.result === "queued" || event.result === "duplicate");
+    // Legacy "200" rows describe an operation on the old task.
+    const rerun = event.source === "console" && event.action === "rerun" &&
+      (event.result === "queued" || event.result === "running");
+    if (note || rerun) add(event.actor?.gitlabUserId);
+  }
+  return [...ids].sort((a, b) => a - b);
+}
 /** A persisted Docker row keeps its id across CLOSED → OPEN. */
 export type SessionOpening = Pick<AgentSession, "id" | "createdAt">;
 export type ExpiredSession = SessionOpening & Pick<AgentSession, "taskId" | "expiresAt">;

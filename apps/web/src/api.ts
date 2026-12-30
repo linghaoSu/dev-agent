@@ -208,6 +208,8 @@ export interface TaskDetail {
   /** Same-owner Session with a confirmed remote size. This is a negotiation hint. */
   sessionTerminalResize?: true;
   auditEvents: AuditEvent[];
+  /** Verified comment requesters and console rerunners, deduplicated per task. */
+  requesterGitLabUserIds?: number[];
   /** Ordinals whose text is still retained; the rest have aged out. */
   promptBlocksAvailable?: number[];
   skills: SkillSummary[];

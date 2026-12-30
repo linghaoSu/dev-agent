@@ -1,13 +1,13 @@
 // Console task actions: re-run a review, re-run a task, cancel a task.
 // Moved out of createServerApp (app.ts) (consolidation-plan-2026-11 §5 1.1).
 import type { FastifyInstance } from "fastify";
-import type { Task, TriggerType } from "@ci-agent/shared";
+import type { ActorIdentity, Task, TriggerType } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import { revokeConsoleTaskTokens, type CredentialDelivery } from "../credential-delivery.ts";
 import { cancelMergeRequestReviewTask, cancelTaskIfActive, messageFromError, type CancelTaskOptions } from "./task-enqueue.ts";
 import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
-import { ReviewRerunOptions, TaskRerunOptions, isFixOnlyMergeRequestTask, parseReviewRerunRequestBody, parseTaskRerunRequestBody, rerunReviewTask, rerunTask } from "./task-rerun.ts";
+import { ReviewRerunOptions, TaskRerunOptions, type TaskRerunResult, isFixOnlyMergeRequestTask, parseReviewRerunRequestBody, parseTaskRerunRequestBody, rerunReviewTask, rerunTask } from "./task-rerun.ts";
 import { isUsernameInList } from "./credentials.ts";
 import { DEVELOPER_ACCESS, REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
 import { isAutomaticMergeRequestReviewTrigger } from "./merge-request-review.ts";
@@ -81,6 +81,15 @@ export function registerTaskActionRoutes(fastify: FastifyInstance, {
     }
   });
 
+  const auditSourceAttempt = async (task: Task, actor: ActorIdentity | undefined, result: TaskRerunResult) => {
+    // Accepted reruns are recorded on their destination before dispatch. A conflict can also return a taskId.
+    if (result.body.status === "queued" || result.body.status === "running") return;
+    await store.createAuditEvent({
+      actor, action: "rerun", source: "console", result: String(result.statusCode),
+      taskId: task.id, projectId: task.project.id, mergeRequestIid: task.mergeRequest?.iid, issueIid: task.issue?.iid,
+    }).catch(() => undefined);
+  };
+
   fastify.post("/api/tasks/:taskId/review", async (request, reply) => {
     const sourceTaskId = (request.params as { taskId: string }).taskId;
     const sourceTask = await taskForUser(request, reply, sourceTaskId, DEVELOPER_ACCESS);
@@ -92,6 +101,8 @@ export function registerTaskActionRoutes(fastify: FastifyInstance, {
     } catch (error) {
       return reply.code(400).send({ error: messageFromError(error) });
     }
+    const user = oauthUserFromRequest(request);
+    const actor = user ? actorIdentityFromOAuth(user, config.gitlabUrl) : undefined;
     const result = await rerunReviewTask({
       nativeReviewScope, gitlabClient,
       sourceTask,
@@ -101,21 +112,9 @@ export function registerTaskActionRoutes(fastify: FastifyInstance, {
       queue,
       statusReporter,
       launchGate,
-      actor: oauthUserFromRequest(request)
-        ? actorIdentityFromOAuth(oauthUserFromRequest(request)!, config.gitlabUrl)
-        : undefined,
+      actor,
     });
-    const user = oauthUserFromRequest(request);
-    await store.createAuditEvent({
-      actor: user ? actorIdentityFromOAuth(user, config.gitlabUrl) : undefined,
-      action: "rerun",
-      source: "console",
-      result: String(result.statusCode),
-      taskId: sourceTaskId,
-      projectId: sourceTask.project.id,
-      mergeRequestIid: sourceTask.mergeRequest?.iid,
-      issueIid: sourceTask.issue?.iid,
-    }).catch(() => undefined);
+    await auditSourceAttempt(sourceTask, actor, result);
     return reply.code(result.statusCode).send(result.body);
   });
 
@@ -129,6 +128,8 @@ export function registerTaskActionRoutes(fastify: FastifyInstance, {
     } catch (error) {
       return reply.code(400).send({ error: messageFromError(error) });
     }
+    const user = oauthUserFromRequest(request);
+    const actor = user ? actorIdentityFromOAuth(user, config.gitlabUrl) : undefined;
     const result = await rerunTask({
       nativeReviewScope,
       sourceTask,
@@ -140,21 +141,9 @@ export function registerTaskActionRoutes(fastify: FastifyInstance, {
       gitlabClient,
       statusReporter,
       launchGate,
-      actor: oauthUserFromRequest(request)
-        ? actorIdentityFromOAuth(oauthUserFromRequest(request)!, config.gitlabUrl)
-        : undefined,
+      actor,
     });
-    const user = oauthUserFromRequest(request);
-    await store.createAuditEvent({
-      actor: user ? actorIdentityFromOAuth(user, config.gitlabUrl) : undefined,
-      action: "rerun",
-      source: "console",
-      result: String(result.statusCode),
-      taskId: sourceTaskId,
-      projectId: sourceTask.project.id,
-      mergeRequestIid: sourceTask.mergeRequest?.iid,
-      issueIid: sourceTask.issue?.iid,
-    }).catch(() => undefined);
+    await auditSourceAttempt(sourceTask, actor, result);
     return reply.code(result.statusCode).send(result.body);
   });
 

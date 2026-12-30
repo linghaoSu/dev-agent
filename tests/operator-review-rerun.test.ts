@@ -13,7 +13,7 @@ import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import type { GitLabUserAuth } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { DOCKER_LIVE_QUESTION_KEY } from "../apps/server/src/review-question/public-task.ts";
-import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
+import { InMemoryStore, taskRequesterGitLabUserIds, type CreateTaskInput } from "../apps/server/src/store.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { MANUAL_REVIEW_RERUN_REASON } from "../packages/shared/src/index.ts";
@@ -76,15 +76,33 @@ describe("operator review rerun API", () => {
     vi.mocked(queue.enqueue).mockImplementation(async taskId => { atDispatch.push(await actors(taskId)); });
     const post = (action: string, payload = {}) => app.inject({ method: "POST", url: `/api/tasks/${source.id}/${action}`,
       headers: { origin: config.publicBaseUrl }, payload });
+    const requesters = async (taskId: string) =>
+      (await app.inject({ method: "GET", url: `/api/tasks/${taskId}` })).json().requesterGitLabUserIds;
     try {
       const first = await post("review");
       expect(first.statusCode, first.body).toBe(200);
       const { taskId } = first.json<{ taskId: string }>();
+      const created = (await store.getTask(taskId))!;
+      expect(taskRequesterGitLabUserIds(created, [])).toEqual([7]);
       id = 8;
       expect((await post("rerun")).json()).toMatchObject({ taskId, deduped: true });
-      expect.soft(await actors(taskId)).toEqual([7, 8]);
-      expect.soft(await actors(source.id)).toEqual([]);
+      expect(await actors(taskId)).toEqual([7, 8]);
+      expect(await actors(source.id)).toEqual([]);
       expect(atDispatch).toEqual([[7]]);
+      await store.updateTask(taskId, { status: "RUNNING" });
+      expect((await post("review")).json()).toMatchObject({ taskId, status: "running", deduped: true });
+      id = 12;
+      expect((await post("rerun")).json()).toMatchObject({ taskId, status: "running", deduped: true });
+      id = 9;
+      const rejected = await post("review", { scope: "full" });
+      expect(rejected.statusCode).toBe(409);
+      expect(rejected.json().taskId).toBe(taskId);
+      await store.createAuditEvent({ projectId: 123, taskId: source.id, action: "rerun", source: "console",
+        result: "200", actor: { gitlabUserId: 10, username: "legacy" } });
+      expect(await requesters(source.id)).toEqual([]);
+      expect(await requesters(taskId)).toEqual([7, 8, 12]);
+      expect(created).toMatchObject({ triggerActor: { gitlabUserId: 7 }, approvalActor: { gitlabUserId: 6 } });
+      expect(queue.enqueue).toHaveBeenCalledOnce();
     } finally { await app.close(); }
   });
 
@@ -597,6 +615,23 @@ describe("operator review rerun API", () => {
     expect(await store.listTasks()).toHaveLength(2);
 
     await app.close();
+  });
+
+  it("keeps reruns and retries idempotent when the requester audit fails", async () => {
+    const store = new InMemoryStore(), queue = createQueue();
+    const source = await store.createTask(createReviewInput());
+    const sourceTask = await store.updateTask(source.id, { status: "FAILED" });
+    vi.spyOn(store, "createAuditEvent").mockRejectedValue(new Error("audit unavailable"));
+    const retry = (gitlabUserId: number) => rerunTask({ sourceTask, store, queue, config: createConfig(),
+      moduleRerunnable: () => undefined, actor: { gitlabUserId, username: "requester-" + gitlabUserId } });
+    const first = await retry(7);
+    expect(first.statusCode).toBe(200);
+    const joined = { statusCode: 200, body: { taskId: first.body.taskId, deduped: true } };
+    expect(await retry(8)).toMatchObject(joined);
+    expect(await retry(8)).toMatchObject(joined);
+    const task = (await store.getTask(String(first.body.taskId)))!;
+    expect(taskRequesterGitLabUserIds(task, await store.listAuditEvents({ taskId: task.id }))).toEqual([7]);
+    expect(queue.enqueue).toHaveBeenCalledOnce();
   });
 
   it("fails a no-plan rerun without enqueueing when its mandatory audit fails", async () => {
