@@ -4,7 +4,7 @@ import { createTaskRedactor, type Task } from "@ci-agent/shared";
 import { PROJECT_TOOL_PREPARE_TIMEOUT_MS, ProjectToolNotStartedError, type ProjectToolBackend, type ProjectToolResult, type ProjectToolScope,
   type ProjectToolSession } from "@ci-agent/runner/src/project-tools.ts";
 import { z } from "zod";
-import type { ProjectToolEnvironment, ProjectTools } from "../project-tools.ts";
+import type { ProjectToolEnvironment, ProjectTools, ProjectToolTaskSettings } from "../project-tools.ts";
 import { REVIEW_TRIGGERS, triggerTraits } from "../trigger-traits.ts";
 import { isIssueContextTask, isMergeRequestPlanTask } from "../worker-support/issue-plan.ts";
 import type { ProjectToolCache, ToolLease, ToolPartition, ToolRecipe, ToolVersion } from "./project-tool-cache.ts";
@@ -29,7 +29,7 @@ const request = z.discriminatedUnion("op", [
     source: z.string().min(1).max(512).regex(/^[a-zA-Z0-9][a-zA-Z0-9./:+_~-]*$/) }).strict(),
 ]);
 
-type Settings = Awaited<ReturnType<ProjectTools["forTask"]>>;
+export type ProjectToolImagePins = Record<string, Awaited<ReturnType<ProjectToolBackend["resolve"]>>>;
 type Command = z.infer<typeof request>;
 type Preparation = {
   ticket: string; command: Extract<Command, { op: "prepare" }>; stop: AbortController;
@@ -39,7 +39,8 @@ type Reply = ProjectToolResult & { ticket?: string; ready?: boolean };
 type Prepared = { version: ToolVersion; available: string[]; session: ProjectToolSession; initialized: boolean; close(): Promise<void> };
 type Execution = {
   task: Task; runOwner: string; kind: ToolPartition["backend"]; backend: ProjectToolBackend;
-  settings: Settings; credentials: ProjectTools["resolvePullCredential"]; cache: ProjectToolCache;
+  settings: ProjectToolTaskSettings; credentials: ProjectTools["resolvePullCredential"]; cache: ProjectToolCache;
+  imagePins?: ProjectToolImagePins; saveState?(pins: ProjectToolImagePins): Promise<void>;
   dockerNetwork?: string; platform: string; signal: AbortSignal; log(message: string): Promise<void>;
   secrets?: (string | undefined)[];
 };
@@ -92,7 +93,7 @@ export function createProjectToolTask(input: Execution) {
   const ciImage = settings.candidates.find(candidate => candidate.isDefault)?.image;
   const ciDefaultEnvironment = settings.environments.find(env => env.image === ciImage)?.name;
   const resources = new Map<string, Prepared>();
-  const pins = new Map<string, Awaited<ReturnType<ProjectToolBackend["resolve"]>>>();
+  const pins = new Map(input.imagePins && Object.entries(input.imagePins));
   const controller = new AbortController();
   const lifetime = AbortSignal.any([input.signal, controller.signal]);
   const redactor = createTaskRedactor({ secrets: input.secrets ?? [] });
@@ -106,8 +107,12 @@ export function createProjectToolTask(input: Execution) {
     if (current && !add && !use) return current;
     const pullCredential = env.pullCredentialId && await input.credentials(task.project.id, env.image, env.pullCredentialId);
     if (env.pullCredentialId && !pullCredential) throw new Error("Pull binding expired");
-    const pinned = pins.get(env.name) ?? await backend.resolve({ image: env.image, pullCredential: pullCredential || undefined, signal });
-    pins.set(env.name, pinned);
+    let pinned = pins.get(env.name);
+    if (!pinned) {
+      pinned = await backend.resolve({ image: env.image, pullCredential: pullCredential || undefined, signal });
+      if (input.saveState) await input.saveState({ ...Object.fromEntries(pins), [env.name]: pinned });
+      pins.set(env.name, pinned);
+    }
     const base = { projectId: task.project.id, taskId: task.id, environment: env.name, writable, image: env.image,
       baseDigest: pinned.digest, dockerNetwork: input.dockerNetwork, pullCredential: pullCredential || undefined };
     const scoped = (version: string): ProjectToolScope => ({ ...base, version,
@@ -368,6 +373,8 @@ export function createProjectToolTask(input: Execution) {
     }
     if (preparing) return fail("环境正在准备，命令未启动。");
     if (cmd.op === "list") return execute(cmd, signal);
+    // Record this request before setup or execution, including on an already-open image.
+    if (input.saveState) await input.saveState(Object.fromEntries(pins));
     const previous = prepared;
     prepared = undefined;
     if (cmd.op === "prepare") {

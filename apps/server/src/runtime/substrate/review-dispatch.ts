@@ -11,6 +11,7 @@ import { commitsWithRebase, frozenRebaseRefs } from "../../rebase-task-payload.t
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import { ExecutionPreparationError } from "../../task-execution-evidence.ts";
 import type { ProjectReferenceInput } from "../../ports/project-platform-input.ts";
+import type { ProjectToolRuntime } from "../project-tool-runtime.ts";
 import { ActorCacheUnavailable, type ActorRun, type ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
@@ -61,6 +62,7 @@ interface ReviewDispatchDependencies {
 type ViewRoundReceipt = Extract<SubstrateReviewResult, { status: "view-round-completed" | "failed" }>;
 type ObserveReceipt = (runId: string, actorUid: string) => void;
 type ReviewPrompt = (verifiedSourceBranch?: string) => Promise<string>;
+type ReviewTools = ReturnType<ProjectToolRuntime["forReview"]>;
 const RETRYABLE_CONTROL_ERRORS = new Set([4, 8, 10, 14]);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
@@ -422,7 +424,7 @@ export class SubstrateReviewDispatcher {
     gitIdentity?: SubstrateReviewInput["gitIdentity"],
     viewExplanation?: SubstrateReviewInput["viewExplanation"],
     onWorkerWait?: (waiting: boolean) => Promise<void>,
-    onProgress?: (message: string) => Promise<void>, observe?: ObserveReceipt): Promise<SubstrateReviewResult
+    onProgress?: (message: string) => Promise<void>, observe?: ObserveReceipt, tools?: ReviewTools): Promise<SubstrateReviewResult
       | { status: "git-candidate"; targetSha: string; candidate: SubstrateGitCandidate }> {
     if (!this.supports(task)) throw new Error("Task is outside the Substrate review trial");
     if (this.supportedAgyPatch(task) === "publish") throw new Error("AGY publication cannot start an Actor");
@@ -453,7 +455,7 @@ export class SubstrateReviewDispatcher {
     try {
       await progress("准备任务输入");
       const result = await this.dispatchRun(task, runOwner, prompt, assertClaim, signal, progress,
-        projectInput, readSkills, gitIdentity, viewExplanation, onWorkerWait);
+        projectInput, readSkills, gitIdentity, viewExplanation, onWorkerWait, tools);
       if (result.targetSha === task.headSha) await this.observeReceipt(task, task.id, observe);
       return result;
     } catch (error) {
@@ -470,7 +472,7 @@ export class SubstrateReviewDispatcher {
     readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>,
     gitIdentity?: SubstrateReviewInput["gitIdentity"],
     viewExplanation?: SubstrateReviewInput["viewExplanation"],
-    onWorkerWait?: (waiting: boolean) => Promise<void>): Promise<SubstrateReviewResult
+    onWorkerWait?: (waiting: boolean) => Promise<void>, tools?: ReviewTools): Promise<SubstrateReviewResult
       | { status: "git-candidate"; targetSha: string; candidate: SubstrateGitCandidate }> {
     if (!task.headSha) throw new Error("Substrate task has no head SHA");
     const { receipts, runs, actors } = this.deps;
@@ -501,6 +503,7 @@ export class SubstrateReviewDispatcher {
       throw new Error("Project notice no longer matches its fixed GitLab project reference");
     }
     let staged = await receipts.stagedInput(task.id, runOwner, runId);
+    let restoreTools = staged?.projectToolSettings;
     if (!staged) {
       const rebaseTarget = rebase ? await this.verifyRebase(task, signal) : undefined;
       const issueTarget = issuePlan ? await this.verifyIssueTarget(task, signal) : undefined;
@@ -516,9 +519,11 @@ export class SubstrateReviewDispatcher {
         (this.requiresInitialReview(task) || this.requiresUpdatedReview(task))
         ? await this.deps.projectEnvironmentRevision?.(task.project.id) : undefined;
       const promptText = task.trigger === "SLASH_REVIEW" ? await prompt(target.sourceBranch) : await prompt();
+      const projectToolSettings = tools?.snapshot();
       const skillPackages = await readSkills?.();
       staged = { baseSha: approvedMr ? task.headSha : gitlabBase, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: promptText,
         ...(projectEnvironmentRevision && { projectEnvironmentRevision }),
+        ...(projectToolSettings && { projectToolSettings }),
         ...(skillPackages ? { skillPackages } : {}),
         ...(rebaseTarget ? { sourceBranch: rebaseTarget.sourceBranch, gitIdentity } : {}),
         ...(commitsWithRebase(task) ? { commitsRebase: true as const } : {}),
@@ -582,6 +587,10 @@ export class SubstrateReviewDispatcher {
       }
       const prior = await runs.get(runId);
       if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Substrate review Actor was released without a result");
+      if (restoreTools) {
+        await tools?.prepare(restoreTools);
+        restoreTools = undefined;
+      }
       if (prior?.progress.state !== "running") {
         if (!plan) {
           await progress("准备沙箱");

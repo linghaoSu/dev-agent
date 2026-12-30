@@ -1,18 +1,19 @@
 import type { Task } from "@ci-agent/shared";
 import type { ProjectToolBackend } from "@ci-agent/runner/src/project-tools.ts";
-import type { ProjectTools } from "../project-tools.ts";
+import type { ProjectTools, ProjectToolTaskSettings } from "../project-tools.ts";
 import type { TaskStore } from "../store.ts";
 import type { ProjectToolCache, ToolPartition } from "./project-tool-cache.ts";
-import { canUseProjectTools, createProjectToolTask, projectToolInstructions } from "./project-tool-task.ts";
+import { canUseProjectTools, createProjectToolTask, projectToolInstructions, type ProjectToolImagePins } from "./project-tool-task.ts";
 
 type Kind = ToolPartition["backend"];
+type ReviewToolState = { taskId: string; pins: ProjectToolImagePins; nonces: string[] };
 type Active = {
   id: string; kind: Kind; generation: number; head?: string;
-  session: ReturnType<typeof createProjectToolTask>; seen: Set<string>;
+  session: ReturnType<typeof createProjectToolTask>; settings: ProjectToolTaskSettings; seen: Set<string>;
 };
 
 export function createProjectToolRuntime(input: {
-  settings: ProjectTools; toolCache: ProjectToolCache; store: Pick<TaskStore, "getTask" | "addLog">;
+  settings: ProjectTools; toolCache: ProjectToolCache; store: Pick<TaskStore, "getTask" | "addLog" | "setTaskPayloadKeyIfStatus">;
   backend(kind: Kind, projectId: number): ProjectToolBackend | undefined;
   warn(): void;
 }) {
@@ -46,25 +47,42 @@ export function createProjectToolRuntime(input: {
       return settings.forTask(projectId).then(s => !!s.environments.length, () => false);
     },
 
-    async prepare(task: Task, runOwner: string, kind: Kind, signal: AbortSignal, secrets: (string | undefined)[], dockerNetwork?: string) {
+    forReview(task: Task, runOwner: string, signal: AbortSignal, secrets: () => (string | undefined)[]) {
+      return {
+        prepare: (saved?: ProjectToolTaskSettings) => this.prepare(task, runOwner, "substrate", signal, secrets(), undefined, saved),
+        snapshot: () => this.enabled(task.id, runOwner, "substrate") ? active.get(runOwner)?.settings : undefined,
+      };
+    },
+
+    async prepare(task: Task, runOwner: string, kind: Kind, signal: AbortSignal, secrets: (string | undefined)[],
+      dockerNetwork?: string, saved?: ProjectToolTaskSettings) {
       if (!canUseProjectTools(task)) return [];
       const current = active.get(runOwner);
       if (current) return current.id === task.id && current.kind === kind ? [projectToolInstructions] : [];
       const log = async (text: string) => { await store.addLog(task.id, "system", text); };
       try {
-        const state = await settings.forTask(task.project.id, task.headSha, signal);
+        const state = saved ?? await settings.forTask(task.project.id, task.headSha, signal);
         if (!state.environments.length) return [];
-        if (state.discovery === "unavailable" || state.discovery === "unresolved") {
+        if (!saved && (state.discovery === "unavailable" || state.discovery === "unresolved")) {
           await log("[project-run] " + (state.discovery === "unavailable" ? "无法读取该提交的 CI 配置" : "CI 镜像包含未解析变量") +
             "，仅使用项目已确认的工具环境。");
         }
         const backend = input.backend(kind, task.project.id);
         if (!backend) throw new Error("Missing tool backend");
         signal.throwIfAborted();
+        // Manual reruns can copy the source payload but have a different task ID.
+        const prior = (task.payload as { projectToolState?: ReviewToolState })?.projectToolState;
+        const restored = saved && prior?.taskId === task.id ? prior : undefined;
+        const seen = new Set(restored?.nonces);
         const session = createProjectToolTask({ task, runOwner, kind, backend, settings: state, cache,
+          imagePins: restored?.pins,
+          saveState: kind === "substrate" ? async pins => {
+            if (!await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
+              key: "projectToolState", value: { taskId: task.id, pins, nonces: [...seen] } })) throw new Error("Project tool claim changed");
+          } : undefined,
           credentials: settings.resolvePullCredential, signal, dockerNetwork, secrets, log,
           platform: process.platform + "/" + process.arch });
-        active.set(runOwner, { id: task.id, kind, generation: task.generation ?? 1, head: task.headSha, session, seen: new Set() });
+        active.set(runOwner, { id: task.id, kind, generation: task.generation ?? 1, head: task.headSha, session, settings: state, seen });
         return [projectToolInstructions];
       } catch {
         signal.throwIfAborted();
