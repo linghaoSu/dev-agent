@@ -529,7 +529,7 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     const forTask = vi.fn(async () => settings);
     const runtime = createProjectToolRuntime({ toolCache: cache, backend: () => backend, warn: vi.fn(),
       settings: { forTask, resolvePullCredential: input.credentials, get: vi.fn(), save: vi.fn() },
-      store: { getTask: vi.fn(), addLog: vi.fn() } });
+      store: { getTask: vi.fn(), addLog: vi.fn(), setTaskPayloadKeyIfStatus: vi.fn() } });
     try {
       const ask = { ...task, trigger: "SESSION_ASK", command: { kind: "ask", message: "Why?" } } as const;
       for (const candidate of [ask, { ...ask, privateReviewQuestion: true }, { ...task, trigger: "SESSION_OPEN" }] as const) {
