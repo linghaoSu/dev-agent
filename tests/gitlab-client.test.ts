@@ -495,7 +495,7 @@ describe("GitLabClient", () => {
     );
   });
 
-  it.each(["match", "label", "label-approved", "empty", "sha", "project", "plan", "task", "ambiguous"] as const)("reconciles an Issue implementation MR by branch and publication identity (%s)", async mode => {
+  it.each(["match", "label", "label-approved", "empty", "sha", "project", "plan", "approval", "task", "ambiguous"] as const)("reconciles an Issue implementation MR by branch and publication identity (%s)", async mode => {
     const row = { iid: 88, web_url: "https://gitlab.example/group/project/-/merge_requests/88",
       source_branch: "ci-agent/issue-7-task-abcd", target_branch: "main", source_project_id: 7, target_project_id: 7,
       sha: "a".repeat(40), description: "Approved plan: `hash`\nImplementation task: `task-id`" };
@@ -504,10 +504,11 @@ describe("GitLabClient", () => {
     if (mode === "plan") row.description = "Approved plan: `other`\nImplementation task: `task-id`";
     if (mode === "task") row.description = "Approved plan: `hash`\nImplementation task: `other`";
     if (mode === "label") row.description = "Trigger: `copilot/planned` label\nImplementation task: `task-id`";
+    else row.description += mode === "approval" ? "\nApproval note: 1045" : "\nApproval note: 104";
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(mode === "empty" ? [] : mode === "ambiguous" ? [row, row] : [row]), { status: 200 }));
     const client = new GitLabClient({ baseUrl: "https://gitlab.example", token: "token", authType: "bearer" });
     const result = client.findIssueImplementationMergeRequest({ projectId: 7, sourceBranch: row.source_branch,
-      targetBranch: "main", headSha: "a".repeat(40), taskId: "task-id", ...(mode.startsWith("label") ? {} : { planHash: "hash" }) });
+      targetBranch: "main", headSha: "a".repeat(40), taskId: "task-id", ...(mode.startsWith("label") ? {} : { planHash: "hash", approvalNoteId: "104" }) });
     if (mode === "match" || mode === "label") await expect(result).resolves.toEqual({ iid: 88, webUrl: row.web_url });
     else if (mode === "empty") await expect(result).resolves.toBeUndefined();
     else await expect(result).rejects.toThrow("does not match its task, plan or pushed commit");

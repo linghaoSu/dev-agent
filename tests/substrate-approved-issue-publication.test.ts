@@ -80,7 +80,11 @@ async function fixture<T>(run: (state: {
           return { headSha: commit };
         }), publishVerifiedIssueImplementationCommit: push },
       checkIssue: async () => undefined,
-      readBranch: async (_task, branch) => branch === "main" ? target : source && staleReads-- > 0 ? undefined : source,
+      readBranch: async (_task, branch) => {
+        if (branch === "main") return target;
+        if (source && staleReads > 0) { staleReads--; return; }
+        return source;
+      },
       findDraft: async () => published,
       createDraft, reviewers, annotationUrl: () => undefined,
     }, new AbortController().signal)) as typeof draft;

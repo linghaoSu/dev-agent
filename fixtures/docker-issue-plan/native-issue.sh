@@ -14,6 +14,7 @@ RUN install -d -o node -g node /workspace && touch /usr/local/bin/codex && git c
 COPY --from=supervisor /ci-agent-runner /usr/local/bin/ci-agent-runner
 COPY --from=issue-manager:check /opt/review /opt/review
 COPY tests/substrate-implementation-final-answer.mjs /final-answer.mjs
+COPY tests/e2e/fixtures/fake-agent/scenarios.mjs /scenarios.mjs
 COPY fixtures/docker-issue-plan/issue-guest.mjs /guest.mjs
 WORKDIR /workspace
 GUEST

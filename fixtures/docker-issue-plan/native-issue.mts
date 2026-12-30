@@ -20,6 +20,7 @@ import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
+import { IMPLEMENTATION_FILE_NAME, IMPLEMENTATION_FILE_CONTENT } from "../../tests/e2e/fixtures/fake-agent/scenarios.mjs";
 import { guest, sandboxes } from "../project-capacity/sandboxes.mts";
 import { startIssueGitLab } from "./gitlab.mts";
 
@@ -30,6 +31,7 @@ const db = new PrismaClient();
 const store = new PrismaTaskStore(db);
 const receipts = new SubstrateReviewReceipts(db);
 const pool = await sandboxes("substrate", db, image);
+assert("actors" in pool);
 const root = await mkdtemp(join(process.env.RUNNER_TEMP!, "issue-"));
 const repo = join(root, "git");
 await mkdir(repo);
@@ -37,7 +39,7 @@ const git = await startIssueGitLab(repo, false, 1, undefined, false, 7, true);
 const project = { id: 1, pathWithNamespace: "synthetic/project", defaultBranch: "main" };
 const issue = { iid: 7, title: "E2E issue retry scenario" };
 const actor = { gitlabUserId: 1, username: "fixture", name: "Fixture", email: "fixture@example.com" };
-const config = loadConfig({ GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic", GITLAB_FE_PR_TOKEN_NAME: "fixture-bot",
+const config = loadConfig({ GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-token", GITLAB_FE_PR_TOKEN_NAME: "fixture-bot",
   PUBLIC_BASE_URL: "https://dev-agent.example", WORKSPACE_ROOT: join(root, "work"), CREDENTIALS_ROOT: join(root, "fixture"),
   CREDENTIALS_ROOT_HOST: join(root, "fixture"), CODEGRAPH_INIT_ENABLED: "0" });
 const gitlab = new GitLabClient({ baseUrl: git.origin, token: config.gitlabToken });
@@ -73,7 +75,8 @@ const dispatcher = new SubstrateReviewDispatcher({
     assert.deepEqual(input.approvedPlan, { ...approvedPlan, approverUserId: actor.gitlabUserId });
     const checkout = execFileSync("git", ["bundle", "create", "-", "refs/heads/main"], { cwd: repo }).toString("base64");
     const target = live.metadata.atespace + "/" + live.metadata.name;
-    const read = await guest({ port: 18443, router: pool.router, target }, task.id, "issue",
+    const read = await guest<{ publicKey: string; rawBody: string; signature: string }>(
+      { port: 18443, router: pool.router, target }, task.id, "issue",
       JSON.stringify({ input, checkout, runId: task.id, actorUid: live.metadata.uid }));
     const { output, code } = await read(false);
     assert.equal(code, 0, "native Runner and Manager");
@@ -114,14 +117,9 @@ try {
       assert.equal(taskExecutionEvidence(current, []).effect?.headSha, git.revision(branch));
     }
   }
-  const events = git.issueEvents;
-  for (const write of ["push-attempt", "push", "draft"]) assert.equal(events.filter(event => event === write).length, 1);
-  assert(events.slice(events.indexOf("push") + 1, events.indexOf("draft")).includes("read-head"));
-  assert(events.slice(events.indexOf("draft") + 1).includes("read-draft"));
   assert.equal(executions, 1);
-  assert.equal(git.drafts.length, 1);
-  assert.equal(git.drafts[0]?.sha, git.revision(branch));
-  assert.equal(git.show(branch, "candidate.txt"), "Synthetic change");
+  git.assertRecoveredIssue(task.id, artifact.planHash, approvedPlan.approvalNoteId);
+  assert.equal(git.show(branch, IMPLEMENTATION_FILE_NAME), IMPLEMENTATION_FILE_CONTENT.trim());
   assert.equal((await store.getIssuePlanArtifact(artifact.id))?.draftMergeRequestIid, 1);
   console.log("Native Issue recovered both lost replies with one signed candidate, one push and one Draft.");
 } finally {

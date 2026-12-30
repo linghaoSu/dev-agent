@@ -75,6 +75,7 @@ export async function startIssueGitLab(
     : undefined;
   git("clone", "--bare", ".", bare);
   git("--git-dir", bare, "config", "http.receivepack", "true");
+  if (!includeMergeRequest) git("--git-dir", bare, "config", "core.logAllRefUpdates", "true");
 
   const path = "/api/v4/projects/1";
   const drafts: Array<Record<string, unknown>> = [];
@@ -239,6 +240,22 @@ export async function startIssueGitLab(
     sourceCount: () => Number(git("--git-dir", sourceBare, "rev-list", "--count", base + "..refs/heads/feature")),
     beforePush(check: () => Promise<void>) { beforeReceive = check; },
     interruptIssueWrites(callback: NonNullable<typeof interrupt>) { interrupt = callback; },
+    assertRecoveredIssue(taskId: string, planHash: string, approvalNoteId: string) {
+      const branch = `ci-agent/issue-${issueIid}-task-${taskId.slice(0, 8)}`;
+      const commit = revision(branch);
+      assert.equal(revision(branch + "^"), base);
+      assert.equal(git("--git-dir", bare, "reflog", "show", "--format=%H", "refs/heads/" + branch), commit);
+      assert.equal(drafts.length, 1);
+      assert.equal(drafts[0]?.sha, commit);
+      const description = String(drafts[0]?.description).split("\n");
+      assert(description.includes(`Approved plan: \`${planHash}\``));
+      assert(description.includes(`Approval note: ${approvalNoteId}`));
+      assert(description.includes(`Implementation task: \`${taskId}\``));
+      for (const write of ["push-attempt", "push", "draft"]) assert.equal(issueEvents.filter(event => event === write).length, 1);
+      assert(issueEvents.slice(issueEvents.indexOf("push") + 1, issueEvents.indexOf("draft")).includes("read-head"));
+      assert(issueEvents.slice(issueEvents.indexOf("draft") + 1).includes("read-draft"));
+      console.log(`Recovered Issue task=${taskId} plan=${planHash} approval=${approvalNoteId} base=${base} tree=${revision(branch + "^{tree}")} head=${commit} refUpdates=1 drafts=1`);
+    },
     issueEvents,
     get authorizedPushes() { return authorizedPushes; },
     drafts, notes, show: (branch: string, file: string) => git("--git-dir", branch === "feature" ? sourceBare : bare, "show", `${branch}:${file}`),

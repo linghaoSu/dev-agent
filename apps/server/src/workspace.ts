@@ -741,7 +741,8 @@ export class WorkspaceProvider {
     const headSha = await revParseHead(input.workspacePath);
     const ref = `refs/heads/${branchName}`;
     if (input.beforePush) {
-      const tree = (await runGit(["rev-parse", `${headSha}^{tree}`], input.workspacePath)).trim();
+      const [parent, tree] = (await runGit(["show", "-s", "--format=%P%n%T", headSha], input.workspacePath)).trim().split("\n");
+      if (parent !== input.preparedHeadSha) throw new Error("Issue implementation commit does not match its prepared base");
       await input.beforePush(headSha, tree);
     }
     await runGit(input.beforePush ? issueBranchPush(headSha, ref) : ["push", "origin", `HEAD:${ref}`],

@@ -56,8 +56,9 @@ async function publishSubstrateApprovedIssueBranch(
       key, ifAbsent: !published, value: { ...intent, headSha, published } })) throw new Error("Native Issue branch publication lost its live claim");
   };
   const branches = (branch: string) => deps.readBranch(task, branch, auth, signal);
-  const existing = await branches(branchName);
   if (knownHead) {
+    const existing = await branches(branchName).catch(() => undefined);
+    signal.throwIfAborted();
     if (!existing) throw new SubstratePublicationPending("Native Issue branch publication is pending reconciliation");
     if (existing !== knownHead) throw new Error("Native Issue source branch no longer matches its intent");
     await verifyApproval();
@@ -65,7 +66,7 @@ async function publishSubstrateApprovedIssueBranch(
     return { branchName, headSha: knownHead };
   }
   await deps.checkIssue(task, auth, signal);
-  if (existing !== undefined || await branches(targetBranch) !== task.headSha) {
+  if (await branches(branchName) !== undefined || await branches(targetBranch) !== task.headSha) {
     throw new Error("Native Issue source or default branch no longer matches its intent");
   }
   return withVerifiedSubstrateGitCandidate(candidate, { kind: "implementation", baseSha: task.headSha },
@@ -152,7 +153,13 @@ export async function publishIssueDraft(
   const previous = (current?.payload as Record<string, unknown> | undefined)?.[draftKey];
   if (previous !== undefined && !isDeepStrictEqual(previous, scope)) throw new Error("Issue Draft MR differs from the saved intent");
 
-  let draft = await deps.findDraft(scope);
+  let draft = await deps.findDraft(scope).catch(error => {
+    signal.throwIfAborted();
+    if (error instanceof TypeError || (error instanceof GitLabRequestError && (error.statusCode >= 500 || error.statusCode === 429))) {
+      throw new SubstratePublicationPending("Issue Draft MR lookup is awaiting GitLab reconciliation");
+    }
+    throw error;
+  });
   if (!draft) {
     if (previous !== undefined) throw new SubstratePublicationPending("Issue Draft MR creation is awaiting GitLab reconciliation");
     await verifyApproval();
@@ -178,8 +185,10 @@ export async function publishIssueDraft(
   if (!await deps.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: owner, key: draftKey, value: scope })) {
     throw new Error("Issue Draft MR confirmation lost its live task claim");
   }
-  if (artifact) await deps.store.completeIssuePlanDraftMergeRequest({ artifactId: artifact.id,
-    draftMergeRequestIid: draft.iid, draftMergeRequestWebUrl: draft.webUrl });
+  if (artifact && !await deps.store.completeIssuePlanDraftMergeRequest({ artifactId: artifact.id,
+    draftMergeRequestIid: draft.iid, draftMergeRequestWebUrl: draft.webUrl })) {
+    throw new Error("Issue approval is no longer available for Draft MR confirmation");
+  }
   await deps.observeDraft?.(task, scope, draft.iid);
   return draft;
 }

@@ -994,7 +994,7 @@ describe("operator review rerun API", () => {
     await app.close();
   });
 
-  it("rebinds an approved issue plan implementation when rerun from the task detail", async () => {
+  it.each(["before push", "dockerIssuePublication", "substrateIssueBranchPublication"])("only rebinds a failed approved Issue before publication (%s)", async publication => {
     const store = new InMemoryStore();
     const queue = createQueue();
     const app = await createEnforceServerApp({
@@ -1018,7 +1018,8 @@ describe("operator review rerun API", () => {
     const sourceTask = await store.createTask(createIssueInput({
       trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
       payload: {
-        runnerSubstrateReview: true,
+        runnerSubstrateReview: publication !== "dockerIssuePublication",
+        ...(publication !== "before push" && { [publication]: { headSha: "d".repeat(40) } }),
         approvedPlan: {
           artifactId: artifact.id,
           planHash: "plan-sha",
@@ -1046,6 +1047,12 @@ describe("operator review rerun API", () => {
       url: `/api/tasks/${sourceTask.id}/rerun`,
     });
 
+    if (publication !== "before push") {
+      expect(response.statusCode).toBe(409);
+      expect((await store.getIssuePlanArtifact(artifact.id))?.implementationTaskId).toBe(sourceTask.id);
+      await app.close();
+      return;
+    }
     expect(response.statusCode).toBe(200);
     const body = response.json<{ status: string; taskId: string; deduped: boolean }>();
     expect(body).toMatchObject({ status: "queued", deduped: false });

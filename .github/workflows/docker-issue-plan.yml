@@ -9,6 +9,9 @@ on:
       - "tests/e2e/fixtures/fake-agent/**"
       - "scripts/e2e-bundle-fake-codex.mjs"
       - "apps/server/src/http/issue-plan.ts"
+      - "apps/server/src/runtime/docker/approved-issue.ts"
+      - "apps/server/src/runtime/substrate/approved-issue-publication.ts"
+      - "apps/server/src/worker-support/issue-plan.ts"
       - "apps/server/src/http/merge-request-auto-fix.ts"
       - "apps/server/src/prompts.ts"
       - "apps/server/src/prompt-contract.ts"
@@ -119,4 +122,4 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: |
           pnpm typecheck
-          pnpm exec vitest run tests/integration-smoke.test.ts tests/worker-preparation.test.ts tests/worker.test.ts tests/substrate-approved-issue-publication.test.ts tests/workspace-integration.test.ts
+          pnpm exec vitest run tests/integration-smoke.test.ts tests/worker-preparation.test.ts tests/worker.test.ts tests/substrate-approved-issue-publication.test.ts tests/workspace-integration.test.ts tests/gitlab-client.test.ts tests/operator-review-rerun.test.ts

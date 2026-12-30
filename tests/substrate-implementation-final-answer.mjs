@@ -45,13 +45,16 @@ if (cfg.denied) {
   process.exitCode = 1;
 }
 if (cfg.restart && fs.readFileSync("draft.txt", "utf8") !== "retained") throw Error("Missing original changes");
-if (cfg.writeCandidate) fs.writeFileSync("candidate.txt", "Synthetic change");
+if (cfg.issue) {
+  const { IMPLEMENTATION_FILE_NAME, IMPLEMENTATION_FILE_CONTENT } = require("/scenarios.mjs");
+  fs.writeFileSync(IMPLEMENTATION_FILE_NAME, IMPLEMENTATION_FILE_CONTENT);
+} else if (cfg.writeCandidate) fs.writeFileSync("candidate.txt", "Synthetic change");
 if (cfg.answer !== null) fs.writeFileSync(process.argv[index + 1], cfg.answer);
 `, { mode: 0o755, flag: "wx" });
 writeFileSync("/tmp/final-answer-fixture.json", JSON.stringify({
   answer: fixture.answer ?? null,
   denied: !!fixture.stage,
-  restart, writeCandidate: mode === "accepted" || restart,
+  restart, writeCandidate: mode === "accepted" || restart, issue: !!issueRun,
 }), { mode: 0o644 });
 const git = (...args) => execFileSync("git", args, { cwd: "/workspace", uid: 1000, gid: 1000, encoding: "utf8" }).trim();
 if (issueRun) {

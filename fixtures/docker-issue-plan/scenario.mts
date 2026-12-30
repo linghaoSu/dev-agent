@@ -332,6 +332,7 @@ const makeWorker = () => createEnforceWorker(store, config, runner, reporter, {
     },
   } : {}),
   ...(dockerRebase && userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
+  ...(recoverIssue && { userAuth: { authenticateUserId: async id => id === user.id ? user : undefined, hasWriteScope: () => true } }),
 });
 const worker = await makeWorker();
 const finishedTasks = new Set<string>();
@@ -871,13 +872,8 @@ async function verifyIssuePlan() {
     if (recoverIssue) {
       step = "verify-recovered-issue";
       assert.equal(dockerBinds - boundBefore, 1);
-      assert.equal(git.drafts[0]?.sha, git.revision(branch));
-      assert(String(git.drafts[0]?.description).includes(`Approved plan: \`${secondArtifact.planHash}\``));
-      assert(String(git.drafts[0]?.description).includes(`Implementation task: \`${retry.id}\``));
-      const events = git.issueEvents;
-      for (const write of ["push-attempt", "push", "draft"]) assert.equal(events.filter(event => event === write).length, 1);
-      assert(events.slice(events.indexOf("push") + 1, events.indexOf("draft")).includes("read-head"));
-      assert(events.slice(events.indexOf("draft") + 1).includes("read-draft"));
+      assert.equal(taskExecutionEvidence(retry, []).effect?.headSha, git.revision(branch));
+      git.assertRecoveredIssue(retry.id, secondArtifact.planHash, "104");
       console.log("Docker Issue recovered both lost replies on the original approved task with one execution, one push and one Draft.");
     }
     if (observeIssuePlanWorkspace) console.log(`Ordinary Docker Issue approval retry published exactly one Draft MR`);

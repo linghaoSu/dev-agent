@@ -1597,7 +1597,7 @@ export class GitLabClient {
   }
 
   async findIssueImplementationMergeRequest(input: {
-    projectId: number; sourceBranch: string; targetBranch: string; headSha: string; taskId: string; planHash?: string;
+    projectId: number; sourceBranch: string; targetBranch: string; headSha: string; taskId: string; planHash?: string; approvalNoteId?: string;
   }): Promise<GitLabCreatedMergeRequest | undefined> {
     const query = new URLSearchParams({ scope: "all", state: "all", source_branch: input.sourceBranch,
       target_branch: input.targetBranch, per_page: "100" });
@@ -1610,6 +1610,7 @@ export class GitLabClient {
         match.source_project_id !== input.projectId || match.target_project_id !== input.projectId ||
         match.source_branch !== input.sourceBranch || match.target_branch !== input.targetBranch || match.sha !== input.headSha ||
         !match.description?.includes(`Implementation task: \`${input.taskId}\``) ||
+        (input.approvalNoteId !== undefined && !match.description.split(/\r?\n/).includes(`Approval note: ${input.approvalNoteId}`)) ||
         (input.planHash === undefined
           ? match.description.includes("Approved plan:")
           : !match.description.includes(`Approved plan: \`${input.planHash}\``))) {

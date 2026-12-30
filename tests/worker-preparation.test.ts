@@ -5,7 +5,7 @@ import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from
 import os from "node:os";
 import path from "node:path";
 
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { agentTokenUsageBaseline, isCodexUsageLog, parseAgentTokenUsage } from "../packages/shared/src/agent-transcript.ts";
 import { logsForOperatorApi } from "../apps/server/src/http/operator-api.ts";
 
@@ -2746,7 +2746,7 @@ describe("worker-owned task preparation", () => {
     expect(reporter.reportFailure).not.toHaveBeenCalled();
   });
 
-  it("finalizes approved issue implementation with branch push and Draft MR", async ({ onTestFinished }) => {
+  it.each(["normal", "lost replies", "edited archive", "changed branch"] as const)("finalizes an approved Issue implementation once (%s)", async mode => {
     const store = new InMemoryStore();
     const base = "a".repeat(40), head = "b".repeat(40);
     const approvalActor = { gitlabUserId: 7, username: "alice" };
@@ -2800,6 +2800,7 @@ describe("worker-owned task preparation", () => {
       commitAndPushIssueBranch: vi.fn(async (input: import("../apps/server/src/workspace.ts").CommitAndPushIssueBranchInput) => {
         await input.beforePush!(head, "c".repeat(40));
         events.push(`push:${input.branchName}:${input.workspacePath}`);
+        if (mode !== "normal") throw new TypeError("lost push result");
         return {
           branchName: input.branchName,
           headSha: head,
@@ -2827,13 +2828,16 @@ describe("worker-owned task preparation", () => {
         events.push("failure-report");
       }),
     } as unknown as GitLabReporter;
+    const receipt = { iid: 88, webUrl: "https://gitlab.example/group/project/-/merge_requests/88" };
+    let created = false;
     const gitlabClient = {
-      getBranchHeadSha: vi.fn(async (_project, branch) => branch === "main" ? base : head),
-      findIssueImplementationMergeRequest: vi.fn(async () => undefined),
-      createDraftMergeRequest: vi.fn(async () => ({
-        iid: 88,
-        webUrl: "https://gitlab.example/group/project/-/merge_requests/88",
-      })),
+      getBranchHeadSha: vi.fn(async (_project, branch) => branch === "main" ? base : created && mode === "changed branch" ? "d".repeat(40) : head),
+      findIssueImplementationMergeRequest: vi.fn(async () => created ? receipt : undefined),
+      createDraftMergeRequest: vi.fn(async () => {
+        created = true;
+        if (mode !== "normal") throw new TypeError("lost Draft result");
+        return receipt;
+      }),
     };
     const worker = await createEnforceWorker(store, createConfig(), runner, reporter, {
       workspaceProvider,
@@ -2843,6 +2847,23 @@ describe("worker-owned task preparation", () => {
     await worker.processTask(task.id);
 
     const branchName = `ci-agent/issue-7-task-${task.id.slice(0, 8)}`;
+    if (mode !== "normal") {
+      expect(await store.getTask(task.id)).toMatchObject({ status: "RUNNING", payload: {
+        dockerIssuePublication: { baseSha: base, headSha: head, candidateTree: "c".repeat(40) },
+        dockerIssueDraftPublication: { taskId: task.id, planHash, approvalNoteId: "456" },
+      } });
+      if (mode === "edited archive") await writeFile(sourcePath, "# Changed plan");
+      await store.updateTask(task.id, { processAfter: "2000-01-01T00:00:00Z" });
+      await worker.processTask(task.id);
+      expect(workspaceProvider.prepareIssue).toHaveBeenCalledOnce();
+      expect(workspaceProvider.commitAndPushIssueBranch).toHaveBeenCalledOnce();
+      expect(gitlabClient.createDraftMergeRequest).toHaveBeenCalledOnce();
+      if (mode !== "lost replies") {
+        expect((await store.getTask(task.id))?.status).toMatch(/^FAILED/);
+        expect((await store.getIssuePlanArtifact(artifact.id))?.draftMergeRequestIid).toBeUndefined();
+        return;
+      }
+    }
     expect(events).toEqual([
       "runner",
       `push:${branchName}:/tmp/ci-agent/123-issue-7`,

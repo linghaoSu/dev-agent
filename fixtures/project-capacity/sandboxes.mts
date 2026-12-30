@@ -15,10 +15,10 @@ import { SubstrateControlClient } from "../../packages/runner/src/substrate/cont
 import type { GuestResult } from "./workload.ts";
 
 export const limits = { cpuMillicores: "500", memoryBytes: "536870912" };
-type Work = { taskId: string; rounds: number; output: GuestResult };
 type Endpoint = { port: number; target?: string; router?: https.Agent };
 
-export async function guest({ port, router, target }: Endpoint, taskId: string, kind: "ask" | "review" | "issue", body?: string) {
+export async function guest<Output extends object = GuestResult>({ port, router, target }: Endpoint, taskId: string, kind: "ask" | "review" | "issue", body?: string) {
+  type Work = { taskId: string; rounds: number; output: Output; code?: number };
   const deadline = AbortSignal.timeout(45_000);
   async function call(path: string): Promise<Work> {
     const request = router ? https.request : http.request;
