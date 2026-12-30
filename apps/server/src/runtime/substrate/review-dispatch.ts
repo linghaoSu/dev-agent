@@ -606,7 +606,10 @@ export class SubstrateReviewDispatcher {
           if (continuation) {
             if (!actors.resumeExistingReview) throw new Error("Original Substrate review reservation is unavailable");
             run = await actors.resumeExistingReview(runPlan, continuation.original, signal, checkOwner);
-          } else run = await actors.start(runPlan, signal, checkOwner);
+          } else {
+            const start = !prior && runPlan.sourceCache ? { ...runPlan, checkCacheBeforeReserve: true } : runPlan;
+            run = await actors.start(start, signal, checkOwner);
+          }
           await progress(run?.capacityWait ? "等待 Worker 容量" :
             run?.progress.state === "running" ? "等待沙箱返回结果" : "启动沙箱");
           if (run?.capacityWait) await onWorkerWait?.(true);
