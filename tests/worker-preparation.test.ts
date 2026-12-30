@@ -126,6 +126,7 @@ describe("worker-owned task preparation", () => {
     const inputs: boolean[] = [];
     runner.executePromptInContainer.mockImplementation(async ({ prompt }: ExecutePromptOptions, events: RunnerEvents) => {
       inputs.push(prompt.includes("Why did the guard change?") && prompt.includes("human-facing JSON text in English"));
+      expect(/project-run|playwright|Task browser contract:/i.test(prompt)).toBe(false);
       // A synthetic model echoes the marker only if it received it.
       const text = prompt.includes(marker) ? marker : "Public answer";
       events.onStdout(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }) + "\n");

@@ -336,6 +336,7 @@ describe("opt-in native Substrate review dispatcher", () => {
     await expect(run()).rejects.toThrow("pinned output kind");
     const staged = receipts.stageInput.mock.calls[0]![3];
     expect(staged.outputKind).toBe("public-answer");
+    expect(/project-run|playwright|Task browser contract:/i.test(staged.prompt)).toBe(false);
     expect(staged.prompt).toBe(withQuestionInstructions(evidence, undefined, "en"));
     const answer = { targetSha: head, status: "answered" as const, markdown: staged.prompt.includes(marker) ? marker : "Answer" };
     receipts.result.mockResolvedValueOnce(answer);
