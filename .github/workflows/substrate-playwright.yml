@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/substrate-playwright.yml'
       - 'fixtures/substrate-playwright/**'
+      - 'scripts/fix-preview-playwright.mjs'
+      - 'tests/fix-preview-playwright.mjs'
       - 'fixtures/project-capacity/pressure.mjs'
       - 'docker/substrate-review-index.Dockerfile'
       - 'docker/ci-agent-code-index.mjs'
@@ -77,6 +79,8 @@ jobs:
           COPY --from=index /opt/ci-agent-hover /opt/ci-agent-hover
           COPY --from=index /opt/review-index/ci-agent-*.mjs /fixture/
           COPY fixtures/project-capacity/pressure.mjs /fixture/
+          COPY scripts/fix-preview-playwright.mjs /fixture/scripts/
+          COPY tests/fix-preview-playwright.mjs /fixture/tests/
           COPY docker/substrate-review/actor-io.mjs docker/substrate-review/browser-*.mjs fixtures/substrate-playwright/guest.mjs /fixture/
           ENTRYPOINT ["node", "/fixture/guest.mjs"]
           DOCKERFILE
@@ -84,6 +88,11 @@ jobs:
           immutable="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
           [[ "$immutable" =~ ^localhost:5001/substrate-playwright@sha256:[a-f0-9]{64}$ ]]
           echo "SUBSTRATE_PLAYWRIGHT_FIXTURE_IMAGE=$immutable" >> "$GITHUB_ENV"
+      - name: Count anonymous preview requests in isolated Docker
+        run: |
+          docker run --rm --network none --pull never --user 1000:1000 -e HOME=/tmp --entrypoint node \
+            "$SUBSTRATE_PLAYWRIGHT_FIXTURE_IMAGE" /fixture/tests/fix-preview-playwright.mjs --revisions \
+            > "$PLAYWRIGHT_RECEIPT_DIR/docker-revisions.json"
       - name: Verify CLI isolation, masked preview, PNG and WebM in one gVisor Actor
         working-directory: substrate
         run: |
@@ -97,6 +106,10 @@ jobs:
           ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=width,height,nb_read_frames -of json "$video" |
             jq -e '.streams[0] | .width == 960 and .height == 540 and (.nb_read_frames | tonumber) > 0'
           ffmpeg -nostdin -v error -xerror -i "$video" -map 0:v:0 -f null -
+      - name: Compare Docker and gVisor request counts and per-task results
+        run: |
+          jq -es 'length == 2 and .[0] == .[1]' "$PLAYWRIGHT_RECEIPT_DIR"/{docker,substrate}-revisions.json
+          jq -c 'to_entries[]' "$PLAYWRIGHT_RECEIPT_DIR/substrate-revisions.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

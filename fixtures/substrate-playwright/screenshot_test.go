@@ -99,6 +99,7 @@ func TestSubstratePlaywright(t *testing.T) {
 		Video      []byte
 		Profile    json.RawMessage
 		AfterClose json.RawMessage
+		Revisions  json.RawMessage
 	}
 	for {
 		response, err := router.PostJSON(ctx, ref, "/result", []byte("{}"))
@@ -145,6 +146,7 @@ func TestSubstratePlaywright(t *testing.T) {
 	}
 	for file, contents := range map[string][]byte{
 		"element.png": proof.PNG, "preview.jpg": proof.Preview, "session.webm": proof.Video,
+		"substrate-revisions.json": proof.Revisions,
 	} {
 		if err := os.WriteFile(filepath.Join(os.Getenv("PLAYWRIGHT_RECEIPT_DIR"), file), contents, 0600); err != nil {
 			t.Fatal(err)

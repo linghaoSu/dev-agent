@@ -131,8 +131,12 @@ async function verify() {
     const shot = payload.operations.find(entry => entry.action === "screenshot" && entry.status === "ok");
     assert(shot?.pngBase64 && Number.isFinite(shot.videoTimeMs));
     assert.equal(video.length, payload.recording.bytes);
+    const afterClose = await guestSample();
+    stage = "preview revision requests";
+    const { stdout } = await promisify(execFile)(process.execPath, ["/fixture/tests/fix-preview-playwright.mjs", "--revisions"],
+      { env: { PATH: process.env.PATH, HOME: "/tmp" }, uid: 1000, gid: 1000, timeout: 120_000 });
     return { marker, layout, png: shot.pngBase64, preview: frame.jpegBase64, video: video.toString("base64"),
-      profile, afterClose: await guestSample() };
+      profile, afterClose, revisions: JSON.parse(stdout) };
   } finally {
     if (owner.exitCode === null) owner.kill();
     site.close();
