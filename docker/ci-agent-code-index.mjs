@@ -108,8 +108,18 @@ export function listSources(repo) {
  * tsconfig.json, solution-style references, Volar for Vue): the same Program as §18.8's types.
  */
 class Projects {
-  constructor(repo, fallbackDir, bundledOnly) {
+  constructor(repo, fallbackDir, bundledOnly, texts) {
     this.side = new Side(repo, fallbackDir, true, bundledOnly);
+    const { sys } = this.side;
+    this.side.sys = {
+      ...sys,
+      fileExists: (file) => texts.has(file) || sys.fileExists(file),
+      readFile(file, encoding) {
+        const text = texts.get(file);
+        // Reuse the hashed source, but let TypeScript decode UTF-8 and UTF-16 BOMs.
+        return text !== undefined && !/^[\uFEFF\uFFFD]/.test(text) ? text : sys.readFile(file, encoding);
+      },
+    };
     this.ts = this.side.ts;
     this.vue = this.side.vue;
   }
@@ -281,8 +291,9 @@ export class Indexer {
     const texts = new Map();
     const hashes = new Map();
     for (const path of paths) {
-      const text = readFileSync(join(this.repo, path), "utf8");
-      texts.set(path, text);
+      const abs = join(this.repo, path);
+      const text = readFileSync(abs, "utf8");
+      texts.set(abs, text);
       hashes.set(path, sha1(text));
     }
     const prior = cache?.version === INDEX_VERSION && cache.config === config ? cache.files : {};
@@ -299,7 +310,7 @@ export class Indexer {
     let rewalked = 0;
     // A deletion alone walks nothing itself, but its dependents must be walked again (!233 review).
     if (changed.size) {
-      const projects = new Projects(this.repo, this.fallbackTypescript, this.bundledOnly);
+      const projects = new Projects(this.repo, this.fallbackTypescript, this.bundledOnly, texts);
       this.projects = projects;
       const walkAll = (list) => {
         // Asked again on every pass: a pass may add files outside every tsconfig as extra roots,
@@ -318,7 +329,7 @@ export class Indexer {
             // A Vue project with only jsconfig.json: its components' package references, syntactically.
             if (path.endsWith(".vue")) {
               try {
-                const refs = vueSyntacticRefs(projects.ts, texts.get(path) ?? "", isPackageSpecSyntactic);
+                const refs = vueSyntacticRefs(projects.ts, texts.get(abs) ?? "", isPackageSpecSyntactic);
                 if (refs.length > 0) files[path].externalRefs = refs;
               } catch {
                 // Unparseable: no references.
@@ -355,7 +366,7 @@ export class Indexer {
               if (source && program.getSyntacticDiagnostics(source).length) {
                 throw new Error("Archived TypeScript caller has syntax errors");
               }
-              const { importedFiles, typeReferenceDirectives } = projects.ts.preProcessFile(source?.text ?? texts.get(path), true, true);
+              const { importedFiles, typeReferenceDirectives } = projects.ts.preProcessFile(source?.text ?? texts.get(abs), true, true);
               if (typeReferenceDirectives.length) throw new Error("Archived type-reference caller analysis unavailable");
               // The archive has no dependencies installed. An unresolved specifier
               // can point back into this repository through any package manager's
@@ -366,7 +377,7 @@ export class Indexer {
                 if (!resolved || !this.rel(resolved)) throw new Error("Archived module resolution unavailable");
               }
             }
-            files[path] = this.walkFile(projects, project, program, checker, path, texts.get(path), hashes.get(path));
+            files[path] = this.walkFile(projects, project, program, checker, path, texts.get(abs), hashes.get(path));
           }
         }
       };
@@ -388,6 +399,7 @@ export class Indexer {
       ));
       rewalked = second.length;
       walkAll(second);
+      texts.clear();
       for (const path of second) walk.add(path);
     }
     const tWalk = performance.now();
@@ -1408,16 +1420,19 @@ export function buildCodeIndex(request, bundledOnly = false) {
       throw new Error("Archived source coverage unavailable");
     }
   }
+  // Drop the language services and their source snapshots before allocating the serialized index.
+  const typescript = indexer.projects && { version: indexer.projects.ts.version, from: indexer.projects.side.tsFrom };
+  const vue = indexer.projects?.vue && { version: indexer.projects.vue.version };
+  indexer.projects = undefined;
   // Paths stay repo-relative; the checkout's own location is not part of the index.
   delete index.repo;
   const bytes = Buffer.from(JSON.stringify(index), "utf8");
   writeFileSync(request.out, gzipSync(bytes));
-  const projects = indexer.projects;
   return {
     ok: true,
     stats: { ...stats, symbols: countOf(index, "symbols"), edges: countOf(index, "edges"), bytes: bytes.length, cached: Boolean(previous) },
-    ...(projects ? { typescript: { version: projects.ts.version, from: projects.side.tsFrom } } : {}),
-    ...(projects?.vue ? { vue: { version: projects.vue.version } } : {}),
+    ...(typescript ? { typescript } : {}),
+    ...(vue ? { vue } : {}),
   };
 }
 
