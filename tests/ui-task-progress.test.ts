@@ -88,8 +88,12 @@ describe("task progress and recovery receipts", () => {
       expect(html).toContain("尚无执行器退出的确认记录");
       expect(progress(claimed, props, "en")).toContain(en);
       if (state === "held") {
+        expect(html).toContain("正在取消 · 仍占用项目运行名额");
+        expect(progress(claimed, props, "en")).toContain("Cancelling · project slot still held");
         expect(html).not.toContain("名额已释放");
         expect(progress(claimed, { ...props, stale: true })).toContain("上次记录");
+      } else {
+        expect(html).toContain("已取消 · " + zh);
       }
     }
   });

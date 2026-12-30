@@ -942,6 +942,8 @@ try {
   await waitFor(() => !document.querySelector('.detail-toolbar [aria-label="取消"]') &&
     cancellation()?.includes("仍占用项目运行名额") && document.querySelector("#task-detail-tab-recording"),
     "Cancelled Issue detail was not applied");
+  const detailStatus = () => document.querySelector(".detail-title .status-chip")?.textContent;
+  if (detailStatus() !== "正在取消") throw new Error("Project slot still held but detail says " + detailStatus());
   releaseRunningRead();
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   if (cancelWrites !== 3 || !cancellation()?.includes("尚无执行器退出的确认记录") ||
@@ -957,6 +959,7 @@ try {
   refreshDetailPoll();
   await waitFor(() => cancellation()?.includes("项目运行名额已释放") && cancellation()?.includes("尚无执行器退出的确认记录"),
     "A held project slot stopped polling when the recording settled");
+  if (detailStatus() !== "已取消") throw new Error("Detail did not reflect project slot release");
   if (cancelWrites !== 3) throw new Error("Checking project slot release repeated the cancellation");
   const finalReads = runningDetailReads;
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
