@@ -1294,7 +1294,7 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.stagedInput(task.id, "owner", task.id)).toBeUndefined();
   });
 
-  it.each(["revoked", "metered"])("binds the explicit AGY Issue plan to its native OAuth account and original project grant (%s)", async scenario => {
+  it.each(["revoked", "metered", "paired-usage-api"])("binds the explicit AGY Issue plan to its native OAuth account and original project grant (%s)", async scenario => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const receipts = new SubstrateReviewReceipts(db);
@@ -1343,14 +1343,89 @@ describePrisma("Substrate review intake receipts", () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       expect(await receipts.recordResult(task.id, actor, result, { rawBody, signature })).toBe("accepted");
     }
-    expect(await receipts.result(task.id, task.id)).toEqual(result);
+    const signed = await receipts.result(task.id, task.id);
+    expect(signed).toEqual(result);
     // The signed receipt supplies the counters, while the Worker owns the only usage frame.
     expect(parseAgentTokenUsage(await tasks.getLogs(task.id)).samples).toEqual([]);
-    await tasks.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", usage, thread_id: task.id }));
+    await tasks.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", usage: signed?.activity?.usage, thread_id: task.id }));
     expect(parseAgentTokenUsage(await tasks.getLogs(task.id)).total.totalTokens).toBe(310);
     const ledger = await tasks.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z", { credentialId: credential.id });
     expect(ledger).toMatchObject([{ taskId: task.id, agent, credentialId: credential.id, usageActorGitlabUserId: triggerActor.gitlabUserId,
       inputTokens: 252, cachedInputTokens: 24, outputTokens: 58, totalTokens: 310 }]);
+    if (scenario !== "paired-usage-api") return;
+
+    // Read committed events through the owner's HTTP routes on a second Prisma connection.
+    const { credentialsApp } = await import("./helpers/credentials-api.ts");
+    const { credentialAuditToStoreInput, credentialUsedAuditRecord } = await import("../apps/server/src/credential-gate.ts");
+    const reader = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
+    const owner = await credentialsApp({ store: reader, user: { id: 1, username: "tester" }, projectAccess: () => 40 });
+    try {
+      const get = async (url: string) => {
+        const response = await owner.app.inject({ method: "GET", url, headers: owner.headers });
+        expect(response.statusCode).toBe(200);
+        return response.json();
+      };
+      const otherProject = { id: 2, pathWithNamespace: "sample/docker" };
+      const dockerGrant = await tasks.createCredentialBinding({ credentialId: credential.id, runnerAgent: agent,
+        targetKind: "project", targetRef: String(otherProject.id), boundByUserId: 1 });
+      const audit = (row: typeof task) => tasks.createAuditEvent(credentialAuditToStoreInput(credentialUsedAuditRecord({
+        task: row, agent, credential: { credentialId: credential.id, source: "project", ownerUsername: "tester", label: credential.label },
+      })));
+      const docker = async (iid: number, user: typeof triggerActor, counts?: typeof usage) => {
+        const row = await tasks.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent, command: { kind: "issue-plan", agent },
+          project: otherProject, headSha, issue: { iid, title: "Plan export" }, triggerActor: user,
+          payload: { providerRequest: { agent }, providerResolved: { actual: "default", nativeMethod: "oauth",
+            credentialId: credential.id, addonBindingId: dockerGrant.id } } });
+        await audit(row);
+        await tasks.addLog(row.id, "stdout", JSON.stringify({
+          type: "result", subtype: "success", is_error: false, result: result.markdown, usage: counts,
+        }) + "\n");
+        return row;
+      };
+      const expected = (row: typeof task, totalTokens: number) => expect.objectContaining({
+        taskId: row.id, projectPath: row.project.pathWithNamespace, reference: "#" + row.issue!.iid, retained: true,
+        actorGitlabUserId: row.triggerActor!.gitlabUserId, actorUsername: row.triggerActor!.username, totalTokens,
+      });
+      const path = "/api/credentials/" + credential.id;
+      await owner.signInAs({ id: triggerActor.gitlabUserId, username: triggerActor.username });
+      await audit(task);
+      const paired = await docker(9, triggerActor, usage);
+      const unreported = await docker(10, triggerActor);
+      const first = await get(path + "/usage");
+      expect(first).toMatchObject({ totalTokens: 620, unallocatedTaskCount: 0 });
+      expect(first.tasks).toHaveLength(2);
+      const both = [expected(task, 310), expected(paired, 310)];
+      expect(first.tasks).toEqual(expect.arrayContaining(both));
+      const absent = await get("/api/tasks/" + unreported.id);
+      expect(absent.tokenUsage.samples).toEqual([]);
+      expect((await get(path + "/audit")).events).toContainEqual(expect.objectContaining({
+        action: "credential_used", taskId: unreported.id, actor: expect.objectContaining({ gitlabUserId: triggerActor.gitlabUserId }),
+      }));
+      const range = "/api/token-usage?from=" + first.from + "&to=" + first.to;
+      const dashboard = await get(range);
+      expect(dashboard.period).toMatchObject({
+        total: { inputTokens: 504, cachedInputTokens: 48, outputTokens: 116, totalTokens: 620 },
+        breakdowns: { agent: [{ key: agent, totalTokens: 620 }], actor: [{ key: triggerActor.username, totalTokens: 620 }] },
+      });
+      for (const row of [task, paired]) {
+        expect((await get(range + "&projectId=" + row.project.id)).topTasks).toMatchObject([{ taskId: row.id, totalTokens: 310 }]);
+      }
+      const second = { gitlabUserId: 43, username: "bob" };
+      await owner.signInAs({ id: second.gitlabUserId, username: second.username });
+      const extra = await docker(11, second, { input_tokens: 10, cached_input_tokens: 2, output_tokens: 5 });
+      const combined = await get(path + "/usage");
+      expect(combined.totalTokens).toBe(635);
+      expect(combined.tasks).toHaveLength(3);
+      expect(combined.tasks).toEqual(expect.arrayContaining([...both, expected(extra, 15)]));
+      console.log("AGY_PAIRED_USAGE " + JSON.stringify({
+        tasks: first.tasks.length, totalTokens: first.totalTokens, dashboardTokens: dashboard.period.total.totalTokens,
+        unreportedSamples: absent.tokenUsage.samples.length, secondUserTokens: combined.totalTokens - first.totalTokens,
+        combinedTasks: combined.tasks.length, combinedTokens: combined.totalTokens,
+      }));
+    } finally {
+      await owner.cleanup();
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each(["ISSUE_ASSIGNED_PLAN", "ISSUE_PLAN_REVISED"] as const)("requires the pinned Issue and branch claim for %s", async trigger => {
