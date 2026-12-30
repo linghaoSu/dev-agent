@@ -569,6 +569,59 @@ async function applyDates(from, to) {
   document.querySelector('.token-custom-range button[type="submit"]').click();
 }
 
+async function checkCredentialRecovery() {
+  const originalFetch = window.fetch;
+  const healthy = { id: "healthy", label: "Primary", ownerGitlabUserId: 42, ownerUsername: "alice",
+    method: "oauth", agent: "codex", createdAt: since, updatedAt: since, verifiedOk: true };
+  const stopped = { ...healthy, id: "stopped", label: "Secondary", verifiedOk: false,
+    disabledReason: "ax_backend_stopped_without_auth_sync" };
+  const foreign = { ...stopped, id: "foreign", ownerGitlabUserId: 7, ownerUsername: "bob" };
+  const bindings = [healthy, stopped, foreign].map(row => ({
+    ...row, id: "binding-" + row.id, credentialId: row.id, runnerAgent: row.agent,
+    primary: row === healthy, effective: row === healthy, projectFallback: row === foreign,
+    targetKind: "project", targetRef: "123", boundByUserId: 42, boundAt: since,
+  }));
+  let removed = false;
+  const requests = [];
+  window.fetch = (input, options) => {
+    const { pathname } = new URL(input, location.origin);
+    if (pathname.startsWith("/api/credentials") || pathname.startsWith("/api/projects/123/credential-bindings")) {
+      if (options?.method && options.method !== "GET") requests.push(pathname);
+      if (pathname === "/api/credentials") return Promise.resolve(Response.json({ credentials: removed ? [healthy] : [healthy, stopped] }));
+      if (pathname === "/api/projects/123/credential-bindings")
+        return Promise.resolve(Response.json({ bindings, canUnbindOthers: false }));
+    }
+    return originalFetch(input, options);
+  };
+  try {
+    const origin = "/profile/123/settings?from=project#credentials";
+    history.pushState(null, "", origin);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    const links = () => document.querySelectorAll('#credentials .credential-actions a[href="/settings/credentials"]');
+    await waitFor(() => links().length, "Missing recovery link for my unavailable credential");
+    if (links().length !== 1 || !links()[0].closest("li").textContent.includes("Secondary") ||
+        !document.querySelector("#credentials .credential-order").textContent.includes("@bob"))
+      throw new Error("Credential recovery was offered on another owner's or a healthy row");
+    links()[0].click();
+    await waitFor(() => document.activeElement?.dataset.testid === "cred-row-stopped", "Recovery did not focus the exact personal credential");
+    if (!document.querySelector('[data-testid="cred-login-stopped"]:enabled') || location.search || location.hash)
+      throw new Error("Missing existing login action or credential exposed in URL");
+    const back = document.querySelector(".settings-return");
+    if (back?.getAttribute("href") !== origin) throw new Error("Recovery lost the project, query or section");
+    back.click();
+    await waitFor(() => links().length, "Could not return to project credential settings");
+    // The target disappears between viewing the binding and opening the personal list.
+    removed = true;
+    links()[0].click();
+    await waitFor(() => document.querySelector('[data-testid="cred-row-healthy"]'), "Missing remaining personal credential");
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    if (document.querySelector('[data-testid="cred-row-stopped"]') || document.activeElement?.closest(".cred-row") || requests.length)
+      throw new Error("Recovery fell back to another credential or issued a write");
+  } finally {
+    window.fetch = originalFetch;
+  }
+}
+
 async function checkUsageSession(href) {
   const task = { id: "fixture-usage", agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
     mergeRequest: { iid: 10, title: "Review table columns" },
@@ -1223,6 +1276,7 @@ try {
     ["PATCH", { agent: "codex", field: "effort", value }]))) throw new Error("Project sent an unrelated preference");
   await exerciseConventions();
   await checkUsageSession(sessionHref);
+  await checkCredentialRecovery();
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
     conventionWrites, totalsInHeadlines, exactReviewDates, reviewParts, actors, throughput, designReads, reviewReads,
     linkedDates, linkedReads, tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, isolatedEmpty, sparseTrend, singleTrend, longTrend,

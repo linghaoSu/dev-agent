@@ -657,6 +657,8 @@ export function CredentialBindingsSection({
                   <button type="button" disabled={busy} onClick={() => void refreshUsage(personal.id)}>验证并刷新用量</button>}
               </div>
               <div className="credential-actions">
+                {project && inRouter && !guided && personal && (binding.disabledReason || personal.disabledReason || personal.verifiedOk === false) &&
+                  <PersonalCredentialsLink credentialId={personal.id} />}
                 {shared && distributionMode === "priority" && (canPrioritize || mine) && !first && (binding.projectFallback || index >= 0) &&
                   <button type="button" disabled={busy || !!binding.disabledReason || bindingNeedsModelMapping(binding)}
                     value={`binding:${binding.id}`} onClick={event => void selectCredential(runner, event.currentTarget)}>
@@ -858,11 +860,13 @@ export function CredentialBindingsSection({
   </div>;
 }
 
-function PersonalCredentialsLink({ agent }: { agent?: RunnerAgent }) {
+function PersonalCredentialsLink({ agent, credentialId }: { agent?: RunnerAgent; credentialId?: string }) {
   const { pathname, search, hash } = useLocation();
   const guide = useGuide();
-  return <Link to="/settings/credentials" state={{ settingsReturn: { pathname, search, hash } }}
-    onClick={() => { if (agent && guide?.page === "binding" && agent !== guide.agent) guide.select(agent); }}>我的凭证</Link>;
+  return <Link to="/settings/credentials" state={{ settingsReturn: { pathname, search, hash }, focusCredentialId: credentialId }}
+    onClick={() => { if (agent && guide?.page === "binding" && agent !== guide.agent) guide.select(agent); }}>
+    {credentialId ? "检查我的凭证" : "我的凭证"}
+  </Link>;
 }
 
 export function ProjectCredentialRows({ projectId, ...props }: {
