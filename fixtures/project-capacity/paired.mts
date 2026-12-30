@@ -9,7 +9,7 @@ import { loadConfig } from "../../apps/server/src/config.ts";
 import { cancelTaskIfActive, enqueueWithQueuedStatusNote } from "../../apps/server/src/http/task-enqueue.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
-import { isPinnedSubstrateReview, projectCapacityWaitAttempts } from "../../apps/server/src/runner-route.ts";
+import { isPinnedSubstrateReview, projectCapacityWaitAttempts, savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import type { AgentRunner } from "../../packages/runner/src/agent-runner.ts";
 import type { Task } from "../../packages/shared/src/types.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
@@ -31,22 +31,29 @@ const clients = [new PrismaClient(), new PrismaClient()];
 const stores = clients.map(client => new PrismaTaskStore(client as unknown as PrismaTaskStoreClient));
 const store = stores[0]!;
 const pool = await sandboxes(backend, clients[0]!, image);
+const dockerPool = native ? await sandboxes("docker", clients[0]!, image) : pool;
 
-async function scenario(mode: "baseline" | "limited" | "interleaved") {
+async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-to-substrate" | "substrate-to-docker") {
   const capped = mode !== "baseline";
   const interleaved = mode === "interleaved";
+  const from = mode === "docker-to-substrate" ? "docker" : backend;
+  const to = mode === "substrate-to-docker" ? "docker" : backend;
+  const switching = from !== to;
   const holdMs = [450, 20] as const;
-  const iid = (native ? 40_000 : 30_000) + (interleaved ? 200 : capped ? 100 : 0);
+  const iid = switching ? (from === "docker" ? 50_000 : 60_000)
+    : (native ? 40_000 : 30_000) + (interleaved ? 200 : capped ? 100 : 0);
   const name = "paired-" + randomUUID();
   const originalFetch = globalThis.fetch;
   // Both consumers are in this process. Time cancellation, teardown and handoff
   // on its monotonic clock, independently of the persisted task timestamps.
   const origin = performance.now();
   const elapsed = () => Math.round(performance.now() - origin);
-  const observers = new Map<string, { uid: string; removed: boolean; rounds: number;
+  const observers = new Map<string, { uid: string; route: "docker" | "substrate"; removed: boolean; rounds: number;
     dispatchMs: number; liveMs: number; removedMs: number }>();
+  const dispatchOrder: string[] = [];
   const active = new Map<string, (cancelled: boolean) => void>();
   const replays = new Set<string>();
+  const liveReplays = new Set<string>();
   const errors: unknown[] = [];
   const deadline = AbortSignal.timeout(300_000);
   let large = 0, peak = 0, closing = false;
@@ -95,20 +102,24 @@ async function scenario(mode: "baseline" | "limited" | "interleaved") {
   try {
     for (const id of [11, 22]) await store.upsertRunPreference({ scopeKind: "project", scopeRef: String(id) },
       { perAgent: { codex: { model: "gpt-5.5" } } });
-    const { question } = await publishedQuestions(store, iid + 2, head, native);
+    const { question } = await publishedQuestions(store, iid + 2, head, from === "substrate");
     const readers = questionReaders(iid + 2, head);
-    for (const replica of stores) {
-      const consumer = await createWorkload(replica, root!, head, backend, capped, async (id, route) => {
+    let startNext: (() => void) | undefined;
+    for (const [index, replica] of stores.entries()) {
+      const expected = index === 0 ? from : to;
+      const consumer = await createWorkload(replica, root!, head, expected, capped, async (id, route) => {
         try {
           const dispatchMs = elapsed();
+          assert.equal(route, expected);
+          assert(!dispatchOrder.includes(id), "duplicate execution " + id);
+          dispatchOrder.push(id);
           const task = await replica.getTask(id);
           assert(task?.runOwner && task.status === "RUNNING");
-          assert.equal(route, backend);
-          assert(!observers.has(id), "duplicate execution " + id);
           const big = task.project.id === 11;
           const hold = !interleaved && big && (task.mergeRequest?.iid === iid || (!capped && task.mergeRequest?.iid === iid + 1));
-          const guest = await pool.open(id, task.trigger === "SESSION_ASK" ? "ask" : "review", head);
-          const observation = { uid: guest.uid, removed: false, rounds: 0, dispatchMs, liveMs: elapsed(), removedMs: 0 };
+          const selected = route === "docker" ? dockerPool : pool;
+          const guest = await selected.open(id, task.trigger === "SESSION_ASK" ? "ask" : "review", head);
+          const observation = { uid: guest.uid, route, removed: false, rounds: 0, dispatchMs, liveMs: elapsed(), removedMs: 0 };
           observers.set(id, observation);
           if (big) peak = Math.max(peak, ++large);
           try {
@@ -129,13 +140,16 @@ async function scenario(mode: "baseline" | "limited" | "interleaved") {
         } catch (error) { errors.push(error); throw error; }
       }, readers, reporter, { name, redisUrl: redisUrl!, privateQuestions: undefined });
       consumers.push(consumer);
-      consumer.queue.start(async id => {
+      const start = () => consumer.queue.start(async id => {
         try {
           const status = (await replica.getTask(id))?.status;
           await consumer.worker.processTask(id);
+          if (status === "RUNNING") liveReplays.add(id);
           if (status === "CANCELLED" || status === "COMPLETED") replays.add(id);
         } catch (error) { errors.push(error); throw error; }
       });
+      if (switching && index === 1) startNext = start;
+      else start();
     }
     const queue = consumers[0]!.queue;
     const secret = randomUUID();
@@ -144,7 +158,7 @@ async function scenario(mode: "baseline" | "limited" | "interleaved") {
       config: loadConfig({ GITLAB_WEBHOOK_SECRET: secret, GITLAB_URL: "https://gitlab.example.invalid",
         DEFAULT_AGENT: "codex", WORKSPACE_ROOT: root + "/checkouts", CODEGRAPH_INIT_ENABLED: "0" }),
       gitlabClient: { getMergeRequest: async () => ({}), getProjectMemberAccessLevel: async () => 30 },
-      nativeReviewScope: () => native,
+      nativeReviewScope: () => from === "substrate",
     });
     const note = async (offset: number, user: number, project = 11, number = iid, revision = head) => {
       const response = await app!.inject({ method: "POST", url: "/gitlab/webhook", headers: { "x-gitlab-token": secret },
@@ -159,6 +173,63 @@ async function scenario(mode: "baseline" | "limited" | "interleaved") {
     };
     const metadata = { source: process.env.GITHUB_SHA, backend, image, limits, consumers: 2,
       execution: "synthetic workload in a fresh sandbox", store: "postgresql", queue: "redis", projectLimit: capped ? 1 : null };
+    const replay = async (target: typeof queue, roles: Map<string, string>) => {
+      for (const id of roles.keys()) await target.enqueue(id, { delayMs: 50 });
+      const timings = [];
+      for (const [id, role] of roles) {
+        const task = await wait(id, "terminal redelivery", () => replays.has(id));
+        const guest = observers.get(id);
+        assert.equal(task.status, role === "queued-cancel" || role === "running-cancel" ? "CANCELLED" : "COMPLETED");
+        assert(task.completedAt && !task.runOwner && !task.runClaimUntil);
+        if (role === "queued-cancel") assert(!task.startedAt && !guest);
+        else {
+          assert(guest?.removed && guest.rounds > 0 && task.startedAt);
+          assert.equal(isPinnedSubstrateReview(task), guest.route === "substrate");
+        }
+        const completed = Date.parse(task.completedAt);
+        const started = task.startedAt && Date.parse(task.startedAt);
+        timings.push({ id, role, project: task.project.id, status: task.status, guest, terminalRedelivery: replays.has(id),
+          queueMs: (started || completed) - Date.parse(task.createdAt), executionMs: started ? completed - started : null });
+      }
+      assert.equal(observers.size, roles.size - Number([...roles.values()].includes("queued-cancel")));
+      assert.equal(new Set([...observers.values()].map(value => value.uid)).size, observers.size);
+      assert.equal(errors.length, 0);
+      return timings;
+    };
+    if (startNext) {
+      const first = (await note(1, 7)).taskId;
+      const live = await running(first);
+      const fifo = [(await note(3, 22, 22, iid + 3)).taskId, (await note(4, 22, 22, iid + 4)).taskId];
+      const delayed = (await note(5, 7, 11, iid + 5)).taskId;
+      const pending = (task: Task) => {
+        assert.equal(task.status, "PENDING");
+        assert(!task.runOwner && !task.startedAt && !savedRunnerRoute(task) && !isPinnedSubstrateReview(task));
+      };
+      for (const id of [...fifo, delayed]) pending((await store.getTask(id))!);
+      // Stop receiving on the old route while its one in-flight review drains.
+      // Both workers share the same Redis queue and observe the same claims.
+      const draining = queue.close();
+      startNext();
+      const next = consumers[1]!.queue;
+      await next.enqueue(first, { delayMs: 50 });
+      await Promise.all(fifo.map(done));
+      const waiting = await deferred(delayed);
+      pending(waiting);
+      const retained = await wait(first, "live redelivery", () => liveReplays.has(first));
+      assert(live.runOwner && retained.runOwner === live.runOwner && retained.startedAt === live.startedAt);
+      assert.equal(retained.status, "RUNNING");
+      assert.deepEqual(dispatchOrder, [first, ...fifo]);
+      active.get(first)!(false);
+      await Promise.all([draining, done(first), done(delayed)]);
+      // FIFO covers immediately eligible jobs. The capacity retry has its own due time.
+      const roles = new Map([[first, "retained"], [fifo[0]!, "fifo-1"], [fifo[1]!, "fifo-2"], [delayed, "capacity-retry"]]);
+      const timings = await replay(next, roles);
+      assert.deepEqual(dispatchOrder, [...roles.keys()]);
+      for (const [id, guest] of observers) assert.equal(guest.route, id === first ? from : to);
+      assert.equal(peak, 1);
+      return { ...metadata, backend: mode, from, to, fifo, delayed, liveOwnerRetained: true,
+        waitAttempts: projectCapacityWaitAttempts(waiting), dispatchOrder, timings };
+    }
     if (interleaved) {
       const ids: string[] = [];
       for (let index = 0; index < 10; index++) {
@@ -254,25 +325,7 @@ async function scenario(mode: "baseline" | "limited" | "interleaved") {
     const roles = new Map([[first, "running-cancel"], [sibling, "next-review"], [other, "other-project"]]);
     if (queued) roles.set(queued, "queued-cancel");
     for (const id of asks) roles.set(id, "ask");
-    for (const id of roles.keys()) await queue.enqueue(id, { delayMs: 50 });
-    const timings = [];
-    for (const [id, role] of roles) {
-      const task = await wait(id, "terminal redelivery", () => replays.has(id));
-      const guest = observers.get(id);
-      assert.equal(task.status, id === queued || id === first ? "CANCELLED" : "COMPLETED");
-      assert(task.completedAt && !task.runOwner && !task.runClaimUntil);
-      if (id === queued) assert(!task.startedAt && !guest);
-      else {
-        assert(guest?.removed && guest.rounds > 0 && task.startedAt);
-        assert.equal(isPinnedSubstrateReview(task), native);
-      }
-      const completed = Date.parse(task.completedAt);
-      const started = task.startedAt && Date.parse(task.startedAt);
-      timings.push({ id, role, project: task.project.id, status: task.status, guest, terminalRedelivery: replays.has(id),
-        queueMs: (started || completed) - Date.parse(task.createdAt), executionMs: started ? completed - started : null });
-    }
-    assert.equal(observers.size, roles.size - Number(Boolean(queued)));
-    assert.equal(new Set([...observers.values()].map(value => value.uid)).size, observers.size);
+    const timings = await replay(queue, roles);
     const replies = [...notes.values()].filter(note => note.iid === iid + 2);
     assert.equal(replies.length, asks.length);
     assert(replies.every(note => note.body.includes("The example now adds the arguments.")));
@@ -301,12 +354,14 @@ async function scenario(mode: "baseline" | "limited" | "interleaved") {
 }
 
 try {
-  for (const mode of ["baseline", "limited", "interleaved"] as const) {
+  const switches = native ? ["docker-to-substrate", "substrate-to-docker"] as const : [];
+  for (const mode of ["baseline", "limited", "interleaved", ...switches] as const) {
     const result = await scenario(mode);
-    await writeFile(root + "/capacity/" + backend + "-" + mode + ".json", JSON.stringify(result, null, 2));
+    const file = mode.includes("-to-") ? mode : backend + "-" + mode;
+    await writeFile(root + "/capacity/" + file + ".json", JSON.stringify(result, null, 2));
     console.log(JSON.stringify(result));
   }
 } finally {
-  try { await pool.close(); }
+  try { await Promise.all([...new Set([pool, dockerPool])].map(entry => entry.close())); }
   finally { await Promise.all(clients.map(client => client.$disconnect())); }
 }
