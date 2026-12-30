@@ -35,7 +35,9 @@ export async function verifyNextBrowserClaims(store: TaskStore, id: string, back
   async function decision(task: Task) {
     if (!native) return (await resolveVisualReview(task, store, gitlab, () => true, signal, true)).status;
     const pinned = await pinVisualReview(task, task.id, store, gitlab, () => true, signal);
-    return visualReviewSnapshot(pinned.task).substrateVisualVerification;
+    const snapshot = visualReviewSnapshot(pinned.task);
+    assert("substrateVisualVerification" in snapshot);
+    return snapshot.substrateVisualVerification;
   }
 
   const disabled = await claim(await create(1));
