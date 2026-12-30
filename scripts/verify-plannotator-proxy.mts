@@ -564,7 +564,7 @@ try {
   assert.equal(turns.length, 6);
   console.log("Approved Issue", transport ?? "loopback", "queued, running and final notes, task detail and original archive passed after a later revision");
   level = 30;
-  const archive = (id: string) => app.inject({ method: "POST", url: "/api/approvals/" + id + "/archive" });
+  const archive = (id: string) => app.inject({ method: "POST", url: "/api/approvals/" + id + "/archive", headers: { origin } });
   assert.equal((await archive(approved.id)).statusCode, 409);
   assert.deepEqual(await pendingReviewUrls(), [origin + "/web/plannotator/" + latest.id + "/"]);
   assert.equal((await archive(latest.id)).statusCode, 204);
