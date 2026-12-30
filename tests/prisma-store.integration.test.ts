@@ -779,22 +779,24 @@ describePrisma("Substrate Actor run reservations", () => {
       afterClose = async () => {
         expect((await request()).statusCode).toBe(401);
         expect(upstream).toHaveBeenCalledTimes(1);
-        const cleanup = vi.fn(async (runId: string) => {
-          const run = (await runs.get(runId))!;
-          return runs.compareAndSet(runId, run.revision, { ...run.progress, state: "released" });
-        });
-        const sweep = createSubstrateActorSweep(db, { cleanup }, actor.atespace, vi.fn());
-        const signal = new AbortController().signal;
-        await sweep(signal);
-        await sweep(signal);
-        expect(cleanup).toHaveBeenCalledTimes(1);
-        expect((await runs.get(sessionId))?.progress.state).toBe("released");
-        expect(await db.$queryRawUnsafe('SELECT 1 FROM "SubstrateSessionModel" WHERE "sessionId" = $1', sessionId)).toEqual([]);
-        expect((await tasks.getCredential(credential.id))?.agent).toBe(agent);
       };
     }
     await tasks.closeSession(taskId, sessionId, 17);
     await afterClose?.();
+    if (agent === "addon-agy") {
+      const cleanup = vi.fn(async (runId: string) => {
+        const run = (await runs.get(runId))!;
+        return runs.compareAndSet(runId, run.revision, { ...run.progress, state: "released" });
+      });
+      const sweep = createSubstrateActorSweep(db, { cleanup }, actor.atespace, vi.fn());
+      const signal = new AbortController().signal;
+      await sweep(signal);
+      await sweep(signal);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect((await runs.get(sessionId))?.progress.state).toBe("released");
+      expect(await db.$queryRawUnsafe('SELECT 1 FROM "SubstrateSessionModel" WHERE "sessionId" = $1', sessionId)).toEqual([]);
+      expect((await tasks.getCredential(credential.id))?.agent).toBe(agent);
+    }
     await expect(read()).resolves.toBeUndefined();
     await expect(discovery.input(actor)).resolves.toBeUndefined();
     const closed = await app.inject({ url, headers });
