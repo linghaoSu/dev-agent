@@ -11,6 +11,7 @@ import { mergeRunnerContextReusePayload, runnerContextReuseEnabled } from "../ap
 import { payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
+import type { GitLabUserAuth } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { DOCKER_LIVE_QUESTION_KEY } from "../apps/server/src/review-question/public-task.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
@@ -57,6 +58,36 @@ it.each(["MR_ASSIGNED_REVIEW", "SLASH_REVIEW"] as const)("confirms only the curr
 });
 
 describe("operator review rerun API", () => {
+  it.each(["docker", "substrate"])("attributes accepted %s reruns to the destination before dispatch", async backend => {
+    const store = new InMemoryStore(), config = createConfig(), queue = createQueue();
+    const sha = "a".repeat(40);
+    const source = await store.createTask(createReviewInput({ headSha: sha,
+      triggerActor: { gitlabUserId: 5, username: "original" }, approvalActor: { gitlabUserId: 6, username: "approver" } }));
+    await store.updateTask(source.id, { status: "FAILED" });
+    let id = 7;
+    const userAuth = { enabled: true, hasProjectAccess: async () => true,
+      authenticate: async () => ({ id, username: "operator-" + id, scopes: ["api", "write_repository"] }) } as unknown as GitLabUserAuth;
+    const app = await createEnforceServerApp({ config, store, queue, runner: createRunner() as unknown as DockerAgentRunner,
+      userAuth, nativeReviewScope: () => backend === "substrate",
+      gitlabClient: { getMergeRequest: async () => ({ state: "opened", iid: 45, project_id: 123, source_project_id: 123,
+        source_branch: "feature", target_branch: "main", sha, diff_refs: { head_sha: sha } }) } });
+    const actors = async (taskId: string) => (await store.listAuditEvents({ taskId, actions: ["rerun"] })).map(e => e.actor?.gitlabUserId).sort();
+    const atDispatch: (number | undefined)[][] = [];
+    vi.mocked(queue.enqueue).mockImplementation(async taskId => { atDispatch.push(await actors(taskId)); });
+    const post = (action: string, payload = {}) => app.inject({ method: "POST", url: `/api/tasks/${source.id}/${action}`,
+      headers: { origin: config.publicBaseUrl }, payload });
+    try {
+      const first = await post("review");
+      expect(first.statusCode, first.body).toBe(200);
+      const { taskId } = first.json<{ taskId: string }>();
+      id = 8;
+      expect((await post("rerun")).json()).toMatchObject({ taskId, deduped: true });
+      expect.soft(await actors(taskId)).toEqual([7, 8]);
+      expect.soft(await actors(source.id)).toEqual([]);
+      expect(atDispatch).toEqual([[7]]);
+    } finally { await app.close(); }
+  });
+
   it.each([
     ["docker", "SLASH_REVIEW", "addon-agy"], ["substrate", "SLASH_REVIEW", "addon-agy"],
     ["docker", "MR_ASSIGNED_REVIEW", "addon-ink"], ["substrate", "MR_ASSIGNED_REVIEW", "addon-ink"],

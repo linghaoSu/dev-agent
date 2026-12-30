@@ -91,6 +91,29 @@ describePrisma("concurrent merge request webhooks on Postgres", () => {
     const reserved = (await stores[0]!.listTasks()).filter((task) => iids.includes(task.mergeRequest?.iid ?? -1));
     expect(reserved).toHaveLength(iids.length);
   }, 60_000);
+
+  it.each(["docker", "substrate"])("commits verified %s requesters before the queue can read the review", async backend => {
+    const store = new PrismaTaskStore(newClient()), reader = new PrismaTaskStore(newClient()), queue = createQueue();
+    const config = { ...createConfig(), webhookSecret: "synthetic-secret" };
+    const app = await createEnforceServerApp({ config, store, queue, runner: createRunner(), nativeReviewScope: () => backend === "substrate" });
+    const projectId = backend === "docker" ? 4101 : 4102;
+    const atDispatch: (number | undefined)[][] = [];
+    vi.mocked(queue.enqueue).mockImplementation(async taskId => {
+      const events = await reader.listAuditEvents({ projectId, taskId, actions: ["gitlab_note"] });
+      atDispatch.push(events.map(e => e.actor?.gitlabUserId).sort());
+    });
+    try {
+      for (const id of [7, 8]) {
+        const response = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: { "x-gitlab-token": config.webhookSecret },
+          payload: { object_kind: "note", event_type: "note", user: { id, username: "requester-" + id },
+            project: { id: projectId, path_with_namespace: "fixture/review" },
+            object_attributes: { id: 700 + id, note: "/review --agent codex" },
+            merge_request: { iid: 45, state: "opened", source_branch: "feature", target_branch: "main", last_commit: { id: "a".repeat(40) } } } });
+        expect(response.statusCode, response.body).toBe(200);
+      }
+      expect(atDispatch).toEqual([[7], [7, 8]]);
+    } finally { await app.close(); }
+  });
 });
 
 function assignedMergeRequestPayload(mergeRequestIid: number, headSha: string): GitLabWebhookPayload {
