@@ -57,6 +57,7 @@ export type ReviewQuestion = {
   visibility?: QuestionVisibility;
   readOnly?: boolean;
   viewTaskId?: string;
+  waitingReason?: "project_capacity";
   admissionFailed?: boolean;
   failureReason?: "timeout" | "model_http" | "model_auth" | "model_key" | "model_limit";
   question: string;

@@ -31,9 +31,10 @@ function canContinue(row: ReviewQuestion) {
   return !row.readOnly && row.canFollowUp === true && row.status !== "FAILED";
 }
 
-function questionStatus({ status, admissionFailed, failureReason }: PrivateRow, archived: boolean) {
+function questionStatus({ status, waitingReason, admissionFailed, failureReason }: PrivateRow, archived: boolean) {
   if (archived && (status === "RUNNING" || status === "PENDING")) return "旧版未完成";
   if (archived && status === "FAILED") return "提问失败";
+  if (status === "PENDING" && waitingReason === "project_capacity") return "等待项目并发名额";
   if (status !== "FAILED") return labels[status];
   if (admissionFailed) return "未能启动，请检查权限和版本后重试";
   if (failureReason === "timeout") return "回答超时，请稍后重试";
@@ -509,7 +510,7 @@ export function PrivateReviewQuestions({ backend, projectUrl, viewer, viewId, re
         <div className="rv-dialog-head">
           <div className="rv-chat-heading">
             <MessagesSquare size={19} aria-hidden="true" />
-            <div><h2>智能问答</h2><small>{archived ? "旧版本 · 只读" : "当前 PR · " + (readOnly ? "只读" : verified && active ? "正在回答" : "全部变更")}</small></div>
+            <div><h2>智能问答</h2><small>{archived ? "旧版本 · 只读" : "当前 PR · " + (readOnly ? "只读" : verified && active ? questionStatus(reply, archived) : "全部变更")}</small></div>
           </div>
           {verified && !archived && !readOnly && <button className="rv-btn" type="button" disabled={busy || unavailable || !replyId}
             onClick={() => { focusReply(null); browse(latest); }}>

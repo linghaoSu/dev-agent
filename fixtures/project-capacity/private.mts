@@ -188,6 +188,10 @@ export async function privateTraffic(db: PrismaClient, createHarness: typeof har
     await queue.enqueue(after.taskId);
     await deferred(after.taskId);
     assert(!executions.has(after.taskId));
+    const history = postgresReviewViewQuestions(db);
+    const [queued] = await history.listForOwner(viewer, { id: after.questionId });
+    assert(queued && queued.status === "PENDING");
+    assert.equal(queued.waitingReason, "project_capacity");
     holdReview.resolve();
     const completed = [left.taskId, right.taskId, ownReview, otherReview, after.taskId];
     await Promise.all(completed.map(done));
@@ -207,8 +211,9 @@ export async function privateTraffic(db: PrismaClient, createHarness: typeof har
         queueMs: Date.parse(task.startedAt) - Date.parse(task.createdAt),
         runMs: Date.parse(task.completedAt) - Date.parse(task.startedAt), executions: executions.get(id) });
     }
-    const history = postgresReviewViewQuestions(db);
-    assert.equal((await history.listForOwner(viewer)).filter(row => row.answer === answer).length, 3);
+    const settled = await history.listForOwner(viewer);
+    assert.equal(settled.filter(row => row.answer === answer).length, 3);
+    assert(settled.every(row => !row.waitingReason));
     assert.equal((await history.listForOwner({ ...viewer, gitlabUserId: 99 })).length, 0);
     const totalMs = Date.now() - started;
 
@@ -232,7 +237,7 @@ export async function privateTraffic(db: PrismaClient, createHarness: typeof har
       await inspector.close();
     }
     return { backend, otherCompletedMs, totalMs, otherCompletedBeforeRelease: true, recoveredBeforeClaim: 2,
-      cancelledExecutions: 0, duplicateExecutions: 0, timings };
+      cancelledExecutions: 0, duplicateExecutions: 0, waitingReason: queued.waitingReason, timings };
   } finally {
     hold.resolve();
     holdReview.resolve();

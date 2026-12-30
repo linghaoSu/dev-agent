@@ -29,7 +29,7 @@ export function isWaitingForSubstrateWorker(task: Task): boolean {
 }
 
 /** A different task or a different delay (for example OAuth) cannot inherit this wait. */
-export function projectCapacityWaitAttempts(task: Task): number {
+export function projectCapacityWaitAttempts(task: Pick<Task, "id" | "status" | "processAfter" | "payload">): number {
   if (task.status !== "PENDING" || !task.processAfter) return 0;
   const wait = payloadRecord(payloadRecord(task.payload)?.[PROJECT_CAPACITY_WAIT_KEY]);
   if (!wait || wait.taskId !== task.id || wait.retryAt !== task.processAfter) return 0;

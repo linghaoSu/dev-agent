@@ -279,10 +279,11 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       const canAskReview = owner.canAsk && !history && await deps.canAskReview?.(view);
       const nextBefore = page.length > questionPageSize && rows.at(-1)?.id;
       return { ok: true, ...(nextBefore && { nextBefore }), ...(canAskReview && { canAskReview }), questions: rows.map(({
-        id, conversationId, shared, readOnly, question, answer, selection, status, createdAt, canFollowUp, canSteer, admissionFailed, failureReason,
+        id, conversationId, shared, readOnly, question, answer, selection, status, createdAt, canFollowUp, canSteer, waitingReason, admissionFailed, failureReason,
       }) => ({
         id, conversationId: conversationId ?? id, visibility: shared ? "review" : "private", ...(readOnly && { readOnly }),
         question, answer: status === "COMPLETED" ? answer : null, status, createdAt, viewTaskId: selection.viewTaskId,
+        ...(!readOnly && !history && waitingReason && { waitingReason }),
         ...(!readOnly && status === "FAILED" && admissionFailed && { admissionFailed: true }),
         ...(!readOnly && status === "FAILED" && failureReason && { failureReason }),
         ...(!readOnly && canSteer && canAskReview && deps.direct ? { canSteer: true } : {}),
