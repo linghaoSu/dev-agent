@@ -119,29 +119,39 @@ try {
     return { digest: result.digest, baseId: result.baseId.replace(httpsRegistry, registry) };
   };
   process.env.FIXTURE_SECRET = "synthetic";
-  const evidence = await verifyToolScenario(backend, {
-    kind: "substrate", cli: process.argv[3], image: registry + "/fixture/go:current", helmImage: registry + "/fixture/helm:current",
-    dropNextRootfsTag() { control.dropNextTag = true; },
-    installLint: [
-      "curl --fail --silent --max-time 30 http://" + host + ":8080/lint.deb -o /tmp/lint.deb",
-      "dpkg -i /tmp/lint.deb",
-      "rm /tmp/lint.deb",
-    ].join("\n"),
-    async disconnect() {
-      assert.ok(registryReads > 0);
-      staging = false;
-      await promisify(execFile)("kubectl", ["--context", KUBECTL_CONTEXT!, "-n", "ate-project-tools", "delete",
-        "service/tool-feed", "pod/tool-feed", "--timeout=40s", "--grace-period=1"]);
-      emit({ event: "source-removed", snapshots: snapshots.length });
-    },
-  });
-  assert.equal(snapshots.length, 5); // Two lost copies, then the three reusable layers.
-  assert.ok(offline >= 6, "expected offline publication and reuse checks");
-  await control.confirmRemoval();
-  const receipt = { backend: "Substrate", revision: SUBSTRATE_REVISION, sandbox: "gVisor", transport: "router mTLS",
-    snapshots, offlineVerifications: offline, actorCount: native.actors.length, allActorsAndTagsRemoved: true, evidence };
-  await writeFile(RUNNER_TEMP + "/tool-receipt/substrate-project-tools.json", JSON.stringify(receipt, null, 2));
-  emit({ event: "verified", snapshots: snapshots.length, offline, actors: native.actors.length });
+  if (process.env.TOOL_OWNER_CANDIDATE) {
+    const { verifyOwnerSwitch } = await import("../project-tools/owner-switch.mts");
+    const evidence = await verifyOwnerSwitch(control, backend, process.argv[3]);
+    await control.confirmRemoval();
+    const receipt = { candidate: process.env.TOOL_OWNER_CANDIDATE, fixtures: process.env.GITHUB_SHA, evidence,
+      substrate: SUBSTRATE_REVISION, snapshots: snapshots.length, actors: native.actors.length, allActorsAndTagsRemoved: true };
+    await writeFile(RUNNER_TEMP + "/tool-receipt/owner-switch.json", JSON.stringify(receipt, null, 2));
+    emit(receipt);
+  } else {
+    const evidence = await verifyToolScenario(backend, {
+      kind: "substrate", cli: process.argv[3], image: registry + "/fixture/go:current", helmImage: registry + "/fixture/helm:current",
+      dropNextRootfsTag() { control.dropNextTag = true; },
+      installLint: [
+        "curl --fail --silent --max-time 30 http://" + host + ":8080/lint.deb -o /tmp/lint.deb",
+        "dpkg -i /tmp/lint.deb",
+        "rm /tmp/lint.deb",
+      ].join("\n"),
+      async disconnect() {
+        assert.ok(registryReads > 0);
+        staging = false;
+        await promisify(execFile)("kubectl", ["--context", KUBECTL_CONTEXT!, "-n", "ate-project-tools", "delete",
+          "service/tool-feed", "pod/tool-feed", "--timeout=40s", "--grace-period=1"]);
+        emit({ event: "source-removed", snapshots: snapshots.length });
+      },
+    });
+    assert.equal(snapshots.length, 5); // Two lost copies, then the three reusable layers.
+    assert.ok(offline >= 6, "expected offline publication and reuse checks");
+    await control.confirmRemoval();
+    const receipt = { backend: "Substrate", revision: SUBSTRATE_REVISION, sandbox: "gVisor", transport: "router mTLS",
+      snapshots, offlineVerifications: offline, actorCount: native.actors.length, allActorsAndTagsRemoved: true, evidence };
+    await writeFile(RUNNER_TEMP + "/tool-receipt/substrate-project-tools.json", JSON.stringify(receipt, null, 2));
+    emit({ event: "verified", snapshots: snapshots.length, offline, actors: native.actors.length });
+  }
 } finally {
   gate.close();
   gate.closeAllConnections();

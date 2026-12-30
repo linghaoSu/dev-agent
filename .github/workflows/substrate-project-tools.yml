@@ -24,7 +24,7 @@ on:
       scenario:
         description: Select the isolated workload
         type: choice
-        options: [project-tools, vue-definition]
+        options: [project-tools, vue-definition, owner-switch]
         default: project-tools
 
 permissions:
@@ -62,6 +62,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.scenario == 'owner-switch' && 8 || 1 }}
+      - name: Pin the candidate and overlay only the owner-switch fixtures
+        if: inputs.scenario == 'owner-switch'
+        run: |
+          candidate=3552c70c90daa30be351b427f1ed31724725780f
+          git checkout --detach "$candidate"
+          git restore --source="$GITHUB_SHA" --worktree -- fixtures/substrate-project-tools/verify.mts fixtures/project-tools/owner-switch.mts
+          test "$(git rev-parse HEAD)" = "$candidate"
+          echo "TOOL_OWNER_CANDIDATE=$candidate" >> "$GITHUB_ENV"
+          echo "candidate=$candidate fixtures=$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -78,7 +88,10 @@ jobs:
         run: |
           mkdir -p substrate "$RUNNER_TEMP/tool-receipt"
           git rev-parse HEAD > "$RUNNER_TEMP/tool-receipt/source-revision"
-          if [[ -d "$RUNNER_TEMP/vue-definition" ]]; then
+          if [[ -n "${TOOL_OWNER_CANDIDATE:-}" ]]; then
+            echo "$GITHUB_SHA" > "$RUNNER_TEMP/tool-receipt/fixture-revision"
+            sha256sum fixtures/project-tools/owner-switch.mts fixtures/substrate-project-tools/verify.mts > "$RUNNER_TEMP/tool-receipt/fixture.sha256"
+          elif [[ -d "$RUNNER_TEMP/vue-definition" ]]; then
             sha256sum fixtures/vue-definition/* fixtures/substrate-reference-index/prepare.mjs > "$RUNNER_TEMP/tool-receipt/fixture.sha256"
           else
             sha256sum fixtures/project-tools/{scenario.mts,cache-collection.mts,package.sh} > "$RUNNER_TEMP/tool-receipt/fixture.sha256"
@@ -102,7 +115,7 @@ jobs:
           hack/create-kind-cluster.sh
           go run ./cmd/ate-setup --kind deploy ate-system
           go run ./cmd/ate-setup --kind deploy demo counter
-      - name: Reproduce, correct, recheck and reuse real ROOTFS Tags without the feed
+      - name: ${{ inputs.scenario == 'owner-switch' && 'Replace the Worker during Docker and gVisor reviews' || 'Reproduce, correct, recheck and reuse real ROOTFS Tags without the feed' }}
         if: inputs.scenario != 'vue-definition'
         timeout-minutes: 14
         env:
@@ -126,7 +139,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: ${{ inputs.scenario == 'vue-definition' && 'vue-definition-pairs' || 'substrate-project-tools' }}
+          name: ${{ inputs.scenario == 'vue-definition' && 'vue-definition-pairs' || inputs.scenario == 'owner-switch' && 'review-owner-switch' || 'substrate-project-tools' }}
           path: ${{ runner.temp }}/tool-receipt/
           if-no-files-found: ignore
           retention-days: 14
