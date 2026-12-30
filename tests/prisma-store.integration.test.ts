@@ -1626,6 +1626,8 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await consumerGit("remote")).toBe("");
     expect(result.headers["cache-control"]).toBe("no-store");
     expect((await app.inject({ url, headers })).statusCode).toBe(429);
+    // The response can finish before the large pack producer releases its scratch lease.
+    if (large) await vi.waitFor(async () => expect(await readdir(scratch)).toEqual([]), { timeout: 5_000 });
     revoke = true;
     const next = intake();
     const rejected = await next.inject({ url, headers });
