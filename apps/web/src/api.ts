@@ -1035,12 +1035,17 @@ export async function startInteractiveLogin(id: string, pausedSessionId?: string
   const live = (session?: InteractiveLoginView) => session?.credentialId === id &&
     session.status === "running" && Date.parse(session.expiresAt) > Date.now();
   const existing = await readInteractiveLogin(id);
-  if (existing?.status === "verifying") throw new Error("登录已结束，正在验证凭证，请稍后查看结果");
-  if (existing && live(existing) && (!pausedSessionId || existing.sessionId === pausedSessionId)) return existing;
-  // 「继续原登录」 is read-only, even after the server's detach grace has elapsed.
+  // A dismissed login may finish while detached. Only retrieve that attempt's
+  // terminal or verdict, never start or attach a replacement on 「继续原登录」.
   if (pausedSessionId) {
+    if (existing?.credentialId === id && existing.sessionId === pausedSessionId &&
+        (live(existing) || existing.status === "verifying" || (existing.status === "closed" && existing.verified))) {
+      return existing;
+    }
     throw new Error("原登录会话已结束或已变更。如需重新登录，请再点「交互登录」。");
   }
+  if (existing?.status === "verifying") throw new Error("登录已结束，正在验证凭证，请稍后查看结果");
+  if (existing && live(existing)) return existing;
   if (existing && existing.status !== "closed") throw new Error("登录会话正在启动或已过期，请稍后重新进入");
   try {
     const response = await fetch(`/api/credentials/${id}/interactive-login`, {

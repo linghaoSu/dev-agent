@@ -960,7 +960,7 @@ describe("verifyBlockReason and the rendered row", () => {
   it("reloads and surfaces the verdict once the dialog closes", () => {
     expect(componentSource).toContain("const finishInteractiveLogin");
     expect(componentSource).toContain("await reload()");
-    expect(componentSource).toContain("readLoginVerdict(credential.id)");
+    expect(componentSource).toContain("readLoginVerdict(credential.id, session.sessionId)");
     // Pending before the request: the server placeholder is the real guard,
     // but a double click should not even reach it.
     const start = componentSource.slice(componentSource.indexOf("const runInteractiveLogin"));
@@ -1036,7 +1036,8 @@ describe("verifyBlockReason and the rendered row", () => {
     expect(attachedElsewhere({ code: 1000, reason: "" })).toBe(false);
     expect(loginDialogSource).toContain("if (attachedElsewhere(event))");
     expect(loginDialogSource).toContain('onClick={() => onDetach("elsewhere")}');
-    const detach = componentSource.slice(componentSource.indexOf("onDetach={"), componentSource.indexOf("session={login.session}"));
+    expect(componentSource).toContain("onDetach={detachLogin}");
+    const detach = componentSource.slice(componentSource.indexOf("const detachLogin"), componentSource.indexOf("const finishInteractiveLogin"));
     expect(detach).toContain("setLogin(null)");
     expect(detach).not.toContain("stopInteractiveLogin");
     expect(detach).not.toContain("finishInteractiveLogin");

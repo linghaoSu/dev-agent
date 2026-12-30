@@ -65,9 +65,19 @@ describe("interactive login recovery", () => {
     expect(fetch.mock.calls).toEqual([["/api/credentials/cred/interactive-login", { credentials: "same-origin" }]]);
   });
 
+  const verified = { ok: true, code: "verified", message: "验证通过", at: "2026-02-01T01:02:03Z" };
+  it.each([{ status: "verifying" }, { status: "closed", verified }])(
+    "reads the original detached login's %j status without another POST", async patch => {
+      const current = { ...session, ...patch };
+      const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ session: current }));
+      expect(await startInteractiveLogin("cred", session.sessionId)).toEqual(current);
+      expect(fetch.mock.calls).toEqual([["/api/credentials/cred/interactive-login", { credentials: "same-origin" }]]);
+    });
+
   it.each([
     {},
     { session: { ...session, status: "closed" } },
+    { session: { ...session, status: "closed", verified, sessionId: "other" } },
     { session: { ...session, expiresAt: "2001-01-01T00:00:00Z" } },
     { session: { ...session, sessionId: "other" } },
   ])("does not start or join a replacement when the paused session is unavailable (%j)", async body => {

@@ -146,16 +146,14 @@ export function interactiveLoginErrorMessage(error: unknown): string {
 }
 
 /**
- * The verdict of the automatic re-verify. The DELETE the dialog awaited already
- * produced it, so the first read normally answers; the retries cover the case
- * where the session is still winding down. A failure to read it is not worth an
- * error banner — the row itself already carries the refreshed verification
- * state from the reload.
+ * DELETE normally waits for verification. A detached login can still be
+ * winding down, or another tab may already have started a different attempt.
  */
-async function readLoginVerdict(id: string): Promise<InteractiveLoginView["verified"]> {
+async function readLoginVerdict(id: string, sessionId: string): Promise<InteractiveLoginView["verified"]> {
   for (let attempt = 0; attempt < LOGIN_VERDICT_POLL_ATTEMPTS; attempt += 1) {
     try {
       const session = await readInteractiveLogin(id);
+      if (session && session.sessionId !== sessionId) return undefined;
       if (session?.verified) return session.verified;
       if (session === undefined && attempt > 0) return undefined;
     } catch {
@@ -720,6 +718,35 @@ export function MyCredentialsSection({
     }
   };
 
+  const detachLogin = useCallback((reason: "paused" | "elsewhere") => {
+    if (!login) return;
+    const { credential } = login;
+    setLogin(null);
+    setRowNotice((map) => ({
+      ...map,
+      [credential.id]: reason === "paused"
+        ? { tone: "ok", text: "终端已断开，请在 30 秒内点「继续原登录」。", pausedSessionId: login.session.sessionId }
+        : { tone: "err", text: "该凭证的登录会话已在其他页面打开，请在那个页面完成或放弃登录" },
+    }));
+  }, [login]);
+
+  const finishInteractiveLogin = async (credential: CredentialView, session: InteractiveLoginView) => {
+    setVerifying((busy) => withVerifying(busy, credential.id));
+    setRowNotice((map) => ({
+      ...map,
+      [credential.id]: { tone: "ok", text: "登录会话已结束，正在刷新验证状态…" },
+    }));
+    const verdict = session.verified ?? await readLoginVerdict(credential.id, session.sessionId);
+    await reload();
+    setVerifying((busy) => withoutVerifying(busy, credential.id));
+    setRowNotice((map) => ({
+      ...map,
+      [credential.id]: verdict
+        ? { tone: verdict.ok || verdict.code === "login_abandoned" ? "ok" : "warn", text: verdict.message }
+        : { tone: "warn", text: "登录会话已结束，但暂未取到验证结论，请手动点「验证」查看状态" },
+    }));
+  };
+
   const runInteractiveLogin = async (credential: CredentialView) => {
     setFocusedCredential(credential.id);
     // Marked pending before the request, so a double click cannot produce a
@@ -728,37 +755,25 @@ export function MyCredentialsSection({
     const pausedSessionId = rowNotice[credential.id]?.pausedSessionId;
     setRowNotice((map) => ({ ...map, [credential.id]: { tone: "ok", text: pausedSessionId ? "正在恢复登录…" : "正在启动登录容器…" } }));
     try {
-      setLogin({ credential, session: await startInteractiveLogin(credential.id, pausedSessionId) });
+      const session = await startInteractiveLogin(credential.id, pausedSessionId);
+      if (session.status === "closed" || session.status === "verifying") {
+        await finishInteractiveLogin(credential, session);
+        return;
+      }
+      setLogin({ credential, session });
       setRowNotice((map) => {
         const { [credential.id]: _dropped, ...rest } = map;
         return rest;
       });
     } catch (error) {
       reportUnauthorized(error);
-      setRowNotice((map) => ({ ...map, [credential.id]: { tone: "err", text: interactiveLoginErrorMessage(error) } }));
+      const retry = pausedSessionId && (error instanceof TypeError || (error instanceof ApiError && error.status >= 500));
+      setRowNotice((map) => ({ ...map, [credential.id]: retry
+        ? { tone: "err", text: "暂时无法连接，请在网络恢复后重试「继续原登录」。", pausedSessionId }
+        : { tone: "err", text: interactiveLoginErrorMessage(error) } }));
     } finally {
       setLoginStarting((busy) => withoutVerifying(busy, credential.id));
     }
-  };
-
-  const finishInteractiveLogin = async (credential: CredentialView) => {
-    setLogin(null);
-    setVerifying((busy) => withVerifying(busy, credential.id));
-    setRowNotice((map) => ({
-      ...map,
-      [credential.id]: { tone: "ok", text: "登录会话已结束，正在刷新验证状态…" },
-    }));
-    // The verdict is produced server-side after the container stops, so the
-    // reload is what surfaces it rather than the DELETE response.
-    await reload();
-    setVerifying((busy) => withoutVerifying(busy, credential.id));
-    const verdict = (await readLoginVerdict(credential.id)) ?? undefined;
-    setRowNotice((map) => ({
-      ...map,
-      [credential.id]: verdict
-        ? { tone: verdict.ok || verdict.code === "login_abandoned" ? "ok" : "warn", text: verdict.message }
-        : { tone: "warn", text: "登录会话已结束，但暂未取到验证结论，请手动点「验证」查看状态" },
-    }));
   };
 
   const submitDialog = async (state: CredentialDialogState) => {
@@ -926,17 +941,11 @@ export function MyCredentialsSection({
       {login ? (
         <InteractiveLoginDialog
           credential={login.credential}
-          onClose={() => void finishInteractiveLogin(login.credential)}
-          onDetach={(reason) => {
-            const { credential } = login;
+          onClose={() => {
             setLogin(null);
-            setRowNotice((map) => ({
-              ...map,
-              [credential.id]: reason === "paused"
-                ? { tone: "ok", text: "终端已暂时关闭，请在 30 秒内点「继续原登录」。", pausedSessionId: login.session.sessionId }
-                : { tone: "err", text: "该凭证的登录会话已在其他页面打开，请在那个页面完成或放弃登录" },
-            }));
+            void finishInteractiveLogin(login.credential, login.session);
           }}
+          onDetach={detachLogin}
           session={login.session}
         />
       ) : null}

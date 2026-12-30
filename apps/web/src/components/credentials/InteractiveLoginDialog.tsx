@@ -19,6 +19,13 @@ export function attachedElsewhere(event: Pick<CloseEvent, "code" | "reason">): b
   return event.code === 4409 && event.reason === "Login session already attached";
 }
 
+function closeTerminal(socket: WebSocket | null) {
+  if (!socket) return;
+  // A deliberate close (including 放弃登录) must not offer a reconnect.
+  socket.onclose = null;
+  socket.close();
+}
+
 /**
  * Terminal for one credential's interactive login (#82 P2-9).
  *
@@ -99,18 +106,24 @@ export function InteractiveLoginDialog({
         terminal.writeln("\r\n该登录会话已在其他页面打开，请回到那个页面继续；关闭此窗口不会结束登录。");
         return;
       }
+      // The server closes completed logins with 1000 and refusals with 44xx.
+      // A transport interruption leaves the live process in its reattach grace.
+      if (event.code !== 1000 && event.code < 4000) {
+        onDetach("paused");
+        return;
+      }
       terminal.writeln("\r\n登录会话已结束。");
     };
     socketRef.current = socket;
 
     return () => {
       dataDisposable.dispose();
-      socket.close();
+      closeTerminal(socket);
       socketRef.current = null;
       terminal.dispose();
       terminalRef.current = null;
     };
-  }, [session.websocketPath]);
+  }, [session.websocketPath, onDetach]);
 
   /**
    * The DELETE is awaited rather than fired and forgotten. The server stops the
@@ -122,7 +135,7 @@ export function InteractiveLoginDialog({
   const finish = async () => {
     if (closing) return;
     setClosing("finish");
-    socketRef.current?.close();
+    closeTerminal(socketRef.current);
     try {
       await stopInteractiveLogin(credential.id, { sessionId: session.sessionId });
     } catch {
@@ -140,7 +153,7 @@ export function InteractiveLoginDialog({
   const abandon = async () => {
     if (closing) return;
     setClosing("abandon");
-    socketRef.current?.close();
+    closeTerminal(socketRef.current);
     try {
       await stopInteractiveLogin(credential.id, { sessionId: session.sessionId, abandon: true });
     } catch {
