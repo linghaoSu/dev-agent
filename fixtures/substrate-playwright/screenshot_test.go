@@ -97,6 +97,7 @@ func TestSubstratePlaywright(t *testing.T) {
 		PNG        []byte
 		Preview    []byte
 		Video      []byte
+		API        json.RawMessage
 		Profile    json.RawMessage
 		AfterClose json.RawMessage
 	}
@@ -144,6 +145,7 @@ func TestSubstratePlaywright(t *testing.T) {
 		t.Fatal("missing visible blue element in the preview")
 	}
 	for file, contents := range map[string][]byte{
+		"substrate-test-api.json": proof.API,
 		"element.png": proof.PNG, "preview.jpg": proof.Preview, "session.webm": proof.Video,
 	} {
 		if err := os.WriteFile(filepath.Join(os.Getenv("PLAYWRIGHT_RECEIPT_DIR"), file), contents, 0600); err != nil {

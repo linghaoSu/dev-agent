@@ -3,6 +3,8 @@ import { once } from "node:events";
 import { isIP } from "node:net";
 import { createServer, request as forward } from "node:http";
 
+const maxApiOrigins = 8;
+
 // Arguments come from the immutable Actor template, never the repository.
 function destination(value) {
   const all = value.endsWith(":*");
@@ -24,15 +26,12 @@ function permitCors(response, origin, credentials) {
 
 // Browser routing may synthesize OPTIONS, and a fulfilled response can be
 // given implicit CORS headers. Validate the actual API response independently.
-async function requestApi(request, target, preview, index) {
+async function requestApi(request, target, preview, index, raw) {
   const ip = isIP(target.hostname) === 4;
   const url = ip ? ipApiUrl(target, index) : target;
-  const raw = await request.allHeaders();
-  if (raw.origin !== preview) throw new Error("Unexpected preview origin");
   const body = request.postDataBuffer();
   if (ip) validateIpRequest(raw, body, preview);
   const method = request.method();
-  if (!["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(method)) throw new Error("Unsupported API method");
   const headers = new Headers({ origin: preview });
   const custom = [];
   for (const [name, value] of Object.entries(raw)) {
@@ -78,8 +77,9 @@ async function requestApi(request, target, preview, index) {
 export async function reviewBrowserPolicy(preview, args) {
   const local = route => new URL(route.request().url()).origin === preview;
   if (!args.length) return { handler: route => local(route) ? route.continue() : route.abort("blockedbyclient") };
-  if (preview !== "http://127.0.0.1:4173" || args.length > 8) throw new Error("Unexpected test API access");
+  if (preview !== "http://127.0.0.1:4173" || args.length > maxApiOrigins) throw new Error("Unexpected test API access");
   const allowed = args.map(destination);
+  const deniedTestApiOrigins = new Set();
   // Chromium does not route subsequent redirect hops through Playwright.
   // Deny all direct network paths except the preview, including redirects
   // from the local app, popups, scripts and iframe navigations.
@@ -108,6 +108,7 @@ export async function reviewBrowserPolicy(preview, args) {
   for (const event of ["connect", "upgrade"]) deny.on(event, (_req, socket) => socket.destroy());
   await once(deny.listen(0, "127.0.0.1"), "listening");
   return {
+    deniedTestApiOrigins,
     proxy: { server: "http://127.0.0.1:" + deny.address().port, bypass: "<-loopback>" },
     close: () => deny.close(),
     async handler(route) {
@@ -117,9 +118,18 @@ export async function reviewBrowserPolicy(preview, args) {
         const target = new URL(request.url());
         const index = allowed.findIndex(matches => matches(target));
         if (!target.username && !target.password && !request.isNavigationRequest() &&
-            ["fetch", "xhr"].includes(request.resourceType()) && index >= 0 &&
+            ["fetch", "xhr"].includes(request.resourceType()) &&
             new URL(request.frame().url()).origin === preview) {
-          return await route.fulfill(await requestApi(request, target, preview, index));
+          const raw = await request.allHeaders();
+          if (raw.origin !== preview) throw new Error("Unexpected preview origin");
+          if (!["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(request.method())) throw new Error("Unsupported API method");
+          if (index >= 0) return await route.fulfill(await requestApi(request, target, preview, index, raw));
+          // A browser allowlist miss is observable here. Transport and CORS failures share the same abort below.
+          if (deniedTestApiOrigins.size < maxApiOrigins && ["https:", "http:"].includes(target.protocol) &&
+              target.port !== "0" && !isIP(target.hostname) && target.hostname.length <= 253 && target.hostname.includes(".") &&
+              target.hostname.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+            deniedTestApiOrigins.add(target.origin);
+          }
         }
       } catch { /* Never return request data or transport errors to the app. */ }
       return route.abort("blockedbyclient").catch(() => {});

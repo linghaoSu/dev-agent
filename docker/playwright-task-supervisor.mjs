@@ -144,7 +144,7 @@ async function recordTestResource(root, event, name, ownArtifact) {
 export async function startPlaywrightTaskSupervisor(chromium, {
   taskId, artifactRoot, ownArtifact, signal, permittedOrigins, configureContext, transportRoot = tmpdir(),
   chromiumSandbox, proxy, recordVideo = true, captureFrames = false, replayCommands = false, protectedScreenshotOrigin, testResources = false,
-  onRecordingStarted,
+  onRecordingStarted, deniedTestApiOrigins,
 }) {
   signal.throwIfAborted();
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(taskId) || !path.isAbsolute(artifactRoot)
@@ -173,7 +173,8 @@ export async function startPlaywrightTaskSupervisor(chromium, {
     const { name, first, second, shot } = command;
     if (name === "status") {
       const browser = session?.isActive() ? { active: true, sessionId: session.sessionId } : { active: false };
-      return { ...browser, allowedOrigins: [...allowed], ...(testResources && { testResources: true }) };
+      return { ...browser, allowedOrigins: [...allowed], ...(testResources && { testResources: true }),
+        ...(deniedTestApiOrigins?.size && { deniedTestApiOrigins: [...deniedTestApiOrigins] }) };
     }
     if (name === "resource") {
       if (!testResources) throw new Error("Test resource reporting is unavailable");

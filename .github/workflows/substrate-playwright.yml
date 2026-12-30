@@ -79,13 +79,22 @@ jobs:
           COPY --from=index /opt/ci-agent-hover /opt/ci-agent-hover
           COPY --from=index /opt/review-index/ci-agent-*.mjs /fixture/
           COPY fixtures/project-capacity/pressure.mjs /fixture/
-          COPY docker/substrate-review/actor-io.mjs docker/substrate-review/browser-*.mjs fixtures/substrate-playwright/guest.mjs /fixture/
+          COPY docker/substrate-review/actor-io.mjs docker/substrate-review/browser-*.mjs fixtures/substrate-playwright/guest.mjs fixtures/substrate-playwright/api-preview.mjs /fixture/
           ENTRYPOINT ["node", "/fixture/guest.mjs"]
           DOCKERFILE
           docker push "$image"
           immutable="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
           [[ "$immutable" =~ ^localhost:5001/substrate-playwright@sha256:[a-f0-9]{64}$ ]]
           echo "SUBSTRATE_PLAYWRIGHT_FIXTURE_IMAGE=$immutable" >> "$GITHUB_ENV"
+      - name: Run the same denied preview requests under the isolated Docker browser owner
+        run: |
+          set -o pipefail
+          docker run --rm --network none --user 1000:1000 --entrypoint node \
+            -v "$PWD/fixtures/substrate-playwright/api-preview.mjs:/tmp/api-preview.mjs:ro" \
+            native-playwright:owner /opt/ci-agent/playwright-task-owner.mjs \
+            '{"taskId":"docker-preview","artifactRoot":"/home/node","origins":["http://127.0.0.1:4173"],"proxyUrl":"http://127.0.0.1:4173","chromiumSandbox":false,"recordVideo":false}' \
+            -- node /tmp/api-preview.mjs | tee "$PLAYWRIGHT_RECEIPT_DIR/docker-test-api.json"
+          jq -e '.result == "rejected,rejected" and .deniedTestApiOrigins == []' "$PLAYWRIGHT_RECEIPT_DIR/docker-test-api.json"
       - name: Verify CLI isolation, masked preview, PNG and WebM in one gVisor Actor
         working-directory: substrate
         run: |
@@ -95,6 +104,7 @@ jobs:
           log="$PLAYWRIGHT_RECEIPT_DIR/test.log"
           hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestSubstratePlaywright$' -count=1 2>&1 | tee "$log"
           LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$log" | grep -E '^--- PASS: TestSubstratePlaywright( |$)'
+          jq -e '.result == "rejected,rejected" and .deniedTestApiOrigins == ["https://blocked.example.invalid"]' "$PLAYWRIGHT_RECEIPT_DIR/substrate-test-api.json"
           video="$PLAYWRIGHT_RECEIPT_DIR/session.webm"
           ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=width,height,nb_read_frames -of json "$video" |
             jq -e '.streams[0] | .width == 960 and .height == 540 and (.nb_read_frames | tonumber) > 0'

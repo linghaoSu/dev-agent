@@ -81,6 +81,7 @@ try {
     artifactRoot,
     transportRoot,
     permittedOrigins: [origin.origin],
+    deniedTestApiOrigins: policy.deniedTestApiOrigins,
     proxy: policy.proxy,
     chromiumSandbox: true,
     recordVideo: finalize ? "on-demand" : false,

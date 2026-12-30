@@ -99,6 +99,10 @@ Only a native, same-project Codex MR review selected for visual verification at 
 
 All containers inside a review Actor share network access. A local development server may proxy requests to approved test APIs. An origin grants the whole host and port, not just a path. TLS passthrough checks the ClientHello and port without rewriting credentials. Only approve dedicated test servers with trusted DNS, including every matching subdomain. Do not rely on passthrough to restrict HTTP Host routing on a shared ingress.
 
+When a project test API list is loaded, `ci-agent-playwright status` reports `deniedTestApiOrigins` after the browser blocks a preview fetch or XHR to an unlisted HTTP(S) hostname. The task's browser owner keeps the first eight distinct origins in memory. Paths, queries, literal IPs, and navigation attempts are excluded. DNS, TLS, timeout, CORS and upstream HTTP failures on a listed target do not add entries.
+
+This signal describes the browser policy only. The browser capability identifies the local owner. Server-side attribution requires the active Actor UID and run bound to the task, project and triggering user. The status output alone cannot authorize access or establish a gateway denial.
+
 ### Signed literal test requests
 
 Only the primary, same-project, lease-bound visual review accepts POST at /internal/substrate/runs/{runId}/test-request. The gateway supplies the Actor JWT. The Manager signs the entire body under review.test-request.v1. The index selects an entry in the sorted current project policy and the signed SHA-256 binds that policy. A request cannot supply a destination URL. DNS-based review destinations continue to use native policy.

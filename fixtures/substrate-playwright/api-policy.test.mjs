@@ -40,12 +40,20 @@ test("only an explicit preview API allowlist miss identifies a denied origin for
   await route(policy, denied, { isNavigationRequest: () => true });
   await route(policy, denied, { resourceType: () => "image" });
   await route(policy, denied, { frame: () => ({ url: () => service }) });
+  await route(policy, denied, { allHeaders: async () => ({ origin: "null" }) });
+  await route(policy, denied, { method: () => "OPTIONS" });
   assert.deepEqual(policy.deniedTestApiOrigins, new Set());
-  await Promise.all([denied + "/a?private=1", "https://OTHER.example.invalid:443/b", denied + ":8443",
-    "http://other.example.invalid"].map(url => route(policy, url)));
+  const targets = [denied + "/a?private=1", "https://OTHER.example.invalid:443/b", denied + ":8443", "http://other.example.invalid"];
+  const results = await Promise.all(targets.map(url => route(policy, url, { resourceType: () => "xhr" })));
+  assert.deepEqual(results, targets.map(() => "blockedbyclient"));
   assert.deepEqual(policy.deniedTestApiOrigins, new Set([denied, denied + ":8443", "http://other.example.invalid"]));
   assert.equal(upstream.mock.callCount(), 7);
   const next = await reviewBrowserPolicy(preview, allowed);
   t.after(next.close);
   assert.deepEqual(next.deniedTestApiOrigins, new Set());
+  await Promise.all(Array.from({ length: 10 }, (_, i) => route(next, "https://host" + i + ".example.invalid")));
+  assert.equal(next.deniedTestApiOrigins.size, 8);
+  const previewOnly = await reviewBrowserPolicy(preview, []);
+  assert.equal(await route(previewOnly, denied), "blockedbyclient");
+  assert.equal(previewOnly.deniedTestApiOrigins, undefined);
 });
