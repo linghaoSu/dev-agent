@@ -183,7 +183,7 @@ describe("project queue wait", () => {
       const unclaimed = (await detail(1)).json();
       expect(unclaimed).not.toHaveProperty("queueWait");
       expect(unclaimed).not.toHaveProperty("projectSlot");
-      const actor = vi.spyOn(store, "projectSlotActor");
+      const actor = vi.spyOn(store, "projectSlotActors");
       const stopping = { taskId: task.id, stoppingUntil: now + minute };
       const stopped = { ...cancelled, startedAt: iso(-2) };
       read.mockResolvedValue({ ...stopped, payload: {} });

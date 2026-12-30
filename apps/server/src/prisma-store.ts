@@ -1898,12 +1898,12 @@ export class PrismaTaskStore implements TaskStore {
     );
   }
 
-  async projectSlotActor(taskId: string): Promise<{ releasedAt: Date | null } | undefined> {
-    const [actor] = await this.prisma.$queryRaw<Array<{ releasedAt: Date | null }>>(Prisma.sql`
-      SELECT CASE WHEN r.state = 'released' THEN r."updatedAt" END AS "releasedAt"
+  async projectSlotActors(taskIds: string[]): Promise<Map<string, Date | null>> {
+    const actors = await this.prisma.$queryRaw<Array<{ id: string; releasedAt: Date | null }>>(Prisma.sql`
+      SELECT t.id, CASE WHEN r.state = 'released' THEN r."updatedAt" END AS "releasedAt"
       FROM "Task" t JOIN "SubstrateActorRun" r ON r."taskId" = t.id AND r."runId" = t."substrateReviewRunId"
-      WHERE t.id = ${taskId} AND r."sessionId" IS NULL`);
-    return actor;
+      WHERE t.id IN (${Prisma.join(taskIds)}) AND r."sessionId" IS NULL`);
+    return new Map(actors.map(actor => [actor.id, actor.releasedAt]));
   }
 
   async releaseProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined> {

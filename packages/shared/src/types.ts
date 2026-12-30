@@ -242,6 +242,8 @@ export interface Task {
   workerPhase?: WorkerPhase;
   /** Queue admission waits expose the next check in processAfter, never another task's identity. */
   waitingReason?: "substrate_worker_ready" | "project_capacity";
+  /** Queue response only. A cancelled run still occupies a project slot. */
+  projectSlotHeld?: boolean;
   reportableGeneration?: number;
   reportableHeadSha?: string;
   reportDecisionAt?: string;
