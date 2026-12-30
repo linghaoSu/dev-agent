@@ -60,7 +60,7 @@ export function CredentialQuotaInfo({
     return (
       <span className="credential-quota">
         {meta}
-        <span>用量未知 · 暂无有效额度数据</span>
+        <span>剩余额度未知</span>
       </span>
     );
   }
