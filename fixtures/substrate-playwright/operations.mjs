@@ -5,8 +5,10 @@ import { createServer } from "node:http";
 import { promisify } from "node:util";
 
 export const origin = "http://127.0.0.1:4173";
-export const cli = (env, ...args) => promisify(execFile)("/usr/local/bin/ci-agent-playwright", args,
+const client = path => (env, ...args) => promisify(execFile)(path, args,
   { env: { PATH: process.env.PATH, ...env }, uid: 1000, gid: 1000, timeout: 30_000 });
+export const cli = client("/usr/local/bin/ci-agent-playwright");
+const legacy = client("/legacy/playwright.mjs");
 
 export async function startSite(marker) {
   assert.match(marker, /^substrate-playwright-[0-9]+-[0-9]+$/);
@@ -14,8 +16,12 @@ export async function startSite(marker) {
     <style>body{margin:0} #proof{width:96px;height:64px;background:#1257b0}
     input[type=password]{position:absolute;left:120px;top:20px;width:100px;height:40px;background:red}</style>
     <div id="proof"></div><p id="marker">${marker}</p><input type="password" value="synthetic">
-    <input id="field"><button id="apply">Apply</button><p id="result"></p>
+    <input id="field"><button id="apply">Apply</button><button id="probe">Probe</button><p id="result"></p>
     <script>
+      let probes = 0;
+      document.querySelector("#probe").onclick = function () {
+        this.textContent = ++probes + ":" + document.querySelector("#field").value;
+      };
       let count = 0;
       document.querySelector("#apply").onclick = () => {
         document.querySelector("#result").textContent = ++count + ":" + document.querySelector("#field").value;
@@ -36,17 +42,28 @@ export async function measureOperations(env, ownerReadyMs, stage = () => {}) {
   const result = JSON.parse(opened.stdout);
   assert.equal(result.status, 200);
   assert.ok(result.screenshotPath);
-  const current = async () => {
-    const status = JSON.parse((await cli(env, "status")).stdout);
-    const pages = JSON.parse((await cli(env, "pages")).stdout);
+  const current = async (run = cli) => {
+    const status = JSON.parse((await run(env, "status")).stdout);
+    const pages = JSON.parse((await run(env, "pages")).stdout);
     assert.ok(status.active && status.sessionId);
-    assert.equal(status.batch, true);
+    assert.equal(status.batch, run === legacy ? undefined : true);
     assert.equal(pages.length, 1);
     assert.ok(pages[0].active && pages[0].id);
     return { sessionId: status.sessionId, pageId: pages[0].id };
   };
   stage("before session");
   const initial = await current();
+  // The compatibility probe shares the live page but not the measured Apply counter.
+  stage("legacy client");
+  assert.deepEqual(await current(legacy), initial);
+  await legacy(env, "fill", "#field", "mixed");
+  await legacy(env, "click", "#probe");
+  assert.equal((await legacy(env, "text", "#probe")).stdout, "1:mixed\n");
+  stage("batch after legacy");
+  const batch = (...steps) => cli(env, "batch", JSON.stringify(steps));
+  const probe = ["text", "#probe"];
+  assert.equal((await batch(probe, ["click", "#probe"], probe)).stdout, "1:mixed\n{}\n2:mixed\n");
+  assert.deepEqual(await current(), initial);
   const rounds = [], batchRounds = [];
   // Alternate which mode leads each pair. Only this live page holds the cumulative click count.
   const order = Array(5).fill(["single", "batch", "batch", "single"]).flat();
@@ -79,7 +96,6 @@ export async function measureOperations(env, ownerReadyMs, stage = () => {}) {
     rounds.push({ clicks, fillMs, clickMs, textMs, totalMs });
   }
   const click = ["click", "#apply"];
-  const batch = (...steps) => cli(env, "batch", JSON.stringify(steps));
   stage("preflight");
   await assert.rejects(batch(click, ["text", false]), { code: 1, stdout: "", stderr: /Invalid browser batch/ });
   stage("execution failure");
@@ -95,5 +111,6 @@ export async function measureOperations(env, ownerReadyMs, stage = () => {}) {
   stage("after session");
   assert.deepEqual(await current(), initial);
   return { ownerReadyMs, openMs, rounds, batchRounds, sameSession: true, samePage: true,
+    legacyAdvertisedBatch: false, legacyThenBatchClicks: 2,
     capability: true, preflightAndStop: true, haltedAt: 2, finalClickCount: order.length + 1 };
 }

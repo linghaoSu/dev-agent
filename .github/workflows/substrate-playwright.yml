@@ -34,9 +34,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Prepare pinned source and screenshot fixture
         run: |
           mkdir -p substrate "$RUNNER_TEMP/playwright-receipt"
+          mkdir "$RUNNER_TEMP/legacy-cli"
+          git show 0cae2227c6f60ecf033ebe78e0d4a40365ccca2a:docker/ci-agent-playwright.mjs > "$RUNNER_TEMP/legacy-cli/playwright.mjs"
+          chmod 0755 "$RUNNER_TEMP/legacy-cli/playwright.mjs"
           curl -fsSL --retry 3 --max-time 120 \
             "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
             -o "$RUNNER_TEMP/substrate.tar.gz"
@@ -72,9 +76,10 @@ jobs:
             import { execFileSync } from "node:child_process";
             import { loadPackagedPlaywrightChromium } from "/opt/ci-agent/playwright-browser-session.mjs";
             execFileSync((await loadPackagedPlaywrightChromium()).executablePath(), ["--version"], { stdio: "inherit" });'
-          docker build --network none -t "$image" -f - . <<'DOCKERFILE'
+          docker build --network none --build-context legacy="$RUNNER_TEMP/legacy-cli" -t "$image" -f - . <<'DOCKERFILE'
           FROM native-index:fixture AS index
           FROM native-playwright:owner
+          COPY --from=legacy /playwright.mjs /legacy/playwright.mjs
           COPY --from=index /opt/ci-agent-hover /opt/ci-agent-hover
           COPY --from=index /opt/review-index/ci-agent-*.mjs /fixture/
           COPY fixtures/project-capacity/pressure.mjs /fixture/
@@ -89,6 +94,7 @@ jobs:
         run: |
           set -o pipefail
           timeout 120s docker run --rm --init --network none --pull never --user 1000:1000 -e FIXTURE_MARKER \
+            -v "$RUNNER_TEMP/legacy-cli:/legacy:ro" \
             -v "$PWD/fixtures/substrate-playwright:/fixture:ro" --entrypoint node docker-playwright:runtime /fixture/docker.mjs \
             | tee "$PLAYWRIGHT_RECEIPT_DIR/docker-operations.json"
       - name: Verify CLI isolation, masked preview, PNG and WebM in one gVisor Actor
