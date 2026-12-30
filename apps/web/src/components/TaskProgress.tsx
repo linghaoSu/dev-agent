@@ -105,8 +105,8 @@ export function TaskProgress({ task, detail, stale, approval, canCancel, cancelP
       ? [en ? "never claimed, no project slot held" : "任务未被领取，未占用项目运行名额"]
       : [en ? "project slot status unknown" : "项目运行名额状态未知"];
     return <InlineNotice tone={stale ? "warning" : "info"} testId="task-cancellation"
-      title={(stale ? (en ? "Last known state · " : "上次记录 · ") : "") + (en ? "Cancelled · " : "已取消 · ") + occupancy}>
-      {Number.isFinite(completedAt) && <>{en ? "Cancelled at " : "取消时间 "}
+      title={(stale ? (en ? "Last known state · " : "上次记录 · ") : "") + operationalStatusLabel(task, locale, slot) + " · " + occupancy}>
+      {Number.isFinite(completedAt) && <>{en ? "Cancellation recorded at " : "取消记录时间 "}
         <time dateTime={task.completedAt}>{new Date(completedAt).toLocaleString(locale)}</time> · </>}
       {slot && <>{timeLabel}{" "}
         <time dateTime={slot.at}>{new Date(slot.at).toLocaleString(locale)}</time>
