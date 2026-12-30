@@ -29,8 +29,9 @@ export async function workerInputs(kind: "docker" | "substrate") {
   const originalFetch = globalThis.fetch;
   let configured = false;
   const tools = createProjectToolRuntime({
-    store, warn: assert.fail, toolCache: {}, backend: () => ({}),
-    settings: { forTask: async () => ({ environments: configured ? [{ name: "demo", image: "demo:fixture" }] : [] }) },
+    store, warn: assert.fail, toolCache: { collect: async () => {} }, backend: () => ({ resolve: assert.fail }),
+    settings: { forTask: async () => ({ candidates: [], discovery: "available",
+      environments: configured ? [{ name: "demo", image: "demo:fixture" }] : [] }) },
   });
   try {
     await mkdir(workspacePath);
@@ -105,7 +106,7 @@ export async function workerInputs(kind: "docker" | "substrate") {
       const task = await store.createTask(request);
       await worker.processTask(task.id);
       const saved = (await store.getTask(task.id))!;
-      assert.equal(saved.status, "COMPLETED", kind + " " + name + " " + saved.status + " " + saved.workerPhase);
+      assert.equal(saved.status, "COMPLETED", [kind, name, saved.status, saved.workerPhase, saved.errorMessage?.split("\n")[0]?.slice(0, 100)].join(" "));
       assert.equal(taskPromptLanguage(saved), language);
       assert.equal(captured.length, 1);
       const item = captured[0]!;
@@ -140,12 +141,19 @@ export async function workerInputs(kind: "docker" | "substrate") {
     await store.updateProjectSettings(11, { promptLanguage: "none", reviewVisualVerification: true, reviewVisualRules: rules });
     await run("opt-out", reviewInput(4), "none", "project", "project", true);
     await run("neutral-plan", plan(8), "none", "project", "project", false);
+    configured = false;
+    await store.updateProjectSettings(11, { promptLanguage: "zh-CN" });
+    await run("tools-off", reviewInput(7), "zh-CN", "project", "project", true);
+    configured = true;
     await store.updateProjectSettings(11, { promptLanguage: null, reviewVisualVerification: null });
     await run("restore", reviewInput(5), "en", "group", "group", false);
     const { question } = await publishedQuestions(store, 45, headSha, native);
     await run("public", question(101), "en", "group", "group", false);
+    await store.updateGroupSettings("fixture", { promptLanguage: "none" });
+    await run("group-none", reviewInput(8), "none", "group", "group", false);
     await store.updateGroupSettings("fixture", { promptLanguage: null, reviewVisualVerification: null });
     await run("restore-platform", reviewInput(6), "zh-CN", "system", "system", true);
+    await run("platform-plan", plan(9), "zh-CN", "system", "system", false);
     await run("public-new", question(102), "zh-CN", "system", "system", false);
     return inputs;
   } finally {
