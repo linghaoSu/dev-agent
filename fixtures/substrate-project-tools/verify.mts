@@ -8,8 +8,10 @@ import { createServer } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createSubstrateProjectTools } from "../../apps/server/src/runtime/substrate/project-tools.ts";
+import { reviewActorTemplateVersion } from "../../apps/server/src/runtime/substrate/review-template.ts";
 import { SubstrateControlClient, type SubstrateMetadata } from "../../packages/runner/src/substrate/control.ts";
 import { verifyToolScenario } from "../project-tools/scenario.mts";
+import { verifyOnlyVolume } from "./only-volume.mts";
 
 const { RUNNER_TEMP, KUBECTL_CONTEXT, KUBECONFIG, GITHUB_ACTIONS, SUBSTRATE_REVISION } = process.env;
 assert.equal(GITHUB_ACTIONS, "true");
@@ -20,6 +22,8 @@ const host = "tool-feed.ate-project-tools.svc.cluster.local";
 const registry = "localhost:5001";
 const native = { actors: [] as SubstrateMetadata[], tags: [] as SubstrateMetadata[] };
 const snapshots: object[] = [];
+const onlyVolume = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+  process.env.GITHUB_REF === "refs/heads/codex/paired-onlyvolume-1230";
 let offline = 0;
 let staging = true;
 let registryReads = 0;
@@ -28,6 +32,24 @@ const emit = (event: object) => console.log(JSON.stringify(event));
 // Use real Control responses throughout, including the deliberately lost Tag.
 class RecordingControl extends SubstrateControlClient {
   dropNextTag = false;
+  templateUid?: string;
+  rootfsTagAttempts = 0;
+  override async createActorTemplate(...args: Parameters<SubstrateControlClient["createActorTemplate"]>) {
+    if (!onlyVolume) return super.createActorTemplate(...args);
+    // gVisor requires a durable mount for an explicit VOLUMES checkpoint. Pin this fixture's own template.
+    const [spec] = args;
+    const original = spec.snapshotConfig?.preferredFidelity;
+    assert.equal(original, 2);
+    spec.snapshotConfig!.preferredFidelity = 1;
+    spec.volumes!.push({ name: "probe", durableDir: {} });
+    spec.containers[0].volumeMounts!.push({ name: "probe", mountPath: "/fixture-volume" });
+    spec.metadata.name = "ci-tool-" + reviewActorTemplateVersion(spec);
+    const saved = await super.createActorTemplate(...args);
+    this.templateUid = saved.metadata.uid;
+    emit({ event: "fixture-template", original, requested: spec.snapshotConfig!.preferredFidelity,
+      saved: saved.snapshotConfig?.preferredFidelity, templateUid: this.templateUid });
+    return saved;
+  }
   override async createActor(...args: Parameters<SubstrateControlClient["createActor"]>) {
     const actor = await super.createActor(...args);
     native.actors.push(actor.metadata);
@@ -35,6 +57,7 @@ class RecordingControl extends SubstrateControlClient {
   }
   override async startActor(...args: Parameters<SubstrateControlClient["startActor"]>) {
     const result = await super.startActor(...args);
+    if (onlyVolume) assert.ok(!result.actor.sourceTag);
     if (!result.actor.sourceTag) emit({ event: "clean-actor", actorUid: result.actor.metadata.uid });
     if (!args[1].length) {
       assert.ok(result.actor.sourceTag);
@@ -50,10 +73,22 @@ class RecordingControl extends SubstrateControlClient {
     const snapshot = actor.status.snapshots?.find(s => s.generation === actor.status.lastAssignedGeneration);
     emit({ event: "checkpoint", fidelity: snapshot?.fidelity, generation: snapshot?.generation,
       durableState: snapshot?.durableSnapshot?.state, actorUid: actor.metadata.uid });
-    assert.equal(snapshot?.fidelity, 2);
+    if (onlyVolume) {
+      const read = await this.getActor(actor.metadata, args[1]);
+      assert.equal(actor.metadata.uid, native.actors[0].uid);
+      assert.equal(read?.metadata.uid, actor.metadata.uid);
+      assert.equal(read?.status.lastAssignedGeneration, snapshot?.generation);
+      assert.deepEqual(read?.status.snapshots, [snapshot]);
+      assert.equal(snapshot?.actorTemplateUid, this.templateUid);
+      assert.equal(snapshot?.fidelity, 1);
+      const confirmed = { actorUid: actor.metadata.uid, snapshot, readBack: true };
+      snapshots.push(confirmed);
+      emit({ event: "volume-confirmed", ...confirmed });
+    } else assert.equal(snapshot?.fidelity, 2);
     return actor;
   }
   override async createPrivateRootfsTag(...args: Parameters<SubstrateControlClient["createPrivateRootfsTag"]>) {
+    this.rootfsTagAttempts++;
     const tag = await super.createPrivateRootfsTag(...args);
     native.tags.push(tag.metadata);
     snapshots.push({ tagUid: tag.metadata.uid, actorUid: args[1].uid, templateUid: args[2],
@@ -119,14 +154,15 @@ try {
     return { digest: result.digest, baseId: result.baseId.replace(httpsRegistry, registry) };
   };
   process.env.FIXTURE_SECRET = "synthetic";
-  const evidence = await verifyToolScenario(backend, {
-    kind: "substrate", cli: process.argv[3], image: registry + "/fixture/go:current", helmImage: registry + "/fixture/helm:current",
+  const image = registry + "/fixture/go:current";
+  const installLint = [
+    "curl --fail --silent --max-time 30 http://" + host + ":8080/lint.deb -o /tmp/lint.deb",
+    "dpkg -i /tmp/lint.deb",
+    "rm /tmp/lint.deb",
+  ].join("\n");
+  const evidence = onlyVolume ? await verifyOnlyVolume(backend, process.argv[3], image, installLint) : await verifyToolScenario(backend, {
+    kind: "substrate", cli: process.argv[3], image, helmImage: registry + "/fixture/helm:current", installLint,
     dropNextRootfsTag() { control.dropNextTag = true; },
-    installLint: [
-      "curl --fail --silent --max-time 30 http://" + host + ":8080/lint.deb -o /tmp/lint.deb",
-      "dpkg -i /tmp/lint.deb",
-      "rm /tmp/lint.deb",
-    ].join("\n"),
     async disconnect() {
       assert.ok(registryReads > 0);
       staging = false;
@@ -135,10 +171,19 @@ try {
       emit({ event: "source-removed", snapshots: snapshots.length });
     },
   });
-  assert.equal(snapshots.length, 5); // Two lost copies, then the three reusable layers.
-  assert.ok(offline >= 6, "expected offline publication and reuse checks");
+  if (onlyVolume) {
+    // Check outside prepare's catch so an RPC failure can never pass as a volume checkpoint.
+    assert.equal(snapshots.length, 1);
+    assert.equal(native.actors.length, 2);
+    assert.deepEqual([control.rootfsTagAttempts, native.tags.length, offline], [0, 0, 0]);
+    emit({ event: "volume-reheated", ...evidence[0], rootfsTagAttempts: control.rootfsTagAttempts });
+  } else {
+    assert.equal(snapshots.length, 5); // Two lost copies, then the three reusable layers.
+    assert.ok(offline >= 6, "expected offline publication and reuse checks");
+  }
   await control.confirmRemoval();
   const receipt = { backend: "Substrate", revision: SUBSTRATE_REVISION, sandbox: "gVisor", transport: "router mTLS",
+    ...(onlyVolume && { scenario: "explicit-volumes", rootfsTagAttempts: control.rootfsTagAttempts }),
     snapshots, offlineVerifications: offline, actorCount: native.actors.length, allActorsAndTagsRemoved: true, evidence };
   await writeFile(RUNNER_TEMP + "/tool-receipt/substrate-project-tools.json", JSON.stringify(receipt, null, 2));
   emit({ event: "verified", snapshots: snapshots.length, offline, actors: native.actors.length });
