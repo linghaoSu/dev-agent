@@ -22,7 +22,118 @@ permissions:
   contents: read
 
 jobs:
+  # Reuse the Docker task workflow through its production Runner startup contract.
+  docker-playwright-task:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: pnpm install --frozen-lockfile
+      - name: Build an isolated WebM decoder for the Playwright recordings
+        timeout-minutes: 3
+        run: |
+          docker build --iidfile "$RUNNER_TEMP/decoder.id" - <<'DOCKERFILE'
+          FROM node:26-bookworm-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+          echo "ISSUE_PLAN_PLAYBACK_IMAGE=$(cat "$RUNNER_TEMP/decoder.id")" >> "$GITHUB_ENV"
+      - name: Build the disposable fixture with the ordinary entrypoint
+        shell: bash
+        run: |
+          version="$(bash scripts/resolve-latest-npm-version.sh @openai/codex)"
+          echo "CODEX_CLI_VERSION=$version" >> "$GITHUB_ENV"
+          docker build --build-arg "CODEX_CLI_VERSION=$version" --target runner -f docker/runner.Dockerfile -t dev-agent-runner:playwright-fixture .
+          docker run --rm --pull=never --network none --entrypoint sh dev-agent-runner:playwright-fixture -ec '
+            node --check /opt/ci-agent/private-evidence-responses.mjs
+            node --check /opt/ci-agent/codex-responses-loopback.mjs
+            codex --version
+          '
+          fixture="$RUNNER_TEMP/docker-playwright-task"
+          mkdir "$fixture"
+          node scripts/e2e-bundle-fake-codex.mjs "$fixture/fake-codex"
+          cp fixtures/docker-issue-plan/playwright-agent.mjs "$fixture/"
+          docker build --network none -t docker-playwright-task:fixture -f - "$fixture" <<'DOCKERFILE'
+          FROM dev-agent-runner:playwright-fixture
+          ENV RTK_INIT_ENABLED=0 IS_SANDBOX=1
+          COPY --chmod=0755 fake-codex /opt/fixture/fake-codex
+          COPY --chmod=0755 playwright-agent.mjs /opt/fixture/playwright-agent
+          DOCKERFILE
+          echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-playwright-task:fixture)" >> "$GITHUB_ENV"
+      - name: Verify the post-fix preview and SSO boundary with isolated Chromium
+        timeout-minutes: 2
+        run: |
+          docker run --rm --network none --pull never --entrypoint node \
+            -v "$PWD/tests/fix-preview-playwright.mjs:/tmp/tests/fix-preview-playwright.mjs:ro" \
+            -v "$PWD/scripts/fix-preview-playwright.mjs:/tmp/scripts/fix-preview-playwright.mjs:ro" \
+            dev-agent-runner:playwright-fixture /tmp/tests/fix-preview-playwright.mjs
+      - name: Check signed Substrate browser evidence with real Chromium
+        timeout-minutes: 4
+        run: |
+          docker build -f docker/substrate-review-manager.Dockerfile -t dev-agent-manager:browser-fixture .
+          manager=$(docker create dev-agent-manager:browser-fixture)
+          trap 'rm -f "$RUNNER_TEMP/bundle-recording.json" "$RUNNER_TEMP/bundle-issue-recording.json" "$RUNNER_TEMP/bundle-direct-issue-recording.json" "$RUNNER_TEMP/bundle-issue-recording-cancelled.json" "$RUNNER_TEMP/bundle-issue-recording-cancelled-active.json"; docker rm "$manager"' EXIT
+          docker cp "$manager:/opt/review" "$RUNNER_TEMP/browser-review"
+          docker run --rm --network none --pull never --entrypoint node \
+            -v "$PWD/tests/substrate-manager-browser-preview.mjs:/tmp/manager-preview.mjs:ro" \
+            dev-agent-manager:browser-fixture /tmp/manager-preview.mjs
+          umask 077
+          mkdir "$RUNNER_TEMP/manager-start"
+          for mode in accept reject timeout recording recording-reject resources-only issue-recording direct-issue-recording issue-recording-reject issue-recording-cancelled issue-recording-cancelled-wrong-run issue-recording-cancelled-active; do
+            docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
+              -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
+              -v "$RUNNER_TEMP/manager-start:/tmp/manager-start" \
+              -v "$PWD/tests/substrate-browser-manager-smoke.mjs:/tmp/smoke.mjs:ro" \
+              dev-agent-runner:playwright-fixture /tmp/smoke.mjs > "$RUNNER_TEMP/bundle-$mode.json"
+          done
+          pnpm exec tsx -e '
+            import { parseBrowserBundle } from "./apps/server/src/runtime/substrate/browser-artifacts.ts";
+            import { validBrowserRecording } from "./apps/server/src/runtime/substrate/browser-recording.ts";
+            import { readFileSync } from "node:fs";
+            const raw = readFileSync(process.env.RUNNER_TEMP + "/bundle-accept.json", "utf8");
+            if (!parseBrowserBundle(JSON.parse(raw))) throw Error("Chromium bundle not accepted");
+            for (const mode of ["recording", "issue-recording", "direct-issue-recording", "issue-recording-cancelled", "issue-recording-cancelled-active"]) {
+              const { bundle, video } = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/bundle-${mode}.json`, "utf8"));
+              if (!parseBrowserBundle(bundle)) throw Error(`Chromium ${mode} bundle not accepted`);
+              if (!validBrowserRecording(Buffer.from(video, "base64"))) throw Error(`Chromium ${mode} WebM not accepted`);
+            }
+            const only = parseBrowserBundle(JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/bundle-resources-only.json", "utf8")));
+            if (!only?.resources?.length || only.operations.length) throw Error("Resource-only bundle not accepted");
+            console.log("Chromium PNG, WebM and resource-only bundle accepted, signed retry, startup and rejection verified");'
+      - name: Replay Manager start requests against the production browser Codex Runner
+        timeout-minutes: 5
+        run: |
+          trap 'rm -f "$RUNNER_TEMP/manager-start/"{issue-recording,recording}.json' EXIT
+          docker build --build-arg CODEX_CLI_VERSION --target substrate-codex-playwright-client -f docker/substrate-codex-runner.Dockerfile -t dev-agent-codex:browser-contract .
+          docker run --rm --network none --pull never --user node --entrypoint bash dev-agent-codex:browser-contract -ec '
+            cd "$(mktemp -d)"
+            echo "{\"packageManager\":\"pnpm@10.30.0\",\"scripts\":{\"verify\":\"node --version\"}}" > package.json
+            sandbox_pnpm() { env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node pnpm "$@"; }
+            test "$(sandbox_pnpm --version)" = 10.33.4
+            sandbox_pnpm install --offline --ignore-scripts
+            sandbox_pnpm run verify'
+          for mode in issue-recording recording; do
+            docker run --rm --network none --pull never --entrypoint node \
+              -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
+              -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
+              dev-agent-codex:browser-contract /tmp/start.mjs "$mode"
+          done
+          for store in restored failed skipped unavailable symlink inaccessible; do
+            docker run --rm --network none --pull never --entrypoint node \
+              -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
+              -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
+              -v "$PWD/tests/substrate-playwright-offline.mjs:/tmp/substrate-playwright-offline.mjs:ro" \
+              -v "$PWD/apps/server/src/review-dependency-probe.ts:/tmp/probe.mts:ro" \
+              dev-agent-codex:browser-contract /tmp/start.mjs recording "$store"
+          done
   playwright-browser:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
