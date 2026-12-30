@@ -89,9 +89,18 @@ const previousIndex = new CodeIndex({
 const enabled = { ...DEFAULT_REVIEW_INCREMENTAL_CONFIG, enabled: true, maxChangedRatio: 0.5 };
 
 describe("§19.6.2 incremental re-review", () => {
-  it.each(["intake-only", "indexed", "missing caller"])("runs a native update through an authenticated MR push (%s)", async mode => {
+  it.each([
+    ["intake-only", "隔离取源"],
+    ["indexed", undefined],
+    ["missing caller", "代码索引未覆盖 legacy.cjs"],
+    ["missing base", "无法验证 Substrate 的 Git 证据"],
+    ["tree base", "无法验证 Substrate 的 Git 证据"],
+    ["shared base", "改动占 MR 的 100%"],
+  ] as const)("runs a native update through an authenticated MR push (%s)", async (mode, fullReason) => {
     const fullUpdateOnly = mode === "intake-only";
-    const { cwd, base, reviewed, head } = repo(mode === "missing caller");
+    const { cwd, git, base, reviewed, head } = repo(mode === "missing caller");
+    const mrBase = mode === "missing base" ? "f".repeat(base.length) : mode === "tree base" ? git("rev-parse", base + "^{tree}")
+      : mode === "shared base" ? reviewed : base;
     const project = { id: 7, pathWithNamespace: "fixture/review" };
     const mergeRequest = { iid: 11, title: "Scoped review", sourceBranch: "topic", targetBranch: "main" };
     const store = new InMemoryStore();
@@ -118,7 +127,7 @@ describe("§19.6.2 incremental re-review", () => {
     const getMergeRequest = vi.fn(async () => ({
       iid: mergeRequest.iid, project_id: project.id, source_project_id: project.id, state: "opened", sha: head,
       source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch,
-      diff_refs: { head_sha: head, base_sha: base, start_sha: base },
+      diff_refs: { head_sha: head, base_sha: mrBase, start_sha: mrBase },
     }));
     const gitlab = { getMergeRequest, createDraftMergeRequest: vi.fn(),
       getProject: vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace })) };
@@ -195,20 +204,28 @@ describe("§19.6.2 incremental re-review", () => {
         workspaceProvider: { prepareMergeRequest, fetchMergeRequestCommits,
           prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
       });
-      await worker.processTask(taskId);
+      if (mode === "shared base") {
+        // Count the actual Git calls without substituting their output.
+        const wrapper = path.join(cwd, "git");
+        writeFileSync(wrapper, '#!/bin/sh\nprintf "%s\\n" "$@" >> "$0.calls"\nexec /usr/bin/git "$@"\n', { mode: 0o755 });
+        vi.stubEnv("PATH", cwd + path.delimiter + process.env.PATH);
+        try { await worker.processTask(taskId); } finally { vi.unstubAllEnvs(); }
+        const args = readFileSync(wrapper + ".calls", "utf8").split("\n");
+        expect(args.filter(arg => arg === "rev-parse" || arg === "diff")).toEqual(["rev-parse", "diff"]);
+      } else await worker.processTask(taskId);
       const completed = await store.getTask(taskId);
       expect(completed?.status, completed?.errorMessage).toBe("COMPLETED");
       expect(completed && isPinnedSubstrateReview(completed)).toBe(true);
       expect(completed?.payload).toMatchObject({ providerResolved: { gateway: "codex-native-oauth",
         credentialId: credentials.codex?.id, model } });
       const reviewDecision = (await store.getLogs(taskId)).find(log => log.message.startsWith("增量重审："))?.message;
-      if (fullUpdateOnly || mode === "missing caller") {
-        expect(reviewDecision).toContain(fullUpdateOnly ? "隔离取源" : "代码索引未覆盖 legacy.cjs");
+      if (fullReason) {
+        expect(reviewDecision).toContain(fullReason);
         expect(incrementalReviewMarkerOf(completed?.payload)).toBeUndefined();
-        expect(staged).toMatchObject({ baseSha: base, targetSha: head, reviewMode: "updated" });
+        expect(staged).toMatchObject({ baseSha: mrBase, targetSha: head, reviewMode: "updated" });
         expect(staged?.prompt).not.toContain("the previous review covered");
         expect(fetchMergeRequestCommits).toHaveBeenCalledTimes(fullUpdateOnly ? 0 : 1);
-        expect(snapshot).toHaveBeenCalledTimes(fullUpdateOnly ? 0 : 1);
+        expect(snapshot).toHaveBeenCalledTimes(mode === "missing caller" ? 1 : 0);
         expect(indexStart).not.toHaveBeenCalled();
       } else {
         expect(incrementalReviewMarkerOf(completed?.payload), reviewDecision).toEqual({ fromHeadSha: reviewed });

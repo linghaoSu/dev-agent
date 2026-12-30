@@ -18,7 +18,8 @@ export async function readSubstrateIncrementalGit(input: {
   prepare(repository: string, signal: AbortSignal): Promise<void>;
 }): Promise<IncrementalReviewGitEvidence> {
   const { previousHead, head, base, prepare } = input;
-  if (![previousHead, head, base].every(value => sha.test(value) && value.length === head.length)) throw new Error("Review evidence requires pinned commits");
+  const commits = [head, base, previousHead];
+  if (!commits.every(value => sha.test(value) && value.length === head.length)) throw new Error("Review evidence requires pinned commits");
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(60_000)]);
   signal.throwIfAborted();
   const cwd = await mkdtemp(join(tmpdir(), "ci-native-review-evidence-"));
@@ -33,11 +34,9 @@ export async function readSubstrateIncrementalGit(input: {
     await git(["init", "--bare", "--template=", "--object-format=" + (head.length === 64 ? "sha256" : "sha1")]);
     await prepare(cwd, signal);
     signal.throwIfAborted();
-    for (const commit of [head, base, previousHead]) {
-      if ((await git(["rev-parse", "--verify", `${commit}^{commit}`])).stdout.trim() !== commit) {
-        throw new Error("Review evidence commit changed");
-      }
-    }
+    // --revs-only can omit unresolved arguments. Match the complete ordered output, including duplicates.
+    const resolved = await git(["rev-parse", "--revs-only", ...commits.map(commit => `${commit}^{commit}`)]);
+    if (resolved.stdout !== commits.join("\n") + "\n") throw new Error("Review evidence commit changed");
     try { await git(["merge-base", "--is-ancestor", previousHead, head]); }
     catch (error) {
       if (error && typeof error === "object" && "code" in error && error.code === 1) return { ancestor: false };
@@ -45,7 +44,8 @@ export async function readSubstrateIncrementalGit(input: {
     }
     const diff = async (from: string) => (await git(["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
       "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", from, head, "--"])).stdout;
-    const [incremental, full] = await Promise.all([diff(previousHead), diff(base)]);
+    const delta = diff(previousHead);
+    const [incremental, full] = await Promise.all([delta, base === previousHead ? delta : diff(base)]);
     const sources = incremental ? await reviewSourceTrees(async args => (await git(args)).stdout, head, previousHead) : undefined;
     return { ancestor: true, incremental, full, sources };
   } finally { await rm(cwd, { recursive: true, force: true }); }
