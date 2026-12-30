@@ -40,7 +40,7 @@ jobs:
       - name: Check gateway and usage regressions
         if: ${{ !cancelled() }}
         run: |
-          pnpm exec vitest run tests/model-request.test.ts tests/codex-api-key-gateway.test.ts tests/substrate-codex-gateway.test.ts tests/credential-usage-api.test.ts tests/token-usage-dashboard.test.ts
+          pnpm exec vitest run tests/model-request.test.ts tests/codex-api-key-gateway.test.ts tests/substrate-codex-gateway.test.ts tests/plan-question-model.test.ts tests/credential-usage-api.test.ts tests/token-usage-dashboard.test.ts
       - name: Typecheck repository
         if: ${{ !cancelled() }}
         run: pnpm exec tsc --noEmit

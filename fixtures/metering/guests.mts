@@ -45,7 +45,7 @@ export async function meteringGuests(app: FastifyInstance, backend: "docker" | "
   });
   return {
     verify, listen: () => app.listen({ host: USAGE_HOST, port }),
-    async run(path: string, model: string, token: string, mode: "cancel" | "retry",
+    async run(path: string, model: string, token: string, mode: "cancel" | "unknown" | "retry",
       bind: (actor: SubstrateActorIdentity) => Promise<void>, cancel: () => Promise<void>) {
       active = { nonce: randomUUID(), cancel };
       const args = ["--input-type=module", "-e", client, `http://${native ? host : USAGE_HOST}:${port}${path}`,
@@ -105,7 +105,7 @@ export async function meteringGuests(app: FastifyInstance, backend: "docker" | "
         }
         runs.push({ id: active.identity.uid, mode, workerAssigned: true, released: true });
       }
-      assert(mode === "cancel" ? active.seen && active.outcome?.closed : active.outcome?.retried);
+      assert(mode === "retry" ? active.outcome?.retried : active.seen && active.outcome?.closed);
       return active.outcome?.usage;
     },
     async save(summary: object) {

@@ -3,7 +3,7 @@ import { isPinnedSubstrateReview } from "../runner-route.ts";
 import { isAgyIssuePlan } from "../coding-agent-addons.ts";
 import { buildPlanArchiveUrl } from "./plan-archive.ts";
 import { readTaskPlanEffect, taskExecutionEvidence, verifiedExecutionBackend } from "../task-execution-evidence.ts";
-import { modelRequestEvidence, usageTaskRef } from "../model-request.ts";
+import { usageTaskRef } from "../model-request.ts";
 import { estimateQueueWait } from "../queue-wait.ts";
 import { cancelledProjectSlot } from "../project-capacity.ts";
 // Console task detail: the task with its logs, usage, subagent threads and
@@ -80,8 +80,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     // A successful retry can leave CLI samples without the failed attempt.
     // Prefer the complete ledger in that case, never add both sources.
     let tokenUsage = parseAgentTokenUsage(logs, { baselineLogs });
-    if (!tokenUsage.samples.length || (task.agent === "codex" &&
-        modelRequestEvidence(task, events).reduce((sum, row) => sum + (row.totalTokens ?? 0), 0) > tokenUsage.total.totalTokens)) {
+    if (!tokenUsage.samples.length || events.some(row => row.action === "model_request" && row.result === "processed")) {
       const ledger = summarizeAgentTokenUsage(await store.listTaskUsageSamples(task.project.id, task.id));
       if (!tokenUsage.samples.length || ledger.total.totalTokens > tokenUsage.total.totalTokens) tokenUsage = ledger;
     }

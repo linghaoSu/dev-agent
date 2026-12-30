@@ -16,16 +16,17 @@ async function post(target, body) {
 const send = () => post(url, { model, input: "fixture", stream: true, store: false });
 const report = (stage, body) => post(new URL(`/fixture/${nonce}/${stage}`, url), body);
 const events = body => body.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
-if (mode === "cancel") {
+if (mode !== "retry") {
   const reader = (await send()).body.getReader();
   let body = "";
-  while (!body.includes("partial-answer")) {
+  while (!body.includes("partial-answer") || !body.endsWith("\n\n")) {
     const { value, done } = await reader.read();
     assert(!done);
     body += Buffer.from(value).toString();
   }
   const partial = events(body.slice(0, body.lastIndexOf("\n\n")));
-  assert.deepEqual(partial.filter(e => e.type === "response.in_progress").map(e => e.response.usage.output_tokens), [1, 3, 3]);
+  assert.deepEqual(partial.filter(e => e.type === "response.in_progress").map(e => e.response.usage?.output_tokens ?? null),
+    mode === "cancel" ? [1, 3, 3] : [null]);
   await report("seen", { partial: true });
   // The server revokes the live lease. A timer or a completed model response is not cancellation.
   const ended = await reader.read().catch(() => ({ done: true }));
