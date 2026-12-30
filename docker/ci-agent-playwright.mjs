@@ -25,12 +25,43 @@ async function browserCapability() {
   } finally { await file.close(); }
 }
 
+function commandsOf(argv) {
+  if (argv[0] !== "batch") return [argv];
+  let commands;
+  try {
+    if (argv.length === 2) commands = JSON.parse(argv[1]);
+  } catch { /* Report the expected shape without echoing the input. */ }
+  if (!Array.isArray(commands) || !commands.length || commands.some(args =>
+    !Array.isArray(args) || !args[0] || args[0] === "batch" || args.some(arg => typeof arg !== "string"))) {
+    throw new Error("Invalid browser batch: expected a nonempty JSON array of command argument lists");
+  }
+  return commands;
+}
+
 async function main() {
   const { env: { CI_AGENT_PLAYWRIGHT_TASK: taskId, CI_AGENT_PLAYWRIGHT_SOCKET: socketPath,
     CI_AGENT_PLAYWRIGHT_TOKEN: token }, ownerUid } = await browserCapability();
   if (!taskId || !socketPath || !path.isAbsolute(socketPath) || !/^[a-f0-9]{64}$/.test(token ?? "")) {
     throw new Error("No Playwright supervisor is bound to this task");
   }
+  // Preflight every envelope before the first action. Each command still uses
+  // its own authenticated socket and the supervisor's ordinary command parser.
+  const requests = commandsOf(process.argv.slice(2)).map(argv => {
+    const request = JSON.stringify({ taskId, token, argv });
+    if (Buffer.byteLength(request) > 40_960) throw new Error("Browser command is too large");
+    return { name: argv[0] ?? "status", request };
+  });
+  for (const [index, { name, request }] of requests.entries()) {
+    try {
+      await send(socketPath, ownerUid, name, request);
+    } catch (error) {
+      if (requests.length === 1) throw error;
+      throw new Error(`Batch stopped at step ${index + 1} of ${requests.length}: ${error.message}`);
+    }
+  }
+}
+
+async function send(socketPath, ownerUid, name, request) {
   const parent = await lstat(path.dirname(socketPath));
   const endpoint = await lstat(socketPath);
   if (!parent.isDirectory() || parent.uid !== ownerUid || (parent.mode & 0o777) !== 0o700
@@ -38,9 +69,6 @@ async function main() {
     throw new Error("Invalid task browser socket");
   }
 
-  const argv = process.argv.slice(2);
-  const request = JSON.stringify({ taskId, token, argv });
-  if (Buffer.byteLength(request) > 40_960) throw new Error("Browser command is too large");
   const socket = createConnection(socketPath);
   socket.setTimeout(150_000, () => socket.destroy(new Error("Browser command timed out")));
   socket.on("connect", () => socket.end(request));
@@ -51,8 +79,10 @@ async function main() {
   }
   const reply = JSON.parse(chunks.toString("utf8"));
   if (!reply.ok) throw new Error(reply.error);
+  // Only the local CLI knows whether it can expand a batch into ordinary commands.
+  if (name === "status") reply.result.batch = true;
   if (reply.result?.screenshotError) console.warn(reply.result.screenshotError);
-  if (argv[0] === "text") console.log(reply.result);
+  if (name === "text") console.log(reply.result);
   else console.log(JSON.stringify(reply.result ?? {}, null, 2));
 }
 
