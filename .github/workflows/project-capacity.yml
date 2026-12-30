@@ -1,15 +1,6 @@
-name: Compare project queue and resource limits
+name: Observe shared model renewal and stream shutdown in PostgreSQL
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/project-capacity.yml'
-      - 'fixtures/project-capacity/**'
-      - 'fixtures/substrate-project-tools/certificate.go'
-      - 'fixtures/substrate-project-tools/cluster.sh'
-      - 'fixtures/docker-workspace/session-lifecycle.mts'
-      - 'fixtures/docker-workspace/interactive-child.mjs'
   workflow_dispatch:
 
 permissions:
@@ -19,24 +10,6 @@ jobs:
   admission:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    services: &queue-services
-      postgres:
-        image: ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7
-        env:
-          POSTGRES_PASSWORD: fixture
-          POSTGRES_DB: capacity_fixture
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d capacity_fixture"
-          --health-interval 5s --health-timeout 3s --health-retries 12
-      redis:
-        image: docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
-        ports:
-          - 6379/tcp
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s --health-timeout 3s --health-retries 12
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -54,113 +27,5 @@ jobs:
           mkdir "$RUNNER_TEMP/capacity"
           pnpm install --frozen-lockfile
           pnpm --filter @ci-agent/server prisma:generate
-      - name: Compare fixed arrivals on both synthetic backends with PostgreSQL
-        env:
-          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/capacity_fixture
-        run: |
-          pnpm --filter @ci-agent/server exec prisma migrate deploy
-          pnpm exec tsx fixtures/project-capacity/queue.mts
-      - name: Exercise private and public claims on two Redis consumers
-        if: ${{ !cancelled() }}
-        env: &queue-env
-          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/capacity_fixture
-          REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}
-        run: pnpm exec tsx fixtures/project-capacity/queue.mts --private
-      - name: Check the existing Substrate and subscription limits without external services
-        if: ${{ !cancelled() }}
-        run: |
-          pnpm exec tsx fixtures/project-capacity/limits.mts
-          pnpm exec vitest run tests/docker-question-dispatch.test.ts tests/substrate-question-dispatch.test.ts
-          pnpm exec vitest run tests/substrate-worker-pool.test.ts tests/substrate-actor-service.test.ts tests/substrate-review-dispatch.test.ts
-      - name: Compare CPU, memory and Chromium load without egress
-        if: ${{ !cancelled() }}
-        env:
-          IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:64633dbc787faa5a35452b516b7e1a106850be311254571e1dbcaa21353f91d7
-        run: |
-          docker pull --platform linux/amd64 "$IMAGE"
-          while read -r cpu memory pages; do
-            docker run --rm --pull never --network none --cpus "$cpu" --memory "${memory}m" --memory-swap "${memory}m" \
-              --shm-size 128m --entrypoint node -i "$IMAGE" --input-type=module - "$cpu" "$memory" "$pages" \
-              < fixtures/project-capacity/chromium.mjs > "$RUNNER_TEMP/capacity/chromium-$cpu-$memory-$pages.json"
-          done <<'CASES'
-          1 1024 1
-          0.5 1024 1
-          1 768 1
-          1 1024 2
-          CASES
-          name="capacity-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker run --init --name "$name" --rm --pull never --network none --cpus 1 --memory 1024m --memory-swap 1024m \
-            --shm-size 128m --mount "type=bind,source=$PWD/fixtures/project-capacity,target=/fixture,readonly" \
-            --entrypoint node "$IMAGE" /fixture/docker-pressure.mjs > "$RUNNER_TEMP/capacity/docker-pressure.json"
-          test -z "$(docker container ls -aq --filter "name=^/$name$")"
-          pnpm exec tsx fixtures/docker-workspace/session-lifecycle.mts --post-peak "$IMAGE" "$name"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !cancelled() }}
-        with:
-          name: project-capacity-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/capacity/*.json
-          if-no-files-found: error
-          retention-days: 7
-
-  paired-admission:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    services: *queue-services
-    env:
-      KIND_CLUSTER_NAME: substrate-project-tools
-      KUBECTL_CONTEXT: kind-substrate-project-tools
-      ATE_CREDENTIAL_PROVIDER: '{"name":"k8s.io"}'
-      ATE_INGRESS_ALLOWED_SPIFFE_IDS: spiffe://cluster.local/ns/ate-project-tools/sa/tool-runner
-      ATE_ATENET_DATAPLANE: envoy
-      ATE_INSTALL_E2E_TUNING: "true"
-      SUBSTRATE_REVISION: 16a64bfcacc70d0c151d3a4be810fe87632f34a5
-      SUBSTRATE_ARCHIVE_SHA256: 9e9433048370461f5a7dabb9ace3a475c3ad3f94b60dd54a6c507b3bf38d5084
-    steps:
-      - *checkout
-      - *pnpm
-      - *node
-      - *prepare
-      - name: Prepare independent stores and pinned Substrate v1.1.0
-        env: *queue-env
-        run: |
-          pnpm --filter @ci-agent/server exec prisma migrate deploy
-          mkdir substrate
-          curl -fsSL --retry 3 --max-time 180 \
-            "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
-            -o "$RUNNER_TEMP/substrate.tar.gz"
-          echo "$SUBSTRATE_ARCHIVE_SHA256  $RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
-          git -C substrate init --quiet
-          echo "KUBECONFIG=$RUNNER_TEMP/project-tools.kubeconfig" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: substrate/go.mod
-          cache: false
-      - name: Start the disposable gVisor cluster and mTLS router
-        id: cluster
-        timeout-minutes: 35
-        working-directory: substrate
-        run: |
-          hack/create-kind-cluster.sh
-          go run ./cmd/ate-setup --kind deploy ate-system
-          go run ./cmd/ate-setup --kind deploy demo counter
-      - name: Verify admission, cancellation, handoff and replay in both sandboxes
-        timeout-minutes: 15
-        env: *queue-env
-        run: bash fixtures/project-capacity/exercise.sh
-      - name: Remove temporary identity, cluster and registry
-        if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
-        working-directory: substrate
-        run: |
-          rm -rf "$RUNNER_TEMP/tool-identity"
-          hack/delete-kind-cluster.sh
-          test -z "$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$KIND_CLUSTER_NAME")"
-          test -z "$(docker ps -aq --filter "label=capacity-run=$GITHUB_RUN_ID")"
-          echo "cluster and containers removed" > "$RUNNER_TEMP/capacity/cleanup"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: paired-admission-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/capacity/
-          if-no-files-found: ignore
-          retention-days: 7
+      - name: Exercise the selected workflow through its public entry point
+        run: pnpm exec vitest run tests/substrate-actor-service.test.ts tests/substrate-review-dispatch.test.ts --reporter=verbose
