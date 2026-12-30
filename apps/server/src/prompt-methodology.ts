@@ -144,6 +144,7 @@ export function browserToolContract(previewOrigin?: string): string {
     "Run `ci-agent-playwright status` before choosing a preview. When present, allowedOrigins lists the permitted schemes, hosts and ports for this task. Use the MR preview URL if it matches. Only use localhost or loopback if explicitly allowed.",
     "Use `ci-agent-playwright open <url>` for the intended page and screenshot. If the preview URL is missing or outside scope, report the missing prerequisite. Do not try other sites or switch to another browser.",
     "Use `text <selector>`, `click <selector>`, `fill <selector> <value>`, `press <key>`, or `shot [label]` through the same tool. Click and fill accept `--shot`.",
+    "When status reports `batch: true`, group known steps like `ci-agent-playwright batch '[[\"click\",\"#apply\"],[\"text\",\"#result\"]]'`. Stop for observation when the next step depends on the result. On error, inspect the page before continuing. Never replay completed clicks.",
     // Only Substrate supplies an exact preview origin. Its browser volume is
     // private to the browser and Manager, separate from the agent workspace.
     ...(previewOrigin ? [
