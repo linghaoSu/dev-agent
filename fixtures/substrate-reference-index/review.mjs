@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { availableParallelism, cpus } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync, gunzipSync } from "node:zlib";
@@ -10,9 +11,9 @@ import { CodeIndexStore, CODE_INDEX_VERSION } from "./services/code-index/code-i
 import { codeImpactProvider } from "./services/code-index/code-impact.js";
 import { decideIncrementalReview, incrementalReviewStatement } from "./review-incremental.js";
 import { readSubstrateIncrementalGit } from "./runtime/substrate/review-incremental-git.js";
+import { compareLookups, countSources, elapsed, timeGit } from "./measure.mjs";
 
 const config = { enabled: true, maxChangedRatio: 0.3, fullEvery: 5, affectedMaxFiles: 30 };
-const elapsed = start => Math.round(100 * (performance.now() - start)) / 100;
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: {
   PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
   GIT_AUTHOR_NAME: "Fixture", GIT_COMMITTER_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test",
@@ -107,12 +108,14 @@ function seed(cwd, large) {
 // Independent oracle for the seeded defects. Ask the compiler for diagnostics
 // of the selected files, with the whole project's type resolution available.
 // This does not call a model or measure model recall.
-function diagnostics(ts, dir, paths) {
+function diagnostics(ts, dir, paths, stats) {
   if (!paths.length) return [];
   const config = JSON.parse(readFileSync(join(dir, "tsconfig.json"), "utf8"));
   const parsed = ts.parseJsonConfigFileContent(config, ts.sys, dir);
   assert.equal(parsed.errors.length, 0);
+  const start = performance.now();
   const program = ts.createProgram(parsed.fileNames, parsed.options);
+  stats.programMs = elapsed(start);
   const found = [];
   for (const path of paths) {
     const source = program.getSourceFile(join(dir, path));
@@ -142,6 +145,7 @@ async function regressions(dir, paths) {
 }
 
 export async function reviewCases(mode, root, compiler) {
+  const started = performance.now();
   process.env.TMPDIR = root;
   const ts = createRequire(join(compiler, "package.json"))("typescript");
   const native = mode === "gvisor";
@@ -165,11 +169,12 @@ export async function reviewCases(mode, root, compiler) {
       // the script caller: the native archive builder rejects CJS outright.
       const indexStart = performance.now();
       const bundled = native && !sources.includes("src/legacy.cjs");
-      const result = bundled ? buildBundledCodeIndex({ ...options, expectedSources: files })
-        : buildCodeIndex({ ...options, previous: previous?.out });
+      const reads = {};
+      const result = countSources(dir, reads, () => bundled ? buildBundledCodeIndex({ ...options, expectedSources: files })
+        : buildCodeIndex({ ...options, previous: previous?.out }));
       const indexMs = elapsed(indexStart);
       const index = readFileSync(out);
-      measurements.push({ sha, archiveMs, indexMs, bundled, compressedBytes: index.length, ...result.stats });
+      measurements.push({ sha, archiveMs, indexMs, bundled, compressedBytes: index.length, ...reads, ...result.stats });
       const tree = { dir, files, index, out, tracked: sources.length };
       built.set(sha, tree);
       return tree;
@@ -180,8 +185,8 @@ export async function reviewCases(mode, root, compiler) {
       const changed = scenario?.changed ?? (name === "large-file" ? ["fees"] : modules);
       const before = scenario && await regressions(old.dir, old.files);
       if (scenario) assert.deepEqual(before, []);
-      const review = async paths => {
-        const errors = diagnostics(ts, current.dir, paths);
+      const review = async (paths, stats) => {
+        const errors = countSources(current.dir, stats, () => diagnostics(ts, current.dir, paths, stats));
         if (!scenario) return errors;
         assert.deepEqual(errors, [], name + " must be type-correct");
         return regressions(current.dir, paths);
@@ -210,13 +215,35 @@ export async function reviewCases(mode, root, compiler) {
         const full = await decideIncrementalReview({ ...input, config: { ...config, enabled: false } });
         const fullDecisionMs = elapsed(fullStart);
         assert.equal(full.kind, "full");
-        const decisionStart = performance.now();
-        const decision = await decideIncrementalReview({ ...input, ...(native ? {
-          readGitEvidence: () => readSubstrateIncrementalGit({ previousHead: previous, head, base,
-            signal: AbortSignal.timeout(60_000), prepare: async dir => { git(dir, "fetch", "--quiet", "--no-tags", cwd, head); } }),
+        const stages = {};
+        let ranges;
+        const readImpact = async () => {
+          const start = performance.now();
           // No replacement index is available in the fallback cases.
-          readCodeImpact: () => impact.snapshot(1, head, previous, async () => new Map()),
-        } : { codeImpact: await impact.snapshot(1, head, previous) }) });
+          const result = await impact.snapshot(1, head, previous, native ? async () => new Map() : undefined);
+          stages.snapshotMs = elapsed(start);
+          if (result.ok) {
+            const find = result.snapshot.affectedCallers;
+            result.snapshot.affectedCallers = (sides, paths, limit) => {
+              ranges = sides;
+              const lookup = performance.now();
+              const callers = find(sides, paths, limit);
+              stages.callersMs = elapsed(lookup);
+              return callers;
+            };
+          }
+          return result;
+        };
+        const decisionStart = performance.now();
+        const decision = await timeGit(stages, async () => decideIncrementalReview({ ...input, ...(native ? {
+          readGitEvidence: () => readSubstrateIncrementalGit({ previousHead: previous, head, base,
+            signal: AbortSignal.timeout(60_000), prepare: async dir => {
+              const start = performance.now();
+              git(dir, "fetch", "--quiet", "--no-tags", cwd, head);
+              stages.fixtureFetchMs = elapsed(start);
+            } }),
+          readCodeImpact: readImpact,
+        } : { codeImpact: await readImpact() }) }));
         const decisionMs = elapsed(decisionStart);
         const narrowed = decision.kind === "incremental";
         assert.equal(narrowed, expected === "incremental", name + ": " + decision.reason);
@@ -242,9 +269,11 @@ export async function reviewCases(mode, root, compiler) {
         // Reverse the order on the second pass so the full check is not always first.
         const checks = {};
         for (const key of round === 1 ? ["full", "selected"] : ["selected", "full"]) {
+          const stats = {};
           const start = performance.now();
-          const issues = await review(key === "full" ? current.files : selected);
+          const issues = await review(key === "full" ? current.files : selected, stats);
           checks[key] = { issues, ms: elapsed(start) };
+          stages[key] = stats;
         }
         const { issues: baseline, ms: fullCheckMs } = checks.full;
         const { issues: found, ms: selectedCheckMs } = checks.selected;
@@ -260,9 +289,16 @@ export async function reviewCases(mode, root, compiler) {
           selected: narrowed ? selected : "all", changedRanges: scope?.files, calls: scope?.affected, baseline, found };
         if (first) assert.deepEqual(row, first);
         else { first = row; facts.push(row); }
-        measurements.push({ name, round, fullDecisionMs, fullCheckMs, decisionMs, selectedCheckMs });
+        if (large && narrowed) {
+          stages.lookups = await compareLookups(storage, head, previous, ranges, round);
+          if (scenario) assert(stages.lookups.rangeVisits < stages.lookups.lineVisits);
+        }
+        measurements.push({ name, round, fullDecisionMs, fullCheckMs, decisionMs, selectedCheckMs,
+          ...(large && narrowed && { stages }) });
       }
     }
   }
-  return { backend: mode, oracle: "TypeScript diagnostics and synthetic caller contracts", compiler: ts.version, facts, measurements };
+  const runtime = { reviewCasesMs: elapsed(started), cpu: cpus()[0]?.model, processors: availableParallelism(),
+    nodeMs: Math.round(process.uptime() * 1000), nodeCpuUs: process.cpuUsage() };
+  return { backend: mode, oracle: "TypeScript diagnostics and synthetic caller contracts", compiler: ts.version, runtime, facts, measurements };
 }

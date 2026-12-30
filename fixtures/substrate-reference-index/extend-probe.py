@@ -111,7 +111,9 @@ replace_once(
 	if !strings.Contains(image, "@sha256:") {
 		t.Fatal("the synthetic runner reference must be immutable")
 	}
+	referenceStart := time.Now()
 	got := probeJSON(ctx, t, router, ref, "/reference-check")
+	t.Logf("gVisor reference round trip including guest execution: %d ms", time.Since(referenceStart).Milliseconds())
 	expected := os.Getenv("SUBSTRATE_REFERENCE_INDEX_EXPECTED")
 	receipt, measured, ok := strings.Cut(fmt.Sprint(got["vueIndex"]), "\\n")
 	if expected == "" || !ok || measured == "" || receipt != expected {

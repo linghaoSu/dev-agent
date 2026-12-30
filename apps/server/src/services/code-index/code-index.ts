@@ -165,8 +165,23 @@ export class CodeIndex {
    * component). Undefined for a file the index does not have.
    */
   symbolAt(file: string, line: number): (CodeIndexSymbol & { path: string }) | undefined {
+    return this.innermost(this.byPath.get(file) ?? [], line);
+  }
+
+  *symbolIdsInRange(file: string, start: number, end: number): Generator<string> {
+    const symbols = this.byPath.get(file);
+    if (!symbols) return;
+    // Skip unrelated declarations once per hunk, retaining declaration order for ties.
+    const candidates = start === end ? symbols : symbols.filter(s => s.line <= end && s.end >= start);
+    for (let line = start; line <= end; line += 1) {
+      const symbol = this.innermost(candidates, line);
+      if (symbol) yield symbol.id;
+    }
+  }
+
+  private innermost(symbols: Array<CodeIndexSymbol & { path: string }>, line: number) {
     let best: (CodeIndexSymbol & { path: string }) | undefined;
-    for (const symbol of this.byPath.get(file) ?? []) {
+    for (const symbol of symbols) {
       if (line < symbol.line || line > symbol.end) continue;
       // A one-line exported declaration and its enclosing module can span
       // exactly the same lines. References point at the declaration.

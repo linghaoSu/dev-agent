@@ -98,3 +98,4 @@ for (const file of ["trigger-traits", "review-incremental", "runtime/substrate/r
   writeFileSync(join(review, file + ".js"), result.outputText);
 }
 copyFileSync("fixtures/substrate-reference-index/review.mjs", join(review, "run.mjs"));
+copyFileSync("fixtures/substrate-reference-index/measure.mjs", join(review, "measure.mjs"));

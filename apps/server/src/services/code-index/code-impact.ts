@@ -30,10 +30,7 @@ export function affectedCallers(
     const changedSymbols = new Set<string>();
     for (const [path, list] of ranges) {
       for (const [start, end] of list) {
-        for (let line = start; line <= end; line += 1) {
-          const symbol = index.symbolAt(path, line);
-          if (symbol) changedSymbols.add(symbol.id);
-        }
+        for (const id of index.symbolIdsInRange(path, start, end)) changedSymbols.add(id);
       }
     }
     for (const id of changedSymbols) {

@@ -14,7 +14,9 @@ node "$fixture/prepare.mjs" "$out"
 readonly registry=localhost:5001/reference-vue-index
 readonly runner=ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66992ea54b14cb9cc568e0dbe1c54cd6d814b
 docker build --platform linux/amd64 --build-arg "RUNNER_IMAGE=$runner" -t "$registry:fixture" "$out/image"
-docker run --rm --network none --read-only \
+printf 'Reference host CPUs: %s\n' "$(nproc)"
+TIMEFORMAT='Docker reference including container startup and removal: %3R s'
+time docker run --rm --network none --read-only \
   --mount "type=bind,source=$out/image,target=/mnt/ate-reference,readonly" \
   --tmpfs /mnt/ate-reference-output:rw \
   --entrypoint /usr/local/bin/node "$registry:fixture" /opt/reference-index/index.mjs docker > "$out/docker.log"
