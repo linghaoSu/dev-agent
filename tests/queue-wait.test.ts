@@ -168,6 +168,16 @@ describe("project queue wait", () => {
       const fallback = (await detail(1)).json();
       expect(fallback.queueWait).toEqual({ canCancel: true });
       expect(fallback.task.waitingReason).toBe("project_capacity");
+      const claimed: Task = { ...pending, status: "RUNNING", startedAt: iso(0), runOwner: "owner", runClaimUntil: iso(1),
+        payload: { ...pending.payload, substrateWorkerWait: task.id } };
+      read.mockResolvedValueOnce(claimed);
+      const running = (await detail(1)).json();
+      expect(running.task.waitingReason).toBe(backend === "substrate" ? "substrate_worker_ready" : undefined);
+      expect(running.queueWait).toEqual(backend === "substrate" ? { canCancel: true } : undefined);
+      read.mockResolvedValueOnce({ ...claimed, runClaimUntil: iso(0) });
+      const expired = (await detail(1)).json();
+      expect(expired.task.waitingReason).toBeUndefined();
+      expect(expired.queueWait).toBeUndefined();
       const cancelled: Task = { ...pending, status: "CANCELLED", completedAt: iso(-1) };
       read.mockResolvedValue(cancelled);
       const unclaimed = (await detail(1)).json();

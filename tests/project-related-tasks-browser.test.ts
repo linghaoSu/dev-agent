@@ -15,12 +15,14 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 const visualRoot = process.env.CONSOLE_VISUAL_ARTIFACTS;
 
-type QueueScenario = "starred" | "all" | "empty" | "review" | "project" | "attention";
+type QueueScenario = "starred" | "all" | "empty" | "review" | "project" | "attention" | "held" | "released";
 const capturePaths = new Map<string, QueueScenario>([
   ["/queue-capture", "starred"],
   ["/queue-capture/all", "all"],
   ["/queue-capture/empty", "empty"],
   ["/queue-capture/review", "review"],
+  ["/queue-capture/held", "held"],
+  ["/queue-capture/released", "released"],
   ["/queue-capture/project", "project"],
   ["/queue-capture/attention", "attention"],
 ]);
@@ -98,9 +100,10 @@ async function captureQueue(profile: string, root: string | undefined, scenario:
       }
       return;
     }
-    if (scenario === "review") {
+    if (scenario === "review" || scenario === "held" || scenario === "released") {
       await mkdir(path.join(root, "tasks"), { recursive: true });
       for (const [name, width, height] of [["desktop", 1438, 891], ["narrow", 391, 931]] as const) {
+        if (name === "narrow" && scenario !== "review") continue;
         await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
         const layout = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `
           document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -114,9 +117,9 @@ async function captureQueue(profile: string, root: string | undefined, scenario:
               height: Math.round(Math.min(box.bottom, innerHeight) - box.y), scale: 1 });
           }))))` });
         const clip = (layout.result as { value?: object }).value;
-        if (!clip) throw new Error("Missing review panel or clipped toolbar");
+        if (!clip) throw new Error("Missing task panel or clipped toolbar");
         const capture = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true, clip });
-        await writeFile(path.join(root, "tasks", `${name}-review-overview.png`), Buffer.from(String(capture.data), "base64"));
+        await writeFile(path.join(root, "tasks", `${name}-${scenario}-overview.png`), Buffer.from(String(capture.data), "base64"));
       }
       return;
     }
@@ -321,7 +324,7 @@ let cancelWrites = 0;
 let queueUnavailable = false;
 let runningDetailReads = 0;
 let recordingState;
-let projectSlot;
+let projectSlot, cancellationRecordedAt;
 let scopeScenario;
 const headReads = [];
 window.fetch = (input, options) => {
@@ -406,7 +409,7 @@ window.fetch = (input, options) => {
         return new Promise(resolve => { releaseRunningRead = () => resolve(Response.json({ task, logs: [] })); });
       }
       if (recordingState) {
-        const cancelled = { ...task, status: "CANCELLED", startedAt: task.createdAt,
+        const cancelled = { ...task, status: "CANCELLED", startedAt: task.createdAt, completedAt: cancellationRecordedAt,
           trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", agent: "codex" };
         return Promise.resolve(Response.json({ task: cancelled, projectSlot, logs: [], ...(recordingState === "pending"
           ? { browserRecordingPending: true }
@@ -822,8 +825,11 @@ try {
   if (!visual.ok) throw new Error(await visual.text());
   document.querySelector('[data-task-id="gallery-review"]').click();
   await waitFor(() => document.querySelector(".tasks-body.mobile-detail-open") && report(), "Review did not open");
-  const reviewShot = await fetch("/queue-capture/review");
-  if (!reviewShot.ok) throw new Error(await reviewShot.text());
+  const captureDetail = async scenario => {
+    const shot = await fetch("/queue-capture/" + scenario);
+    if (!shot.ok) throw new Error(await shot.text());
+  };
+  await captureDetail("review");
   const findings = document.querySelectorAll(".review-overview-findings details");
   const runtime = document.querySelector(".review-overview-runtime");
   const activity = document.querySelector(".review-overview-activity .audit-timeline");
@@ -937,11 +943,17 @@ try {
   await waitFor(() => releaseCancel && cancel.disabled && cancellation()?.includes("正在申请取消"), "No cancellation progress");
   cancel.click();
   recordingState = "pending";
+  cancellationRecordedAt = new Date().toISOString();
   projectSlot = { state: "held", at: new Date(Date.now() + 120_000).toISOString() };
-  releaseCancel();
+  // Another detail read can see the cancellation before the stop request returns.
+  document.querySelector('button[aria-label="刷新"]').click();
   await waitFor(() => !document.querySelector('.detail-toolbar [aria-label="取消"]') &&
     cancellation()?.includes("仍占用项目运行名额") && document.querySelector("#task-detail-tab-recording"),
     "Cancelled Issue detail was not applied");
+  const detailStatus = () => document.querySelector(".detail-title .status-chip")?.textContent;
+  if (detailStatus() !== "正在取消") throw new Error("Project slot still held but detail says " + detailStatus());
+  await captureDetail("held");
+  releaseCancel();
   releaseRunningRead();
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   if (cancelWrites !== 3 || !cancellation()?.includes("尚无执行器退出的确认记录") ||
@@ -957,6 +969,8 @@ try {
   refreshDetailPoll();
   await waitFor(() => cancellation()?.includes("项目运行名额已释放") && cancellation()?.includes("尚无执行器退出的确认记录"),
     "A held project slot stopped polling when the recording settled");
+  if (detailStatus() !== "已取消") throw new Error("Detail did not reflect project slot release");
+  await captureDetail("released");
   if (cancelWrites !== 3) throw new Error("Checking project slot release repeated the cancellation");
   const finalReads = runningDetailReads;
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));

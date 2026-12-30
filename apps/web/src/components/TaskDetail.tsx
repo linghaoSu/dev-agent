@@ -389,7 +389,7 @@ export function TaskDetail({
               </Tooltip.Portal>
             </Tooltip.Root>
           </Tooltip.Provider>
-          <StatusChip task={run} locale={locale} />
+          <StatusChip task={run} locale={locale} projectSlot={selectedDetail?.projectSlot} />
         </div>
         <dl aria-label={text.summary} className="detail-run-facts">
           <div><dt>Agent</dt><dd>{agent}{run.runnerExecution?.backend && ` · ${run.runnerExecution.backend.toUpperCase()}`}</dd></div>
