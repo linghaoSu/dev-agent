@@ -20,13 +20,17 @@ on:
         description: Compare project backend choices with two simultaneous guests
         type: boolean
         default: false
+      issue_recovery:
+        description: Reconcile approved Issue writes after losing both acknowledgments in gVisor
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   admission:
-    if: ${{ !inputs.auth-source && !inputs.route_choice }}
+    if: ${{ !inputs.auth-source && !inputs.route_choice && !inputs.issue_recovery }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     services: &queue-services
@@ -119,8 +123,11 @@ jobs:
       matrix:
         # Each scenario owns its cluster, identity and local ports.
         scenario: >-
-          ${{ fromJSON(inputs.auth-source && inputs.route_choice && '["auth-source","route-choice"]' ||
-              inputs.auth-source && '["auth-source"]' || inputs.route_choice && '["route-choice"]' || '["admission"]') }}
+          ${{ fromJSON(format('[{0}{1}]',
+              inputs.auth-source && inputs.route_choice && '"auth-source","route-choice"' ||
+              inputs.auth-source && '"auth-source"' || inputs.route_choice && '"route-choice"' ||
+              inputs.issue_recovery && '"issue-recovery"' || '"admission"',
+              inputs.issue_recovery && (inputs.auth-source || inputs.route_choice) && ',"issue-recovery"' || '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     services: *queue-services
@@ -196,6 +203,11 @@ jobs:
         timeout-minutes: 15
         env: *queue-env
         run: bash fixtures/docker-private-evidence/paired.sh substrate
+      - name: Reconcile interrupted Issue writes from one signed gVisor candidate
+        if: matrix.scenario == 'issue-recovery'
+        timeout-minutes: 15
+        env: *queue-env
+        run: bash fixtures/docker-issue-plan/native-issue.sh
       - name: Remove temporary identity, cluster and registry
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate

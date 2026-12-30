@@ -8,6 +8,7 @@ import { once } from "node:events";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 
 const mode = process.argv[2];
+const issueRun = process.argv[3] === "issue-recovery" ? JSON.parse(readFileSync(0, "utf8")) : undefined;
 const restart = mode === "restarted-mr";
 const variants = {
   "view-denied": { stage: "model-access" },
@@ -44,21 +45,29 @@ if (cfg.denied) {
   process.exitCode = 1;
 }
 if (cfg.restart && fs.readFileSync("draft.txt", "utf8") !== "retained") throw Error("Missing original changes");
-if (cfg.writeCandidate) fs.writeFileSync("candidate.txt", "Synthetic change");
+if (cfg.issue) {
+  const { IMPLEMENTATION_FILE_NAME, IMPLEMENTATION_FILE_CONTENT } = require("/scenarios.mjs");
+  fs.writeFileSync(IMPLEMENTATION_FILE_NAME, IMPLEMENTATION_FILE_CONTENT);
+} else if (cfg.writeCandidate) fs.writeFileSync("candidate.txt", "Synthetic change");
 if (cfg.answer !== null) fs.writeFileSync(process.argv[index + 1], cfg.answer);
 `, { mode: 0o755, flag: "wx" });
 writeFileSync("/tmp/final-answer-fixture.json", JSON.stringify({
   answer: fixture.answer ?? null,
   denied: !!fixture.stage,
-  restart, writeCandidate: mode === "accepted" || restart,
+  restart, writeCandidate: mode === "accepted" || restart, issue: !!issueRun,
 }), { mode: 0o644 });
 const git = (...args) => execFileSync("git", args, { cwd: "/workspace", uid: 1000, gid: 1000, encoding: "utf8" }).trim();
-git("init", "-q");
-git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base");
+if (issueRun) {
+  writeFileSync("/tmp/checkout.bundle", Buffer.from(issueRun.checkout, "base64"), { mode: 0o644 });
+  git("clone", "-q", "-b", "main", "/tmp/checkout.bundle", ".");
+} else {
+  git("init", "-q");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base");
+}
 const targetSha = git("rev-parse", "HEAD");
 const origin = "https://review.example.test";
 process.env.CI_AGENT_REVIEW_ORIGIN = origin;
-const runId = randomUUID(), actorUid = randomUUID();
+const runId = issueRun?.runId ?? randomUUID(), actorUid = issueRun?.actorUid ?? randomUUID();
 const input = {
   runId, actorUid, targetSha, baseSha: targetSha, targetBranch: "main", prompt: "Synthetic implementation",
   repositoryUrl: "https://git.example.test/team/repo.git",
@@ -68,7 +77,12 @@ const input = {
   supportsFailureStage: true, ...(mode !== "legacy" && { supportsFinalAnswerFailure: true }),
   ...(!["legacy", "declined-old-server"].includes(mode) && { finalAnswerDeclineReasonVersion: 1 }),
 };
-const route = process.argv[3];
+if (issueRun) {
+  assert.equal(issueRun.input.targetSha, targetSha);
+  assert.equal(issueRun.input.outputKind, "approved-issue-implementation");
+  Object.assign(input, issueRun.input);
+}
+const route = issueRun ? undefined : process.argv[3];
 if (fixture.stage) {
   delete input.issueIid;
   delete input.approvedPlan;
@@ -90,7 +104,7 @@ if (route) {
 }
 mkdirSync("/run/ci-agent-checkout", { recursive: true });
 mkdirSync("/run/ci-agent-manager", { recursive: true });
-writeFileSync("/run/ci-agent-checkout/checkout.json", JSON.stringify({ ...input, state: "ready" }));
+writeFileSync("/run/ci-agent-checkout/checkout.json", JSON.stringify({ ...input, ...(issueRun && { prompt: undefined }), state: "ready" }));
 
 const network = globalThis.fetch;
 const runPath = `${origin}/internal/substrate/runs/${runId}`;
@@ -135,6 +149,9 @@ globalThis.fetch = async (url, init) => {
   assert.equal(init.method, "PUT");
   assert(verify(null, signed, key, Buffer.from(init.headers["x-dev-agent-manager-signature"], "base64url")));
   callback = { kind, body: JSON.parse(init.body) };
+  if (issueRun) writeFileSync("/tmp/issue-receipt.json", JSON.stringify({
+    publicKey: key.export({ format: "jwk" }).x, rawBody: init.body, signature: init.headers["x-dev-agent-manager-signature"],
+  }));
   assert(!init.body.includes("SYNTHETIC_DETAILS"));
   return new Response(null, { status: 204 });
 };
