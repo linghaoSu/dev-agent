@@ -165,6 +165,7 @@ describe("buildPrompt", () => {
       buildPrompt(review, [capableFixSkill], undefined, undefined, undefined, [], { playwrightBrowser });
     expect(prompt(false)).not.toMatch(/ci-agent-(selenium|playwright)/);
     expect(prompt(true)).toContain("ci-agent-playwright status");
+    expect(prompt(true)).toContain(`ci-agent-playwright batch '[["click","#apply"],["text","#result"]]'`);
     expect(prompt(true)).toContain("allowedOrigins");
     expect(prompt(false)).not.toContain("allowedOrigins");
     expect(prompt(true)).not.toContain("ci-agent-selenium");
@@ -176,6 +177,7 @@ describe("buildPrompt", () => {
       playwrightPreviewOrigin: "http://127.0.0.1:4173",
     });
     expect(prompt).toContain("Compare `text` output with the expected page text");
+    expect(prompt).toContain("When status reports `batch: true`");
     expect(prompt).toContain("A successful capture returns `screenshotPath`");
     expect(prompt).toContain("a missing path or `screenshotError` does not prove capture");
     expect(prompt).toContain("A returned `videoPath` identifies a finalized recording");
