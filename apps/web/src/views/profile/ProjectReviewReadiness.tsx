@@ -41,7 +41,7 @@ function bindingTarget(projectId: string, source: ProjectSettingSource): Binding
 function credentialValue(setting: ProjectEffectiveSettings["settings"][number] | undefined) {
   const value = setting?.value;
   if (!value || typeof value !== "object") return undefined;
-  return value as { agent?: string; status?: "resolved" | "none" | "unavailable"; bindingId?: string };
+  return value as { agent?: string; status?: "resolved" | "none" | "unavailable"; bindingId?: string; reason?: string };
 }
 
 const readinessIcons = { confirmed: CircleCheck, invalid: CircleAlert, unknown: CircleHelp };
@@ -126,7 +126,10 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
   const credential = pathMatches ? setting("credential.binding") : undefined;
   const selected = credentialValue(credential);
   const bindingId = selected?.status === "resolved" ? selected.bindingId : undefined;
-  const target = credential && bindingId ? bindingTarget(String(projectId), credential.source) : undefined;
+  // The resolver skips disabled credentials. Check only visible project bindings when no route won.
+  const missingAgent = selected?.status === "none" && selected.reason === "no_binding" ? selected.agent : undefined;
+  const target = credential && bindingId ? bindingTarget(String(projectId), credential.source)
+    : missingAgent ? bindingTarget(String(projectId), { layer: "project" }) : undefined;
   const scope = target && (target.kind === "system" ? "system" : target.kind + ":" + target.ref);
   useEffect(() => {
     let current = true;
@@ -135,15 +138,16 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
       void fetchCredentialBindings(target).then(
         ({ bindings }) => {
           if (!current) return;
-          const selected = bindings.find(({ id }) => id === bindingId);
-          setBinding(selected ?? null);
-          if (bindingAttempt?.bindingId === bindingId && !selected) setRetry("settings");
+          const found = bindingId ? bindings.find(({ id }) => id === bindingId)
+            : bindings.find(row => row.primary && row.runnerAgent === missingAgent && row.disabledReason !== undefined);
+          setBinding(found ?? null);
+          if (bindingId && bindingAttempt?.bindingId === bindingId && !found) setRetry("settings");
         },
         () => { if (current) setBinding(null); },
       );
     }
     return () => { current = false; };
-  }, [bindingId, scope, projectId, bindingAttempt]);
+  }, [selected, scope, projectId, bindingAttempt]);
 
   const reviewView = setting("reviewView.mode");
   const timing = setting("reviewView.timing");
@@ -168,11 +172,18 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
   const checkingBinding = target && binding === undefined;
   const reviewTrigger = readiness?.config?.reviewTrigger;
   const botUsername = readiness?.config?.botUsername;
-  const credentialText = credentialMissing ? (en ? "No eligible credential" : "未找到可用凭证")
-    : credentialInvalid ? (en ? "Credential verification failed" : "凭证验证失败")
-      : selected?.status !== "resolved" ? unknown
-        : credentialReady ? (en ? "Last verification passed" : "上次验证通过")
-          : en ? "Binding found. Verification unconfirmed." : "已找到绑定，验证状态暂无法确认";
+  const disabled = activeBinding?.disabledReason !== undefined ||
+    (missingAgent && binding?.runnerAgent === missingAgent && binding.disabledReason !== undefined);
+  const credentialText = () => {
+    if (disabled) return en ? "Credential disabled. Bind an active credential." : "凭证已禁用，请改绑可用凭证";
+    if (credentialMissing) return en ? "No eligible credential. Check project bindings." : "未找到可用凭证，请检查项目绑定";
+    if (activeBinding?.loginRejected) return en ? "Login rejected. Ask the owner to sign in to this account again."
+      : "授权未通过，请凭证所有者重新登录此账号";
+    if (credentialInvalid) return en ? "Credential check failed. Verify again." : "凭证验证失败，请重新验证";
+    if (selected?.status !== "resolved") return unknown;
+    if (credentialReady) return en ? "Last verification passed" : "上次验证通过";
+    return en ? "Binding found. Verification unconfirmed." : "已找到绑定，验证状态暂无法确认";
+  };
   const reviewUrl = connection?.status === "configured" && connection.webUrl
     ? `${connection.webUrl.replace(/\/+$/, "")}/-/merge_requests`
     : undefined;
@@ -219,7 +230,7 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
               : connectionUnknown ? unknown : en ? "Setup incomplete" : "还有配置待完成"}</dd>
           </ReadinessRow>
           <ReadinessRow label={name + (en ? " credential" : " 凭证")} status={credentialReady ? "confirmed" : credentialMissing || credentialInvalid ? "invalid" : "unknown"}>
-            <dd>{readiness ? credentialText : en ? "Checking…" : "检查中…"}</dd>
+            <dd>{readiness && !checkingBinding ? credentialText() : en ? "Checking…" : "检查中…"}</dd>
             {selected?.status === "resolved" && credential && (
               <dd className="pp-note">{activeBinding?.label ? `${activeBinding.label} · ` : ""}{en ? "Source" : "来源"} {settingSource(credential.source, en)}</dd>
             )}

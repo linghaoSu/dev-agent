@@ -2166,6 +2166,7 @@ export interface CredentialBinding {
   modelMapping?: Record<string, string>;
   modelSlots?: Array<{ key: string; label: string; defaultModel: string; model?: string; required?: boolean }>;
   verifiedOk?: boolean;
+  loginRejected?: true;
   disabledReason?: string;
   quota?: import("@ci-agent/shared").CredentialQuota;
   reserveQuotaPercent?: number;

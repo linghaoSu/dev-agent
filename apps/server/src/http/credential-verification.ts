@@ -339,7 +339,7 @@ export function createCredentialVerification({
         ? timeoutResult()
         : {
           ok: false,
-          code: "exit_nonzero",
+          code: probeOptions.live ? "upstream_unconfirmed" : "exit_nonzero",
           detail: error instanceof Error ? error.message : String(error),
         };
     } finally {

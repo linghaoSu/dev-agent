@@ -326,6 +326,11 @@ describe("POST /api/credentials/:id/verify", () => {
       expect(row).toMatchObject({ verifiedOk: false, verificationCode: "upstream_unconfirmed" });
     });
 
+    it("does not request a fresh login when the live probe itself fails", async () => {
+      const { row } = await verify(async () => { throw new Error("probe unavailable"); });
+      expect(row).toMatchObject({ verifiedOk: false, verificationCode: "upstream_unconfirmed" });
+    });
+
     it("keeps the verdict when Codex refreshed the login through the RW mount during the probe", async () => {
       let dir = "";
       const { response, row } = await verify(async (options, events) => {
