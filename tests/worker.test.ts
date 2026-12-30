@@ -212,6 +212,77 @@ describe("Worker", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(["docker", "substrate", "key"] as const)("runs an explicit read-only AGY Issue plan with an account (%s)", async backend => {
+    const root = await mkdtemp(path.join(tmpdir(), "agy-issue-"));
+    try {
+      const agent = "addon-agy";
+      const headSha = "b".repeat(40);
+      const store = new InMemoryStore();
+      const issue = { iid: 7, title: "Plan CSV export" };
+      const credentialId = await seedEnforceCredential(store, { agent, method: backend === "key" ? "apikey" : "oauth",
+        addonLoginMethod: backend === "key" ? undefined : "interactive" });
+      await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
+      await writeCredentialMaterial(path.join(root, credentialId), agent, backend === "key" ? "apiKey" : "json",
+        backend === "key" ? "synthetic-key" : JSON.stringify({ agyOAuth: "fixture-account" }));
+      const task = await store.createTask({ ...createStatusInput(), agent, issue, trigger: "ISSUE_ASSIGNED_PLAN",
+        command: { kind: "issue-plan", agent, instruction: "Check delimiters" }, payload: { providerRequest: { agent } } });
+      const markdown = "# Issue Plan\n\nVerify CSV export against the fixture data.";
+      const dispatch = vi.fn<SubstrateReviewDispatcher["dispatch"]>(async () => ({ status: "planned", targetSha: headSha, markdown }));
+      const executePrompt = vi.fn(async (_options: unknown, events: RunnerEvents) => {
+        events.onStdout(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: markdown }) + "\n");
+        return 0;
+      });
+      const prepareIssue = vi.fn(async () => ({ workspacePath: root, headSha }));
+      const worker = await createEnforceWorker(store, { ...createConfig(), credentialsRoot: root,
+        publicBaseUrl: "https://ci-agent.example", plannotatorExecutable: "plannotator", plannotatorMode: "local",
+        plannotatorArtifactDir: root, codingAgentAddons: [{ id: agent, displayName: "AGY", operations: ["review"],
+          login: ["apikey", "interactive"], image: "example.org/agy@sha256:" + "a".repeat(64),
+          substrateGeminiImage: "example.org/agy-review@sha256:" + "b".repeat(64) }],
+      }, { executePrompt, checkAuth: vi.fn(async () => 0) } as unknown as DockerAgentRunner, undefined, {
+        substrateReview: backend === "substrate" ? {
+          supports: () => true, requiresPlan: () => true, modelProviderFor: () => "gemini-apikey", dispatch,
+          resolveIssueHead: async () => ({ targetBranch: "main", targetSha: headSha }),
+        } : undefined,
+        workspaceProvider: { prepareIssue, prepareMergeRequest: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+        contextProvider: {
+          getIssueContext: async () => ({
+            taskId: task.id, contextSnapshotId: "agy-issue", trigger: task.trigger, selector: "issue-plan",
+            issue: { ...issue, state: "opened", description: "Include headers." }, notes: [],
+            contextFetchedAt: "2026-12-11T00:00:00Z", maxItems: 10, maxBytes: 1000, includedBytes: 0,
+            truncated: false, omittedItemCount: 0, redaction: { applied: false, rules: [] },
+          }), hasNewerRelevantIssueNote: async () => false,
+        },
+        plannotatorProxy: {
+          startAnnotation: async () => ({ url: "https://ci-agent.example/plan", json: {} }),
+        } as unknown as WorkerPreparationDependencies["plannotatorProxy"],
+      });
+      await worker.processTask(task.id);
+      const saved = (await store.getTask(task.id))!;
+      const plan = await store.getIssuePlanArtifactForTask(task.id);
+      expect(dispatch).toHaveBeenCalledTimes(backend === "substrate" ? 1 : 0);
+      expect(executePrompt).toHaveBeenCalledTimes(backend === "docker" ? 1 : 0);
+      if (backend === "key") {
+        expect(saved.errorMessage).toContain("Google");
+        expect(plan).toBeUndefined();
+        return;
+      }
+      expect(saved.status, saved.errorMessage).toBe("COMPLETED");
+      expect(providerResolvedFromTask(saved)?.credentialId).toBe(credentialId);
+      expect(isPinnedSubstrateReview(saved)).toBe(backend === "substrate");
+      if (backend === "docker") {
+        expect(executePrompt.mock.calls[0]![0]).toMatchObject({ workspaceReadOnly: true, env: { DEV_AGENT_AGY_ISSUE_PLAN: "1" } });
+      } else {
+        expect(prepareIssue).not.toHaveBeenCalled();
+        expect(providerResolvedFromTask(saved)?.gateway).toBe("agy-native-oauth");
+      }
+      expect(await readFile(plan!.sourcePath, "utf8")).toContain("Verify CSV export");
+      expect(plan?.plannotatorJson).toEqual({ readOnly: true });
+      expect(plan?.plannotatorUrl).toContain("/web/plans/" + plan!.id);
+      expect(plan?.implementationTaskId).toBeUndefined();
+      expect(await store.listProjectTasksByTrigger(task.project.id, "ISSUE_PLAN_APPROVED_IMPLEMENTATION", 10)).toEqual([]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it.each(["apikey", "interactive", "unavailable"] as const)("pins the scoped AGY login for native review (%s)", async mode => {
     const credentialsRoot = await mkdtemp(path.join(tmpdir(), "agy-review-"));
     try {
@@ -222,11 +293,11 @@ describe("Worker", () => {
       const method = mode === "apikey" ? "apikey" : "oauth";
       const credentialId = await seedEnforceCredential(store, { agent, method, addonLoginMethod: mode === "interactive" ? "interactive" : undefined });
       const binding = await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
+      await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model } } });
       if (mode === "interactive") {
         await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "json", JSON.stringify({ agyOAuth: "synthetic-agy-secret" }));
       } else {
         await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "apiKey", "synthetic-agy-secret");
-        await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model } } });
       }
       const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), agent, trigger: "SLASH_REVIEW",
         command: { kind: "review", scope: "diff" }, headSha, payload: { providerRequest: { agent } },
@@ -279,11 +350,11 @@ describe("Worker", () => {
       const scope = { credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 } as const;
       const grant = await store.createCredentialBinding(scope);
       const key = "synthetic-agy-secret";
+      if (mode !== "unconfigured") await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model } } });
       if (mode === "interactive") {
         await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "json", JSON.stringify({ agyOAuth: key }));
       } else {
         await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "apiKey", key);
-        if (mode !== "unconfigured") await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model } } });
       }
       const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), agent, trigger: "SLASH_REVIEW",
         command: { kind: "review", scope: "diff" }, headSha, payload: { providerRequest: { agent } },
@@ -342,6 +413,8 @@ describe("Worker", () => {
         if (mode === "interactive") {
           expect(saved.status, saved.errorMessage).toBe("COMPLETED");
           expect(providerResolvedFromTask(saved)).toMatchObject({ actual: "default", nativeMethod: "oauth", credentialId, addonBindingId: grant.id });
+          expect(providerResolvedFromTask(saved)?.model).toBeUndefined();
+          expect(JSON.stringify(runner.executePromptInContainer.mock.calls)).not.toContain(model);
           expect(JSON.stringify([runner.executePromptInContainer.mock.calls, saved.payload, await store.getLogs(task.id)])).not.toContain(key);
         }
         return;

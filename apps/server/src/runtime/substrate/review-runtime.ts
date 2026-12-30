@@ -1,4 +1,4 @@
-import { codingAgentAddon, substrateAddonGateway, type CodingAgentAddon } from "../../coding-agent-addons.ts";
+import { codingAgentAddon, isAgyIssuePlan, substrateAddonGateway, type CodingAgentAddon } from "../../coding-agent-addons.ts";
 import { addonForRun } from "../../addon-pilot.ts";
 import { readProjectTestEgress } from "../../project-test-egress.ts";
 import { reviewTestEgress, testEgressRule, type ReviewTestEgress } from "./review-test-egress.ts";
@@ -235,8 +235,11 @@ export function reviewActorPlan(control: Control, atespace: string, review: Revi
       if (task?.agent === "claude" && !claudeImage) throw new Error("Substrate Claude review is disabled");
       const gateway = addon?.gateway ?? (task?.agent === "claude" ? "claude-apikey"
         : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined);
+      const agyIssuePlan = task && isAgyIssuePlan(task);
+      if (agyIssuePlan && gateway !== "agy-native-oauth") throw new Error("AGY Issue planning requires an interactive account");
       if (gateway && (saved?.gateway !== gateway || !saved.model || !saved.credentialId)) {
         throw new Error(gateway === "gemini-apikey" ? "Substrate review requires a saved Gemini API key model binding"
+          : gateway === "agy-native-oauth" ? "Substrate review requires a saved AGY OAuth model binding"
           : gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
           : "Substrate review requires a saved Codex OAuth model binding");
       }
@@ -285,7 +288,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Revi
       const imagesForTask = browserForTask?.images ?? approvedImplementation?.images ?? templateInput.images;
       const templateFor = (selectedImages: ReviewActorTemplateInput["images"]) => gateway && saved?.model
         ? buildReviewActorTemplate({ ...templateInput,
-          modelGateway: { model: saved.model, effort: saved.modelEffort, claudeImage, agyOAuth },
+          modelGateway: { model: saved.model, effort: saved.modelEffort, claudeImage, agyOAuth, agyIssuePlan },
           ...(skillCheckout ? { skillStore: true, images: { ...selectedImages, checkout: skillCheckout } }
             : { images: selectedImages }),
           ...(projectNotice ? { projectReferenceOrigin: gitlabOrigin,

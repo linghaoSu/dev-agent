@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { GitLabClient, GitLabMergeRequestDetails } from "@ci-agent/gitlab";
 import { isCodingAgentAddon, type Task } from "@ci-agent/shared";
 import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
-import { agyPatchRole, codingAgentAddon, substrateAddonGateway, type CodingAgentAddon } from "../../coding-agent-addons.ts";
+import { agyPatchRole, codingAgentAddon, isAgyIssuePlan, substrateAddonGateway, type CodingAgentAddon } from "../../coding-agent-addons.ts";
 import { publicMrQuestionFromTask } from "../../review-question/public-task.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import { usesVisualVerificationRules } from "../../review-visual-verification.ts";
@@ -73,7 +73,8 @@ export function substratePlanKind(task: Pick<Task, "trigger">): SubstrateReviewI
 
 function hasSelectedSlashAgent(task: SubstrateReviewScope): boolean {
   const request = (task.payload as Record<string, unknown> | undefined)?.providerRequest as Record<string, unknown> | undefined;
-  return ["SLASH_REVIEW", "MR_FIX_PLAN", "ISSUE_PLAN_REVISED", "SLASH_FIX", "SLASH_BATCH", "CI_REBASE", "CI_COMMITS"].includes(task.trigger)
+  return (isAgyIssuePlan(task) ||
+    ["SLASH_REVIEW", "MR_FIX_PLAN", "ISSUE_PLAN_REVISED", "SLASH_FIX", "SLASH_BATCH", "CI_REBASE", "CI_COMMITS"].includes(task.trigger))
     && request?.agent === task.agent && Object.keys(request).length === 1;
 }
 
@@ -178,8 +179,8 @@ export class SubstrateReviewDispatcher {
     if (this.forTask(task).requiresInitialReview(task)) return true;
     if (agyPatchRole(this.deps, task.agent, task.trigger, task.project)
       && [this, ...this.additional].some(route => route.deps.project.id === task.project.id)) return true;
-    // Only Codex implements these native operations. Query the existing route
-    // selectors, including scoped MR rules, without changing the launch agent.
+    // Query the existing route selectors, including scoped MR rules, without
+    // changing the agent used for operation-specific admission and execution.
     const selector = { ...task, agent: "codex" as const };
     const route = this.forTask(selector);
     return route.requiresUpdatedReview(selector) || route.requiresRebase(selector) || route.requiresPlan(selector)
@@ -209,7 +210,7 @@ export class SubstrateReviewDispatcher {
     if (this.deps.scopedMrImplementation && !targetsScopedMr(this.deps.scopedMrImplementation, task)) return false;
     if (this.supportedAgyPatch(task) === "plan") return true;
     const kind = substratePlanKind(task);
-    return task.agent === "codex" && this.modelProvider === "codex-native-oauth"
+    return (task.agent === "codex" || isAgyIssuePlan(task)) && this.modelProvider === "codex-native-oauth"
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && ((kind === "mr-fix-plan" && this.deps.allowMrFixPlan === true)
         || (kind === "issue-plan" && this.deps.allowIssuePlan === true));
@@ -298,6 +299,9 @@ export class SubstrateReviewDispatcher {
         || (planKind === "mr-fix-plan" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"));
     const supportedAgentTask = task.agent === "codex"
       ? issuePlan || directApprovedIssue || mergeRequest || this.requiresProjectChangeNotice(task)
+      : isAgyIssuePlan(task)
+      ? issuePlan && hasSelectedSlashAgent(task) && this.apiKeyGateway(task.agent) === "gemini-apikey"
+        && codingAgentAddon(this.deps, task.agent)?.login.includes("interactive") === true
       : this.apiKeyGateway(task.agent) !== undefined && Boolean(task.mergeRequest)
         && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW");
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace

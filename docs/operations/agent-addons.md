@@ -176,7 +176,7 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 Keep `"login":["apikey"]` on older images. Update both the Docker and native Substrate images before adding `interactive`. If interactive sign-in is disabled, check the running configuration and versions. Existing keys and bindings still work.
 
 1. Open **My credentials → New credential → Google Antigravity CLI · addon-agy**. Choose **Interactive sign-in**. Follow the link in the terminal, authorize with Google, then paste the code only in that terminal. Select a plan by number if prompted. Once signed in, finish verification. You can also save a [Gemini API key](https://antigravity.google/docs/install/?tab=cli) and choose **Verify**.
-2. Bind the credential to `addon-agy` in the project or group. For Google sign-in, choose an Antigravity model your account can use. For a key, specify an available Gemini API model ID such as `gemini-3.8-flash`. Set effort separately, for example `high`.
+2. Bind the credential to `addon-agy` in the project or group. With Google sign-in, the CLI selects the account default model. For a key, specify an available Gemini API model ID such as `gemini-3.8-flash`. Set effort separately, for example `high`.
 3. Comment `/review --agent addon-agy` on a test MR. Check the backend, model and actual review result in task details.
 
 By default Docker mounts the selected account for batch tasks and interactive terminals. Batch tasks use `accept-edits`. Operations requiring further approvals may be unavailable.
@@ -186,6 +186,12 @@ To use the gateway for Docker assigned reviews and `/review` with API keys, set 
 Native Substrate supports assigned reviews and `/review` with the native model gateway enabled. With an API key, the Actor receives a placeholder. The server checks the project, Actor, task, model and lease before forwarding to Google. Allow HTTPS egress to `generativelanguage.googleapis.com:443` from the server and direct Docker clients. This mode requires no direct Google access from the Actor.
 
 With Google sign-in the CLI connects directly to Google. The native Actor uses its task or session identity to retrieve the bound profile and restores it in a temporary home that is removed on exit. This path uses HTTPS to `oauth2.googleapis.com`, `www.googleapis.com` and `daily-cloudcode-pa.googleapis.com`. Docker login, verification and task containers need the same connectivity.
+
+#### Generate a read-only Issue plan
+
+Enable interactive login, reviews and plan viewing. Bind a verified AGY account to the project. The primary Substrate project also needs `allowIssuePlan`, native planning and the AGY review image. Keep the existing project default agent.
+
+Comment `/plan --agent addon-agy Trace the export code and list verification steps` on a new Issue. Both backends use a read-only checkout. Verify the account, backend, commit and plan content in the task before archiving. This command creates only an initial plan. It cannot trigger implementation. Retry failures from the console.
 
 #### Open an AGY terminal from an initial review
 

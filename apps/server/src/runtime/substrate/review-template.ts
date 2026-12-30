@@ -33,7 +33,7 @@ export interface ReviewActorTemplateInput {
   images: { codex: string; checkout: string; manager: string };
   playwright?: { image: string; previewOrigin: string };
   /** Claude and addons share the supervisor's CI_AGENT_CLAUDE_* transport. */
-  modelGateway?: { model: string; effort?: string; claudeImage?: string; agyOAuth?: boolean };
+  modelGateway?: { model: string; effort?: string; claudeImage?: string; agyOAuth?: boolean; agyIssuePlan?: boolean };
   testOrigins?: string[];
   projectReferenceOrigin?: string;
   skillStore?: boolean;
@@ -120,6 +120,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
     { name: "CI_AGENT_CLAUDE_MODEL", value: input.modelGateway.model },
     { name: "CI_AGENT_CLAUDE_EFFORT", value: input.modelGateway.effort ?? "" },
     ...(input.modelGateway.agyOAuth ? [{ name: "CI_AGENT_AGY_OAUTH", value: "1" }] : []),
+    ...(input.modelGateway.agyIssuePlan ? [{ name: "DEV_AGENT_AGY_ISSUE_PLAN", value: "1" }] : []),
   ] : input.modelGateway ? [
     { name: "CI_AGENT_CODEX_GATEWAY_ORIGIN", value: origin },
     { name: "CI_AGENT_CODEX_MODEL", value: input.modelGateway.model },

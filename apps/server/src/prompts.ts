@@ -839,6 +839,8 @@ function buildPromptInternal(
       ...slotMethodology("plan-methodology", planMethodology()),
       integration(),
       track("issue-plan-subagent-completion-instructions", issuePlanSubagentCompletionInstructions()),
+      !revised && task.command?.kind === "issue-plan" && task.command.instruction
+        ? userInstruction(`Planning focus: ${task.command.instruction}`) : undefined,
       revised && task.command?.kind === "plan" && task.command.feedback ? userInstruction(`Maintainer feedback: ${task.command.feedback}`) : undefined,
       issueContext(),
       contractPrecedence,

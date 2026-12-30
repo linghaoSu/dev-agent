@@ -35,7 +35,7 @@ const event = (part: object) => "data: " + JSON.stringify({
 }) + "\n\n";
 const review = event({ text: JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] }) });
 
-async function run(target: "auth" | "docker" | "docker-gateway" | "substrate" | "edit" | "docker-proposal" | "substrate-proposal",
+async function run(target: "auth" | "docker" | "docker-gateway" | "substrate" | "edit" | "docker-proposal" | "substrate-proposal" | "docker-issue-plan",
   image: string, socket?: string, credentials?: string, reviewToken?: string) {
   const tls = join(process.env.RUNNER_TEMP!, "agy-tls");
   const workspace = join(process.env.RUNNER_TEMP!, "agy-workspace");
@@ -48,8 +48,11 @@ async function run(target: "auth" | "docker" | "docker-gateway" | "substrate" | 
     ...(credentials ? ["-v", credentials + ":/run/credentials:ro"] : []),
     ...(reviewToken ? ["-e", "DEV_AGENT_AGY_REVIEW_TOKEN", "-e", "DEV_AGENT_AGY_REVIEW_GATEWAY=http://gateway.example.test/proxy/gemini"] : []),
     ...(socket ? ["-v", socket + ":/run/model.sock:ro", "-v", workspace + ":/fixture:ro"] : []),
+    ...(target === "docker-issue-plan" ? ["-v", workspace + ":/workspace:ro", "-e", "GIT_OPTIONAL_LOCKS=0"] : []),
     image, "-ec", [
-      'if [ "$2" != auth ]; then',
+      'if [ "$2" = docker-issue-plan ]; then',
+      '  test "$(git -c safe.directory=/workspace rev-parse HEAD)" = "$1"',
+      'elif [ "$2" != auth ]; then',
       '  cp -a /fixture/. /workspace',
       '  test "$(git -c safe.directory=/workspace rev-parse HEAD)" = "$1"',
       '  chown -R node:node /workspace',
@@ -320,6 +323,13 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
           event({ text: "Fixed sum.js" }),
         );
         await run("edit", docker, socket, injection!.hostDir);
+
+        dockerReplies.push(
+          event({ functionCall: { name: "read_file", args: { Path: file } } }),
+          event({ text: "# Sum plan\n\nInspect sum.js, add the two arguments and run the arithmetic tests." }),
+        );
+        await run("docker-issue-plan", docker, socket, injection!.hostDir);
+        expect(dockerReplies).toHaveLength(0);
 
         const candidate = parseAgyPatch(await readFile("fixtures/agy-addon/proposal.json", "utf8"));
         const proposal = await store.createTask({ trigger: "MR_FIX_PLAN", project, headSha, agent, generation: 1,

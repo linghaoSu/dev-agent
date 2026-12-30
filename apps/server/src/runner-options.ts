@@ -1,5 +1,5 @@
 import { isCodingAgentAddon } from "@ci-agent/shared";
-import { codingAgentAddon } from "./coding-agent-addons.ts";
+import { codingAgentAddon, isAgyIssuePlan } from "./coding-agent-addons.ts";
 import { addonForRun } from "./addon-pilot.ts";
 import { isAgyPatchTask } from "./agy-mr-patch.ts";
 import { isPinnedSubstrateReview } from "./runner-route.ts";
@@ -39,6 +39,9 @@ export function runnerEnvForTask(
   }
   if (isAgyPatchTask(task, "plan")) {
     return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection), DEV_AGENT_AGY_PROPOSAL: "1" };
+  }
+  if (isAgyIssuePlan(task)) {
+    return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection), DEV_AGENT_AGY_ISSUE_PLAN: "1" };
   }
   const dir = playwrightBrowser ? browserTaskArtifactDir(task, config) : undefined;
   return {

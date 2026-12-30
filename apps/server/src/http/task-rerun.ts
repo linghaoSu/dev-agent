@@ -1,5 +1,6 @@
 import { autoFixFromTaskPayload } from "../auto-fix-payload.ts";
 import { isAgyPatchTask, readApprovedAgyPatch } from "../agy-mr-patch.ts";
+import { isAgyIssuePlan } from "../coding-agent-addons.ts";
 import { planHash } from "../plan-artifacts.ts";
 import { DEVELOPER_ACCESS } from "./route-access.ts";
 import { reviewFollowupFromTaskPayload } from "../prompt-contract.ts";
@@ -458,6 +459,14 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   if (publicMrQuestionFromTask(sourceTask)) {
     return { statusCode: 400, body: { error: "请在当前 MR 重新发送 /ask" } };
   }
+  if (sourceTask.issue && isAgyIssuePlan(sourceTask)) {
+    if (input.options?.agent && input.options.agent !== sourceTask.agent) {
+      return { statusCode: 409, body: { error: "AGY 只读规划重试需沿用原 Agent。" } };
+    }
+    if (await store.getLatestIssuePlanArtifact(sourceTask.project.id, sourceTask.issue.iid)) {
+      return { statusCode: 409, body: { error: "此 Issue 已有计划，请先查看原计划。" } };
+    }
+  }
   const preview = sourceTask.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && isRecord(sourceTask.payload)
     ? sourceTask.payload["fixPreviewRetry"] ?? sourceTask.payload["fixPreview"] : undefined;
   if (isAgyPatchTask(sourceTask, "plan") || (isAgyPatchTask(sourceTask, "publish") &&
@@ -617,6 +626,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     ...(sourceTask.issue ? { issue: sourceTask.issue } : {}),
     agent: createInput.agent,
     trigger: createInput.trigger,
+    ...(createInput.command?.kind === "issue-plan" ? { command: createInput.command } : {}),
     ...(createInput.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && {
       mrApproval: { actor: sourceTask.approvalActor, current: mrPlan.current },
     }),

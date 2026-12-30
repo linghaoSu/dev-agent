@@ -1,7 +1,7 @@
 import { credentialServerDir } from "./credential-dirs.ts";
 import { isCodingAgentAddon } from "@ci-agent/shared";
 import { groupPathsOf } from "./credential-resolver.ts";
-import { addonCredentialIssue, addonOperationRefusal, agyPatchRole, codingAgentAddon, substrateAddonGateway, usesDockerGeminiReview } from "./coding-agent-addons.ts";
+import { addonCredentialIssue, addonOperationRefusal, agyPatchRole, codingAgentAddon, isAgyIssuePlan, substrateAddonGateway, usesDockerGeminiReview } from "./coding-agent-addons.ts";
 import { agyPatchInstructions, isAgyPatchTask, parseAgyPatch, renderAgyPatchPlan, requireAgyPatchTask, withAgyPatchTree } from "./agy-mr-patch.ts";
 import { readAddonApiKey, readAddonAuth } from "./credential-storage.ts";
 import { randomUUID } from "node:crypto";
@@ -1055,8 +1055,11 @@ export class Worker {
     }
     state.startupCompleted = true;
     // The adapter declaration may have changed while the task was queued.
-    const refusal = addonOperationRefusal(this.config, runningTask.agent, runningTask.trigger, admitted.substrateReview ? "substrate" : "docker", runningTask.project);
+    const refusal = addonOperationRefusal(this.config, runningTask.agent, runningTask.trigger, admitted.substrateReview ? "substrate" : "docker", runningTask.project, runningTask.command);
     if (refusal) throw new Error(refusal);
+    if (isAgyIssuePlan(runningTask) && (credentialScopeOutcome?.kind !== "allowed" || credentialScopeOutcome.resolution.method !== "oauth")) {
+      throw new Error("AGY 只读 Issue 规划需要绑定已验证的 Google 交互登录凭证。");
+    }
     if (!admitted.substrateReview && runningTask.agent === "addon-agy" &&
         (runningTask.trigger === "SLASH_REVIEW" || runningTask.trigger === "MR_ASSIGNED_REVIEW")) {
       const agyLogin = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution.method : undefined;
@@ -1991,9 +1994,10 @@ export class Worker {
           : undefined;
         const glabProxyKey = deriveGlabProxyKey(this.config, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey));
         const agyProposal = isAgyPatchTask(executionTask, "plan");
+        const agyIssue = isAgyIssuePlan(executionTask);
         const commitsCandidate = executionTask.trigger === "CI_COMMITS" || isApprovedMergeRequestPlanImplementationTask(executionTask);
         if (commitsCandidate && !containerActorAuth.ok) throw new Error("无法确认原任务的 GitLab 授权。");
-        const glabEnv = executionTask.trigger === "PROFILE_CHANGE_NOTICE" || agyProposal || commitsCandidate
+        const glabEnv = executionTask.trigger === "PROFILE_CHANGE_NOTICE" || agyProposal || agyIssue || commitsCandidate
           ? {}
           : taskGlabProxyEnv(this.config, glabProxyKey)(executionTask, {
               allowCurrentProjectWrite: taskWritesToRepo(executionTask),
@@ -2505,7 +2509,7 @@ export class Worker {
           lastPromptBlockTexts = blockTexts;
           // Retained MR containers: lifecycle-stable mounts (ignore per-exec mount list on docker exec).
           // Ephemeral runs: task-scoped browser + shared RO caps parent.
-          const volumeMounts = agyProposal
+          const volumeMounts = agyProposal || agyIssue
             ? credentialMounts(taskForRun.agent, credentialInjection?.hostDir, this.config).map(mount => ({ ...mount, readOnly: true }))
             : taskForRun.containerId && !reviewSnapshot
             ? runnerVolumeMountsForMergeRequestLifecycle(
@@ -2543,6 +2547,7 @@ export class Worker {
             containerName: reviewSnapshot ? undefined : taskForRun.containerId,
             workspaceHostPath: reviewSnapshot?.path ?? taskForRun.workspacePath,
             workspaceContainerPath: workspaceContainerPathForTask(taskForRun),
+            ...(agyIssue ? { workspaceReadOnly: true } : {}),
             abortSignal: runnerAbortController.signal,
             ...(resumeSessionId ? { continuation: { kind: "resume", id: resumeSessionId } } : {}),
             commandConfig: providerCommandConfig(providerInjection),
@@ -3050,7 +3055,7 @@ export class Worker {
         if (isIssuePlanTask(runnableTask)) {
           await this.recordIssuePlanWorkspaceChanges(runnableTask, runOwner, runnerAbortController.signal);
         }
-        if (isIssuePlanTask(runnableTask) && this.config.plannotatorExecutable) {
+        if (isIssuePlanTask(runnableTask) && (this.config.plannotatorExecutable || isAgyIssuePlan(runnableTask))) {
           const freshnessCheckedTask = await this.annotateStaleIssueContext(runnableTask, runOwner);
           if (!hasStaleIssueContextWarning(freshnessCheckedTask)) {
             await this.publishIssuePlanArtifact(freshnessCheckedTask);
@@ -5026,7 +5031,8 @@ export class Worker {
 
   private async publishIssuePlanArtifact(task: Task): Promise<void> {
     const executable = this.config.plannotatorExecutable;
-    if (!task.issue || !executable) {
+    const readOnly = isAgyIssuePlan(task);
+    if (!task.issue || (!executable && !readOnly)) {
       return;
     }
     // Task recovery may resume after publication: keep the original link.
@@ -5061,6 +5067,7 @@ export class Worker {
       logs,
     });
     const hash = planHash(source.markdown);
+    const archiveUrl = buildPlanArchiveUrl(this.config.publicBaseUrl, artifactId);
     const artifact = await this.store.createIssuePlanArtifact({
       id: artifactId,
       taskId: task.id,
@@ -5070,10 +5077,13 @@ export class Worker {
       sourcePath: source.sourcePath,
       sourceTokenHash: hashArtifactAccessToken(token),
       publicSourceUrl,
-      plannotatorUrl: publicSourceUrl,
-      plannotatorJson: { pending: true },
+      plannotatorUrl: readOnly ? archiveUrl : publicSourceUrl,
+      plannotatorJson: readOnly ? { readOnly: true } : { pending: true },
     });
-    const archiveUrl = buildPlanArchiveUrl(this.config.publicBaseUrl, artifact.id);
+    if (readOnly || !executable) {
+      await this.store.addLog(task.id, "system", `Plan archive ready: ${archiveUrl} (plan hash ${hash})`);
+      return;
+    }
     try {
       const annotation = await this.createPlannotatorAnnotation({
         executable,

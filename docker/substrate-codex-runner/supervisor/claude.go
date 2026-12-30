@@ -38,6 +38,9 @@ func (c *claudeReview) command(executable, answer string) *exec.Cmd {
 	}
 	if os.Getenv("CI_AGENT_AGY_OAUTH") == "1" {
 		cmd.Env = append(cmd.Env, "CI_AGENT_AGY_OAUTH=1")
+		if os.Getenv("DEV_AGENT_AGY_ISSUE_PLAN") == "1" {
+			cmd.Env = append(cmd.Env, "DEV_AGENT_AGY_ISSUE_PLAN=1")
+		}
 	}
 	return cmd
 }

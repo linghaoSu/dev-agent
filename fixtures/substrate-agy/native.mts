@@ -1,7 +1,7 @@
 // Real Kind control, gVisor, PostgreSQL, supervisor and adapter. The CLI,
 // Actor JWT issuer and HTTPS egress relay are isolated test doubles.
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { Agent, request } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
@@ -24,7 +24,7 @@ assert.equal(KUBECTL_CONTEXT, "kind-substrate-project-tools");
 assert.match(DATABASE_URL!, /^postgresql:\/\/postgres:fixture@127\.0\.0\.1:[0-9]+\/plan_editor$/);
 assert.match(image!, /^localhost:5001\/fixture\/agy@sha256:[a-f0-9]{64}$/);
 assert.match(sha!, /^[a-f0-9]{40}$/);
-const expected = JSON.parse(JSON.parse(await readFile(credentialsRoot + "/docker.json", "utf8")).result);
+const expected = JSON.parse(await readFile(credentialsRoot + "/docker.json", "utf8")).result;
 const identity = RUNNER_TEMP + "/tool-identity";
 const router = new Agent({
   ca: await readFile(identity + "/ca.pem"), cert: await readFile(identity + "/client.pem"),
@@ -49,14 +49,16 @@ async function exercise() {
     addonLoginMethod: "interactive", storageDir: "login", ownerGitlabUserId: 1, ownerUsername: "fixture" });
   const grant = await store.createCredentialBinding({ runnerAgent: agent, credentialId: credential.id,
     targetKind: "project", targetRef: String(project.id), boundByUserId: 1 });
-  const task = await store.createTask({ agent, trigger: "SLASH_REVIEW", project, headSha: sha,
-    mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" },
-    payload: { runnerSubstrateReview: true, providerResolved: { actual: "custom", gateway: "agy-native-oauth",
-      model: "agy-default", credentialId: credential.id, addonBindingId: grant.id } } });
+  const task = await store.createTask({ agent, trigger: "ISSUE_ASSIGNED_PLAN", project, headSha: sha,
+    issue: { iid: 1, title: "Fix sum.js" }, command: { kind: "issue-plan", agent },
+    payload: { runnerSubstrateReview: true, substrateIssueBranch: "main", providerRequest: { agent },
+      providerResolved: { actual: "custom", gateway: "agy-native-oauth", model: "agy-default",
+        credentialId: credential.id, addonBindingId: grant.id } } });
   const taskId = task.id;
   await store.updateTask(taskId, { status: "RUNNING", runOwner: "fixture", runClaimUntil: new Date(Date.now() + 240_000).toISOString() });
   assert.ok(await receipts.stageInput(taskId, "fixture", taskId, {
-    targetSha: sha, baseSha: "a".repeat(40), targetBranch: "main", prompt: "Review sum.js",
+    targetSha: sha, baseSha: sha, targetBranch: "main", outputKind: "issue-plan", issueIid: 1,
+    prompt: "Plan how to fix sum.js without making changes.",
     repositoryUrl: "https://git.example.test/fixture/agy.git" }));
   await control.createActorTemplate({
     metadata: template, workerSelector: { matchLabels: { workload: "counter" } },
@@ -90,10 +92,10 @@ async function exercise() {
     assert.equal((await server.inject({ url })).statusCode, 401);
     const claim = () => server.inject({ url, headers });
     assert.equal((await claim()).statusCode, 403, "a reservation without the manager must not release the login");
-    const manager = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!;
-    assert.equal(await receipts.bindManagerKey(taskId, actor, manager), "accepted");
+    const manager = generateKeyPairSync("ed25519");
+    assert.equal(await receipts.bindManagerKey(taskId, actor, manager.publicKey.export({ format: "jwk" }).x!), "accepted");
 
-    type State = { uid: string; sha: string; state: string; answer?: unknown };
+    type State = { uid: string; sha: string; state: string; answer?: string };
     function call(path: string, body?: string): Promise<State | undefined> {
       return new Promise((resolve, reject) => {
         const req = request("https://127.0.0.1:18443" + path, {
@@ -119,7 +121,7 @@ async function exercise() {
       for (;;) {
         const result = await call("/status");
         if (result?.state === state) return result;
-        assert.notEqual(result?.state, "failed", "gVisor review failed while waiting for " + state);
+        assert.notEqual(result?.state, "failed", "gVisor Issue planning failed while waiting for " + state);
         await delay(200, undefined, { signal });
       }
     }
@@ -131,12 +133,22 @@ async function exercise() {
     assert.equal(response.headers["cache-control"], "no-store");
     await call("/claim", response.body);
     const completed = await waitFor("completed");
-    assert.deepEqual(completed.answer, expected);
+    assert.ok(completed.answer);
+    assert.equal(completed.answer, expected);
+    const result = { targetSha: sha, status: "planned", markdown: completed.answer } as const;
+    const rawBody = Buffer.from(JSON.stringify(result));
+    const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${taskId}\n${actor.uid}\n`);
+    const signature = sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
+      manager.privateKey).toString("base64url");
+    assert.equal(await receipts.recordResult(taskId, actor, result, { rawBody, signature }), "accepted");
+    assert.deepEqual(await receipts.result(taskId, taskId), result);
+    assert.equal((await claim()).statusCode, 403, "a signed receipt closes the login claim");
     await store.updateTask(taskId, { status: "COMPLETED" });
     assert.equal((await claim()).statusCode, 403);
     return { source: process.env.GITHUB_SHA, image, sha, actorUid: actor.uid, workerUid: live.status.workerAssignment.workerPodUid,
-      docker: "login, check, review", substrate: "gVisor, mTLS router, authenticated claim, supervisor review",
-      synthetic: ["AGY CLI", "Actor JWT issuer", "HTTPS egress relay"], identicalResult: true, closedClaimStatus: 403 };
+      docker: "login, check, read-only Issue plan", substrate: "gVisor, mTLS router, authenticated claim, read-only Issue plan",
+      synthetic: ["AGY CLI", "Actor JWT issuer", "HTTPS egress relay", "manager signer"],
+      identicalResult: true, signedReceipt: result.status, closedClaimStatus: 403 };
   } finally {
     const deadline = AbortSignal.timeout(45_000);
     const run = await service.cleanup(taskId, deadline);

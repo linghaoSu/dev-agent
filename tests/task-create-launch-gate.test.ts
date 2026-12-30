@@ -713,7 +713,7 @@ describe("creation-site source guards", () => {
     // bindings, so a group-bound credential lost to a system one.
     const bodies = new Map(queueFunctionBodies(HELPERS_SOURCE));
     for (const name of [
-      "queueIssuePlanFromLabel",
+      "queueInitialIssuePlan",
       "queuePlannedIssueImplementationFromLabel",
       "queueMergeRequestReviewFollowup",
     ]) {

@@ -706,6 +706,10 @@ export async function providerLaunchForResolved(
     return launchFor(input, agent, { provider: "custom" }, preference, resolved.modelMapping, resolved.credentialId);
   }
   if (resolved.method !== "copilot") {
+    // Gemini API model IDs and the signed-in Antigravity catalog are independent.
+    if (agent === "addon-agy" && resolved.method === "oauth") {
+      return launchFor(input, agent, { provider: "default" }, { ...preference, useAccountModel: true });
+    }
     return launchFor(input, agent, { provider: "default" }, preference);
   }
   if (!isProviderConfigurableAgent(agent)) {
@@ -818,7 +822,7 @@ async function launchFor(
   input: ProviderConfigInput,
   agent: string,
   resolved: ResolvedLaunchProvider,
-  preference?: LaunchPreferenceContext,
+  preference?: LaunchPreferenceContext & { useAccountModel?: boolean },
   providerModelMapping?: Record<string, string>,
   credentialId?: string,
 ): Promise<ProviderLaunchResult> {
@@ -849,7 +853,7 @@ async function launchFor(
   }
   // Provider models come from their binding, so a preference model must not
   // override the mapping or be reported as the source of the injected model.
-  if (resolved.provider !== "default" && resolvedPreference) {
+  if ((resolved.provider !== "default" || (preference?.useAccountModel && !preference.explicitModel)) && resolvedPreference) {
     resolvedPreference = { ...resolvedPreference, model: undefined, modelSource: undefined };
   }
   const preferenceResolved = resolvedPreference !== undefined;
@@ -890,8 +894,8 @@ async function launchFor(
     // fall back to the bind-mounted `models.json` wholesale.
     // Per FIELD, not per resolution: an agent configured only in `models.json`
     // must not be blanked by a row that never mentions it.
-    const model = preference?.explicitModel
-      ?? (preferenceEffective ? resolvedPreference?.model ?? base?.model : base?.model);
+    const inheritedModel = preferenceEffective ? resolvedPreference?.model ?? base?.model : base?.model;
+    const model = preference?.explicitModel ?? (preference?.useAccountModel ? undefined : inheritedModel);
     if (agentName === "opencode" && input.systemPreference && !model) {
       throw new ProviderAuthError(400, "opencode 原生路由缺少模型，请在运行偏好中配置 provider/model");
     }

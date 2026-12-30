@@ -27,9 +27,10 @@ sha=$(docker run --rm --network none --entrypoint git agy-fixture:docker -c safe
 docker_run=(docker run --rm -i --network none -e DEV_AGENT_AUTH_DIR=/credential)
 printf '%s\n' synthetic-code | "${docker_run[@]}" -v "$dir/login:/credential" agy-fixture:docker auth login
 "${docker_run[@]}" -v "$dir/login:/credential:ro" agy-fixture:docker auth check
-printf '%s' 'Review sum.js' | "${docker_run[@]}" -v "$dir/login:/credential:ro" agy-fixture:docker run --model agy-default > "$dir/docker.json"
+printf '%s' 'Plan how to fix sum.js without making changes.' | "${docker_run[@]}" --read-only --tmpfs /tmp:rw,mode=1777 \
+  -e DEV_AGENT_AGY_ISSUE_PLAN=1 -v "$dir/login:/credential:ro" agy-fixture:docker run --model agy-default > "$dir/docker.json"
 jq -e '.type == "result" and .subtype == "success" and .is_error == false and
-  ((.result | fromjson).comments == [{"path":"sum.js","line":1,"title":"Sum subtracts"}])' "$dir/docker.json"
-echo "Docker AGY login, check and review passed for $sha with the synthetic CLI"
+  .result == "# Sum plan\n\nInspect sum.js, add the two arguments and run the arithmetic tests."' "$dir/docker.json"
+echo "Docker AGY login, check and read-only Issue plan passed for $sha with the synthetic CLI"
 image=$(publish_fixture_image agy-fixture:substrate agy)
 with_fixture_cluster pnpm exec tsx fixtures/substrate-agy/native.mts "$dir" "$sha" "$image"

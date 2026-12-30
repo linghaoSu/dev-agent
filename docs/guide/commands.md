@@ -45,6 +45,7 @@ For a plan command, `duplicate` means the original task already exists. Redelive
 | `/ci-rebase [options]` | MR | Developer+ | Yes `CI_REBASE` | Rebase the source branch onto the target branch and resolve conflicts; no approval needed |
 | `/ci-commits [options] [instruction]` | MR | Developer+ | Yes `CI_COMMITS` | Reorganize MR commits into clean atomic commits with clear messages, preserving the final tree, and force-push |
 | `/plan status` | Issue / MR | Member | No | Replies with the current plan status and links |
+| `/plan --agent addon-agy [focus]` | Issue | Member | Yes `ISSUE_ASSIGNED_PLAN` | Create a read-only first plan with a Google account. View or archive it. |
 | `/plan revise <feedback>` | Issue / MR | Member | Yes `ISSUE_PLAN_REVISED` / `MR_FIX_PLAN_REVISED` | Generate or revise a plan |
 | `/plan approve` | Issue / MR | Developer+ | Yes `ISSUE_PLAN_APPROVED_IMPLEMENTATION` / `MR_FIX_PLAN_APPROVED_IMPLEMENTATION` | Approve the latest plan and implement it |
 | `/session open [--agent x]` | MR | Substrate requires write authorization and Developer+ | Docker creates `SESSION_OPEN` | Open the [interactive session](session.md) and post its link. |
@@ -76,6 +77,7 @@ Selects which agent to use for this task. Available on `/review`, `/fix`, `/batc
 - An `--agent` appearing in the body is not recognized — for example `/fix fix the --agent claude example in the docs` treats the whole sentence as the request.
 - A bare `--` ends the options area.
 - For Issue plans, use `/plan --agent codex revise <requirements>` to select Codex. A revision keeps the original plan's agent. `/plan approve` always uses that agent.
+- On an open Issue with no plan or pending planning task, `/plan --agent addon-agy` selects AGY for that request without changing project defaults.
 - In an MR with an active session, `/ask` and legacy Docker `/session open` reuse its agent and reject a different explicit choice.
 - Ordinary new tasks and Docker sessions that need an agent selection use the configured preference in the order `project > group > system`.
 
@@ -199,6 +201,8 @@ If no task appears, check the GitLab comment webhook delivery, response and note
 When an agent declines to submit changes for an approved MR or Issue plan, a compatible Substrate deployment shows any reported reason category in the task log. For example, a required check may have failed or been unavailable. Older Managers may report only the failure stage.
 
 Use `/plan revise <requirements>` for the first plan on a new Issue. To select Codex, put `--agent codex` before `revise`. After `revise`, the same words become feedback. Later revisions use the saved plan or, when no plan exists, the context of a previous Issue task. Native Substrate verifies the source before using it as text. Use `/plan revise --no-inherit-context <requirements>` to start without that history.
+
+For a read-only AGY analysis, comment `/plan --agent addon-agy Trace how export fields are generated and suggest verification steps` on a new Issue. Bind a verified interactive Google credential first. The project must support planning on Docker or native Substrate. Check the result with `/plan status`. You can view and archive the plan. Revision, approval and pushing changes are unavailable. Retry a failed task from the console.
 
 ```text
 /plan status

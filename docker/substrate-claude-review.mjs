@@ -1,8 +1,8 @@
 #!/usr/local/bin/node
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
-import { open, rename, rm } from "node:fs/promises";
+import { chmod, chown, open, rename, rm, stat } from "node:fs/promises";
 
 const [answerPath, model, effort, mode] = process.argv.slice(2);
 const addon = mode === "--addon";
@@ -10,7 +10,27 @@ const args = addon ? ["run", "--model", model] : ["-p", "--bare", "--verbose", "
   "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions", "--model", model];
 if (effort) args.push("--effort", effort);
 
-const child = spawn(addon ? "/usr/local/bin/dev-agent-addon" : "/usr/local/bin/claude", args, { stdio: ["inherit", "pipe", "inherit"] });
+const issuePlan = addon && process.env.DEV_AGENT_AGY_ISSUE_PLAN === "1";
+if (issuePlan) {
+  // As in the AGY terminal, a private overlay may initially deny traversal of /.
+  const root = await stat("/");
+  if (root.uid === 0 && root.gid === 0 && (root.mode & 0o7777) === 0o700) {
+    await chown("/", 0, 1000);
+    await chmod("/", 0o710);
+  }
+  // Checkout is complete. Keep the plan writer outside the working tree and
+  // leave its separate answer directory writable by this supervisor process.
+  execFileSync("/usr/bin/chown", ["-hR", "0:0", "/workspace"]);
+  execFileSync("/usr/bin/chmod", ["-R", "a-w,a+rX", "/workspace"]);
+}
+const child = spawn(addon ? "/usr/local/bin/dev-agent-addon" : "/usr/local/bin/claude", args, {
+  stdio: ["inherit", "pipe", "inherit"],
+  ...(issuePlan && {
+    uid: 1000, gid: 1000,
+    // The immutable checkout is owned by root. Git still needs to inspect it as the planner.
+    env: { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "/workspace" },
+  }),
+});
 const stopped = once(child, "close");
 void stopped.catch(() => {});
 const maxFrame = 2 * 1024 * 1024;

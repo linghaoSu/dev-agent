@@ -4,6 +4,7 @@
 import { commandInheritsContext, mergeRunnerContextReusePayload, runnerContextReuseDisabled, runnerContextReuseEnabled } from "../context-reuse.ts";
 import { approvedPlanRerunPayload, buildIssueRunnerContextReuse, contextAfterClearMarker } from "./task-rerun.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
+import { isAgyIssuePlan } from "../coding-agent-addons.ts";
 import { gitLabWebhookNoteId, issueFromPayload, projectFromPayload } from "@ci-agent/gitlab";
 import { planReviewUrl } from "../plan-artifacts.ts";
 import type { ServerAppDependencies } from "../app.ts";
@@ -13,7 +14,7 @@ import { resolveGitLabActor } from "../actor-identity.ts";
 import { buildProviderRequest, deniedCommandNote, deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
 import { explicitFromCommand, noteIdFromPayload, enqueueWithQueuedStatusNote, type TaskCreationDeps } from "./task-enqueue.ts";
 import { isPlanAnnotationPending, buildPlanArchiveUrl } from "./plan-archive.ts";
-import { attachReservedPlanStatusNote, canResumeApproval, issueImplementationRetryDedupeSuffix, replayedPlanApproval, taskPlanContext, planChainAgent, takePlanStatusNote } from "./plan-chain.ts";
+import { attachReservedPlanStatusNote, canResumeApproval, issueImplementationRetryDedupeSuffix, replayedPlanApproval, taskPlanContext, takePlanStatusNote } from "./plan-chain.ts";
 
 import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-plan.ts";
 
@@ -98,6 +99,13 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     return recordAction({ status: "ignored", reason: "stale_plan" }, selected ?? latest);
   }
 
+  const sourcePlanTask = latest ? await input.store.getTask(latest.taskId) : undefined;
+  if (sourcePlanTask && isAgyIssuePlan(sourcePlanTask)) {
+    const message = "AGY 首份 Issue 计划仅供查看，不能修订或批准实施。";
+    await writeCommandNote(message);
+    return recordAction({ status: "blocked", reason: "read_only_issue_plan", message }, latest);
+  }
+
   if (input.command.action === "revise") {
     const activePlanTasks = await input.store.listActiveIssuePlanTasks(project.id, issue.iid);
     const activePlanTask = activePlanTasks.find((task) => task.id !== latest?.taskId);
@@ -129,7 +137,6 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
         }
       }
     }
-    const sourcePlanTask = latest ? await input.store.getTask(latest.taskId) : undefined;
     if (sourcePlanTask && input.command.agent && input.command.agent !== sourcePlanTask.agent) {
       await writeCommandNote("本次修订需沿用原计划的 Agent。请使用 `/plan revise <修改意见>`。");
       return recordAction({ status: "ignored", reason: "plan_agent_mismatch" }, latest);
@@ -265,7 +272,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
         previousContextSource: contextReuse.previous?.source,
         inheritContext: contextReuse.inheritContext,
       };
-      const retryAgent = await planChainAgent(input.store, latest, input.config);
+      const retryAgent = sourcePlanTask?.agent ?? input.config.defaultAgent;
       const retryExplicit = explicitFromCommand(input.command);
       // Ahead of both takePlanStatusNote and
       // retryIssuePlanArtifactImplementation: rejecting later would bind the
@@ -363,7 +370,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     return recordAction({ status: "ignored", reason: "stale_plan" }, latest);
   }
 
-  const approveAgent = await planChainAgent(input.store, latest, input.config);
+  const approveAgent = sourcePlanTask?.agent ?? input.config.defaultAgent;
   const approveExplicit = explicitFromCommand(input.command);
   // Ahead of takePlanStatusNote and approveIssuePlanArtifact, so a denied
   // approval leaves the artifact PENDING and re-sendable.
@@ -462,17 +469,21 @@ export async function queueIssueAutomationFromLabel(input: TaskCreationDeps & {
   if (input.intent === "implementation") {
     return queuePlannedIssueImplementationFromLabel(input);
   }
-  return queueIssuePlanFromLabel(input);
+  return queueInitialIssuePlan(input);
 }
 
-export async function queueIssuePlanFromLabel(input: TaskCreationDeps & {
+export async function queueInitialIssuePlan(input: TaskCreationDeps & {
   payload: GitLabWebhookPayload;
+  command?: Extract<SlashCommand, { kind: "issue-plan" }>;
   gitlabClient: ServerAppDependencies["gitlabClient"];
 }): Promise<Record<string, unknown>> {
   const project = projectFromPayload(input.payload);
   const issue = issueFromPayload(input.payload);
+  const { command } = input;
+  if (command && issue.state === "closed") return { status: "ignored", reason: "issue_closed" };
   const activePlanTask = (await input.store.listActiveIssuePlanTasks(project.id, issue.iid))[0];
   if (activePlanTask) {
+    if (command && isAgyIssuePlan(activePlanTask)) return { status: "duplicate", taskId: activePlanTask.id };
     await writeIssuePlanCommandNote(
       input.gitlabClient,
       project.id,
@@ -480,7 +491,7 @@ export async function queueIssuePlanFromLabel(input: TaskCreationDeps & {
       [
         "### CI Agent 计划生成已延后",
         "",
-        `命中自动计划 label，但已有计划任务 \`${activePlanTask.id}\` 正在处理中。请等待当前任务完成。`,
+        `${command ? "" : "命中自动计划 label，但"}已有计划任务 \`${activePlanTask.id}\` 正在处理中。请等待当前任务完成。`,
       ].join("\n"),
     );
     return { status: "deferred", taskId: activePlanTask.id, reason: "active_plan_task" };
@@ -495,8 +506,8 @@ export async function queueIssuePlanFromLabel(input: TaskCreationDeps & {
       [
         "### CI Agent 计划生成已跳过",
         "",
-        `命中自动计划 label，但当前 issue 已有计划 \`${latest.planHash}\`，审批状态为 \`${latest.approvalStatus}\`。`,
-        "请使用 `/plan status` 查看详情，或使用 `/plan revise ...` 主动修订。",
+        `${command ? "" : "命中自动计划 label，但"}当前 issue 已有计划 \`${latest.planHash}\`，审批状态为 \`${latest.approvalStatus}\`。`,
+        "请使用 `/plan status` 查看详情。",
       ].join("\n"),
     );
     return {
@@ -507,44 +518,46 @@ export async function queueIssuePlanFromLabel(input: TaskCreationDeps & {
     };
   }
 
-  // Label triggers carry no command, so there is no explicit intent to record:
-  // `config.defaultAgent` is a resolution and must not become providerRequest.
-  // Whoever completed the trigger condition last (assigning the bot or adding
-  // the label) is the webhook's `user`, and that person is the trigger actor.
-  // Without it the resolver runs `actorless` and only sees system bindings.
-  const labelPlanActor = await resolveGitLabActor(input.payload.user, input.config.gitlabUrl, input.gitlabClient);
-  const labelPlanPreflight = await preflightLaunch(input.launchGate, {
+  // A label carries no explicit agent. Only the Issue comment pins this run.
+  const actor = await resolveGitLabActor(input.payload.user, input.config.gitlabUrl, input.gitlabClient);
+  const agent = command?.agent ?? input.config.defaultAgent;
+  const explicit = explicitFromCommand(command);
+  const request = buildProviderRequest(explicit);
+  const preflight = await preflightLaunch(input.launchGate, {
     project,
     issue,
-    agent: input.config.defaultAgent,
+    agent,
     trigger: "ISSUE_ASSIGNED_PLAN",
-    explicit: {},
-    ...(labelPlanActor ? { triggerActor: labelPlanActor } : {}),
+    explicit,
+    ...(command ? { command, payload: request } : {}),
+    ...(actor ? { triggerActor: actor } : {}),
   });
-  if (!labelPlanPreflight.admit) {
-    return deniedLaunchBody(labelPlanPreflight);
+  if (!preflight.admit) {
+    if (command && preflight.runnerUnsupported) {
+      await writeIssuePlanCommandNote(input.gitlabClient, project.id, issue.iid, deniedCommandNote(preflight));
+    }
+    return deniedLaunchBody(preflight);
   }
-  // A label trigger carries no explicit agent, so under enforce this is the
-  // pure obey case: the preference layer's agent is the one that runs.
-  const labelPlanAgent = labelPlanPreflight.payload.providerPreResolved?.agent ?? input.config.defaultAgent;
   const reservation = await input.store.tryCreateTask({
     trigger: "ISSUE_ASSIGNED_PLAN",
     project,
     issue,
-    agent: labelPlanAgent,
-    ...(labelPlanActor ? { triggerActor: labelPlanActor } : {}),
+    agent: preflight.payload.providerPreResolved?.agent ?? agent,
+    ...(command ? { command, dedupeAcrossStatuses: true } : {}),
+    ...(actor ? { triggerActor: actor } : {}),
     payload: {
       webhook: input.payload,
-      issueAutomation: {
+      ...(command ? request : { issueAutomation: {
         intent: "plan",
         labels: issue.labels ?? [],
         actorUsername: input.payload.user?.username,
-      },
-      ...labelPlanPreflight.payload,
+      } }),
+      ...preflight.payload,
     },
-    rerunReason: "label_plan",
+    rerunReason: command ? "issue_plan_requested" : "label_plan",
   });
   if (!reservation.created) {
+    if (command) return { status: "duplicate", taskId: reservation.task.id };
     return { status: "deferred", taskId: reservation.task.id, reason: "active_plan_task" };
   }
 

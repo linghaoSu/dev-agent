@@ -162,7 +162,7 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 旧镜像请保留 `"login":["apikey"]`。先更新 Docker 和原生 Substrate 镜像，再加入 `interactive`。如果「交互式登录」为灰色，先核对运行中的配置和版本。已有密钥和绑定无需重建。
 
 1. 在「我的凭证 → 新建凭证」选择「Google Antigravity CLI · addon-agy」。选「交互式登录」，按终端里的链接完成 Google 授权。只在登录终端粘贴授权码，需要选择套餐时输入编号。登录成功后点击验证。也可以选择 [Gemini API Key](https://antigravity.google/docs/install/?tab=cli)，保存后点击「验证」。
-2. 将该凭证绑定到项目或群组的 `addon-agy`。Google 登录使用账号可用的 Antigravity 模型。使用密钥时指定该密钥可访问的 Gemini API 模型 ID，例如 `gemini-3.8-flash`。推理强度单独填写，例如 `high`。
+2. 将该凭证绑定到项目或群组的 `addon-agy`。Google 登录由 CLI 按账号选择默认模型。使用密钥时指定该密钥可访问的 Gemini API 模型 ID，例如 `gemini-3.8-flash`。推理强度单独填写，例如 `high`。
 3. 在测试 MR 上评论 `/review --agent addon-agy`。检查任务详情的执行后端、模型和实际评审结果。
 
 Docker 默认在批量任务和交互终端中挂载所选账号目录。批量任务使用 `accept-edits`，需要额外批准的操作可能无法执行。
@@ -172,6 +172,12 @@ Docker 默认在批量任务和交互终端中挂载所选账号目录。批量�
 原生 Substrate 的指派评审与 `/review` 需启用原生模型网关。使用 API Key 时，Actor 只拿到占位值，服务端核对项目、Actor、任务、模型和租约后向 Google 发送请求。服务端和直连的 Docker 任务需要允许到 `generativelanguage.googleapis.com:443` 的 HTTPS 出站连接。此模式无需为 Actor 放开 Google 直连。
 
 使用 Google 交互登录时，CLI 直接连接 Google。原生 Actor 用任务或会话身份获取当前绑定的登录凭证，在临时主目录中恢复，退出后清理。该路径需要通过 HTTPS 访问 `oauth2.googleapis.com`、`www.googleapis.com` 和 `daily-cloudcode-pa.googleapis.com`。请为 Docker 登录、验证及运行容器提供相同的网络条件。
+
+#### 在 Issue 中生成只读计划
+
+启用交互登录、评审和计划查看服务。为项目绑定已验证的 AGY 账号。在原生 Substrate 主项目还需启用 `allowIssuePlan`，配置原生规划与 AGY 评审镜像。项目默认 Agent 可保持不变。
+
+在新 Issue 评论 `/plan --agent addon-agy 分析导出代码并列出验证步骤`。两个后端都使用只读工作区。核对任务所用账号、后端、提交和计划正文，再归档计划。这条命令只生成首份计划，不能触发实施。需要重试时从控制台重试原任务。
 
 #### 从 AGY 首评进入终端
 

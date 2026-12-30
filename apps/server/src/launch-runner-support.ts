@@ -1,5 +1,5 @@
 import type { GitLabMergeRequestDetails } from "@ci-agent/gitlab";
-import { isCodingAgentAddon, type ActorIdentity, type AgentName, type MergeRequestRef, type ProjectRef, type TriggerType } from "@ci-agent/shared";
+import { isCodingAgentAddon, type ActorIdentity, type AgentName, type MergeRequestRef, type ProjectRef, type Task, type TriggerType } from "@ci-agent/shared";
 
 import { addonOperationRefusal, agyPatchRole } from "./coding-agent-addons.ts";
 import type { AppConfig } from "./config.ts";
@@ -12,6 +12,8 @@ export interface LaunchRunnerSupportInput {
   trigger: TriggerType;
   project: ProjectRef;
   mergeRequest?: MergeRequestRef;
+  issue?: Task["issue"];
+  command?: Task["command"];
   headSha?: string;
   /** A console retry keeps the recorded approver, who can differ from the operator. */
   mrApproval?: { actor?: ActorIdentity; current?: GitLabMergeRequestDetails };
@@ -34,7 +36,7 @@ export function createAddonRunnerSupport(
     if (!isCodingAgentAddon(input.agent)) return { status: "supported" };
     const scope = { ...input, agent: input.agent, payload: input.payload };
     const native = isPinnedSubstrateReview(scope) || dispatcher?.requiresAddonRoute(scope);
-    const reason = addonOperationRefusal(config, input.agent, input.trigger, native ? "substrate" : "docker", input.project);
+    const reason = addonOperationRefusal(config, input.agent, input.trigger, native ? "substrate" : "docker", input.project, input.command);
     if (reason) return { status: "rejected", reason };
     if (agyPatchRole(config, input.agent, input.trigger, input.project)) {
       const source = input.mergeRequest?.sourceProject;

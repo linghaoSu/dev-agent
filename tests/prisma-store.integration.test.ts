@@ -1291,6 +1291,44 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.stagedInput(task.id, "owner", task.id)).toBeUndefined();
   });
 
+  it("binds the explicit AGY Issue plan to its native OAuth account and original project grant", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const runs = new PrismaActorRunStore(db);
+    const project = { id: 1, pathWithNamespace: "sample/project" };
+    const headSha = "d".repeat(40);
+    const agent = "addon-agy";
+    const credential = await tasks.createCredential({ agent, method: "oauth", addonLoginMethod: "interactive",
+      label: "agy-plan", ownerGitlabUserId: 1, ownerUsername: "tester" });
+    const grant = await tasks.createCredentialBinding({ credentialId: credential.id, runnerAgent: agent,
+      targetKind: "project", targetRef: "1", boundByUserId: 1 });
+    const payload = { runnerSubstrateReview: true, substrateIssueBranch: "main", providerRequest: { agent },
+      providerResolved: { actual: "custom", gateway: "agy-native-oauth", model: "agy-default",
+        credentialId: credential.id, addonBindingId: grant.id } };
+    const task = await tasks.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent, command: { kind: "issue-plan", agent },
+      project, headSha, issue: { iid: 9, title: "Plan export" }, payload });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    expect(await receipts.stageInput(task.id, "owner", task.id, { targetSha: headSha, baseSha: headSha, targetBranch: "main",
+      prompt: "Write an Issue plan", repositoryUrl: "https://git.example.test/sample/project.git",
+      outputKind: "issue-plan", issueIid: 9 })).toBe(true);
+    const actor = { atespace: "ci", name: "agy-issue", uid: randomUUID() };
+    await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: headSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
+    const { publicKey } = generateKeyPairSync("ed25519");
+    expect(await receipts.bindManagerKey(task.id, actor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    const binding = () => receipts.modelBinding(actor, project, "agy-native-oauth");
+    expect(await binding()).toMatchObject({ taskId: task.id, agentAddon: agent, credentialId: credential.id, model: "agy-default" });
+    expect(await receipts.modelBinding(actor, project, "gemini-apikey")).toBeUndefined();
+    await tasks.updateTask(task.id, { payload: { ...payload, providerRequest: { agent, model: "other" } } });
+    expect(await binding()).toBeUndefined();
+    await tasks.updateTask(task.id, { payload });
+    expect(await binding()).toBeDefined();
+    await tasks.deleteCredentialBinding(grant.id);
+    expect(await binding()).toBeUndefined();
+  });
+
   it.each(["ISSUE_ASSIGNED_PLAN", "ISSUE_PLAN_REVISED"] as const)("requires the pinned Issue and branch claim for %s", async trigger => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);

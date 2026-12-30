@@ -174,6 +174,8 @@ export interface BatchExecutionOptions {
   containerName?: string;
   workspaceHostPath?: string;
   workspaceContainerPath?: string;
+  /** Mount an ephemeral task's checkout read-only. */
+  workspaceReadOnly?: boolean;
   abortSignal?: AbortSignal;
   playwrightBrowser?: RunnerPlaywrightPolicy;
   continuation?: BatchExecutionContinuation;

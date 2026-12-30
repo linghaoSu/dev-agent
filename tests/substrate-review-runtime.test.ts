@@ -811,9 +811,19 @@ describe("Substrate review runtime composition", () => {
     ]));
     expect(coding?.env?.some(item => item.name === "CODEX_API_KEY")).toBe(false);
     expect(coding?.env?.some(item => item.name === "CI_AGENT_AGY_OAUTH" && item.value === "1")).toBe(gateway === "agy-native-oauth");
+    expect(coding?.env?.some(item => item.name === "DEV_AGENT_AGY_ISSUE_PLAN")).toBe(false);
     expect(JSON.stringify(template)).not.toContain("synthetic-server-credential-id");
 
     if (agent === "addon-agy") {
+      const issue: Task = { ...task, trigger: "ISSUE_ASSIGNED_PLAN", command: { kind: "issue-plan", agent },
+        project: review.project, issue: { iid: 9, title: "Add export" }, payload: { providerResolved, providerRequest: { agent } } };
+      if (gateway === "agy-native-oauth") {
+        await runtime.plan(issue, undefined, signal);
+        const [plan] = createActorTemplate.mock.calls.at(-1)!;
+        expect(plan.metadata.name).not.toEqual(template.metadata.name);
+        expect(plan.containers.filter(row => row.env?.some(item => item.name === "DEV_AGENT_AGY_ISSUE_PLAN" && item.value === "1"))
+          .map(row => row.name)).toEqual(["coding-agent"]);
+      } else await expect(runtime.plan(issue, undefined, signal)).rejects.toThrow("interactive account");
       const pack = { ...settings, claude: undefined, checkoutSource: "review-pack-v1" as const, gitlabCredentialUri: undefined };
       const control = { getActorTemplate, createActorTemplate };
       const plan = await reviewActorPlan(control, cleanup.atespace, pack, "https://gitlab.example.invalid").plan(task, undefined, signal);

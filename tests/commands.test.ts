@@ -227,6 +227,18 @@ describe("parseSlashCommand", () => {
     });
   });
 
+  it("distinguishes the first read-only AGY Issue plan from existing plan actions", () => {
+    expect(parseSlashCommand("/plan --agent addon-agy")).toEqual({ kind: "issue-plan", agent: "addon-agy" });
+    expect(parseSlashCommand("/plan --agent=addon-agy 核对  版本\n--agent codex")).toEqual({
+      kind: "issue-plan", agent: "addon-agy", instruction: "核对  版本\n--agent codex",
+    });
+    expect(parseSlashCommand("/plan --agent addon-agy --help")).toEqual({ kind: "help", topic: { command: "plan" } });
+    for (const action of ["approve", "revise changes", "status", "--no-plan"]) {
+      expect(() => parseSlashCommand("/plan --agent addon-agy " + action)).toThrow(/--agent/);
+    }
+    expect(parseSlashCommand("/plan")).toEqual({ kind: "plan", action: "status" });
+  });
+
   it("selects Codex before the plan revision action and preserves the feedback", () => {
     expect(parseSlashCommand("/plan --agent codex revise keep  both lines\n--agent claude")).toEqual({
       kind: "plan", action: "revise", agent: "codex", feedback: "keep  both lines\n--agent claude",

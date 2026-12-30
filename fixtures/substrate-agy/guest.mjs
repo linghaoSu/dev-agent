@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTLS } from "node:https";
 
@@ -15,6 +15,8 @@ mkdirSync(root, { recursive: true });
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
   "-subj", "/CN=fixture", "-addext", "subjectAltName=IP:127.0.0.1",
   "-keyout", root + "/fixture.key", "-out", root + "/roots.pem"], { stdio: "ignore" });
+chmodSync(root, 0o755);
+chmodSync(root + "/roots.pem", 0o644);
 let state = "ready", pending, answer;
 const gateway = createTLS({ cert: readFileSync(root + "/roots.pem"), key: readFileSync(root + "/fixture.key") }, (req, res) => {
   if (state !== "running" || req.method !== "GET" || req.url !== "/internal/substrate/claude/agy/auth" ||
@@ -26,14 +28,22 @@ await once(gateway.listen(8443, "127.0.0.1"), "listening");
 
 async function run() {
   process.argv[2] = sha;
-  process.argv[3] = "substrate-oauth";
+  process.argv[3] = "substrate-issue-plan";
   await import("./verify-substrate.mjs");
   assert.equal(state, "delivered");
-  const { args, input } = JSON.parse(readFileSync("invocation.json", "utf8"));
-  assert.equal(args.includes("--model"), false);
-  assert.equal(JSON.parse(input).message.content.trim(), "Review sum.js");
+  // Probe permissions under the same uid/gid as the planning CLI.
+  execFileSync(process.execPath, ["-e", `
+    const fs = require("node:fs");
+    const assert = require("node:assert/strict");
+    for (const path of ["sum.js", ".git", "."]) {
+      fs.accessSync(path, fs.constants.R_OK);
+      assert.throws(() => fs.accessSync(path, fs.constants.W_OK), { code: "EACCES" });
+    }
+  `], { uid: 1000, gid: 1000 });
+  assert.equal(execFileSync("git", ["-c", "safe.directory=/workspace", "status", "--porcelain"],
+    { uid: 1000, gid: 1000, encoding: "utf8" }), "");
   assert.equal(readdirSync("/tmp").some(name => name.startsWith("dev-agent-agy-")), false);
-  answer = JSON.parse(readFileSync("/run/ci-agent-output/answer/final.txt", "utf8"));
+  answer = readFileSync("/run/ci-agent-output/answer/final.txt", "utf8");
   state = "completed";
 }
 

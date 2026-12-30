@@ -806,6 +806,11 @@ export type SlashCommand =
       agent?: AgentName;
     }
   | {
+      kind: "issue-plan";
+      agent: "addon-agy";
+      instruction?: string;
+    }
+  | {
       kind: "plan";
       action: "approve" | "status" | "revise";
       agent?: "codex";

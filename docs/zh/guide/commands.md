@@ -41,6 +41,7 @@
 | `/ci-rebase [选项]` | MR | Developer+ | 是 `CI_REBASE` | 把源分支 rebase 到目标分支并解冲突，不需审批 |
 | `/ci-commits [选项] [说明]` | MR | Developer+ | 是 `CI_COMMITS` | 合理合并/拆分 MR 提交并整理 commit message，默认保留文件树，使用带租约的强制推送 |
 | `/plan status` | Issue / MR | 成员 | 否 | 回当前计划状态与链接 |
+| `/plan --agent addon-agy [规划重点]` | Issue | 成员 | 是 `ISSUE_ASSIGNED_PLAN` | 用 Google 账号生成首份只读计划，支持查看与归档 |
 | `/plan revise <反馈>` | Issue / MR | 成员 | 是 `ISSUE_PLAN_REVISED` / `MR_FIX_PLAN_REVISED` | 生成或修订计划 |
 | `/plan approve` | Issue / MR | Developer+ | 是 `ISSUE_PLAN_APPROVED_IMPLEMENTATION` / `MR_FIX_PLAN_APPROVED_IMPLEMENTATION` | 批准最新计划并实现 |
 | `/session open [--agent x]` | MR | Substrate 要求写入授权和 Developer 及以上权限 | Docker 创建 `SESSION_OPEN` | 打开[交互会话](session.md)并发布链接 |
@@ -72,6 +73,7 @@
 - 正文里出现的 `--agent` 不会被识别，例如 `/fix 修正文档里的 --agent claude 示例` 是把整句当要求。
 - 单独的 `--` 结束选项区。
 - 在 Issue 上可用 `/plan --agent codex revise <要求>` 选择 Codex。已有计划的修订和审批实施都沿用原计划的 Agent。
+- 还没有计划或进行中任务的 Issue 可以用 `/plan --agent addon-agy`。只为本次选用 AGY，项目默认 Agent 不变。
 - `/ask` 和旧版 Docker 的 `/session open` 在 MR 已有活跃会话时沿用该会话的 agent，指定不同的 agent 会被拒绝。
 - 普通新任务与需要选 agent 的 Docker 会话先按控制台中的 `项目 > group > 系统默认` 确定 agent。
 
@@ -182,6 +184,8 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 在支持实施诊断的 Substrate 部署中，Agent 拒绝提交已批准的 MR 或 Issue 计划时，任务日志会显示它主动报告的原因类别，例如必要验证未通过或无法运行。没有明确原因时只显示失败阶段。
 
 在新 Issue 上使用 `/plan revise <你的要求>` 生成首份计划。要指定 Codex，请把 `--agent codex` 写在 `revise` 前面。放在后面时，这几个词会成为反馈正文。后续修订优先使用已归档的计划。尚未生成计划时，可继承上一次 Issue 任务的上下文。原生 Substrate 会先核对来源，再读取历史文本。如需从头开始，请使用 `/plan revise --no-inherit-context <你的要求>`。
+
+如果只想用 AGY 分析代码，在新 Issue 评论 `/plan --agent addon-agy 说明导出字段如何生成，列出验证步骤`。先绑定通过交互登录验证的 Google 账号。确认当前项目在 Docker 或原生 Substrate 启用了相应的规划能力。通过 `/plan status` 查看结果。这类只读计划可归档，不能修订、批准或推送。任务失败后可在控制台重试原任务。
 
 ```text
 /plan status

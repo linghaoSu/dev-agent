@@ -1078,7 +1078,8 @@ export class DockerAgentRunner implements AgentRunner {
     // interactive uses script -qec inside container to provide a pseudo-terminal.
 
     if (options.workspaceHostPath) {
-      args.push("-v", `${options.workspaceHostPath}:${resolveWorkspaceContainerPath(options)}`);
+      args.push("-v", formatVolumeMount({ source: options.workspaceHostPath,
+        destination: resolveWorkspaceContainerPath(options), readOnly: options.workspaceReadOnly === true }));
     }
     for (const mount of options.volumeMounts ?? []) {
       args.push("-v", formatVolumeMount(mount));

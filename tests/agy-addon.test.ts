@@ -130,7 +130,9 @@ it.each([
   [503, "credential service unavailable"],
   [502, "credential request failed"],
 ] as const)("reports only the HTTP %i diagnostic when fetching a native grant", (status, reason) => {
-  const env = { ...supervisor, CI_AGENT_AGY_OAUTH: "1", FAKE_STATUS: String(status), FAKE_AGY_OAUTH: oauth() };
+  // This fetch is stubbed. Node would warn before launch about the Actor-only CA file on the host.
+  const env = { ...supervisor, NODE_EXTRA_CA_CERTS: undefined,
+    CI_AGENT_AGY_OAUTH: "1", FAKE_STATUS: String(status), FAKE_AGY_OAUTH: oauth() };
   for (const role of ["run", "session"]) {
     const child = invoke([role], { ...env, ...(role === "session" && { CI_AGENT_AGY_SESSION: "1" }) });
     expect(child).toMatchObject({ status: 1, stdout: "", stderr: `Antigravity OAuth HTTP ${status} (${reason})\n` });
@@ -149,6 +151,27 @@ const dockerGateway = {
   DEV_AGENT_AGY_REVIEW_TOKEN: "ci-agent-task-" + "A".repeat(43),
   DEV_AGENT_AGY_REVIEW_GATEWAY: "http://server:8787/proxy/gemini",
 };
+
+it.each(["Docker key", "Docker OAuth", "Substrate key", "Substrate OAuth"])(
+  "returns an unchanged Issue plan in the normal result frame on %s", backend => {
+    const native = backend.startsWith("Substrate");
+    const account = backend.endsWith("OAuth");
+    if (!native && account) writeFileSync(join(auth, "auth.json"), JSON.stringify({ agyOAuth: oauth() }));
+    const env = { DEV_AGENT_AGY_ISSUE_PLAN: "1", ...(native && supervisor),
+      ...(native && account && { CI_AGENT_AGY_OAUTH: "1", FAKE_AGY_OAUTH: oauth() }) };
+    const plan = "# Sum plan\n\nInspect sum.js, add the two arguments and run the arithmetic tests.";
+    for (const content of ["Plan the sum.js fix", "JSON plan"]) {
+      const child = invoke(["run", "--model", account ? "agy-default" : "gemini-test"], env, content);
+      expect(child.status, child.stderr).toBe(0);
+      expect(JSON.parse(child.stdout)).toEqual({
+        type: "result", subtype: "success", is_error: false,
+        result: content === "JSON plan" ? JSON.stringify({ plan }) : plan,
+      });
+    }
+    expect(existsSync(join(workspace, "invocation.json"))).toBe(false);
+    expect(readFileSync(join(workspace, "sum.js"), "utf8")).toBe("export const sum = (a, b) => a - b;");
+  },
+);
 
 it.each(["Docker", "Docker gateway", "Substrate"])("reviews the same file on %s with isolated settings and a single stdin turn", backend => {
   const native = backend === "Substrate";

@@ -8,7 +8,7 @@ import { GITLAB_REVIEW_NOTE_RERUN_REASON, parseSlashCommand, type AgentName, typ
 import { ISSUE_PLAN_TRIGGER_LABELS, ISSUE_PLANNED_IMPLEMENTATION_LABELS } from "../config.ts";
 import { SessionCredentialDeniedError } from "../session.ts";
 import { cancelActiveMergeRequestTasks, enqueueWithQueuedStatusNote, failTaskSetup, lifecycleEventTimeFromPayload, loadSkillsForTask, stopMergeRequestContainer, type CancelTaskOptions } from "./task-enqueue.ts";
-import { handleIssuePlanCommand, postIssueAssignmentHandoff, queueIssueAutomationFromLabel } from "./issue-plan.ts";
+import { handleIssuePlanCommand, postIssueAssignmentHandoff, queueInitialIssuePlan, queueIssueAutomationFromLabel } from "./issue-plan.ts";
 import { traceGitLabNote, type WebhookReply } from "./gitlab-note-trace.ts";
 import { headShaFromMergeRequestDetails, interruptWorkOnMergeRequestPush, liveBotReviewAssignment, queueAssignedMergeRequestReview, closeTimeForConfirmedRemoval, queueMergeRequestReviewFollowup, resolveAssignedReviewTask, resolveAutoAssignedBotReviewerTask } from "./merge-request-review.ts";
 import { handleMergeRequestPlanCommand, isMergeRequestPlanCommandPayload, queueMergeRequestPlanFromSlashCommand } from "./merge-request-plan.ts";
@@ -475,6 +475,9 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           gitlabClient,
         }));
       }
+      if (command.kind === "issue-plan" && isMergeRequestPlanCommandPayload(payload)) {
+        return reply.send({ status: "ignored", reason: "issue_only" });
+      }
       const writeAccess = await authorizeWriteSlashCommand(command, payload);
       if (writeAccess !== true) {
         return reply.send({ status: "ignored", reason: writeAccess });
@@ -494,6 +497,12 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           payload,
           store,
           gitlabClient,
+        }));
+      }
+
+      if (command.kind === "issue-plan") {
+        return commandReply.send(await queueInitialIssuePlan({
+          command, payload, config, store, queue, gitlabClient, statusReporter, launchGate,
         }));
       }
 

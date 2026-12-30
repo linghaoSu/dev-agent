@@ -92,6 +92,7 @@ export interface LaunchIntent {
    */
   lockAgent?: boolean;
   trigger: TriggerType;
+  command?: Task["command"];
   explicit: ExplicitLaunchRequest;
   triggerActor?: ActorIdentity;
   mrApproval?: LaunchRunnerSupportInput["mrApproval"];
@@ -709,6 +710,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
         ...(intent.mergeRequest ? { mergeRequest: intent.mergeRequest } : {}),
         ...(intent.issue ? { issue: intent.issue } : {}),
         agent,
+        ...(intent.command ? { command: intent.command } : {}),
         payload: {
           ...buildProviderRequest(intent.explicit),
           providerPreResolved: denied.preResolved,

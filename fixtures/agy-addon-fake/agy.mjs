@@ -49,7 +49,15 @@ if (!process.env.GEMINI_API_KEY) {
   assert.deepEqual(JSON.parse(readFileSync(tokenPath, "utf8")).token, token);
 }
 const input = readFileSync(0, "utf8");
-writeFileSync("invocation.json", JSON.stringify({ args, input, env: process.env }));
+const planning = args[args.indexOf("--mode") + 1] === "plan";
+if (planning) {
+  assert.equal(args.filter(value => value === "--mode").length, 1);
+  assert(!args.includes("accept-edits"));
+  assert(!args.includes("agy-default"));
+  // One process per isolated home and one input frame per planning process.
+  writeFileSync(join(process.env.HOME, ".fixture-plan-started"), "", { flag: "wx" });
+  assert.equal(input.trim().split("\n").length, 1);
+} else writeFileSync("invocation.json", JSON.stringify({ args, input, env: process.env }));
 if (!args.includes("--input-format")) {
   console.log("Interactive session");
 } else {
@@ -61,6 +69,10 @@ if (!args.includes("--input-format")) {
   console.log(JSON.stringify({ event: "step_update", step_update: { text_delta: key } }));
   const answer = { comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] };
   const result = { status: "SUCCESS", response: JSON.stringify(answer) };
+  if (planning) {
+    const plan = "# Sum plan\n\nInspect sum.js, add the two arguments and run the arithmetic tests.";
+    result.response = content === "JSON plan" ? JSON.stringify({ plan }) : plan;
+  }
   if (content === "canceled") result.status = "CANCELED";
   if (content === "empty") result.response = " ";
   if (content === "leak") result.response = key;
