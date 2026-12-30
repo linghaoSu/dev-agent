@@ -82,6 +82,20 @@ describe("Agent task route admission", () => {
     expect(routeOf(after)).toBeUndefined();
   });
 
+  it("rejects a stale native claim after Docker returns the same review to the queue", async () => {
+    const store = new InMemoryStore();
+    const task = await store.createTask({ trigger: "SLASH_REVIEW", project: PROJECT, agent: "codex", payload: {},
+      headSha: "a".repeat(40), mergeRequest: { iid: 7, sourceBranch: "topic", targetBranch: "main" } });
+    const claim = { taskId: task.id, now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(),
+      workerPhase: "PREPARING" as const, substrateReview: false };
+    await store.claimProcessTask({ ...claim, runOwner: "original" });
+    await store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", "original", {
+      status: "PENDING", runOwner: undefined, runClaimUntil: undefined, workerPhase: undefined,
+    });
+    expect(await store.claimProcessTask({ ...claim, runOwner: "stale", substrateReview: true })).toBeUndefined();
+    expect(await store.claimProcessTask({ ...claim, runOwner: "replacement" })).toMatchObject({ runOwner: "replacement" });
+  });
+
   it.each([{ [RUNNER_ROUTE_PAYLOAD_KEY]: "ax" }, { runnerSandbox: { backend: "ax" } }])(
     "never launches existing remote work on Docker (%j)", async payload => {
       const { after, logs, runnerCalls } = await run({ payload });
