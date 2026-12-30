@@ -104,6 +104,7 @@ async function deployment(database: typeof first, label: string) {
       calls++;
       assert.equal(String(url), "https://chatgpt.com/backend-api/codex/responses");
       assert(new Headers(init?.headers).get("authorization") === "Bearer " + token);
+      assert.equal(new Headers(init?.headers).get("chatgpt-account-id"), "synthetic-" + id);
       const { model } = JSON.parse(String(init?.body));
       if (!native) {
         const live = await database.readInterruptedExecution(taskId);
@@ -201,8 +202,17 @@ async function deployment(database: typeof first, label: string) {
       const hint = (await turn.innerText()).split("\n").find(line => /模型|授权|Confirmed/.test(line));
       await tab.close();
       assert(hint);
-      if (expected === 401) assert.equal(row.failureReason, "model_auth");
-      if (expected !== 401) assert(!hint.includes("登录"));
+      if (expected === 401) {
+        assert.equal(row.failureReason, "model_auth");
+        assert.equal(row.loginLabel, label);
+        assert(hint.includes(label) && hint.includes("重新登录"));
+      } else {
+        assert(!row.loginLabel && !hint.includes("登录"));
+        if (expected === 403) {
+          assert.equal(row.failureReason, "model_access");
+          assert(hint.includes("无权使用该模型"));
+        }
+      }
       record({ id, label, bindingId: actual.credentialBindingId, account: actual.credentialId, model: actual.model,
         status, reason: row.failureReason, hint, upstreamCalls: calls - before });
     },
@@ -237,6 +247,10 @@ async function inspect(account: typeof amber, state: string) {
   await panel.getByRole("status").waitFor({ state: "hidden" });
   const text = (await row.textContent())!;
   assert(!text.includes(account === amber ? blue.label : amber.label));
+  if (state === "missing") assert(text.includes("未找到可用凭证"));
+  if (state === "disabled") assert(text.includes("已禁用") && text.includes("改绑"));
+  if (state === "unconfirmed") assert(text.includes("重新验证"));
+  if (state === "rejected") assert(text.includes("重新登录") && text.includes(label));
   if (state === "ready") assert(text.includes("上次验证通过") && !text.includes("登录"));
   else assert.equal(await row.locator("a").getAttribute("href"), "/profile/" + id + "/settings#credentials");
   if (state !== "rejected") assert(!text.includes("重新登录"));
