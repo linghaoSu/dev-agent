@@ -5,6 +5,7 @@ const executionRoot = "/workspace/.ci-agent-runtime";
 const launches: Array<{
   mode: string; workspace: string;
   dockerCommand: string[]; prompt: string;
+  scoped?: Record<"docker" | "substrate", { name: string; prompt: string }[]>;
   config?: string; configPath?: string; env?: Record<string, string>;
 }> = [];
 for (const mode of ["enabled", "disabled", "configured-grace", "configured-other"] as const) {
@@ -63,4 +64,10 @@ const claudeDockerCommand = buildGitLabAuthPreflightRunnerCommand(buildRunnerCom
 }), { consumePromptStdin: true, workspace: claudeWorkspace, taskId: claudeId });
 launches.push({ mode: "claude", workspace: claudeWorkspace,
   dockerCommand: claudeDockerCommand, prompt, config: claudeConfig, configPath: claudeConfigPath, env: claudeEnv });
+if (process.env.VERIFY_PROMPT_SCOPE) {
+  const { workerInputs } = await import("./prompt-scope.mts");
+  launches.find(item => item.mode === "disabled")!.scoped = {
+    docker: await workerInputs("docker"), substrate: await workerInputs("substrate"),
+  };
+}
 process.stdout.write(JSON.stringify(launches));
