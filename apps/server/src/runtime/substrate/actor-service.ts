@@ -3,7 +3,7 @@ import {
   SubstrateControlError, type SubstrateActor, type SubstrateControlClient,
   type SubstrateEgressPolicy, type SubstrateEgressRule, type SubstrateRef,
 } from "@ci-agent/runner/src/substrate/control.ts";
-import type { ActorRun, ActorRunCacheSource, ActorRunProgress, ActorRunStore } from "./actor-run-store.ts";
+import { ActorCacheUnavailable, type ActorRun, type ActorRunCacheSource, type ActorRunProgress, type ActorRunStore } from "./actor-run-store.ts";
 
 type Control = Pick<SubstrateControlClient,
   "getActor" | "createActor" | "getActorEgressPolicy" | "createActorEgressPolicy" | "resumeActor" | "deleteActor">
@@ -108,12 +108,14 @@ function assertPolicy(run: ActorRun, policy: SubstrateEgressPolicy, expectedRule
 export class SubstrateActorService {
   constructor(private readonly store: ActorRunStore, private readonly control: Control) {}
 
-  async start(plan: ActorRunPlan, signal?: AbortSignal, assertOwner?: () => Promise<void>,
+  async start(plan: ActorRunPlan & { checkCacheBeforeReserve?: boolean }, signal?: AbortSignal, assertOwner?: () => Promise<void>,
     deferResume?: () => Promise<boolean>): Promise<ActorStartResult> {
     signal?.throwIfAborted();
     if (plan.sessionId && !assertOwner) throw new Error("An owned Substrate Session opening is required");
     await assertOwner?.();
-    const { atespace, rules, ...input } = plan;
+    const { atespace, rules, checkCacheBeforeReserve, ...input } = plan;
+    // A new review can still fall back to a cold start before reserve pins the template.
+    if (checkCacheBeforeReserve && input.sourceCache) await this.checkSource(input.sourceCache, signal);
     // A fresh name is allocated unless the store atomically transfers a parked review.
     const actor = { atespace, name: substrateActorName(input.runId) };
     const expectedRules = policyKey(rules);
@@ -129,6 +131,7 @@ export class SubstrateActorService {
         const latest = await this.requireRun(run.runId);
         if (latest.revision !== run.revision) return latest;
         await assertOwner?.();
+        if (!checkCacheBeforeReserve && run.sourceCache) await this.checkSource(run.sourceCache, signal);
         created = await this.createActor(run, signal);
       }
       assertActor(run, created);
@@ -240,16 +243,18 @@ export class SubstrateActorService {
     return run;
   }
 
+  private async checkSource(source: ActorRunCacheSource, signal?: AbortSignal) {
+    const tag = await this.control.getTag?.(source, signal);
+    if (!tag && this.control.getTag) throw new ActorCacheUnavailable();
+    const snapshot = tag?.status?.snapshot;
+    if (!tag || !sameRef(source, tag.metadata) || tag.metadata.uid !== source.uid || tag.metadata.deleteTime || tag.scope !== 1
+      || snapshot?.fidelity !== 1 || snapshot.owner !== 2 || snapshot.durableSnapshot?.state !== 2) {
+      throw new Error("Native dependency cache Tag changed before Actor creation");
+    }
+  }
+
   private async createActor(run: ActorRun, signal?: AbortSignal): Promise<SubstrateActor> {
     const source = run.sourceCache;
-    if (source) {
-      const tag = await this.control.getTag?.(source, signal);
-      const snapshot = tag?.status?.snapshot;
-      if (!tag || !sameRef(source, tag.metadata) || tag.metadata.uid !== source.uid || tag.metadata.deleteTime || tag.scope !== 1
-        || snapshot?.fidelity !== 1 || snapshot.owner !== 2 || snapshot.durableSnapshot?.state !== 2) {
-        throw new Error("Native dependency cache Tag changed before Actor creation");
-      }
-    }
     try {
       return await this.control.createActor({ metadata: run.actor, actorTemplate: run.actorTemplate,
         ...(source ? { sourceTag: source } : {}) }, signal);
