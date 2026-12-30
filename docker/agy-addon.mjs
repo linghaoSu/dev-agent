@@ -13,6 +13,18 @@ const authDir = process.env.DEV_AGENT_AUTH_DIR;
 const reviewGateway = process.env.DEV_AGENT_AGY_REVIEW_GATEWAY;
 const reviewToken = process.env.DEV_AGENT_AGY_REVIEW_TOKEN;
 
+class NativeGrantError extends Error {
+  constructor(status) {
+    const reason = {
+      401: "Actor authentication failed",
+      403: "Actor lease or credential is no longer valid",
+      404: "gateway route not found",
+      503: "credential service unavailable",
+    }[status] ?? "credential request failed";
+    super(`Antigravity OAuth HTTP ${status} (${reason})`);
+  }
+}
+
 // Only move AGY's token file between disposable homes. Settings and history stay local.
 function tokenPath(home, unified) {
   return join(home, ".gemini", "antigravity-cli", unified ? "antigravity-oauth-token-unified" : "antigravity-oauth-token");
@@ -69,7 +81,7 @@ async function credentials() {
     const response = await fetch(gateway + "/agy/auth", {
       headers: { authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(10_000),
     });
-    if (response.status !== 200) throw new Error();
+    if (response.status !== 200) throw new NativeGrantError(response.status);
     const { agyOAuth } = await response.json();
     return { agyOAuth };
   }
@@ -170,7 +182,8 @@ try {
   try { frame = await main(home); }
   finally { rmSync(home, { recursive: true, force: true }); }
   if (frame) console.log(JSON.stringify(frame));
-} catch {
-  console.error(command === "auth" ? "Antigravity authentication failed" : "Antigravity did not complete successfully");
+} catch (error) {
+  console.error(error instanceof NativeGrantError ? error.message :
+    command === "auth" ? "Antigravity authentication failed" : "Antigravity did not complete successfully");
   process.exitCode = 1;
 }

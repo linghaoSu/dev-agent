@@ -23,6 +23,7 @@ const recordingLimit = 8 * 1024 * 1024;
 const browserArtifactBodyLimit = 1536 * 1024;
 const model = "/internal/substrate/model/v1/responses";
 const claude = "/internal/substrate/claude/v1/messages";
+const agyAuth = "/internal/substrate/claude/agy/auth";
 const gemini = "/internal/substrate/claude/v1beta/models/gemini-fixture";
 const geminiStream = gemini + ":streamGenerateContent?alt=sse";
 const sessionBoot = "/internal/substrate/session/bootstrap";
@@ -46,7 +47,12 @@ const upstream = createServer((request, response) => {
   request.once("end", () => {
     const { url, method, headers } = request;
     received.push({ url, method, authorization: headers.authorization, bodyBytes });
+    if (url === agyAuth && headers.authorization === "Bearer stale.actor.jwt") return response.writeHead(403).end();
     if (headers.authorization !== authorization) return response.writeHead(401).end();
+    if (url === agyAuth) {
+      return response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
+        .end(JSON.stringify({ agyOAuth: "synthetic" }));
+    }
     if (url === projectTools) {
       if (headers["x-dev-agent-manager-signature"] !== "synthetic-signature") return response.writeHead(403).end();
       return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(toolResult));
@@ -101,11 +107,17 @@ http {
   const headers = { authorization };
   const checkout = run + "/checkout.pack";
   const sessionPack = sessionCheckout + ".pack";
-  for (const path of [checkout, sessionPack]) {
+  for (const path of [checkout, sessionPack, agyAuth]) {
     assert.equal((await call(path)).status, 401);
     assert.equal((await call(path, { method: "POST", headers })).status, 404);
     assert.equal((await call(path, { method: "HEAD", headers })).status, 404);
   }
+  assert.equal((await call(agyAuth, { headers: { authorization: "Bearer stale.actor.jwt" } })).status, 403);
+  const auth = await call(agyAuth, { headers });
+  assert.equal(auth.status, 200);
+  assert.equal(auth.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await auth.json(), { agyOAuth: "synthetic" });
+  assert.deepEqual(received.at(-1), { url: agyAuth, method: "GET", authorization, bodyBytes: 0 });
   for (const [url, method] of [[checkout, "GET"], [discovery, "GET"], [run + "/input", "GET"], [run + "/manager-key", "PUT"], [run + "/result", "PUT"],
     [sessionBoot, "POST"], [sessionCheckout, "GET"], [sessionPack, "GET"], [indexInput, "GET"], [indexResult, "PUT"],
     [claude + "/count_tokens", "POST"], [gemini + ":generateContent", "POST"]]) {
@@ -185,6 +197,7 @@ http {
   assert.equal((await call(mrWorkspace, { headers: browserHeaders })).status, 404);
   assert.equal((await call(mrWorkspace + "/alias", { method: "POST", headers: browserHeaders })).status, 404);
   assert.equal((await call(geminiStream, { headers })).status, 404);
+  assert.equal((await call(agyAuth + "/other", { headers })).status, 404);
   for (const url of [gemini + ":embedContent", gemini + "/other:generateContent", gemini + ":generateContent/other"]) {
     assert.equal((await call(url, { method: "POST", headers })).status, 404);
   }

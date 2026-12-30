@@ -14,18 +14,31 @@ on:
       - 'scripts/verify-plannotator-proxy.*'
       - 'fixtures/substrate-plannotator/**'
       - 'fixtures/substrate-project-tools/certificate.go'
+      - 'fixtures/substrate-project-tools/cluster.sh'
       - 'apps/server/src/http/*plannotator*.ts'
       - 'apps/server/src/plannotator-assets.ts'
       - 'apps/server/src/http/plan-archive*.ts'
       - 'apps/server/src/runtime/substrate/plannotator-*.ts'
       - '.dockerignore'
   workflow_dispatch:
+    inputs:
+      scenario:
+        description: Native fixture to exercise
+        type: choice
+        options: [plannotator, agy]
+        default: plannotator
+  workflow_call:
+    inputs:
+      scenario:
+        type: string
+        default: plannotator
 
 permissions:
   contents: read
 
 jobs:
   substrate-plannotator:
+    if: inputs.scenario != 'agy'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -35,6 +48,7 @@ jobs:
           persist-credentials: false
       - &editor-image
         name: Build the editor from this checkout
+        if: inputs.scenario != 'agy'
         run: |
           checkout=$(git rev-parse HEAD)
           echo "Editor source $checkout"
@@ -57,6 +71,7 @@ jobs:
           cache: pnpm
       - &browser-deps
         name: Prepare the server and Chromium dependencies
+        if: inputs.scenario != 'agy'
         run: |
           bash scripts/github-install-ubuntu-packages.sh --no-install-recommends fonts-noto-cjk
           pnpm install --frozen-lockfile
@@ -102,6 +117,12 @@ jobs:
       - *pnpm
       - *node
       - *browser-deps
+      - name: Prepare the AGY server and runner dependencies
+        if: inputs.scenario == 'agy'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @ci-agent/server prisma:generate
+          bash fixtures/substrate-agy/exercise.sh build
       - name: Migrate the disposable PostgreSQL database
         env: &database
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/plan_editor
@@ -129,9 +150,15 @@ jobs:
           go run ./cmd/ate-setup --kind deploy ate-system
           go run ./cmd/ate-setup --kind deploy demo counter
       - name: Open a cold editor through the native control plane and router
+        if: inputs.scenario != 'agy'
         timeout-minutes: 14
         env: *database
         run: bash fixtures/substrate-plannotator/exercise.sh
+      - name: Use one interactive credential on Docker and a native AGY Actor
+        if: inputs.scenario == 'agy'
+        timeout-minutes: 12
+        env: *database
+        run: bash fixtures/substrate-agy/exercise.sh run
       - name: Remove the temporary identity, Kind cluster and registry
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure' || steps.cluster.outcome == 'cancelled')
         timeout-minutes: 4
@@ -142,10 +169,18 @@ jobs:
           hack/delete-kind-cluster.sh
           test -z "$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$KIND_CLUSTER_NAME")"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.scenario != 'agy'
         with:
           name: plannotator-native
           path: |
             ${{ runner.temp }}/plan-native.json
             ${{ runner.temp }}/plan-ask-native*.png
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.scenario == 'agy'
+        with:
+          name: agy-native
+          path: ${{ runner.temp }}/agy-native.json
           if-no-files-found: error
           retention-days: 7

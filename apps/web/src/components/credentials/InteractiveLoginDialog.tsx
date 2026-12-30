@@ -41,8 +41,8 @@ export function InteractiveLoginDialog({
   credential: CredentialView;
   session: InteractiveLoginView;
   onClose: (finished?: InteractiveLoginView) => void;
-  /** Closes the dialog without ending the login, which another page owns. */
-  onDetach: () => void;
+  /** Close this terminal without ending the server-side login. */
+  onDetach: (reason: "paused" | "elsewhere") => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
@@ -154,10 +154,9 @@ export function InteractiveLoginDialog({
       className="cred-dialog login-dialog"
       data-testid={`cred-login-dialog-${credential.id}`}
       onCancel={(event) => {
-        // Esc means "get me out", not "I finished logging in".
+        // Only a dialog dismissal detaches. Terminal keystrokes still go to the CLI.
         event.preventDefault();
-        if (elsewhere) onDetach();
-        else void abandon();
+        if (!closing) onDetach(elsewhere ? "elsewhere" : "paused");
       }}
       ref={dialogRef}
     >
@@ -167,7 +166,7 @@ export function InteractiveLoginDialog({
         {credential.agent === "addon-agy"
           ? "复制终端里的链接到浏览器，完成 Google 授权。把授权码粘贴回终端并按回车。如果提示选择套餐，输入对应编号。等登录成功后再点下方验证按钮。"
           : "请在下面的终端里完成登录。通常需要在浏览器另开一个页面输入设备码，完成后点「完成并验证」，系统会自动重新验证该凭证。"}
-        中途想退出请点「放弃登录」，凭证保持原状、不会记为验证失败。会话将于 {formatExpiry(session.expiresAt)} 超时。
+        临时关闭弹窗后可在 30 秒内继续原登录。点「放弃登录」会结束会话，凭证保持原状。会话将于 {formatExpiry(session.expiresAt)} 超时。
       </p>
       <div className="terminal-frame" ref={mountRef} />
       {elsewhere ? (
@@ -175,7 +174,7 @@ export function InteractiveLoginDialog({
           <button
             className="btn btn-primary"
             data-testid={`cred-login-detach-${credential.id}`}
-            onClick={onDetach}
+            onClick={() => onDetach("elsewhere")}
             type="button"
           >
             关闭

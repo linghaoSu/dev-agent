@@ -6,12 +6,14 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const token = randomBytes(32).toString("hex");
 const proposal = process.argv[3] === "substrate-proposal";
+const oauth = process.argv[3] === "substrate-oauth";
 mkdirSync("/run/ci-agent-control", { mode: 0o700 });
 writeFileSync("/run/ci-agent-control/token", token, { mode: 0o400 });
 const runner = spawn("/usr/local/bin/ci-agent-runner", ["claude-review"], {
   stdio: "inherit",
-  env: { PATH: process.env.PATH, CI_AGENT_CLAUDE_GATEWAY_ORIGIN: "https://gateway.example.test",
-    ...(proposal || process.argv[3] === "substrate" ? { CI_AGENT_CLAUDE_MODEL: "gemini-3.8-flash", CI_AGENT_CLAUDE_EFFORT: "high" }
+  env: { PATH: process.env.PATH, CI_AGENT_CLAUDE_GATEWAY_ORIGIN: oauth ? "https://127.0.0.1:8443" : "https://gateway.example.test",
+    ...(oauth ? { CI_AGENT_CLAUDE_MODEL: "agy-default", CI_AGENT_AGY_OAUTH: "1" }
+      : proposal || process.argv[3] === "substrate" ? { CI_AGENT_CLAUDE_MODEL: "gemini-3.8-flash", CI_AGENT_CLAUDE_EFFORT: "high" }
       : { CI_AGENT_CLAUDE_MODEL: "ink-model" }) },
 });
 const url = "http://127.0.0.1:8091/runs/addon-ink-task";

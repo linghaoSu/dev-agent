@@ -999,8 +999,8 @@ describe("verifyBlockReason and the rendered row", () => {
   /**
    * A login that hangs (no device code, wrong account) had only 「完成并关闭」
    * before, which re-probes and stamps 验证失败 on a credential that never
-   * changed. 「放弃登录」 tears the container down without the probe; Esc maps
-   * to it too, since "get me out" is not "I finished".
+   * changed. Only an explicit 「放弃登录」 tears the container down without
+   * the probe.
    */
   it("offers 放弃登录 that stops without re-verifying, distinct from 完成并验证", () => {
     expect(loginDialogSource).toContain("放弃登录");
@@ -1008,8 +1008,21 @@ describe("verifyBlockReason and the rendered row", () => {
     const abandon = loginDialogSource.slice(loginDialogSource.indexOf("const abandon"));
     expect(abandon).toContain("stopInteractiveLogin(credential.id, { sessionId: session.sessionId, abandon: true })");
     expect(abandon.indexOf("await stopInteractiveLogin")).toBeLessThan(abandon.indexOf("onClose(session)"));
-    expect(loginDialogSource).toMatch(/onCancel=\{[^}]*\n[^}]*void abandon\(\)/);
+    expect(abandon).toContain("onClick={() => void abandon()}");
     expect(componentSource).toContain('verdict.code === "login_abandoned"');
+  });
+
+  it("offers to resume the same login after a temporary dialog dismissal", () => {
+    const cancel = loginDialogSource.slice(loginDialogSource.indexOf("onCancel={"), loginDialogSource.indexOf("ref={dialogRef}"));
+    expect(cancel).toContain('if (!closing) onDetach(elsewhere ? "elsewhere" : "paused")');
+    expect(cancel).not.toContain("abandon()");
+    expect(componentSource).toContain("pausedSessionId: login.session.sessionId");
+    expect(componentSource).toContain("startInteractiveLogin(credential.id, pausedSessionId)");
+    const html = renderRow(row({ method: "oauth", verifiedOk: true }), {
+      notice: { tone: "ok", text: "终端已暂时关闭", pausedSessionId: "paused-login" },
+    });
+    expect(html).toContain(">继续原登录<");
+    expect(html).not.toContain(">交互登录<");
   });
 
   /**
@@ -1022,8 +1035,7 @@ describe("verifyBlockReason and the rendered row", () => {
     expect(attachedElsewhere({ code: 4409, reason: "Credential disabled" })).toBe(false);
     expect(attachedElsewhere({ code: 1000, reason: "" })).toBe(false);
     expect(loginDialogSource).toContain("if (attachedElsewhere(event))");
-    expect(loginDialogSource).toContain("if (elsewhere) onDetach();");
-    expect(loginDialogSource).toContain("onClick={onDetach}");
+    expect(loginDialogSource).toContain('onClick={() => onDetach("elsewhere")}');
     const detach = componentSource.slice(componentSource.indexOf("onDetach={"), componentSource.indexOf("session={login.session}"));
     expect(detach).toContain("setLogin(null)");
     expect(detach).not.toContain("stopInteractiveLogin");

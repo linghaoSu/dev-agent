@@ -34,6 +34,7 @@ import { InteractiveLoginDialog } from "./InteractiveLoginDialog.tsx";
 type CredentialAgent = AgentName;
 type CreateMethod = "apikey" | "oauth";
 type CredentialSource = "pasted" | "interactive" | "copilot" | "custom";
+type CredentialNotice = { tone: "ok" | "warn" | "err"; text: string; pausedSessionId?: string };
 
 /** `interactive` writes oauth material in a login container; Copilot uses GitHub device flow. */
 type DialogKind = "apikey" | "oauth" | "interactive" | "copilot" | "custom";
@@ -533,7 +534,7 @@ export function MyCredentialsSection({
   const [auditRow, setAuditRow] = useState<CredentialView | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [verifying, setVerifying] = useState<ReadonlySet<string>>(new Set());
-  const [rowNotice, setRowNotice] = useState<Record<string, { tone: "ok" | "warn" | "err"; text: string }>>({});
+  const [rowNotice, setRowNotice] = useState<Record<string, CredentialNotice>>({});
   const [probeDetail, setProbeDetail] = useState<Record<string, string>>({});
   const [loginStarting, setLoginStarting] = useState<ReadonlySet<string>>(new Set());
   const [login, setLogin] = useState<{ credential: CredentialView; session: InteractiveLoginView } | null>(null);
@@ -724,9 +725,10 @@ export function MyCredentialsSection({
     // Marked pending before the request, so a double click cannot produce a
     // second 201; the server's own placeholder is what makes that guarantee.
     setLoginStarting((busy) => withVerifying(busy, credential.id));
-    setRowNotice((map) => ({ ...map, [credential.id]: { tone: "ok", text: "正在启动登录容器…" } }));
+    const pausedSessionId = rowNotice[credential.id]?.pausedSessionId;
+    setRowNotice((map) => ({ ...map, [credential.id]: { tone: "ok", text: pausedSessionId ? "正在恢复登录…" : "正在启动登录容器…" } }));
     try {
-      setLogin({ credential, session: await startInteractiveLogin(credential.id) });
+      setLogin({ credential, session: await startInteractiveLogin(credential.id, pausedSessionId) });
       setRowNotice((map) => {
         const { [credential.id]: _dropped, ...rest } = map;
         return rest;
@@ -925,12 +927,14 @@ export function MyCredentialsSection({
         <InteractiveLoginDialog
           credential={login.credential}
           onClose={() => void finishInteractiveLogin(login.credential)}
-          onDetach={() => {
+          onDetach={(reason) => {
             const { credential } = login;
             setLogin(null);
             setRowNotice((map) => ({
               ...map,
-              [credential.id]: { tone: "err", text: "该凭证的登录会话已在其他页面打开，请在那个页面完成或放弃登录" },
+              [credential.id]: reason === "paused"
+                ? { tone: "ok", text: "终端已暂时关闭，请在 30 秒内点「继续原登录」。", pausedSessionId: login.session.sessionId }
+                : { tone: "err", text: "该凭证的登录会话已在其他页面打开，请在那个页面完成或放弃登录" },
             }));
           }}
           session={login.session}
@@ -1007,7 +1011,7 @@ export function CredentialRow({
   guideNew?: () => void;
   detail?: string;
   loggingIn?: boolean;
-  notice?: { tone: "ok" | "warn" | "err"; text: string };
+  notice?: CredentialNotice;
   verifying: boolean;
   onAudit?: () => void;
   onCompleteCopilot?: () => void;
@@ -1027,7 +1031,7 @@ export function CredentialRow({
   let primaryAction: "verify" | "login" | "copilot" | "audit" = "verify";
   if (!canWrite || blockReason) primaryAction = "audit";
   if (canWrite && onCompleteCopilot && canContinueCopilot(credential)) primaryAction = "copilot";
-  if (canWrite && !verifying && !loginBlockReason && (loggingIn || credential.verifiedOk === false || credential.disabledReason)) {
+  if (canWrite && !verifying && !loginBlockReason && (loggingIn || notice?.pausedSessionId || credential.verifiedOk === false || credential.disabledReason)) {
     primaryAction = "login";
   }
   const actions = {
@@ -1057,7 +1061,7 @@ export function CredentialRow({
         title={loginBlockReason}
         type="button"
       >
-        {loggingIn ? "启动中…" : "交互登录"}
+        {loggingIn ? "启动中…" : notice?.pausedSessionId ? "继续原登录" : "交互登录"}
       </button>
     ),
     audit: (

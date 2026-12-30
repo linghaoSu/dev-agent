@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$GITHUB_ACTIONS" == true ]]
+
+if [[ "$1" == build ]]; then
+  docker build --network none --target supervisor -t agy-fixture:supervisor -f docker/substrate-codex-runner.Dockerfile .
+  for target in docker substrate; do
+    if [[ "$target" == docker ]]; then
+      base=ghcr.io/linghaosu/dev-agent-runner@sha256:27efd85719e24f369c8aed6c76503163f385537caba552f746b98e229c028ba1
+    else
+      base=ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:c94d45661599a235ef61878bc29148e1ccbf016dc272286aa974a19cf0656042
+    fi
+    docker build --target "$target" --build-arg RUNNER_IMAGE="$base" -f docker/agy-addon.Dockerfile -t "agy-subject:$target" .
+    docker build --network none --target "$target" --build-arg BASE="agy-subject:$target" \
+      -f fixtures/substrate-agy/Dockerfile -t "agy-fixture:$target" .
+  done
+  exit 0
+fi
+
+[[ "$1" == run ]]
+source fixtures/substrate-project-tools/cluster.sh
+dir=$(mktemp -d "$RUNNER_TEMP/agy-native.XXXXXXXX")
+trap 'rm -rf "$dir"' EXIT
+mkdir -m 700 "$dir/login"
+sha=$(docker run --rm --network none --entrypoint git agy-fixture:docker -c safe.directory=/workspace rev-parse HEAD)
+[[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+docker_run=(docker run --rm -i --network none -e DEV_AGENT_AUTH_DIR=/credential)
+printf '%s\n' synthetic-code | "${docker_run[@]}" -v "$dir/login:/credential" agy-fixture:docker auth login
+"${docker_run[@]}" -v "$dir/login:/credential:ro" agy-fixture:docker auth check
+printf '%s' 'Review sum.js' | "${docker_run[@]}" -v "$dir/login:/credential:ro" agy-fixture:docker run --model agy-default > "$dir/docker.json"
+jq -e '.type == "result" and .subtype == "success" and .is_error == false and
+  ((.result | fromjson).comments == [{"path":"sum.js","line":1,"title":"Sum subtracts"}])' "$dir/docker.json"
+echo "Docker AGY login, check and review passed for $sha with the synthetic CLI"
+image=$(publish_fixture_image agy-fixture:substrate agy)
+with_fixture_cluster pnpm exec tsx fixtures/substrate-agy/native.mts "$dir" "$sha" "$image"

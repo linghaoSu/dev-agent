@@ -123,9 +123,23 @@ it.each(["Docker", "Substrate"])("runs a Google review and a terminal on %s with
   expect(invoke(["run"], env, "leak").status).toBe(1);
 });
 
-it("stops when the native Google grant is unavailable", () => {
+it.each([
+  [401, "Actor authentication failed"],
+  [403, "Actor lease or credential is no longer valid"],
+  [404, "gateway route not found"],
+  [503, "credential service unavailable"],
+  [502, "credential request failed"],
+] as const)("reports only the HTTP %i diagnostic when fetching a native grant", (status, reason) => {
+  const env = { ...supervisor, CI_AGENT_AGY_OAUTH: "1", FAKE_STATUS: String(status), FAKE_AGY_OAUTH: oauth() };
+  for (const role of ["run", "session"]) {
+    const child = invoke([role], { ...env, ...(role === "session" && { CI_AGENT_AGY_SESSION: "1" }) });
+    expect(child).toMatchObject({ status: 1, stdout: "", stderr: `Antigravity OAuth HTTP ${status} (${reason})\n` });
+  }
+  expect(existsSync(join(workspace, "invocation.json"))).toBe(false);
+});
+
+it("stops when the native Google grant is missing", () => {
   const env = { ...supervisor, CI_AGENT_AGY_OAUTH: "1" };
-  expect(invoke(["run"], { ...env, FAKE_STATUS: "403", FAKE_AGY_OAUTH: oauth() }).status).toBe(1);
   expect(invoke(["run"], env).status).toBe(1);
   expect(existsSync(join(workspace, "invocation.json"))).toBe(false);
 });

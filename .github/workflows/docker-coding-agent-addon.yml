@@ -8,6 +8,7 @@ on:
       - 'fixtures/docker-coding-agent-addon/**'
       - 'fixtures/agy-addon/**'
       - 'fixtures/agy-addon-fake/**'
+      - 'fixtures/substrate-agy/**'
       - 'tests/agy-addon.test.ts'
       - 'apps/server/src/runtime/substrate/agy-oauth-intake.ts'
       - 'fixtures/docker-native-pty/verify-session.mts'
@@ -43,6 +44,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  agy-native:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/substrate-plannotator.yml
+    with:
+      scenario: agy
   agy:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -87,7 +93,7 @@ jobs:
           tls="$RUNNER_TEMP/agy-tls"
           mkdir -p "$tls"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=fixture' \
-            -addext 'subjectAltName=DNS:gateway.example.test,DNS:generativelanguage.googleapis.com' \
+            -addext 'subjectAltName=DNS:gateway.example.test,DNS:generativelanguage.googleapis.com,DNS:oauth2.googleapis.com,DNS:www.googleapis.com,DNS:daily-cloudcode-pa.googleapis.com' \
             -keyout "$tls/key.pem" -out "$tls/roots.pem"
           # Obtain pullable manifest digests without publishing either adapter.
           docker run -d --name agy-registry -p 127.0.0.1::5000 registry:3
@@ -121,6 +127,11 @@ jobs:
               export "AGY_${target^^}_${version^^}=$pin"
             done
           done
+          timeout 130s docker run --rm --network none --pull never --user 0 \
+            --add-host oauth2.googleapis.com:127.0.0.1 --add-host www.googleapis.com:127.0.0.1 \
+            --add-host daily-cloudcode-pa.googleapis.com:127.0.0.1 -e SSL_CERT_FILE=/fixture-tls/roots.pem \
+            -v "$tls:/fixture-tls:ro" -v "$PWD/fixtures/agy-addon/verify-login.mjs:/verify-login.mjs:ro" \
+            --entrypoint node "$AGY_DOCKER_CANDIDATE" /verify-login.mjs
           export AGY_ADAPTER_RECEIPT=$(jq -cn --arg commit "$(git rev-parse HEAD)" \
             --arg image "$AGY_DOCKER_CANDIDATE" --arg substrateGeminiImage "$AGY_SUBSTRATE_CANDIDATE" \
             '{id:"addon-agy",serviceId:"gemini",login:["apikey"],$commit,$image,$substrateGeminiImage}')

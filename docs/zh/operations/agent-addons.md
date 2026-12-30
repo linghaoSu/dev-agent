@@ -30,7 +30,7 @@ CODING_AGENT_ADDONS='[{"id":"addon-ink","serviceId":"ink-public","displayName":"
 | `implementation` | 修复计划、Issue 计划、仓库写入、变基和提交整理 | 扩展暂不支持 |
 | `session` | 交互终端和会话问答 | AGY 首评可使用下文的独立项目终端角色。其他扩展暂不支持原生会话。 |
 
-需要实施时改为 `"operations":["review","implementation"]`。GitLab 权限、凭证、审批和提交版本检查仍按原流程执行。AGY 只接受 `apikey`。
+需要实施时改为 `"operations":["review","implementation"]`。GitLab 权限、凭证、审批和提交版本检查仍按原流程执行。AGY 支持 `apikey` 和 `interactive`，不支持上传登录产物 JSON。
 
 修改 `displayName`、调整 `login` 顺序或添加登录方式，原有匹配凭证仍可用。移除凭证采用的登录方式或变更 `serviceId` 后，Docker 和 Substrate 都会拒绝使用该凭证。「我的凭证」会提示新建凭证、重新授权并绑定。新导入的 JSON 凭证不能用交互登录覆盖。恢复匹配配置后，原绑定可以再次使用。
 
@@ -156,22 +156,26 @@ docker buildx build --platform linux/amd64 -f docker/agy-addon.Dockerfile --targ
 将以下示例里的两个地址换成刚推送的镜像摘要，再把这一项追加到现有数组。仅部署 Docker 时省略 `substrateGeminiImage`。保留已有的其他扩展配置，重启服务端和 Worker。
 
 ```dotenv
-CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","image":"registry.example.org/agy@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","login":["apikey"],"substrateGeminiImage":"registry.example.org/agy-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
+CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","image":"registry.example.org/agy@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","login":["apikey","interactive"],"substrateGeminiImage":"registry.example.org/agy-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
 ```
 
-1. 在「我的凭证」中选择「新建凭证 → Google Antigravity CLI · addon-agy」，使用 [Gemini API Key](https://antigravity.google/docs/install/?tab=cli) 并点击「验证」。验证会向 Google 请求一条可用模型记录。不要上传个人 Google 登录缓存。
-2. 在项目或群组中为 `addon-agy` 绑定该凭证，在运行偏好中指定 Gemini API 模型 ID，例如 `gemini-3.8-flash`。推理强度单独填写，例如 `high`。模型还需对该密钥开放。
+旧镜像请保留 `"login":["apikey"]`。先更新 Docker 和原生 Substrate 镜像，再加入 `interactive`。如果「交互式登录」为灰色，先核对运行中的配置和版本。已有密钥和绑定无需重建。
+
+1. 在「我的凭证 → 新建凭证」选择「Google Antigravity CLI · addon-agy」。选「交互式登录」，按终端里的链接完成 Google 授权。只在登录终端粘贴授权码，需要选择套餐时输入编号。登录成功后点击验证。也可以选择 [Gemini API Key](https://antigravity.google/docs/install/?tab=cli)，保存后点击「验证」。
+2. 将该凭证绑定到项目或群组的 `addon-agy`。Google 登录使用账号可用的 Antigravity 模型。使用密钥时指定该密钥可访问的 Gemini API 模型 ID，例如 `gemini-3.8-flash`。推理强度单独填写，例如 `high`。
 3. 在测试 MR 上评论 `/review --agent addon-agy`。检查任务详情的执行后端、模型和实际评审结果。
 
 Docker 默认在批量任务和交互终端中挂载所选账号目录。批量任务使用 `accept-edits`，需要额外批准的操作可能无法执行。
 
-如需**仅对 Docker 指派评审和 `/review`**启用任务网关，在 `addon-agy` 条目中设置 `"dockerGeminiReview": true`，同步重启服务端和 Worker。在每台 Worker 拉取带 `io.dev-agent.agy-review-gateway=1` 标签的固定 Docker 镜像，包括试点镜像。明确指定 Gemini 模型。容器需能访问 `PROVIDER_PROXY_BASE_URL` 或 `PUBLIC_BASE_URL` 下的 `/proxy/gemini`。评审容器只拿到模型任务令牌，不挂载模型账号目录。服务端按请求核对运行中的任务、原绑定和模型。镜像不支持、缺少模型或签发失败时，评审停止。旧镜像请省略此选项。独立凭证验证、终端及其他 Docker 任务仍直接使用所选账号。
+如需为 Docker 上使用 API Key 的指派评审和 `/review` 启用任务网关，在 `addon-agy` 条目中设置 `"dockerGeminiReview": true`，同步重启服务端和 Worker。在每台 Worker 拉取带 `io.dev-agent.agy-review-gateway=1` 标签的固定 Docker 镜像，包括试点镜像。明确指定 Gemini 模型。容器需能访问 `PROVIDER_PROXY_BASE_URL` 或 `PUBLIC_BASE_URL` 下的 `/proxy/gemini`。评审容器只拿到模型任务令牌，不挂载模型账号目录。服务端按请求核对运行中的任务、原绑定和模型。镜像不支持、缺少模型或签发失败时，评审停止。旧镜像请省略此选项。独立凭证验证、终端及其他 Docker 任务仍直接使用所选账号。
 
-原生 Substrate 的指派评审与 `/review` 需启用原生模型网关。Actor 只拿到占位值，服务端核对项目、Actor、任务、模型和租约后向 Google 发送请求。服务端和直连的 Docker 任务需要允许到 `generativelanguage.googleapis.com:443` 的 HTTPS 出站连接。无需为 Actor 放开 Google 直连。
+原生 Substrate 的指派评审与 `/review` 需启用原生模型网关。使用 API Key 时，Actor 只拿到占位值，服务端核对项目、Actor、任务、模型和租约后向 Google 发送请求。服务端和直连的 Docker 任务需要允许到 `generativelanguage.googleapis.com:443` 的 HTTPS 出站连接。此模式无需为 Actor 放开 Google 直连。
+
+使用 Google 交互登录时，CLI 直接连接 Google。原生 Actor 用任务或会话身份获取当前绑定的登录凭证，在临时主目录中恢复，退出后清理。该路径需要通过 HTTPS 访问 `oauth2.googleapis.com`、`www.googleapis.com` 和 `daily-cloudcode-pa.googleapis.com`。请为 Docker 登录、验证及运行容器提供相同的网络条件。
 
 #### 从 AGY 首评进入终端
 
-原生 AGY 终端默认关闭。为主项目配置 GitLab OAuth 和原生会话，确保固定的会话检出镜像支持 `--checkout-pack-v1`。保留已有的 AGY 评审镜像和验证通过的 Gemini 绑定。在隔离 CI 中单独构建终端镜像。
+原生 AGY 终端默认关闭。为主项目配置 GitLab OAuth 和原生会话，确保固定的会话检出镜像支持 `--checkout-pack-v1`。保留已有的 AGY 评审镜像和验证通过的 AGY 绑定。在隔离 CI 中单独构建终端镜像。
 
 ```bash
 docker buildx build --platform linux/amd64 -f docker/agy-addon.Dockerfile --target substrate-session \
@@ -191,7 +195,7 @@ docker buildx build --platform linux/amd64 -f docker/agy-addon.Dockerfile --targ
 }
 ```
 
-在源和目标属于同一项目的 MR 上，打开当前提交已完成的指派首评或 `/review` 任务，选择「终端」。使用具备 GitLab 写入授权和项目 Developer 权限的账号登录。只有会话所有者可以重新连接原进程。服务端会持续核对评审使用的模型和凭证绑定。Actor 只拿到受限的项目副本与密钥占位值，副本没有 Git 远端，也没有发布授权。本地修改是临时的。关闭后授权立即失效，执行器随后由后台回收。过期或已关闭的会话不能续接原进程。
+在源和目标属于同一项目的 MR 上，打开当前提交已完成的指派首评或 `/review` 任务，选择「终端」。使用具备 GitLab 写入授权和项目 Developer 权限的账号登录。只有会话所有者可以重新连接原进程。服务端会持续核对评审使用的模型和凭证绑定。Actor 只拿到受限的项目副本，使用 API Key 时只拿到密钥占位值，副本没有 Git 远端，也没有发布授权。本地修改是临时的。关闭后授权立即失效，执行器随后由后台回收。过期或已关闭的会话不能续接原进程。
 
 Docker 和 Substrate 在启动或重连评审终端时，都要求评审使用的原凭据绑定仍然可用。解绑后即使重新绑定同一密钥，也会产生新的授权。原绑定缺失或已撤销时，请重新发起评审。Substrate 在交付项目副本、启动终端和访问模型前也会核对原授权。撤销 Docker 授权前，请先关闭正在运行的终端以停止原进程。
 
@@ -240,6 +244,8 @@ HTTP 2xx、401、404 或 405 仅说明 HTTPS 可达。失败时核对 DNS、证�
 | 声明登录方式 | 演练使用 `login: ["interactive"]`。[Ink 适配器](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon)仅用于合成测试。 | `addon-agy` 使用 `login: ["apikey"]`。作业使用打包的 CLI 和本地 HTTPS 模拟服务。 |
 | 验证 Docker 账号 | 启动指定凭证的登录会话。适配器写入账号文件后自动验证。 | 演练通过 API 创建合成凭证并执行 `auth check`。实际使用时，在控制台输入密钥并选择「验证」。 |
 | 核对原生评审 | 配置 `substrateAnthropicImage`。适配器须生成可供该网关使用的 `apiKey`。 | 配置 `substrateGeminiImage`。演练会检查所选 Gemini 模型和网关请求。 |
+
+AGY 作业在断网容器中用官方 CLI 和模拟的 Google 接口完成登录，检查在新主目录中恢复账号、刷新及拒绝已撤销的授权。真实账号仍需在两个后端分别运行同一项任务。
 
 AGY 作业还会禁用网络，分别通过 Docker WebTTY 和原生会话镜像打开 CLI。检查其他用户或错误会话无法接入、重连后仍使用原进程，以及关闭后专用临时主目录被移除。这些检查不会向模型发送提示词。
 

@@ -57,6 +57,7 @@ import { createNativePlaywrightPreview } from "../apps/server/src/runtime/substr
 import { nativePreviewNonceHeader } from "../apps/server/src/runtime/substrate/browser-preview-intake.ts";
 import { registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier } from "../apps/server/src/runtime/substrate/review-intake.ts";
 import { registerSubstrateAgyOAuth } from "../apps/server/src/runtime/substrate/agy-oauth-intake.ts";
+import { signedReviewActor } from "./helpers/signed-substrate-actor.ts";
 import { substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import { applyReviewAutoResolve, resolvedDiscussionsOfLogs } from "../apps/server/src/review-auto-resolve.ts";
 import { reconcileOpenMergeRequestLifecycles, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
@@ -2081,24 +2082,6 @@ describePrisma("Substrate rebase candidate receipts", () => {
   });
 });
 
-const actorSigningKey = () => crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
-async function signedReviewActor(actor: { atespace: string; name: string; uid: string },
-  audience = SUBSTRATE_REVIEW_AUDIENCE, signer?: Awaited<ReturnType<typeof actorSigningKey>>) {
-  const issuer = "https://identity.example.test";
-  const actorKey = signer ?? await actorSigningKey();
-  const jwtPart = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const issuedAt = Math.floor(Date.now() / 1000);
-  const payload = { iss: issuer, aud: audience, sub: `actor/${actor.atespace}/${actor.name}`,
-    iat: issuedAt, nbf: issuedAt, exp: issuedAt + 60,
-    "actor.ate.dev": { atespace: actor.atespace, actorName: actor.name, actorUID: actor.uid } };
-  const unsigned = `${jwtPart({ alg: "ES256", typ: "JWT" })}.${jwtPart(payload)}`;
-  const jwt = `${unsigned}.${Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" },
-    actorKey.privateKey, Buffer.from(unsigned))).toString("base64url")}`;
-  const headers = { authorization: `Bearer ${jwt}`, "content-type": "application/json" };
-  const keySource = async () => actorKey.publicKey;
-  return { jwt, headers, keySource, issuer, actorKey, verify: substrateActorVerifier(issuer, keySource) };
-}
-
 describePrisma("Substrate Plannotator plan actions", () => {
   it.each(["issue", "merge request"] as const)("binds a %s decision to the current plan and serializes conflicting writes", async (kind) => {
     const db = await freshPrismaClient();
@@ -3158,6 +3141,16 @@ describePrisma("private review view questions", () => {
     const { exercisePrivateQuestion } = await import("./helpers/private-question-assembly.ts");
     await exercisePrivateQuestion(db as unknown as Parameters<typeof composePrivateReviewQuestions>[0]["db"],
       new PrismaTaskStore(db), new PrismaActorRunStore(db), mode);
+  }, 20_000);
+
+  it.each([
+    ["oauth", 401, "model_auth"],
+    ["apikey", 429, "model_limit"],
+  ] as const)("returns a specific reason after a signed Substrate %s model HTTP %i failure", async (mode, status, reason) => {
+    const db = await freshPrismaClient();
+    const { exercisePrivateQuestion } = await import("./helpers/private-question-assembly.ts");
+    await exercisePrivateQuestion(db as unknown as Parameters<typeof composePrivateReviewQuestions>[0]["db"],
+      new PrismaTaskStore(db), new PrismaActorRunStore(db), mode, { status, reason });
   }, 20_000);
 
   it.each(["oauth", "apikey", "steering", "cancel-steer", "model_http", "timeout"] as const)("fences private Substrate %s requests to the viewer, run and one model call", async mode => {

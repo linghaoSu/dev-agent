@@ -43,7 +43,7 @@ For Codex, choose **Interactive login**, authorize in the browser and return to 
 
 ![Codex interactive login](../design/console/in-place/login.webp)
 
-The AGY example accepts a Gemini API key. Enter a real key only in the credential form on your trusted console.
+The screenshot shows an AGY source configured for Gemini API keys. When the operator enables **Interactive sign-in**, you can also authorize with Google. Paste the code only into the sign-in terminal, select a plan if prompted, then finish verification.
 
 ![The AGY credential source and its supported method](../design/console/in-place/agy.webp)
 :::
