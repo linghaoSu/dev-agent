@@ -529,7 +529,11 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
         taskId: entry.taskId, gateway: "task_token", recordModelRequest: deps.recordModelRequest,
         taskBody: entry.nativeOAuth && !entry.session ? body : undefined,
       });
-      return forwardCodexResponses(request, reply, upstream, entry, new Uint8Array(body));
+      // Either the task or its independent terminal grant can end before the
+      // client disconnects. Recheck the original token without reauthorizing.
+      if (entry.nativeOAuth && reply.raw.destroyed) return reply.code(503).send();
+      const lease = entry.nativeOAuth ? reviewLeaseSignal(reply, entry) : undefined;
+      return forwardCodexResponses(request, reply, upstream, entry, new Uint8Array(body), lease);
     });
   });
 }
@@ -951,7 +955,11 @@ async function registerReviewApiKeyGateway(fastify: FastifyInstance, deps: Revie
 
 function reviewLeaseSignal(reply: FastifyReply, lease: { isActive(): Promise<boolean> }): AbortSignal {
   const stream = new AbortController();
-  const stop = () => stream.abort();
+  const stop = () => {
+    reply.raw.off("close", stop);
+    reply.raw.off("finish", stop);
+    stream.abort();
+  };
   reply.raw.once("close", stop);
   reply.raw.once("finish", stop);
   void (async () => {

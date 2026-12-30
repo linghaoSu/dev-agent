@@ -50,6 +50,7 @@ import { createAgentRunner } from "./runner-backend.ts";
 import { prepareDockerRetainedExecAssembly } from "./runtime/docker/retained-exec-assembly.ts";
 import { registerServerDrain, startServer } from "./startup.ts";
 import { createLanedTaskQueue, createTaskQueue } from "./task-queue.ts";
+import { enqueueProjectSlot } from "./project-capacity.ts";
 import { createWorkerForQueue, WORKER_DRAIN_TIMEOUT_MS } from "./worker.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
 import { WorkspaceProvider } from "./workspace.ts";
@@ -184,6 +185,15 @@ const substrateRuntime = substrateActorCleanupConfigFile
     retryReviewStore: (task, refs, predecessor, signal): Promise<void> =>
       moduleRetryReviewStore({ config, store }, modulePorts.tasks, task, refs, predecessor, signal),
     ...(goHoverNetwork ? { goHoverNetwork } : {}),
+    onCancelledActorReleased: async (taskId, runId): Promise<void> => {
+      if (!config.taskQueueProjectConcurrency) return;
+      try {
+        const next = await store.releaseActorProjectSlot(taskId, runId, new Date());
+        await enqueueProjectSlot(next, (id, options) => queue.enqueue(id, options));
+      } catch {
+        deferredLogger.warn({ taskId, runId }, "Project capacity handoff deferred to reconciliation");
+      }
+    },
     onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
   })) : undefined;
 const runnerSupport = createAddonRunnerSupport(config, substrateRuntime?.dispatcher);

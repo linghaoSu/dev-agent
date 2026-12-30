@@ -13,6 +13,7 @@ import { isReviewViewQuestionReaderPost, registerReviewViewQuestionRoutes } from
 import { composePrivateReviewQuestions } from "../../apps/server/src/modules/review-view/private-question-composition.ts";
 import { PRIVATE_QUESTION_AUDIENCE } from "../../apps/server/src/modules/review-view/substrate-question-intake.ts";
 import type { PrismaTaskStore } from "../../apps/server/src/prisma-store.ts";
+import { projectCapacityDelay } from "../../apps/server/src/project-capacity.ts";
 import type { PrismaActorRunStore } from "../../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { createEnforceWorker } from "./enforce-worker.ts";
 import { responseStream } from "./codex-responses-fixture.mjs";
@@ -237,6 +238,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     });
     app.get("/api/review-views/" + view.id, async request => ({ enabled: await available(request, view.id) }));
     const url = "/api/review-views/" + view.id + "/questions";
+    const list = async (viewer: string) => (await app.inject({ method: "GET", url, headers: { viewer } })).json().questions;
     const payload = { requestId: randomUUID(), fileId: "f", fileIds: ["f"], hunks: [{ fileId: "f", hunkId: "h" }], anchor: { hunkId: "h", side: "new", line: 1 },
       question: "Only my question", startSha, baseSha, headSha, viewTaskId: producer.id };
     const submit = () => app.inject({ method: "POST", url, headers: { viewer: "31", origin }, payload });
@@ -265,6 +267,15 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
               requestId: randomUUID(), replyToQuestionId, visibility: language === "en" ? "review" : "private" } });
           expect(response.statusCode).toBe(202);
           const taskId = tasks.at(-1)!;
+          if (tasks.length === 1) {
+            // A due capacity retry is still waiting until this worker claims it.
+            await store.updateTask(taskId, projectCapacityDelay(taskId, (await store.getTask(taskId))!.payload,
+              { limit: 1, attempts: 1, excludedTriggers: [], retryAt: new Date(0).toISOString() }));
+            const [queued] = await list("31");
+            expect(queued).toMatchObject({ status: "PENDING", waitingReason: "project_capacity" });
+            for (const key of ["taskId", "processAfter", "payload", "capacityWait"]) expect(queued).not.toHaveProperty(key);
+            expect((await list("32"))[0]).not.toHaveProperty("waitingReason");
+          }
           await worker.processTask(taskId);
           expect((await store.getTask(taskId))?.status).toBe("COMPLETED");
           expect(fetch.mock.calls.length).toBe(tasks.length + 1);
@@ -317,7 +328,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         const latest = await ask("en", next);
         await ask("none", neutral);
         await ask("zh-CN");
-        const shared = async () => (await app.inject({ method: "GET", url, headers: { viewer: "32" } })).json().questions;
+        const shared = () => list("32");
         const change = (viewer: string, id: string, visibility: "private" | "review") => app.inject({
           method: "POST", url: url + "/" + id + "/visibility", headers: { viewer, origin }, payload: { visibility },
         });
@@ -385,11 +396,14 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         expect(await store.deleteCredentialBinding(binding.id)).toBe(true);
         await worker.processTask(stop.taskId);
         expect((await store.getTask(stop.taskId))?.status).toBe("CANCELLED");
-        for (const { taskId } of [first, follow]) {
+        for (const { taskId, id } of [first, follow]) {
           await worker.processTask(taskId);
           const pending = await store.getTask(taskId);
           expect(pending?.status).toBe("PENDING");
           expect(Date.parse(pending!.processAfter!)).toBeGreaterThan(Date.now());
+          const retry = (await list("31")).find((row: { id: string }) => row.id === id);
+          expect(retry.status).toBe("PENDING");
+          expect(retry).not.toHaveProperty("waitingReason");
           await worker.processTask(taskId);
           expect((await store.getTask(taskId))?.processAfter).toBe(pending!.processAfter);
           await db.task.update({ where: { id: taskId }, data: { processAfter: new Date(0) } });
@@ -397,7 +411,6 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
           expect((await store.getTask(taskId))?.status).toBe("FAILED");
           expect((await store.listRecoverableProcessTasks(new Date().toISOString())).some(t => t.id === taskId)).toBe(false);
         }
-        const list = async (viewer: string) => (await app.inject({ method: "GET", url, headers: { viewer } })).json().questions;
         const rows = await list("31");
         for (const { id } of [first, follow]) {
           expect(rows).toContainEqual(expect.objectContaining({ id, status: "FAILED", admissionFailed: true, answer: null,
@@ -453,7 +466,6 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       expect(String(init?.body)).toContain("selected");
       if (!browser) expect(String(init?.body)).toContain("+selected");
       expect(String(init?.body)).toContain("unrelated");
-      const list = async (viewer: string) => (await app.inject({ method: "GET", url, headers: { viewer } })).json().questions;
       expect(await list("31")).toMatchObject([{ answer: "viewer-only answer", status: "COMPLETED", fileId: "f",
         ...(!browser && { fileIds: ["f"], hunks: [{ fileId: "f", hunkId: "h" }] }) }]);
       expect(await list("32")).toEqual([]);

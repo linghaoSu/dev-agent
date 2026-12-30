@@ -36,6 +36,7 @@ import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession,
 import { assertReviewBrowserAllowed, resolveVisualReview, reviewBrowserOffAtClaim, visualReviewNote } from "./review-visual-verification.ts";
 import { pinVisualReview } from "./runtime/substrate/visual-review.ts";
 import { isPublicMergeRequestAsk, isPinnedSubstratePrivateQuestion, isPinnedSubstrateReview, isWaitingForSubstrateWorker, projectCapacityWaitAttempts, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
+import { enqueueProjectSlot, LIMITED_RUN_PREFIX, PROCESS_TASK_CLAIM_TIMEOUT_MS } from "./project-capacity.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
 import type { SubstrateReviewGateway } from "./runtime/substrate/review-receipt.ts";
 import { nativeViewInputFiles, nativeViewInputsPath, nativeViewRoundRunner } from "./runtime/substrate/view-round-runner.ts";
@@ -117,7 +118,7 @@ import type { ResolvedRunPreference } from "./preference-resolver.ts";
 import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withClaudeApiKeyGateway, withCodexApiKeyGateway, withCodexOAuthGateway, withDockerGeminiReview } from "./provider-config.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint, reviewViewRunnerEvents } from "./runner-failure-hint.ts";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { claimQueuedStatusNoteCreation, drainStatusNoteWork, ensurePublicQuestionStatusNote, ensureSingleStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote, waitForRunningStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, ClaimProcessTaskInput, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
 import { isMergeRequestWritingTask, isNoPlanTask, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
@@ -210,7 +211,6 @@ const SUBSTRATE_DETACHED_RETRY_MS = 1_000;
 const SUBSTRATE_RECOVERY_RETRY_MS = 30_000;
 // Leave time to persist the next retry or the completed write after a slow GitLab call.
 export const WORKER_DRAIN_TIMEOUT_MS = REPORT_WRITEBACK_TIMEOUT_MS + 5_000;
-const PROCESS_TASK_CLAIM_TIMEOUT_MS = 30 * 60_000;
 /** How long a write task waits for its actor to complete OAuth before auto-cancelling. */
 const ACTOR_OAUTH_WAIT_MS = 15 * 60_000;
 const ACTOR_OAUTH_RETRY_MS = 30_000;
@@ -299,7 +299,7 @@ export interface WorkerPreparationDependencies {
     | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
-  enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
+  enqueueTask?: (taskId: string, options?: { delayMs?: number; projectSlotHandoff?: true }) => Promise<void>;
   /**
    * The capability modules' review result input hooks and the platform ports handed to them (ports/review-lifecycle.ts,
    * 1.2 M8a). index.ts passes the review view's hooks from the composition root and the process's one set of ports;
@@ -425,7 +425,7 @@ export function createWorkerPreparationDependencies({
     workspaceProvider,
     ...(privateQuestions ? { privateQuestions } : {}),
     skillResolver,
-    enqueueTask: (taskId: string, options?: { delayMs?: number }) => queue.enqueue(taskId, options),
+    enqueueTask: (taskId, options) => queue.enqueue(taskId, options),
     enqueueReportRetry: (taskId: string, delayMs: number) => queue.enqueueReportRetry(taskId, delayMs),
     contextProvider,
     gitlabClient,
@@ -816,6 +816,16 @@ export class Worker {
     };
   }
 
+  private async handoffProjectSlot(taskId: string, runOwner: string): Promise<void> {
+    try {
+      const next = await this.store.releaseProjectSlot(taskId, runOwner, new Date());
+      await enqueueProjectSlot(next, this.preparation.enqueueTask);
+    } catch {
+      // The saved expiry and the original retry timer survive lost notifications.
+      await this.store.addLog(taskId, "system", "Project capacity handoff deferred to reconciliation").catch(() => undefined);
+    }
+  }
+
   private async queueCapacityRetry(task: Task): Promise<void> {
     if (this.shuttingDown) return;
     const delayMs = Math.max(1, processDelayMs(task.processAfter, new Date()));
@@ -865,11 +875,12 @@ export class Worker {
         // Expired executions must settle or clean up even at the project limit.
         const projectCapacity = task.status === "PENDING" && this.projectCapacity(task, now);
         const runOwner = processTaskRunOwner();
+        const expiredRunOwner = task.status === "RUNNING" ? task.runOwner : undefined;
         const result = await dispatch?.({
           ...(projectCapacity && { projectCapacity: { ...projectCapacity, transactionRetry: this.config.transactionRetry } }),
           ...(native && task.headSha ? { targetSha: task.headSha } : {}),
           taskId, runOwner, signal: runnerAbortController.signal,
-          expiredRunOwner: task.status === "RUNNING" ? task.runOwner : undefined,
+          expiredRunOwner,
           claimUntil: new Date(Date.now() + PROCESS_TASK_CLAIM_TIMEOUT_MS),
           watchClaim: () => this.startRunnerCancellationWatcher(taskId, runOwner, runnerAbortController, () => undefined, true),
         }).catch(async () => {
@@ -878,6 +889,8 @@ export class Worker {
         });
         if (result === "deferred" && projectCapacity) {
           await this.queueCapacityRetry({ ...task, processAfter: projectCapacity.retryAt });
+        } else if (this.config.taskQueueProjectConcurrency && (result === "completed" || result === "failed")) {
+          await this.handoffProjectSlot(taskId, expiredRunOwner ?? runOwner);
         }
       }
       return undefined;
@@ -952,7 +965,7 @@ export class Worker {
     const projectCapacity = this.projectCapacity(task, now);
     const runningTask = await this.store.claimProcessTask({
       taskId: task.id,
-      runOwner: processTaskRunOwner(),
+      runOwner: (projectCapacity ? LIMITED_RUN_PREFIX : "") + processTaskRunOwner(),
       claimUntil: new Date(now.getTime() + PROCESS_TASK_CLAIM_TIMEOUT_MS).toISOString(),
       workerPhase: "PREPARING",
       preserveDockerRetainedPhase: retainedDocker,
@@ -3062,7 +3075,7 @@ export class Worker {
         if (isIssuePlanTask(runnableTask) && (this.config.plannotatorExecutable || isAgyIssuePlan(runnableTask))) {
           const freshnessCheckedTask = await this.annotateStaleIssueContext(runnableTask, runOwner);
           if (!hasStaleIssueContextWarning(freshnessCheckedTask)) {
-            await this.publishIssuePlanArtifact(freshnessCheckedTask);
+            await this.publishIssuePlanArtifact(freshnessCheckedTask, runOwner);
           }
         }
         await this.discardIssueWorkspaceBeforeWriteback(runnableTask, runOwner, runnerAbortController.signal);
@@ -3597,17 +3610,20 @@ export class Worker {
     } finally {
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
-      if (!state.dockerRetainedWorkspaceStopped && (state.dockerWorkspaceExitProof === "unconfirmed" || workspaceExecutionUnconfirmed ||
-          (workspaceExecutionStarted && !state.reviewViewSnapshot && runnerAbortController.signal.aborted && state.dockerWorkspaceExitProof !== "confirmed"))) {
-        state.releaseDockerMrWorkspace = undefined;
-      }
+      const unconfirmed = !state.dockerRetainedWorkspaceStopped && (state.dockerWorkspaceExitProof === "unconfirmed" || workspaceExecutionUnconfirmed ||
+        (workspaceExecutionStarted && !state.reviewViewSnapshot && runnerAbortController.signal.aborted && state.dockerWorkspaceExitProof !== "confirmed"));
+      if (unconfirmed) state.releaseDockerMrWorkspace = undefined;
       if (!admitted.substrateReview && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
         await this.dockerTaskRuntime.releaseTerminalReviewReceipt(taskId, runOwner).catch(() => undefined);
       }
       // finalizeRun returns true where the original finally body returned early; returning here keeps that early
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
       const finishedTask = activeRun?.executionTask ?? activeRun?.runnableTask ?? task;
-      if (await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat, finishedTask, runStartedAt)) return;
+      const suppress = await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat, finishedTask, runStartedAt);
+      if (runOwner.startsWith(LIMITED_RUN_PREFIX) && !unconfirmed) {
+        await this.handoffProjectSlot(taskId, runOwner);
+      }
+      if (suppress) return;
     }
   }
 
@@ -5033,7 +5049,7 @@ export class Worker {
     }
   }
 
-  private async publishIssuePlanArtifact(task: Task): Promise<void> {
+  private async publishIssuePlanArtifact(task: Task, runOwner: string): Promise<void> {
     const executable = this.config.plannotatorExecutable;
     const readOnly = isAgyIssuePlan(task);
     if (!task.issue) {
@@ -5083,7 +5099,12 @@ export class Worker {
       publicSourceUrl,
       plannotatorUrl: readOnly ? archiveUrl : publicSourceUrl,
       plannotatorJson: readOnly ? { readOnly: true } : { pending: true },
-    });
+    }, runOwner);
+    if (!artifact) {
+      // The fresh UUID directory was never published. Leave all existing archives untouched.
+      await rm(path.dirname(source.sourcePath), { recursive: true, force: true });
+      throw new Error("Task no longer has a live worker claim for Issue plan publication");
+    }
     if (readOnly || !executable) {
       await this.store.addLog(task.id, "system", `Plan archive ready: ${archiveUrl} (plan hash ${hash})`);
       return;

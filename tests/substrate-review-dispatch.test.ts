@@ -62,7 +62,34 @@ describe("opt-in native Substrate review dispatcher", () => {
     expect(dispatcher.requiresAddonRoute({ ...initial, agent: "addon-agy" })).toBe(false);
     expect(dispatcher.requiresRebase({ ...task, trigger: "CI_COMMITS" })).toBe(true);
     expect(dispatcher.requiresUpdatedReview({ ...task, trigger: "MR_UPDATED_REVIEW" })).toBe(true);
-    expect(fixture().dispatcher.requiresInitialReview(initial)).toBe(true);
+    const native = fixture().dispatcher;
+    expect(native.requiresInitialReview(initial)).toBe(true);
+    const docker = { ...initial, payload: { runnerRoute: "docker" } };
+    expect(native.requiresInitialReview(docker)).toBe(false);
+    expect(native.supports(docker)).toBe(false);
+  });
+
+  it.each(["MR_ASSIGNED_REVIEW", "SLASH_REVIEW"] as const)("recovers a claimed %s after new reviews move to Docker", async trigger => {
+    const store = new InMemoryStore();
+    const pending = await store.createTask({ project, trigger, agent: "codex", headSha: head, payload: {},
+      mergeRequest: { iid: 7, sourceBranch: "topic", targetBranch: "main" } });
+    const now = Date.now();
+    const claim = { taskId: pending.id, workerPhase: "PREPARING" as const, substrateReview: true };
+    const original = await store.claimProcessTask({ ...claim, runOwner: "original",
+      now: new Date(now).toISOString(), claimUntil: new Date(now + 60_000).toISOString() });
+    const { dispatcher, receipts, prompt, start } = fixture({ initialReviewBackend: "docker" });
+    expect(dispatcher.requiresInitialReview(pending)).toBe(false);
+    expect(dispatcher.requiresInitialReview(original!)).toBe(true);
+    const recovered = await store.claimProcessTask({ ...claim, runOwner: "replacement",
+      now: new Date(now + 61_000).toISOString(), claimUntil: new Date(now + 121_000).toISOString() });
+    receipts.stagedInput.mockResolvedValue({ baseSha: base, targetSha: head, targetBranch: "main",
+      repositoryUrl: "https://git.example.test/sample/review-project.git", prompt: "original" });
+    await expect(dispatcher.dispatch(recovered!, "replacement", prompt, async () => undefined, new AbortController().signal))
+      .resolves.toEqual(approval);
+    expect(receipts.result).toHaveBeenCalledWith(pending.id, pending.id);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(receipts.stageInput).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("identifies the stage when the dispatch deadline interrupts result polling", async () => {

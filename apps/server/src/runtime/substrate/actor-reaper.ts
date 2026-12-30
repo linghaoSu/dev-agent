@@ -46,9 +46,10 @@ export function parseSubstrateCleanupConfig(input: unknown): CleanupConfig {
 
 type ReaperDb = Pick<PrismaClient, "$queryRaw" | "$transaction">;
 type Cleanup = Pick<SubstrateActorService, "cleanup"> & Partial<Pick<SubstrateActorService, "parkReview">>;
+type CancelledActorReleased = (taskId: string, runId: string) => Promise<void>;
 interface CleanupCandidate { runId: string; taskId: string; sessionId: string | null; state: string; revision: number; }
 
-function claimCleanup(db: ReaperDb, candidate: CleanupCandidate): Promise<string | undefined> {
+function claimCleanup(db: ReaperDb, candidate: CleanupCandidate) {
   return db.$transaction(async tx => {
     const { runId, taskId, sessionId, revision, state } = candidate;
     // Session opening and input use this same lock order before a runtime row is changed.
@@ -88,13 +89,26 @@ function claimCleanup(db: ReaperDb, candidate: CleanupCandidate): Promise<string
       // access. Retire only this opening's persisted binding on cleanup.
       await tx.substrateSessionModel.deleteMany({ where: { sessionId, taskId } });
     }
-    return claimed?.state;
+    return claimed && { state: claimed.state, cancelled: !sessionId && task?.status === "CANCELLED" };
   });
+}
+
+async function reapCandidate(db: ReaperDb, service: Cleanup, candidate: CleanupCandidate, signal: AbortSignal,
+  onReleased?: CancelledActorReleased) {
+  const claimed = await claimCleanup(db, candidate);
+  if (!claimed) return;
+  const { runId, taskId } = candidate;
+  if (claimed.state === "parking" && !signal.aborted) await service.parkReview?.(runId, signal);
+  const run = claimed.state === "cleanup" && !signal.aborted ? await service.cleanup(runId, signal) : undefined;
+  // An unused reservation can go straight from planned to released.
+  if (claimed.cancelled && (claimed.state === "released" || run?.progress.state === "released")) {
+    await onReleased?.(taskId, runId);
+  }
 }
 
 /** Expired active claims are re-enqueued by the worker, never swept as terminal. */
 export function createSubstrateActorSweep(db: ReaperDb, service: Cleanup, atespace: string,
-  onCleanupError: (runId: string) => void): (signal: AbortSignal) => Promise<void> {
+  onCleanupError: (runId: string) => void, onReleased?: CancelledActorReleased): (signal: AbortSignal) => Promise<void> {
   let after = "";
   return async signal => {
     signal.throwIfAborted();
@@ -120,10 +134,7 @@ export function createSubstrateActorSweep(db: ReaperDb, service: Cleanup, atespa
       after = runId;
       try {
         // Recheck the particular opening after taking the Task and Session locks.
-        const claimed = await claimCleanup(db, candidate);
-        if (claimed === "parking" && !signal.aborted) await service.parkReview?.(runId, signal);
-        if (claimed !== "cleanup" || signal.aborted) continue;
-        await service.cleanup(runId, signal);
+        await reapCandidate(db, service, candidate, signal, onReleased);
       } catch {
         if (!signal.aborted) onCleanupError(runId);
       }
@@ -133,8 +144,9 @@ export function createSubstrateActorSweep(db: ReaperDb, service: Cleanup, atespa
 }
 
 export function createSubstrateActorReaper(db: ReaperDb, service: Cleanup, atespace: string,
-  onCleanupError: (runId: string) => void, sweepCaches?: (signal: AbortSignal) => Promise<void>) {
-  const sweep = createSubstrateActorSweep(db, service, atespace, onCleanupError);
+  onCleanupError: (runId: string) => void, sweepCaches?: (signal: AbortSignal) => Promise<void>,
+  onReleased?: CancelledActorReleased) {
+  const sweep = createSubstrateActorSweep(db, service, atespace, onCleanupError, onReleased);
   const shutdown = new AbortController();
   let pending: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -148,7 +160,7 @@ export function createSubstrateActorReaper(db: ReaperDb, service: Cleanup, atesp
     const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(SWEEP_TIMEOUT_MS)]);
     await Promise.all(due.map(async row => {
       try {
-        if (!signal.aborted && await claimCleanup(db, row) === "cleanup") await service.cleanup(row.runId, signal);
+        if (!signal.aborted) await reapCandidate(db, service, row, signal, onReleased);
       } catch { onCleanupError(row.runId); }
     }));
   }
@@ -170,7 +182,7 @@ export function createSubstrateActorReaper(db: ReaperDb, service: Cleanup, atesp
         ORDER BY run."updatedAt" DESC LIMIT 1
       `);
       if (!row || signal.aborted) return;
-      if (await claimCleanup(db, row) === "parking") {
+      if ((await claimCleanup(db, row))?.state === "parking") {
         const bounded = AbortSignal.any([signal, shutdown.signal, AbortSignal.timeout(SWEEP_TIMEOUT_MS)]);
         await service.parkReview?.(row.runId, bounded).catch(() => onCleanupError(row.runId));
       }

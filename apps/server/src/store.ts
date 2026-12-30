@@ -1,6 +1,6 @@
 import { exhausted } from "./credential-quota.ts";
 import { completedModelRequestDetail } from "./model-request.ts";
-import { projectCapacityDelay, type ProjectCapacity } from "./project-capacity.ts";
+import { projectCapacityDelay, projectStopPatch, type ProjectCapacity } from "./project-capacity.ts";
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import type { VisualRules } from "./review-visual-verification.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
@@ -10,8 +10,8 @@ import type { DockerLiveTurnNoteInput } from "./runtime/docker/live-question-not
 import { isDeepStrictEqual } from "node:util";
 import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
 import { publicMrQuestionDedupeSuffix, publicMrQuestionFromTask } from "./review-question/public-task.ts";
-import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, PROJECT_CAPACITY_WAIT_KEY, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
-import { isReportFailureStatus } from "./worker-support/report-status.ts";
+import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, PROJECT_CAPACITY_WAIT_KEY, projectCapacityWaitAttempts, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
+import { isReportableStatus, isReportFailureStatus } from "./worker-support/report-status.ts";
 import { taskPromptLanguage } from "./prompt-language.ts";
 import { taskAddonVersion, type AddonVersionPin } from "./addon-pilot.ts";
 
@@ -2551,6 +2551,8 @@ export interface PlanArtifactStore {
   tryCreateApprovedMrRetry(input: CreateTaskInput, expected: MergeRequestPlanArtifact): Promise<CreateTaskResult | undefined>;
   tryCreatePlanRevisionTask(input: PlanRevisionTaskInput, expected: PendingPlanVersion): Promise<CreateTaskResult | undefined>;
   createIssuePlanArtifact(input: CreateIssuePlanArtifactInput): Promise<IssuePlanArtifact>;
+  /** A worker must still own the run when it replaces a pending plan. */
+  createIssuePlanArtifact(input: CreateIssuePlanArtifactInput, liveRunOwner: string): Promise<IssuePlanArtifact | undefined>;
   getIssuePlanArtifact(id: string): Promise<IssuePlanArtifact | undefined>;
   getIssuePlanArtifactForTask(taskId: string): Promise<IssuePlanArtifact | undefined>;
   getIssuePlanArtifactForSourceToken(id: string, sourceTokenHash: string): Promise<IssuePlanArtifact | undefined>;
@@ -2853,6 +2855,9 @@ export interface TaskQueueStore {
   checkpointRunnerExecution(input: CheckpointRunnerExecutionInput): Promise<Task | undefined>;
   claimStatusNoteCreation(id: string, reportClaim?: StatusNoteReportClaim): Promise<Task | undefined>;
   claimProcessTask(input: ClaimProcessTaskInput): Promise<Task | undefined>;
+  /** Advance one capacity retry after the owning worker finishes. The claim still checks capacity. */
+  releaseProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined>;
+  projectSlotActor(taskId: string): Promise<{ releasedAt: Date | null } | undefined>;
   listRecoverableProcessTasks(now: string): Promise<Task[]>;
   /** Every PENDING or RUNNING task, oldest first, whatever its claim (read-only; the startup warning about AX tasks left without AX reads it). */
   listUnfinishedTasks(): Promise<Task[]>;
@@ -3726,11 +3731,14 @@ export class InMemoryStore implements TaskStore {
     });
   }
 
-  async updateTask(id: string, patch: UpdateTaskPatch): Promise<Task> {
-    const task = this.requireTask(id);
-    const next = { ...task, ...patch };
-    this.tasks.set(id, next);
+  private applyTaskPatch(task: Task, patch: UpdateTaskPatch): Task {
+    const next = { ...task, ...patch, ...(patch.status === "CANCELLED" && projectStopPatch(task)) };
+    this.tasks.set(task.id, next);
     return next;
+  }
+
+  async updateTask(id: string, patch: UpdateTaskPatch): Promise<Task> {
+    return this.applyTaskPatch(this.requireTask(id), patch);
   }
 
   async updateTaskIfStatus(id: string, status: Task["status"], patch: UpdateTaskPatch): Promise<Task | undefined> {
@@ -3738,9 +3746,7 @@ export class InMemoryStore implements TaskStore {
     if (!task || task.status !== status) {
       return undefined;
     }
-    const next = { ...task, ...patch };
-    this.tasks.set(id, next);
-    return next;
+    return this.applyTaskPatch(task, patch);
   }
 
   async setTaskPayloadKeyIfStatus(input: SetTaskPayloadKeyIfStatusInput): Promise<Task | undefined> {
@@ -3775,9 +3781,7 @@ export class InMemoryStore implements TaskStore {
     if (!task || task.status !== status || task.runOwner !== runOwner) {
       return undefined;
     }
-    const next = { ...task, ...patch };
-    this.tasks.set(id, next);
-    return next;
+    return this.applyTaskPatch(task, patch);
   }
 
   async recordDockerRetainedExecution(input: DockerRetainedExecutionIntent): Promise<boolean> {
@@ -3840,9 +3844,12 @@ export class InMemoryStore implements TaskStore {
     if (!route) return undefined;
     const capacity = input.projectCapacity;
     if (capacity && task.status === "PENDING") {
-      const running = [...this.tasks.values()].filter(other =>
-        other.status === "RUNNING" && other.project.id === task.project.id &&
-        !capacity.excludedTriggers.includes(other.trigger));
+      const running = [...this.tasks.values()].filter(other => {
+        if (other.project.id !== task.project.id || capacity.excludedTriggers.includes(other.trigger)) return false;
+        const wait = (other.payload as Record<string, { stoppingOwner?: string; stoppingUntil?: number }> | undefined)?.[PROJECT_CAPACITY_WAIT_KEY];
+        return other.status === "RUNNING" || (other.status === "CANCELLED" && !!wait?.stoppingOwner &&
+          (wait.stoppingUntil ?? 0) > Date.parse(input.now));
+      });
       if (running.length >= capacity.limit) {
         this.tasks.set(task.id, { ...task, ...projectCapacityDelay(task.id, task.payload, capacity) });
         return undefined;
@@ -3864,6 +3871,32 @@ export class InMemoryStore implements TaskStore {
     };
     this.tasks.set(task.id, next);
     return next;
+  }
+
+  async projectSlotActor(_taskId: string): Promise<{ releasedAt: Date | null } | undefined> {
+    return undefined;
+  }
+
+  async releaseProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined> {
+    const task = this.tasks.get(taskId);
+    if (!task) return;
+    if (task.status === "CANCELLED") {
+      const payload = task.payload as Record<string, { stoppingOwner?: string; stoppingUntil?: number }> | undefined;
+      const wait = payload?.[PROJECT_CAPACITY_WAIT_KEY];
+      if (wait?.stoppingOwner !== runOwner) return;
+      this.tasks.set(taskId, { ...task, payload: { ...payload, [PROJECT_CAPACITY_WAIT_KEY]: {
+        taskId, stoppingUntil: wait.stoppingUntil, workerSettledAt: now.getTime(),
+      } } });
+    } else if (!isReportableStatus(task.status) || (task.runOwner && task.runOwner !== runOwner)) return;
+    const retryAt = now.toISOString();
+    const waiting = [...this.tasks.values()].filter(row => row.project.id === task.project.id &&
+      projectCapacityWaitAttempts(row) && row.processAfter! > retryAt)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))[0];
+    if (!waiting) return;
+    const data = waiting.payload as Record<string, object>;
+    this.tasks.set(waiting.id, { ...waiting, processAfter: retryAt,
+      payload: { ...data, [PROJECT_CAPACITY_WAIT_KEY]: { ...data[PROJECT_CAPACITY_WAIT_KEY], retryAt } } });
+    return waiting.id;
   }
 
   async listRecoverableProcessTasks(now: string): Promise<Task[]> {
@@ -5398,8 +5431,12 @@ export class InMemoryStore implements TaskStore {
       .sort((a, b) => b.contextFetchedAt.localeCompare(a.contextFetchedAt))[0];
   }
 
-  async createIssuePlanArtifact(input: CreateIssuePlanArtifactInput): Promise<IssuePlanArtifact> {
-    this.requireTask(input.taskId);
+  createIssuePlanArtifact(input: CreateIssuePlanArtifactInput): Promise<IssuePlanArtifact>;
+  createIssuePlanArtifact(input: CreateIssuePlanArtifactInput, liveRunOwner: string): Promise<IssuePlanArtifact | undefined>;
+  async createIssuePlanArtifact(input: CreateIssuePlanArtifactInput, liveRunOwner?: string): Promise<IssuePlanArtifact | undefined> {
+    const task = this.requireTask(input.taskId);
+    if (liveRunOwner !== undefined && (task.status !== "RUNNING" || task.runOwner !== liveRunOwner ||
+        !(Date.parse(task.runClaimUntil ?? "") > Date.now()))) return undefined;
     const now = new Date().toISOString();
     for (const artifact of this.issuePlanArtifacts.values()) {
       if (

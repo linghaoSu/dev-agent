@@ -54,13 +54,23 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
   }
   // Inject latency before a real open. Manual runs cross the former five-minute
   // transport deadline, PRs exercise the same continuation at the first poll.
-  async function verifyPreparation(first: Awaited<ReturnType<typeof prepare>>, scenario: "cold" | "deadline" | "cancel" | "fallback" | "missing") {
+  type Layer = Awaited<ReturnType<typeof prepare>>;
+  async function verifyPreparation(first: Layer,
+    scenario: "cold" | "deadline" | "cancel" | "late-cancel" | "idle-cancel" | "fallback" | "missing", replacement?: Layer) {
     const { projectId, environment, image, baseDigest, version, pullCredential } = first.scope;
     const taskId = "MR-" + scenario;
     const holdMs = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" ? 305_000 : 46_000;
     const requests: string[] = [];
     const deadline = new AbortController();
     const cancellation = new AbortController();
+    const lateClient = scenario === "late-cancel" ? new AbortController() : undefined;
+    let released!: () => void;
+    const leaseReleased = new Promise<void>(resolve => { released = resolve; });
+    let disconnected!: () => void;
+    const firstPollClosed = new Promise<void>(resolve => { disconnected = resolve; });
+    let deliveredAt: number | undefined;
+    let idle: { pollMs: number; deliveredMs: number; releaseMs: number; retained: string } | undefined;
+    let beforeTaskClose: { resources: number; leases: number } | undefined;
     const resources = new Set<string>();
     const leases = new Set<string>();
     const logs: string[] = [];
@@ -97,15 +107,21 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
       },
       async log(message) { logs.push(message); },
       cache: {
-        async list() { return recovery?.retired ? [] : [{ id: version, artifact: first.id, bytes: first.bytes, installs: [] }]; },
+        async list() {
+          if (replacement && opens) return [{ id: replacement.scope.version, artifact: replacement.id, bytes: replacement.bytes,
+            installs: [{ tool: "golangci-lint", version: "1.0", digest: replacement.digests!["golangci-lint"],
+              source: "fixture", argv: ["sh", "-ec", input.installLint] }] }];
+          return recovery?.retired ? [] : [{ id: version, artifact: first.id, bytes: first.bytes, installs: [] }];
+        },
         async acquire(partition, id, lease) {
           assert.deepEqual(partition, { projectId, backend: input.kind });
-          assert.equal(id, version);
+          assert.equal(id, replacement && opens ? replacement.scope.version : version);
           leases.add(lease.id);
           return true;
         },
         async release(lease, retire) {
           assert.ok(leases.delete(lease.id));
+          released();
           if (retire) {
             assert.ok(recovery && !recovery.retired);
             recovery.retired = true;
@@ -116,9 +132,9 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
           recovery?.instances.push(uid);
           // The real backend has created a specific container or Actor. Stop
           // the task here, after cache verification and before command start.
-          if (scenario === "cancel" && opening) {
+          if ((scenario === "cancel" || lateClient) && opening) {
             cancelledUid = uid;
-            cancellation.abort();
+            if (!lateClient) cancellation.abort();
           }
           return async () => { resources.delete(uid); };
         },
@@ -166,6 +182,15 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
           opening = true;
           const session = await backend.open(ref);
           opens++;
+          if (replacement && ref.id === replacement.id) {
+            // Deliver the actual session after the socket client has exited.
+            await firstPollClosed;
+            if (!ref.signal.aborted) deliveredAt = Date.now();
+            cancelledUid = [...resources].at(-1);
+          }
+          // Cancel just the waiting request after a real open, before the task
+          // can adopt the session. Task shutdown must not be needed to clean up.
+          lateClient?.abort();
           if (scenario === "deadline") deadline.abort(new DOMException("private fixture detail", "TimeoutError"));
           return { close: () => session.close(), async run(request) {
             dispatched.push(request.argv[0]);
@@ -187,7 +212,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
           assert.equal(command.files, undefined);
           assert.equal(dispatched.length, requests.filter(op => op === "run").length);
         }
-        return task.run(body, client);
+        return task.run(body, lateClient ? AbortSignal.any([client, lateClient.signal]) : client);
       });
       try {
         const cwd = await mkdtemp(root + "/repo-");
@@ -196,14 +221,48 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
         const invoke = (...args: string[]) => exec(input.cli, args, {
           cwd, signal, env: { PATH: process.env.PATH, CI_AGENT_PROJECT_TOOL_SOCKET: socket },
         });
-        if (scenario === "cancel") {
+        if (scenario === "idle-cancel") {
+          assert.ok(replacement);
+          assert.equal((await invoke("--", "cat", "/etc/fixture-go.conf")).stdout, "retained\n");
+          const live = [...resources], active = [...leases];
+          assert.deepEqual([live.length, active.length], [1, 1]);
+          // Read the first pending response, close the socket and never send wait.
+          const start = Date.now();
+          const body = { op: "prepare", tool: "golangci-lint", use: { "golangci-lint": "1.0" } };
+          const { stdout } = await exec("curl", ["--unix-socket", socket, "-fsS", "-H", "Content-Type: application/json",
+            "--data-binary", JSON.stringify(body), "http://localhost/"], { signal }).finally(disconnected);
+          const pollMs = Date.now() - start;
+          assert.equal(JSON.parse(stdout).ready, false);
+          await Promise.race([leaseReleased, delay(65_000, undefined, { ref: false })]);
+          const releaseMs = Date.now() - start;
+          assert.ok(pollMs >= 44_000 && releaseMs >= 74_000);
+          assert.ok(deliveredAt, "the replacement must open before idle cancellation");
+          assert.ok(cancelledUid && !live.includes(cancelledUid));
+          assert.deepEqual([...resources], live);
+          assert.deepEqual([...leases], active);
+          assert.deepEqual(dispatched, ["cat"]);
+          const retained = await invoke("--", "sh", "-ec", "test ! -e /etc/fixture-lint.conf; cat /etc/fixture-go.conf");
+          assert.equal(retained.stdout, "retained\n");
+          assert.equal(opens, 2);
+          assert.deepEqual(dispatched, ["cat", "sh"]);
+          assert.deepEqual(requests.filter(op => op !== "wait"), ["prepare", "run", "prepare", "prepare", "run"]);
+          idle = { pollMs, deliveredMs: deliveredAt - start, releaseMs, retained: live[0] };
+          beforeTaskClose = { resources: resources.size, leases: leases.size };
+          return;
+        }
+        if (scenario === "cancel" || lateClient) {
           await assert.rejects(invoke("--env", environment, "--", "go", "version"), {
             code: 125, stderr: /未验证 .*环境准备已取消，命令未启动/,
           });
           assert.ok(cancelledUid);
           assert.deepEqual(requests.filter(op => op !== "wait"), ["prepare"]);
           assert.deepEqual(dispatched, []);
-          assert.equal(opens, 0);
+          assert.equal(opens, lateClient ? 1 : 0);
+          if (lateClient) {
+            await Promise.race([leaseReleased, delay(30_000, undefined, { ref: false })]);
+            beforeTaskClose = { resources: resources.size, leases: leases.size };
+            assert.deepEqual(beforeTaskClose, { resources: 0, leases: 0 });
+          }
           return;
         }
         if (scenario === "fallback") {
@@ -282,7 +341,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     }
     evidence.push({ taskId, environment, ...(scenario === "cold" && { holdMs }),
       ...(scenario === "deadline" ? { deadline: "after-open" } : { requests }),
-      cancelledUid, resolutions, opens, dispatched, logs, recovery,
+      cancelledUid, beforeTaskClose, idle, resolutions, opens, dispatched, logs, recovery,
       remainingResources: resources.size, remainingLeases: leases.size });
   }
   async function withTool(ref: ProjectToolReference, taskId: string, action: (session: ProjectToolSession) => Promise<void>) {
@@ -307,7 +366,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     await backend.remove(disposable);
     await verifyPreparation(disposable, "missing");
     const first = await prepare("go", input.image, warmGo, firstLayer);
-    for (const scenario of ["deadline", "cold", "cancel", "fallback"] as const) await verifyPreparation(first, scenario);
+    for (const scenario of ["deadline", "cold", "cancel", "late-cancel", "fallback"] as const) await verifyPreparation(first, scenario);
     const helm = await prepare("helm", input.helmImage, "helm version --short", "helm version --short");
     const initial = { files: original, writable: true, signal };
     await withTool(first, "MR-A", async session => {
@@ -321,6 +380,7 @@ export async function verifyToolScenario(backend: ProjectToolBackend, input: {
     });
     const installed = await prepare("go", input.image, firstLayer + "\n" + input.installLint, verify, tools, first);
     assert.match(installed.digests?.["golangci-lint"] ?? "", /^[a-f0-9]{64}$/);
+    await verifyPreparation(first, "idle-cancel", installed);
     await input.disconnect();
     await withTool(installed, "MR-A", async session => {
       const failed = await session.run({ ...initial, argv: check, initialize });

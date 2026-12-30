@@ -1368,6 +1368,36 @@ export function defineTaskStoreContract({
       });
     });
 
+    it("keeps the pending Issue plan when an expired, replaced or cancelled worker tries to publish", async () => {
+      await withStore(createStore, async store => {
+        const task = await store.createTask(createIssueInput());
+        const revision = await store.createTask(createIssueInput({ trigger: "ISSUE_PLAN_REVISED", dedupeSuffix: "revision" }));
+        const source = (taskId: string) => ({
+          taskId, projectId: task.project.id, issueIid: task.issue!.iid, planHash: taskId,
+          sourcePath: `/tmp/${taskId}/source.md`, sourceTokenHash: taskId,
+          publicSourceUrl: "https://robot.example/source", plannotatorUrl: "https://robot.example/plan",
+        });
+        const claim = { workerPhase: "EXECUTING", now: new Date().toISOString(),
+          claimUntil: new Date(Date.now() + 60_000).toISOString() } as const;
+        await store.claimProcessTask({ ...claim, taskId: task.id, runOwner: "original" });
+        const pending = await store.createIssuePlanArtifact(source(task.id), "original");
+        expect(pending?.approvalStatus).toBe("PENDING");
+        await store.updateTask(task.id, { status: "COMPLETED" });
+
+        const expired = await store.claimProcessTask({ taskId: revision.id, workerPhase: "PREPARING", runOwner: "old",
+          now: new Date(40_000).toISOString(), claimUntil: expiredProcessClaimUntil });
+        expect(expired?.runOwner).toBe("old");
+        expect(await store.createIssuePlanArtifact(source(revision.id), "old")).toBeUndefined();
+        const recovered = await store.claimProcessTask({ ...claim, taskId: revision.id, runOwner: "replacement" });
+        expect(recovered?.runOwner).toBe("replacement");
+        expect(await store.createIssuePlanArtifact(source(revision.id), "old")).toBeUndefined();
+        await store.updateTaskIfStatusAndRunOwner(revision.id, "RUNNING", "replacement", { status: "CANCELLED" });
+        expect(await store.createIssuePlanArtifact(source(revision.id), "replacement")).toBeUndefined();
+        expect(await store.getIssuePlanArtifactForTask(revision.id)).toBeUndefined();
+        expect(await store.getLatestIssuePlanArtifact(task.project.id, task.issue!.iid)).toEqual(pending);
+      });
+    });
+
     it("persists issue plan artifacts and idempotent approvals through the store contract", async () => {
       await withStore(createStore, async (store) => {
         const task = await store.createTask(createIssueInput());

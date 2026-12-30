@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { fixPreviewCheck, parseFixPreviewChecks, previewSummary, readFixPreviewReceipt, verifyFixPreview, type FixPreviewAttempt } from "../apps/server/src/worker-support/fix-preview.ts";
@@ -82,18 +83,26 @@ it("waits for the served revision, rejects stale or malformed proof and rechecks
   const run = () => verifyFixPreview(client, { ...input, check: { ...preview, playwrightSocket } }, signal);
   let calls = 0, response: unknown = { sha, count: 2 };
   let stage: string | undefined;
+  client.getMergeRequest.mockResolvedValueOnce({ ...mr, sha: before });
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
   const server = createServer((_request, reply) => {
-    if (!calls++) return reply.writeHead(202).end();
+    calls++;
+    // The MR lagged for one ordinary poll. The extra probe takes 500 ms.
+    if (calls === 1) clock.mockReturnValue(10_000);
+    if (calls === 2) clock.mockReturnValue(12_500);
+    if (calls <= 3) return reply.writeHead(202).end();
     if (stage) return reply.writeHead(422, { "x-preview-stage": stage }).end("sensitive-error");
     reply.end(JSON.stringify(response));
   });
   try {
     await once(server.listen(playwrightSocket), "listening");
+    vi.mocked(delay).mockClear();
     await expect(run()).resolves.toEqual({ taskId: input.taskId, sha, source: "playwright", count: 2 });
+    expect(vi.mocked(delay).mock.calls.map(([ms]) => ms)).toEqual([10_000, 2_000, 7_500, 10_000]);
     expect(client.compareRefs).toHaveBeenCalledTimes(1);
     expect(client.compareRefs).toHaveBeenCalledWith(17, before, sha, expect.any(AbortSignal));
     expect(client.listPipelineJobsWithArtifacts).not.toHaveBeenCalled();
-    expect(calls).toBe(2);
+    expect(calls).toBe(4);
     client.getBranchHeadSha.mockResolvedValueOnce(sha).mockResolvedValueOnce(before);
     await expect(run()).rejects.toThrow("不一致");
     response = { sha: before, count: 1 };
@@ -107,6 +116,7 @@ it("waits for the served revision, rejects stale or malformed proof and rechecks
     stage = "sensitive-header";
     await expect(run()).rejects.toThrow(/^Playwright 预览复验失败或页面版本与修复提交不一致。$/);
   } finally {
+    clock.mockRestore();
     server.close();
     await rm(directory, { recursive: true, force: true });
   }
@@ -147,7 +157,9 @@ it("keeps only a matching verifier's aggregate evidence and pins subsequent retr
     }
     status = 202;
     info = { v: 1, step, loginMs: null, pageMs: 0, apiMs: null, reason: "version_mismatch", versionMatch: false };
+    vi.mocked(delay).mockClear();
     await expect(run(attempts[0])).rejects.toThrow("部署后");
+    expect(delay).not.toHaveBeenCalled();
     expect(attempts.at(-1)?.evidence).toMatchObject({ reason: "version_mismatch", failedStage: "page", versionMatch: false });
     status = 200;
     for (const invalid of [{ fieldsMatch: false }, { step: "b".repeat(64) }, { apiAvailable: false }, { token: "private-secret" }]) {
@@ -165,7 +177,9 @@ it("waits through stale MR metadata and running jobs, then ties the result to th
   const client = fixture();
   client.getMergeRequest.mockResolvedValueOnce({ ...mr, head_pipeline: { id: 40, sha: before } });
   client.listPipelineJobsWithArtifacts.mockResolvedValueOnce([deploy, { ...browser, status: "running" }]);
+  vi.mocked(delay).mockClear();
   const fixPreview = await verifyFixPreview(client, input, client.controller.signal);
+  expect(vi.mocked(delay).mock.calls.map(([ms]) => ms)).toEqual([10_000, 10_000]);
   expect(client.listPipelineJobsWithArtifacts.mock.calls).toEqual(Array(2).fill([17, 42, expect.any(AbortSignal), "all"]));
   expect(fixPreview).toEqual({ taskId: "one", sha, pipelineId: 42, count: 1 });
   expect(previewSummary("two", { fixPreview })).toBeUndefined();

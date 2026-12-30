@@ -27,6 +27,7 @@ export interface VisibleQuestion {
   conversationId?: string;
   shared?: boolean;
   readOnly?: boolean;
+  waitingReason?: "project_capacity";
   admissionFailed?: boolean;
   failureReason?: QuestionFailureReason | null;
   canFollowUp?: boolean;

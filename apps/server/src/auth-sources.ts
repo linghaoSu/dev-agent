@@ -542,11 +542,14 @@ export function taskAuthSource(
   // Agents outside the legacy codex/claude pair have no built-in Copilot
   // fallback model, but their recorded provider is still a launch-time fact.
   if (task.agent !== "codex" && task.agent !== "claude") {
+    // The native AGY adapter omits --model for this account-selected default.
+    const model = recorded.gateway === "agy-native-oauth" && recorded.model === "agy-default" ? undefined : recorded.model;
     return {
       actual: recorded.actual,
+      ...(recorded.gateway ? { gateway: recorded.gateway } : {}),
       ...(recorded.requested ? { requested: recorded.requested } : {}),
       ...(recorded.degradedReason ? { degradedReason: recorded.degradedReason } : {}),
-      ...(recorded.model ? { model: recorded.model } : {}),
+      ...(model ? { model } : {}),
       ...(recorded.actual === "default" && recorded.nativeMethod ? { nativeMethod: recorded.nativeMethod } : {}),
       // Attribution is independent of provider routing, so both branches carry
       // it; the record is the launch-time fact, never re-read from the store.

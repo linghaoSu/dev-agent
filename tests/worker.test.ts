@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:https";
 import { promisify } from "node:util";
 import { GitLabClient } from "../packages/gitlab/src/index.ts";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -15,6 +15,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { commitsTls, gitHttp } from "../fixtures/docker-issue-plan/gitlab.mts";
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { taskForOperatorApi } from "../apps/server/src/http/operator-api.ts";
+import { projectCapacityDelay } from "../apps/server/src/project-capacity.ts";
 import { registerDockerGeminiReviewGateway } from "../apps/server/src/http/gateway-proxy.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { buildIssueRunnerContextReuse, buildMergeRequestRunnerContextReuse, rerunTask } from "../apps/server/src/http/task-rerun.ts";
@@ -162,6 +163,31 @@ async function checkPlanInboxAfterPush(store: InMemoryStore, task: Task, backend
 }
 
 describe("Worker", () => {
+  it.each([0, 1])("wakes a capacity waiter once on normal exit, even after a duplicate delivery (exit %i)", async exit => {
+    const store = new InMemoryStore();
+    const active = await store.createTask(createStatusInput());
+    const waiting = await store.createTask({ ...createStatusInput(), dedupeSuffix: "waiting" });
+    const retryAt = new Date(Date.now() + 30_000).toISOString();
+    await store.updateTask(waiting.id, projectCapacityDelay(waiting.id, waiting.payload, {
+      limit: 1, attempts: 2, excludedTriggers: [], retryAt,
+    }));
+    const enqueueTask = vi.fn(async () => undefined);
+    const executePrompt = vi.fn(async () => exit);
+    const worker = await createEnforceWorker(store, { ...createConfig(), taskQueueProjectConcurrency: 1 },
+      { executePrompt } as unknown as DockerAgentRunner, undefined, { enqueueTask });
+    const release = vi.spyOn(store, "releaseProjectSlot");
+    await worker.processTask(active.id);
+    await worker.processTask(active.id);
+    expect((await store.getTask(active.id))?.status).toBe(exit ? "FAILED" : "COMPLETED");
+    expect(executePrompt).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(enqueueTask).toHaveBeenCalledWith(waiting.id, { delayMs: 1, projectSlotHandoff: true });
+    const next = (await store.getTask(waiting.id))!;
+    expect(next.status).toBe("PENDING");
+    expect(Date.parse(next.processAfter!)).toBeLessThanOrEqual(Date.now());
+    expect(taskForOperatorApi(next).waitingReason).toBe("project_capacity");
+  });
+
   it("backs off one project, lets another run and survives cancellation, a lost timer and duplicate deliveries", async () => {
     const store = new InMemoryStore();
     const input = createStatusInput();
@@ -212,20 +238,25 @@ describe("Worker", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it.each(["docker", "substrate", "reclaimed", "key"] as const)("runs an explicit read-only AGY Issue plan with an account (%s)", async backend => {
+  it.each([
+    "docker", "substrate", "reclaimed", "key", "docker-cancel", "substrate-cancel",
+  ] as const)("runs an explicit read-only AGY Issue plan with an account (%s)", async backend => {
     const root = await mkdtemp(path.join(tmpdir(), "agy-issue-"));
+    const artifactDir = path.join(root, "plans");
     try {
       const agent = "addon-agy";
       const headSha = "b".repeat(40);
       const store = new InMemoryStore();
       const issue = { iid: 7, title: "Plan CSV export" };
-      const native = backend === "substrate" || backend === "reclaimed";
+      const native = backend.startsWith("substrate") || backend === "reclaimed";
+      const cancelAtPublication = backend.endsWith("-cancel");
       const credentialId = await seedEnforceCredential(store, { agent, method: backend === "key" ? "apikey" : "oauth",
         addonLoginMethod: backend === "key" ? undefined : "interactive" });
       const binding = await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
       await writeCredentialMaterial(path.join(root, credentialId), agent, backend === "key" ? "apiKey" : "json",
         backend === "key" ? "synthetic-key" : JSON.stringify({ agyOAuth: "fixture-account" }));
-      const task = await store.createTask({ ...createStatusInput(), agent, issue, trigger: "ISSUE_ASSIGNED_PLAN",
+      const triggerActor = { gitlabUserId: 42, username: "alice" };
+      const task = await store.createTask({ ...createStatusInput(), agent, issue, trigger: "ISSUE_ASSIGNED_PLAN", triggerActor,
         command: { kind: "issue-plan", agent, instruction: "Check delimiters" }, payload: { providerRequest: { agent } } });
       if (backend === "reclaimed") {
         await store.updateTask(task.id, { status: "RUNNING", workerPhase: "EXECUTING", headSha,
@@ -240,10 +271,16 @@ describe("Worker", () => {
         events.onStdout(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: markdown }) + "\n");
         return 0;
       });
-      const prepareIssue = vi.fn(async () => ({ workspacePath: root, headSha }));
+      const workspacePath = path.join(root, "checkout");
+      const workspace = new WorkspaceProvider({ gitlabUrl: "https://gitlab.example", gitlabToken: "fixture",
+        defaultBranch: "main", workspaceRoot: root });
+      const prepareIssue = vi.fn(async () => {
+        await mkdir(workspacePath);
+        return { workspacePath, headSha };
+      });
       const worker = await createEnforceWorker(store, { ...createConfig(), credentialsRoot: root,
         publicBaseUrl: "https://ci-agent.example", plannotatorExecutable: "plannotator", plannotatorMode: "local",
-        plannotatorArtifactDir: root, codingAgentAddons: [{ id: agent, displayName: "AGY", operations: ["review"],
+        plannotatorArtifactDir: artifactDir, codingAgentAddons: [{ id: agent, displayName: "AGY", operations: ["review"],
           login: ["apikey", "interactive"], image: "example.org/agy@sha256:" + "a".repeat(64),
           substrateGeminiImage: "example.org/agy-review@sha256:" + "b".repeat(64) }],
       }, { executePrompt, checkAuth: vi.fn(async () => 0) } as unknown as DockerAgentRunner, undefined, {
@@ -251,14 +288,19 @@ describe("Worker", () => {
           supports: () => true, requiresPlan: () => true, modelProviderFor: () => "gemini-apikey", dispatch,
           resolveIssueHead: async () => ({ targetBranch: "main", targetSha: headSha }),
         } : undefined,
-        workspaceProvider: { prepareIssue, prepareMergeRequest: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+        workspaceProvider: { prepareIssue, prepareMergeRequest: vi.fn(), isWorkspaceDirty: vi.fn(),
+          discardIssueWorkspace: workspace.discardIssueWorkspace.bind(workspace) },
         contextProvider: {
           getIssueContext: async () => ({
             taskId: task.id, contextSnapshotId: "agy-issue", trigger: task.trigger, selector: "issue-plan",
             issue: { ...issue, state: "opened", description: "Include headers." }, notes: [],
             contextFetchedAt: "2026-12-11T00:00:00Z", maxItems: 10, maxBytes: 1000, includedBytes: 0,
             truncated: false, omittedItemCount: 0, redaction: { applied: false, rules: [] },
-          }), hasNewerRelevantIssueNote: async () => false,
+          }),
+          hasNewerRelevantIssueNote: async () => {
+            if (cancelAtPublication) await cancelTaskIfActive(task.id, store);
+            return false;
+          },
         },
         plannotatorProxy: {
           startAnnotation: async () => ({ url: "https://ci-agent.example/plan", json: {} }),
@@ -268,7 +310,15 @@ describe("Worker", () => {
       const saved = (await store.getTask(task.id))!;
       const plan = await store.getIssuePlanArtifactForTask(task.id);
       expect(dispatch).toHaveBeenCalledTimes(native ? 1 : 0);
-      expect(executePrompt).toHaveBeenCalledTimes(backend === "docker" ? 1 : 0);
+      expect(executePrompt).toHaveBeenCalledTimes(backend.startsWith("docker") ? 1 : 0);
+      if (cancelAtPublication) {
+        expect(saved.status, saved.errorMessage).toBe("CANCELLED");
+        expect(prepareIssue).toHaveBeenCalledTimes(native ? 0 : 1);
+        await expect(stat(workspacePath)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(plan).toBeUndefined();
+        expect(await readdir(artifactDir)).toEqual([]);
+        return;
+      }
       if (backend === "key") {
         expect(saved.errorMessage).toContain("Google");
         expect(plan).toBeUndefined();
@@ -277,6 +327,15 @@ describe("Worker", () => {
       expect(saved.status, saved.errorMessage).toBe("COMPLETED");
       expect(providerResolvedFromTask(saved)?.credentialId).toBe(credentialId);
       expect(isPinnedSubstrateReview(saved)).toBe(native);
+      const { authSource } = taskForOperatorApi(saved);
+      expect(authSource).toMatchObject(native
+        ? { actual: "custom", gateway: "agy-native-oauth", credentialId }
+        : { actual: "default", nativeMethod: "oauth", credentialId });
+      expect(authSource?.model).toBeUndefined();
+      const launches = await store.listAuditEvents({ taskId: task.id, actions: ["credential_used"] });
+      // A reclaimed run uses its existing provider stamp without recording another launch.
+      expect(launches).toMatchObject(backend === "reclaimed" ? [] :
+        [{ credentialId, actor: triggerActor, taskId: task.id, issueIid: issue.iid }]);
       if (backend === "docker") {
         expect(executePrompt.mock.calls[0]![0]).toMatchObject({ workspaceReadOnly: true, env: { DEV_AGENT_AGY_ISSUE_PLAN: "1" } });
       } else {
@@ -336,6 +395,7 @@ describe("Worker", () => {
           gateway: mode === "interactive" ? "agy-native-oauth" : "gemini-apikey",
           model: mode === "interactive" ? "agy-default" : model,
         });
+        if (mode === "apikey") expect(taskForOperatorApi(saved).authSource).toMatchObject({ gateway: "gemini-apikey", model });
         expect(JSON.stringify([saved.payload, await store.getLogs(task.id)])).not.toContain("synthetic-agy-secret");
       }
     } finally { await rm(credentialsRoot, { recursive: true, force: true }); }
@@ -442,6 +502,7 @@ describe("Worker", () => {
       expect(saved.status, saved.errorMessage).toBe("COMPLETED");
       expect(providerResolvedFromTask(saved)).toMatchObject({ actual: "custom", gateway: "gemini-apikey", model,
         credentialId, addonBindingId: grant.id });
+      expect(taskForOperatorApi(saved).authSource).toMatchObject({ gateway: "gemini-apikey", model });
       expect(statuses).toEqual([401, 200, 403, 403, 403, 401]);
       const launch = runner.executePromptInContainer.mock.calls[0]![0];
       expect(JSON.stringify(launch)).not.toMatch(/DEV_AGENT_AUTH_DIR|\/run\/secrets\/dev-agent-addon|synthetic-agy-secret/);
@@ -1177,16 +1238,22 @@ describe("Worker", () => {
     expect(await store.getTask(task.id)).toMatchObject({ status: "PENDING", runOwner: undefined });
   });
 
-  it("drains a Docker runner without cancelling it and restores the unclaimed task on restart", async () => {
+  it("drains a Docker runner without cancelling it, hands off its slot and restores pending tasks on restart", async () => {
     const store = new InMemoryStore();
     const active = await store.createTask(createStatusInput());
+    const waiting = await store.createTask({ ...createStatusInput(), dedupeSuffix: "capacity-waiter" });
     const pending = await store.createTask({ ...createStatusInput(), dedupeSuffix: "pending-during-drain" });
     let finish!: (exit: number) => void;
     const execution = new Promise<number>(resolve => { finish = resolve; });
     const executePrompt = vi.fn(async (_options: { abortSignal: AbortSignal }) => execution);
-    const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner);
+    const enqueueTask = vi.fn(async () => undefined);
+    const worker = await createEnforceWorker(store, { ...createConfig(), taskQueueProjectConcurrency: 1 },
+      { executePrompt } as unknown as DockerAgentRunner, undefined, { enqueueTask });
     const processing = worker.processTask(active.id);
     await vi.waitFor(() => expect(executePrompt).toHaveBeenCalledOnce());
+    await worker.processTask(waiting.id);
+    expect(taskForOperatorApi((await store.getTask(waiting.id))!).waitingReason).toBe("project_capacity");
+    enqueueTask.mockClear();
     let drained = false;
     const stopped = worker.shutdown().then(() => { drained = true; });
     try {
@@ -1194,14 +1261,18 @@ describe("Worker", () => {
       expect(drained).toBe(false);
       expect(executePrompt.mock.calls[0]![0].abortSignal.aborted).toBe(false);
       expect(await store.getTask(pending.id)).toMatchObject({ status: "PENDING" });
+      expect(enqueueTask).not.toHaveBeenCalled();
     } finally {
       finish(0);
       await Promise.all([processing, stopped]);
     }
     expect(await store.getTask(active.id)).toMatchObject({ status: "COMPLETED" });
+    expect(enqueueTask).toHaveBeenCalledOnce();
+    expect(enqueueTask).toHaveBeenCalledWith(waiting.id, { delayMs: 1, projectSlotHandoff: true });
     const enqueue = vi.fn(async () => undefined);
     await reconcileProcessTasks({ store, queue: { enqueue } });
-    expect(enqueue).toHaveBeenCalledOnce();
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(enqueue).toHaveBeenCalledWith(waiting.id, { delayMs: 0, recoverPending: true });
     expect(enqueue).toHaveBeenCalledWith(pending.id, { delayMs: 0, recoverPending: true });
   });
 
@@ -2864,6 +2935,30 @@ describe("Worker", () => {
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 0");
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 44");
   });
+
+  it.each([["docker", "completed"], ["native", "failed"], ["native", "retained"]] as const)(
+    "hands off capacity only once a private %s question settles (%s)", async (route, outcome) => {
+      const store = new InMemoryStore();
+      const task = await store.createTask({ ...createStatusInput(), command: undefined,
+        payload: route === "native" ? { runnerSubstratePrivateQuestion: true } : { runnerRoute: "docker" } });
+      await store.updateTask(task.id, { status: "PENDING", ...{ privateReviewQuestion: true } });
+      const waiting = await store.createTask({ ...createStatusInput(), dedupeSuffix: "waiting" });
+      await store.updateTask(waiting.id, projectCapacityDelay(waiting.id, waiting.payload, {
+        limit: 1, attempts: 2, excludedTriggers: [], retryAt: new Date(Date.now() + 30_000).toISOString(),
+      }));
+      const enqueueTask = vi.fn(async () => undefined);
+      const dispatch = vi.fn(async () => {
+        const status = outcome === "retained" ? "RUNNING" : outcome === "completed" ? "COMPLETED" : "FAILED";
+        await store.updateTask(task.id, { status });
+        return outcome;
+      });
+      const worker = await createEnforceWorker(store, { ...createConfig(), taskQueueProjectConcurrency: 1 },
+        {} as DockerAgentRunner, undefined, { enqueueTask, privateQuestions: { dispatchDocker: dispatch, dispatchSubstrate: dispatch } });
+      await worker.processTask(task.id);
+      expect(dispatch).toHaveBeenCalledOnce();
+      if (outcome === "retained") expect(enqueueTask).not.toHaveBeenCalled();
+      else expect(enqueueTask).toHaveBeenCalledWith(waiting.id, { delayMs: 1, projectSlotHandoff: true });
+    });
 
   it.each(["docker", "ax", "unrouted", "native", "mixed", "unsupported"])("keeps private %s questions away from public execution", async route => {
     const store = new InMemoryStore();

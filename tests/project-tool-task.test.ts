@@ -130,6 +130,10 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
       expect(backend.open).toHaveBeenCalledTimes(1);
       expect(leases.size).toBe(1);
       expect(close).not.toHaveBeenCalled();
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(leases.size).toBe(0);
     } finally {
       const closing = session.close();
       release();
@@ -261,6 +265,82 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     expect((await third.run({ ...check, env: "helm", use: { helm: "3" } }, signal)).exitCode).toBe(125);
     expect(leases.size).toBe(2);
     await Promise.all([third.close(), second.close(), session.close()]);
+    expect(leases.size).toBe(0);
+  });
+
+  it("keeps the active version when a cancelled version switch finishes opening late", async () => {
+    const { session, backend, run, close, leases } = setup(kind);
+    const client = new AbortController();
+    const lateClose = vi.fn(async () => {});
+    try {
+      for (const version of ["3", "4"]) expect((await session.run(install(version), signal)).exitCode).toBe(0);
+      const active = [...leases.entries()];
+      vi.mocked(backend.open).mockImplementationOnce(async () => {
+        client.abort();
+        return { run, close: lateClose };
+      });
+      const result = await session.run({ op: "prepare", env: "helm", tool: "helm", use: { helm: "3" } }, client.signal);
+      expect(result.stderr).toContain("环境准备已取消");
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(lateClose).toHaveBeenCalledTimes(1);
+      expect([...leases.entries()]).toEqual(active);
+      expect(run).not.toHaveBeenCalled();
+      const list = await session.run({ op: "list" }, signal);
+      expect(JSON.parse(list.stdout).environments[1].installed).toMatchObject([{ tool: "helm", version: "4" }]);
+      expect((await session.run({ ...check, env: "helm", argv: ["helm", "lint"] }, signal)).exitCode).toBe(0);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(backend.open).toHaveBeenCalledTimes(3);
+    } finally {
+      await session.close();
+    }
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(leases.size).toBe(0);
+  });
+
+  it.each(["disconnect", "resume"])("keeps a version opened between polls provisional until %s", async outcome => {
+    const { session, backend, run, close, leases } = setup(kind);
+    const switched = { run: vi.fn(async () => ({ stdout: "three", stderr: "", exitCode: 0 })), close: vi.fn(async () => {}) };
+    vi.useFakeTimers();
+    try {
+      for (const version of ["3", "4"]) expect((await session.run(install(version), signal)).exitCode).toBe(0);
+      const active = [...leases.entries()];
+      vi.mocked(backend.open).mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 46_000));
+        return switched;
+      });
+      const use = { helm: "3" };
+      const request = session.run({ op: "prepare", env: "helm", tool: "helm", use }, signal);
+      await vi.advanceTimersByTimeAsync(45_000);
+      const { ticket, ready } = await request;
+      expect(ready).toBe(false);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(leases.size).toBe(2);
+      expect(close).toHaveBeenCalledTimes(1); // Only the initial switch from 3 to 4.
+      expect(switched.close).not.toHaveBeenCalled();
+      const command = { ...check, env: "helm", argv: ["helm", "lint"] };
+      if (outcome === "disconnect") {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(switched.close).toHaveBeenCalledTimes(1);
+        expect([...leases.entries()]).toEqual(active);
+        expect((await session.run({ op: "wait", ticket }, signal)).exitCode).toBe(125);
+        expect((await session.run(command, signal)).exitCode).toBe(0);
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(switched.run).not.toHaveBeenCalled();
+      } else {
+        expect(await session.run({ op: "wait", ticket }, signal)).toMatchObject({ ticket, ready: true });
+        expect(leases.size).toBe(1);
+        expect(close).toHaveBeenCalledTimes(2);
+        expect(await session.run({ ...command, ticket, use }, signal)).toMatchObject({ stdout: "three", exitCode: 0 });
+        expect(switched.run).toHaveBeenCalledTimes(1);
+        expect(run).not.toHaveBeenCalled();
+      }
+      expect(backend.open).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+    expect(switched.close).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(2);
     expect(leases.size).toBe(0);
   });
 

@@ -196,6 +196,8 @@ it.runIf(process.env.AGY_LOGIN_FIXTURE_IMAGE)("AGY accepts a code and a plan sel
     const started = await app.inject({ method: "POST", url, headers });
     expect(started.statusCode).toBe(201);
     const session = started.json();
+    const resumeId = async () => (await app.inject({ url: "/api/credentials", headers })).json()
+      .credentials.find((row: { id: string }) => row.id === credentialId)?.resumeLoginId;
     let transcript = "";
     const attach = () => {
       const peer = new WebSocket(address.replace("http", "ws") + session.websocketPath, { headers });
@@ -211,10 +213,12 @@ it.runIf(process.env.AGY_LOGIN_FIXTURE_IMAGE)("AGY accepts a code and a plan sel
       socket.send("synthetic-code\r");
       await vi.waitFor(() => expect(transcript).toContain("Enter plan number (1-1, or q to cancel):"), { timeout: 15_000 });
       expect(transcript).not.toContain("synthetic-code");
+      expect(await resumeId()).toBe(session.sessionId);
       await new Promise<void>(resolve => {
         socket.once("close", () => resolve());
         socket.close();
       });
+      expect(await resumeId()).toBe(session.sessionId);
       const current = await app.inject({ url, headers });
       expect(current.json().session).toMatchObject({ sessionId: session.sessionId, status: "running" });
       transcript = "";
@@ -226,6 +230,7 @@ it.runIf(process.env.AGY_LOGIN_FIXTURE_IMAGE)("AGY accepts a code and a plan sel
         expect(read.json().session).toMatchObject({ status: "closed", verified: { ok: true } });
       }, { timeout: 20_000, interval: 250 });
       expect(transcript).not.toMatch(/synthetic-(code|access|refresh)/);
+      expect(await resumeId()).toBeUndefined();
     } finally { socket.close(); }
     expect(await store.getCredential(credentialId)).toMatchObject({ method: "oauth", addonLoginMethod: "interactive", verifiedOk: true });
     const dir = config.credentialsRoot! + "/" + credentialId;

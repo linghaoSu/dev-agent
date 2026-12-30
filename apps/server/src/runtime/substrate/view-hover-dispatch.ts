@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { GitLabClient } from "@ci-agent/gitlab";
 import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
 import type { Task } from "@ci-agent/shared";
-import type { NativeViewHoverPort } from "../../ports/review-view-hover.ts";
+import type { NativeHoverOutcome, NativeViewHoverPort } from "../../ports/review-view-hover.ts";
 import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
@@ -12,6 +12,10 @@ import type { HoverReceiptPartition, SubstrateViewHoverReceipts } from "./view-h
 import { reviewStoreDeliveryMs } from "./review-store-budget.ts";
 
 const retryable = new Set([4, 8, 10, 14]);
+
+class HoverDelivered extends Error {
+  constructor(readonly result: NativeHoverOutcome) { super("Hover result delivered"); }
+}
 
 function hoverCacheOwner(task: Task) {
   // The receipt queries bind both the preparer and the view to this review.
@@ -144,12 +148,23 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
       repositoryUrl, headSha: diff.headSha, baseSha: diff.baseSha }, diff, this.deps.partition);
     if (!staged) throw new Error("Hover claim or published diff changed");
     const { runId } = staged;
+    const readResult = async () => {
+      const current = await receipts.read(claim, runId);
+      signal.throwIfAborted();
+      if (!current) throw new Error("Hover claim or published diff changed");
+      return current.result;
+    };
+    // ActorService checks ownership before allocation and before retrying a
+    // timed-out Resume on the same Worker. A delivered receipt ends both.
+    const assertOwner = async () => {
+      const result = await readResult();
+      if (result) throw new HoverDelivered(result);
+    };
     let plan: ActorRunPlan | undefined;
     for (;;) {
       signal.throwIfAborted();
-      const current = await receipts.read(claim, runId);
-      if (!current) throw new Error("Hover claim or published diff changed");
-      if (current.result) return current.result;
+      const result = await readResult();
+      if (result) return result;
       const prior = await runs.get(runId);
       if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Hover Actor released without a result");
       if (prior?.progress.state !== "running") {
@@ -173,9 +188,11 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
           plan = { ...configured, taskId: claim.taskId, runId, targetSha: diff.headSha,
             ...(sourceCache && { sourceCache, rules: configured.rules.filter(rule => rule.https?.effects) }) };
         }
-        if (!await receipts.read(claim, runId)) throw new Error("Hover claim or published diff changed");
-        try { await actors.start(plan, signal); }
-        catch (error) { if (!(error instanceof SubstrateControlError) || !retryable.has(error.code)) throw error; }
+        try { await actors.start(plan, signal, assertOwner); }
+        catch (error) {
+          if (error instanceof HoverDelivered) return error.result;
+          if (!(error instanceof SubstrateControlError) || !retryable.has(error.code)) throw error;
+        }
       }
       await delay(1000, undefined, { signal });
     }

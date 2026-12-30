@@ -3978,6 +3978,7 @@ describe("webhook async preparation", () => {
 
   it.each(["docker", "substrate"] as const)("keeps the first AGY Issue plan read-only across delivery and retry on %s", async backend => {
     const config = createConfig();
+    config.webhookSecret = "test-token";
     const store = new InMemoryStore();
     const queue = createQueue();
     const agent = "addon-agy";
@@ -4004,10 +4005,13 @@ describe("webhook async preparation", () => {
     const app = await createServerApp({ config, store, queue, gitlabClient, runner: {} as DockerAgentRunner, launchGate,
       plannotatorProxy: plannotatorProxy as unknown as Parameters<typeof createServerAppBase>[0]["plannotatorProxy"] });
     const send = async (payload: GitLabWebhookPayload) => {
-      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", payload });
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload });
       expect(response.statusCode).toBe(200);
       return response.json<{ status: string; taskId: string; reason?: string }>();
     };
+    const trace = async (id: number) =>
+      (await app.inject({ method: "GET", url: "/api/projects/123/gitlab-notes/" + id })).json().events;
+    const archiveDir = await mkdtemp(join(tmpdir(), "agy-issue-plan-"));
     try {
       const note = "/plan --agent addon-agy Verify rollout";
       expect(await send(reviewNotePayload(note))).toMatchObject({ status: "ignored", reason: "issue_only" });
@@ -4027,8 +4031,22 @@ describe("webhook async preparation", () => {
       if (dispatcher) expect(dispatcher.supportsScope(task)).toBe(true);
       const duplicate = { status: "duplicate", taskId: first.taskId };
       expect(await send(issuePlanNotePayload(note))).toMatchObject(duplicate);
+      const running = await store.updateTask(task.id, { status: "RUNNING", payload: {
+        ...task.payload as object, providerResolved: { actual: "default", credentialId: credential.id },
+      } });
+      const joined = issuePlanNotePayload(note);
+      joined.user = { id: 8, username: "bob" };
+      joined.object_attributes!.id = 457;
+      expect(await send(joined)).toMatchObject(duplicate);
+      expect(await trace(456)).toContainEqual(expect.objectContaining({ taskId: task.id, result: "queued", gitlabUserId: 7 }));
+      expect(await trace(457)).toContainEqual(expect.objectContaining({ taskId: task.id, result: "duplicate", gitlabUserId: 8 }));
+      expect((await store.getTask(task.id))?.triggerActor?.gitlabUserId).toBe(7);
+      await store.addLog(task.id, "stdout", JSON.stringify({ session_id: "plan",
+        usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } }) + "\n");
+      expect(await store.listTokenUsageEvents("1970-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z",
+        { credentialId: credential.id })).toMatchObject([{ taskId: task.id, usageActorGitlabUserId: 7, totalTokens: 15 }]);
       await store.updateTask(task.id, { status: "FAILED", completedAt: new Date().toISOString(),
-        ...(dispatcher && { payload: payloadWithSubstrateReview(task.payload) }) });
+        ...(dispatcher && { payload: payloadWithSubstrateReview(running.payload) }) });
       expect(await send(issuePlanNotePayload(note))).toMatchObject(duplicate);
       expect(queue.enqueue).toHaveBeenCalledTimes(1);
       const sourceTask = (await store.getTask(task.id))!;
@@ -4042,8 +4060,12 @@ describe("webhook async preparation", () => {
       expect(again.agent).toBe(agent);
       if (dispatcher) expect(dispatcher.supportsScope(again)).toBe(true);
       await store.updateTask(again.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+      const sourcePath = join(archiveDir, "plan.md");
+      const body = "Verify CSV export against the fixture data.";
+      const markdown = "# Issue Plan\n\n" + body;
+      await writeFile(sourcePath, markdown, "utf8");
       const artifact = await store.createIssuePlanArtifact({ taskId: again.id, projectId: 123, issueIid: 7,
-        planHash: "plan-hash", sourcePath: "/synthetic/plan.md", sourceTokenHash: "fixture",
+        planHash: planHash(markdown), sourcePath, sourceTokenHash: "fixture",
         publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/review", plannotatorJson: { readOnly: true } });
       expect(await send(issuePlanNotePayload(note))).toMatchObject({ status: "ignored", reason: "plan_artifact_exists" });
       expect(await send(issuePlanNotePayload("/plan status"))).toMatchObject({ status: "reported" });
@@ -4056,26 +4078,37 @@ describe("webhook async preparation", () => {
       }
       expect((await retry()).statusCode).toBe(409);
       const archive = "/web/plans/" + artifact.id;
-      const details = async () => (await app.inject({ method: "GET", url: "/api/tasks/" + again.id })).json();
+      const checkPlan = async (archived: boolean) => {
+        const details = await app.inject({ method: "GET", url: "/api/tasks/" + again.id });
+        const { readOnlyPlan } = details.json<{ readOnlyPlan: { archiveUrl: string } }>();
+        expect(readOnlyPlan).toMatchObject({ archiveUrl: config.publicBaseUrl + archive, id: artifact.id,
+          archived, canArchive: !archived });
+        const page = await app.inject({ method: "GET", url: new URL(readOnlyPlan.archiveUrl).pathname });
+        expect(page.statusCode).toBe(200);
+        expect(page.body).toContain("AGY 只读计划");
+        expect(page.body).toContain(archived ? "<dd>Archived</dd>" : "<dd>Read-only</dd>");
+        expect(page.body).toContain("<p>" + body + "</p>");
+        expect(page.body).not.toMatch(/Approve Plan|Send Feedback|id="approve"|id="revise"|PENDING|example\.test\/review/);
+      };
       expect((await app.inject({ method: "GET", url: "/api/approvals" })).json()).toEqual({ approvals: [] });
-      expect(await details()).toMatchObject({ readOnlyPlan: {
-        archiveUrl: config.publicBaseUrl + archive, id: artifact.id, archived: false, canArchive: true,
-      } });
-      const page = await app.inject({ method: "GET", url: archive });
-      expect(page.body).toContain("AGY 只读计划");
-      expect(page.body).not.toMatch(/Approve Plan|Send Feedback|id="approve"|id="revise"|PENDING|example\.test\/review/);
+      await checkPlan(false);
       expect((await app.inject({ method: "GET", url: "/web/plannotator/" + artifact.id + "/" })).body).toContain("AGY 只读计划");
-      expect(plannotatorProxy.startAnnotation).not.toHaveBeenCalled();
       expect((await app.inject({ method: "POST", url: archive + "/actions", payload: { action: "approve" } })).statusCode).toBe(409);
       expect((await app.inject({ method: "POST", url: "/api/approvals/" + artifact.id + "/archive" })).statusCode).toBe(204);
-      expect(await details()).toMatchObject({ readOnlyPlan: { archiveUrl: config.publicBaseUrl + archive, archived: true, canArchive: false } });
+      await checkPlan(true);
+      expect(plannotatorProxy.startAnnotation).not.toHaveBeenCalled();
       expect(await issueTaskContext(store, 123, 7)).toBeUndefined();
       const other = await store.createTask(createIssuePlanTaskInput());
       expect(await retry()).toMatchObject({ statusCode: 409, body: { taskId: other.id } });
+      joined.object_attributes!.id = 458;
+      expect(await send(joined)).toMatchObject({ status: "deferred", taskId: other.id });
+      const deferred = await trace(458);
+      expect(deferred).toContainEqual(expect.objectContaining({ taskId: other.id }));
+      expect(deferred).not.toContainEqual(expect.objectContaining({ gitlabUserId: 8 }));
       expect(queue.enqueue).toHaveBeenCalledTimes(2);
       expect(await store.getRunPreference(project)).toEqual(previous);
     } finally {
-      await app.close();
+      await Promise.all([app.close(), rm(archiveDir, { recursive: true, force: true })]);
     }
   });
 

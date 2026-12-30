@@ -23,6 +23,7 @@ function closeTerminal(socket: WebSocket | null) {
   if (!socket) return;
   // A deliberate close (including 放弃登录) must not offer a reconnect.
   socket.onclose = null;
+  socket.onmessage = null;
   socket.close();
 }
 
@@ -55,9 +56,10 @@ export function InteractiveLoginDialog({
   const mountRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
-  const [connected, setConnected] = useState(false);
+  const [connection, setConnection] = useState<"connecting" | "connected" | "closed" | "elsewhere">("connecting");
   const [closing, setClosing] = useState<"finish" | "abandon" | null>(null);
-  const [elsewhere, setElsewhere] = useState(false);
+  const connected = connection === "connected";
+  const elsewhere = connection === "elsewhere";
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -77,32 +79,37 @@ export function InteractiveLoginDialog({
     });
     terminal.open(mountRef.current);
     terminal.writeln("正在连接登录容器…");
+    setConnection("connecting");
+    let accepted = false;
     const dataDisposable = terminal.onData((data) => {
       const socket = socketRef.current;
-      if (socket?.readyState === WebSocket.OPEN) socket.send(data);
+      if (accepted && socket?.readyState === WebSocket.OPEN) socket.send(data);
     });
     terminalRef.current = terminal;
 
     const protocol = window.location.protocol === "https:" ? "wss" : "ws";
     const socket = new WebSocket(`${protocol}://${window.location.host}${session.websocketPath}`);
     socket.binaryType = "arraybuffer";
-    socket.onopen = () => {
-      setConnected(true);
-      terminal.writeln("\r\n已连接，请按终端提示完成登录。");
-      terminal.focus();
-    };
     socket.onmessage = (event) => {
+      // The upgrade can succeed before the server rejects a second viewer.
+      // Its first replayed output or empty acknowledgement confirms attachment.
+      if (!accepted) {
+        accepted = true;
+        setConnection("connected");
+        terminal.writeln("\r\n已连接，请按终端提示完成登录。");
+        terminal.focus();
+      }
       if (typeof event.data === "string") {
-        terminal.write(event.data);
+        if (event.data) terminal.write(event.data);
         return;
       }
       terminal.write(new Uint8Array(event.data));
     };
     socket.onerror = () => terminal.writeln("\r\n连接失败。");
     socket.onclose = (event) => {
-      setConnected(false);
+      accepted = false;
       if (attachedElsewhere(event)) {
-        setElsewhere(true);
+        setConnection("elsewhere");
         terminal.writeln("\r\n该登录会话已在其他页面打开，请回到那个页面继续；关闭此窗口不会结束登录。");
         return;
       }
@@ -112,6 +119,7 @@ export function InteractiveLoginDialog({
         onDetach("paused");
         return;
       }
+      setConnection("closed");
       terminal.writeln("\r\n登录会话已结束。");
     };
     socketRef.current = socket;
@@ -134,10 +142,11 @@ export function InteractiveLoginDialog({
    */
   const finish = async () => {
     if (closing) return;
+    if (!connected && connection !== "closed") return;
     setClosing("finish");
     closeTerminal(socketRef.current);
     try {
-      await stopInteractiveLogin(credential.id, { sessionId: session.sessionId });
+      if (connected) await stopInteractiveLogin(credential.id, { sessionId: session.sessionId });
     } catch {
       // The session also ends on its own once the socket stays gone, so a
       // failed DELETE costs a delay rather than a stuck container.
@@ -151,7 +160,7 @@ export function InteractiveLoginDialog({
    * 验证失败 badge on the row.
    */
   const abandon = async () => {
-    if (closing) return;
+    if (closing || !connected) return;
     setClosing("abandon");
     closeTerminal(socketRef.current);
     try {
@@ -198,16 +207,16 @@ export function InteractiveLoginDialog({
         <button
           className="btn btn-primary"
           data-testid={`cred-login-finish-${credential.id}`}
-          disabled={closing !== null}
+          disabled={closing !== null || !connected && connection !== "closed"}
           onClick={() => void finish()}
           type="button"
         >
-          {closing === "finish" ? "正在结束会话并验证…" : connected ? "完成并验证" : "关闭并验证"}
+          {closing === "finish" ? "正在结束会话并验证…" : connected ? "完成并验证" : connection === "closed" ? "关闭并验证" : "正在连接…"}
         </button>
         <button
           className="btn"
           data-testid={`cred-login-abandon-${credential.id}`}
-          disabled={closing !== null}
+          disabled={closing !== null || !connected}
           onClick={() => void abandon()}
           type="button"
         >

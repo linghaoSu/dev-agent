@@ -55,6 +55,7 @@ import type {
   ReviewViewIgnoreRulePreviewTarget,
   ReviewViewIgnoreRuleScope,
   ReviewViewIgnoreRuleSettings,
+  ProjectSlot,
   QueueWaitAdvice,
   Task as SharedTask,
   TaskAuthCredentialSource,
@@ -180,6 +181,7 @@ export interface CodexSubagentThread {
 
 export interface TaskDetail {
   readOnlyPlan?: { id: string; archiveUrl: string; archived: boolean; canArchive: boolean };
+  projectSlot?: ProjectSlot;
   queueWait?: QueueWaitAdvice;
   substrateVisualVerification?: "off" | "unmatched" | "enabled" | "unavailable" | "settings-error";
   substrateVisualVerificationTrigger?: keyof VisualRules;
@@ -816,6 +818,7 @@ export interface CredentialView {
   disabledReason?: string;
   disabledReasonText?: string;
   interactiveLoginBlocked?: boolean;
+  resumeLoginId?: string;
   /** Migration output that cannot verify itself; the console disables its 验证 button. */
   readOnlyMigrated?: boolean;
   /** A copilot row whose device flow never completed: no material, nothing to verify. */

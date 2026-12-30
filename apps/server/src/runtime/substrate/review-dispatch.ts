@@ -5,7 +5,7 @@ import { isCodingAgentAddon, type Task } from "@ci-agent/shared";
 import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
 import { agyPatchRole, codingAgentAddon, isAgyIssuePlan, substrateAddonGateway, type CodingAgentAddon } from "../../coding-agent-addons.ts";
 import { publicMrQuestionFromTask } from "../../review-question/public-task.ts";
-import { isPinnedSubstrateReview } from "../../runner-route.ts";
+import { isPinnedSubstrateReview, savedRunnerRoute } from "../../runner-route.ts";
 import { usesVisualVerificationRules } from "../../review-visual-verification.ts";
 import { commitsWithRebase, frozenRebaseRefs } from "../../rebase-task-payload.ts";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
@@ -166,8 +166,10 @@ export class SubstrateReviewDispatcher {
   }
 
   requiresInitialReview(task: SubstrateReviewScope): boolean {
-    return this.deps.initialReviewBackend !== "docker" && !this.deps.scopedMrImplementation
-      && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW")
+    return (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW")
+      // The configured default selects new work. Recovery keeps the claimed route.
+      && !this.deps.scopedMrImplementation && !savedRunnerRoute(task)
+      && (isPinnedSubstrateReview(task) || this.deps.initialReviewBackend !== "docker")
       // A missing addon image must fail admission here, never change the backend.
       && (task.agent === "codex" || isCodingAgentAddon(task.agent) || this.apiKeyGateway(task.agent) !== undefined)
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
@@ -258,8 +260,7 @@ export class SubstrateReviewDispatcher {
   }
 
   supportsScope(task: SubstrateReviewScope): boolean {
-    if (this.deps.initialReviewBackend === "docker" &&
-        (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW")) return false;
+    if ((task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW") && !this.requiresInitialReview(task)) return false;
     if (this.deps.scopedMrImplementation && !matchesScopedMr(this.deps.scopedMrImplementation, task)) return false;
     const payload = task.payload as Record<string, unknown> | undefined;
     const reuse = runnerContextReuseFromPayload(task.payload);

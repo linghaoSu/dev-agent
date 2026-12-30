@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 
 import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
+import { PROJECT_CAPACITY_WAIT_KEY, projectCapacityWaitAttempts } from "../../runner-route.ts";
 import { questionPageSize, ReviewViewQuestionConflictError, validQuestion, type AskScope, type AskWindow, type ReviewViewQuestionStore, type VisibleQuestion } from "./ask-store.ts";
 
 interface AskDb {
@@ -95,9 +96,11 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
           WHERE q.id = ${before} AND ${visible} AND ${pinnedReviewQuestion}
         ) cursor_row ON q."createdAt" < cursor_row."createdAt"
           OR (q."createdAt" = cursor_row."createdAt" AND q.id > cursor_row.id)`;
-      return db.$queryRaw<VisibleQuestion[]>(Prisma.sql`
+      type QuestionRow = VisibleQuestion & { taskId: string | null; processAfter: Date | null; capacityWait: unknown };
+      const rows = await db.$queryRaw<QuestionRow[]>(Prisma.sql`
         SELECT q.id, q.question, q.answer, q.selection, COALESCE(q."conversationId", q.id) AS "conversationId",
           s."conversationId" IS NOT NULL AS shared, q."gitlabUserId" <> ${scope.gitlabUserId} AS "readOnly",
+          t.id AS "taskId", t."processAfter", t."payloadJson"->${PROJECT_CAPACITY_WAIT_KEY}::text AS "capacityWait",
           COALESCE(t.status = 'FAILED' AND t."startedAt" IS NULL, false) AS "admissionFailed",
           CASE t."errorMessage" WHEN 'private_question_timeout' THEN 'timeout'
             WHEN 'private_question_model_auth' THEN 'model_auth'
@@ -123,6 +126,13 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
         WHERE ${visible} AND ${pinnedReviewQuestion} AND ${questionView(liveHeadForHistory)}
           ${id ? Prisma.sql`AND q.id = ${id}` : Prisma.empty}
         ORDER BY q."createdAt" DESC, q.id LIMIT ${questionPageSize + (peek ? 1 : 0)}`);
+      return rows.map(({ taskId, processAfter, capacityWait, ...question }) => {
+        if (taskId && projectCapacityWaitAttempts({
+          id: taskId, status: question.status, processAfter: processAfter?.toISOString(),
+          payload: { [PROJECT_CAPACITY_WAIT_KEY]: capacityWait },
+        })) question.waitingReason = "project_capacity";
+        return question;
+      });
     },
 
     /** Claim once. An expired run may already have dispatched and requires separate reconciliation. */

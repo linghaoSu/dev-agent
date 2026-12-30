@@ -754,10 +754,12 @@ describe("InteractiveLoginManager.attach", () => {
     const first = new FakeSocket();
     await h.manager.attach(h.credential.id, USER, first as never);
     expect(first.closes).toHaveLength(0);
+    expect(first.sent).toEqual([""]);
 
     const second = new FakeSocket();
     await h.manager.attach(h.credential.id, USER, second as never);
     expect(second.closes[0]).toMatchObject({ code: 4409 });
+    expect(second.sent).toEqual([]);
 
     const missing = new FakeSocket();
     await h.manager.attach("nope", USER, missing as never);

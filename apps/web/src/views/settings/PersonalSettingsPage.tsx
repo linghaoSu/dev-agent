@@ -118,12 +118,14 @@ export function PersonalSettingsPage() {
 
 export function PersonalCredentialsPage() {
   const { canWriteCredentials, gitlabUsername, onUnauthorized } = useSettingsContext();
+  const { state } = useLocation();
   const section = useRef<HTMLElement>(null);
   const en = useTaskMessages().locale === "en";
   useLayoutEffect(() => section.current?.focus({ preventScroll: true }), []);
   return (
     <section aria-label={en ? "My credentials" : "我的凭证"} className="personal-credentials-page" id="credentials" ref={section} tabIndex={-1}>
-      <MyCredentialsSection canWrite={canWriteCredentials} gitlabUsername={gitlabUsername} onUnauthorized={onUnauthorized} />
+      <MyCredentialsSection canWrite={canWriteCredentials} gitlabUsername={gitlabUsername} onUnauthorized={onUnauthorized}
+        focusCredentialId={state?.focusCredentialId} />
     </section>
   );
 }

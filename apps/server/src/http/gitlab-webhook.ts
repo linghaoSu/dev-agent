@@ -501,9 +501,15 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       }
 
       if (command.kind === "issue-plan") {
-        return commandReply.send(await queueInitialIssuePlan({
+        const result = await queueInitialIssuePlan({
           command, payload, config, store, queue, gitlabClient, statusReporter, launchGate,
-        }));
+        });
+        // Deferred and blocked commands can also reference a task without joining it.
+        if (webhookAuthenticated && payload.object_attributes?.system !== true && payload.user?.id &&
+            (result.status === "queued" || result.status === "duplicate")) {
+          reply.verifiedRequester?.(payload.user.id);
+        }
+        return commandReply.send(result);
       }
 
       if (command.kind === "plan") {
@@ -814,7 +820,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       const unsignedReviewHead = unsignedReviewNote?.head;
       const verifiedReviewNote = command.kind === "review" && (webhookAuthenticated || unsignedReviewHead !== undefined) &&
         payload.object_attributes?.system !== true && gitLabWebhookNoteId(payload) !== undefined;
-      if (verifiedReviewNote && payload.user?.id) reply.verifiedReviewer?.(payload.user.id);
+      if (verifiedReviewNote && payload.user?.id) reply.verifiedRequester?.(payload.user.id);
       // A verified /review note stays on the delivered revision while it waits for either runner.
       const reviewHead = webhookAuthenticated && (requireNativeHead || verifiedReviewNote) ? authenticatedReviewHead : unsignedReviewHead;
       if (requireNativeHead && !reviewHead) {

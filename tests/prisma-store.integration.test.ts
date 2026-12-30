@@ -27,6 +27,7 @@ import { createRouteAccess } from "../apps/server/src/http/route-access.ts";
 import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
 import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
+import { cancelledProjectSlot, enqueueProjectSlot, LIMITED_RUN_PREFIX } from "../apps/server/src/project-capacity.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { attachReservedPlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
@@ -778,22 +779,24 @@ describePrisma("Substrate Actor run reservations", () => {
       afterClose = async () => {
         expect((await request()).statusCode).toBe(401);
         expect(upstream).toHaveBeenCalledTimes(1);
-        const cleanup = vi.fn(async (runId: string) => {
-          const run = (await runs.get(runId))!;
-          return runs.compareAndSet(runId, run.revision, { ...run.progress, state: "released" });
-        });
-        const sweep = createSubstrateActorSweep(db, { cleanup }, actor.atespace, vi.fn());
-        const signal = new AbortController().signal;
-        await sweep(signal);
-        await sweep(signal);
-        expect(cleanup).toHaveBeenCalledTimes(1);
-        expect((await runs.get(sessionId))?.progress.state).toBe("released");
-        expect(await db.$queryRawUnsafe('SELECT 1 FROM "SubstrateSessionModel" WHERE "sessionId" = $1', sessionId)).toEqual([]);
-        expect((await tasks.getCredential(credential.id))?.agent).toBe(agent);
       };
     }
     await tasks.closeSession(taskId, sessionId, 17);
     await afterClose?.();
+    if (agent === "addon-agy") {
+      const cleanup = vi.fn(async (runId: string) => {
+        const run = (await runs.get(runId))!;
+        return runs.compareAndSet(runId, run.revision, { ...run.progress, state: "released" });
+      });
+      const sweep = createSubstrateActorSweep(db, { cleanup }, actor.atespace, vi.fn());
+      const signal = new AbortController().signal;
+      await sweep(signal);
+      await sweep(signal);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect((await runs.get(sessionId))?.progress.state).toBe("released");
+      expect(await db.$queryRawUnsafe('SELECT 1 FROM "SubstrateSessionModel" WHERE "sessionId" = $1', sessionId)).toEqual([]);
+      expect((await tasks.getCredential(credential.id))?.agent).toBe(agent);
+    }
     await expect(read()).resolves.toBeUndefined();
     await expect(discovery.input(actor)).resolves.toBeUndefined();
     const closed = await app.inject({ url, headers });
@@ -2830,6 +2833,119 @@ describePrisma("Cursor enum removal migration", () => {
 });
 
 describePrisma("process route and lease", () => {
+  it("advances the oldest future capacity retry on normal completion without claiming a slot or changing other delays", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const create = (dedupeSuffix: string) => store.createTask(createReviewInput({ dedupeSuffix }));
+    const active = await create("active");
+    const waiting = await Promise.all(["a", "b", "c", "d"].map(create));
+    waiting.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    const [due, oauth, oldest, later] = waiting.map(row => row.id) as [string, string, string, string];
+    const start = Date.now();
+    const at = (ms: number) => new Date(start + ms).toISOString();
+    const owner = LIMITED_RUN_PREFIX + "owner";
+    const claim = (taskId: string, now: number, retry: number) => store.claimProcessTask({
+      taskId, now: at(now), claimUntil: at(now + 60_000), runOwner: owner, workerPhase: "EXECUTING", substrateReview: false,
+      projectCapacity: { limit: 1, excludedTriggers: [], attempts: 2, retryAt: at(retry) },
+    });
+    expect(await claim(active.id, 0, 30_000)).toBeDefined();
+    for (const row of waiting) expect(await claim(row.id, 1, row.id === due ? 10 : 30_000)).toBeUndefined();
+    // A later OAuth wait replaced the original capacity timer.
+    await store.updateTask(oauth, { processAfter: at(40_000), awaitingActorOauthUserId: 7 });
+    await store.updateTaskIfStatusAndRunOwner(active.id, "RUNNING", owner, {
+      status: "COMPLETED", completedAt: at(20), runOwner: undefined, runClaimUntil: undefined, workerPhase: undefined,
+    });
+    expect(await store.releaseProjectSlot(active.id, owner, new Date(start + 20))).toBe(oldest);
+    expect((await store.getTask(due))?.processAfter).toBe(at(10));
+    expect((await store.getTask(oauth))?.processAfter).toBe(at(40_000));
+    expect((await store.getTask(later))?.processAfter).toBe(at(30_000));
+    expect(await store.getTask(oldest)).toMatchObject({ status: "PENDING", processAfter: at(20),
+      payload: { projectCapacityWait: { retryAt: at(20), attempts: 2 } } });
+    // The existing due delivery can still win. The notified task must count it.
+    expect(await claim(due, 21, 35_000)).toBeDefined();
+    expect(await claim(oldest, 22, 35_000)).toBeUndefined();
+    expect((await store.getTask(oldest))?.processAfter).toBe(at(35_000));
+  });
+
+  it.each(["docker", "worker-first", "actor-first"])("holds a cancelled worker's slot through exit and wakes exactly one waiter (%s)", async order => {
+    const native = order !== "docker";
+    const db = await freshPrismaClient();
+    const first = new PrismaTaskStore(db);
+    const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
+    const active = await first.createTask(createReviewInput({ dedupeSuffix: "active" }));
+    const next = await first.createTask(createReviewInput({ dedupeSuffix: "next" }));
+    const other = await first.createTask(createReviewInput({ project: { id: 999, pathWithNamespace: "synthetic/other" } }));
+    const owner = LIMITED_RUN_PREFIX + "first";
+    const start = Date.now();
+    const claim = (taskId: string, runOwner: string, ms: number) => ({
+      taskId, runOwner, workerPhase: "EXECUTING" as const, substrateReview: native,
+      now: new Date(start + ms).toISOString(), claimUntil: new Date(start + ms + 60_000).toISOString(),
+      projectCapacity: { limit: 1, excludedTriggers: [], attempts: 1, retryAt: new Date(start + ms + 30_000).toISOString() },
+    });
+    expect(await first.claimProcessTask(claim(active.id, owner, 0))).toBeDefined();
+    if (native) {
+      await new PrismaActorRunStore(db).reserve({ taskId: active.id, runId: active.id,
+        actor: { atespace: "ci", name: "capacity-actor" }, actorTemplate: { atespace: "ci", name: "capacity" },
+        planHash: "plan", templateVersion: "v1", targetSha: "head" });
+      await db.substrateActorRun.update({ where: { runId: active.id }, data: { state: "cleanup" } });
+      await db.$executeRawUnsafe('UPDATE "Task" SET "substrateReviewRunId" = id WHERE id = $1', active.id);
+      expect((await first.cancelMergeRequestReviewTask({ taskId: active.id, completedAt: new Date().toISOString() })).cancelled).toBe(true);
+    } else {
+      expect(await cancelTaskIfActive(active.id, first)).toBe(true);
+    }
+    const cancelled = (await second.getTask(active.id))!;
+    expect(cancelled.runOwner).toBeUndefined();
+    expect(cancelled.runClaimUntil).toBeUndefined();
+    const held = { state: "held", at: new Date(start + 60_000).toISOString() };
+    expect(await cancelledProjectSlot(second, cancelled, start + 10)).toEqual(held);
+    expect(await second.claimProcessTask(claim(next.id, "while-stopping", 10))).toBeUndefined();
+    expect(await second.claimProcessTask(claim(other.id, "other", 10))).toBeDefined();
+    const enqueue = vi.fn(async () => undefined);
+    const exit = new Date(start + 20);
+    const actorExit = new Date(start + (order === "actor-first" ? 15 : 40));
+    const sweep = createSubstrateActorSweep(db, {
+      async cleanup(runId) {
+        await db.substrateActorRun.update({ where: { runId }, data: { state: "released", updatedAt: actorExit } });
+        return new PrismaActorRunStore(db).get(runId);
+      },
+    }, "ci", vi.fn(), async (taskId, runId) => {
+      await enqueueProjectSlot(await second.releaseActorProjectSlot(taskId, runId, actorExit), enqueue);
+    });
+    if (order === "actor-first") {
+      await sweep(new AbortController().signal);
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(await cancelledProjectSlot(second, cancelled, actorExit.getTime())).toEqual(held);
+    }
+    expect(await second.releaseProjectSlot(active.id, "old-owner", exit)).toBeUndefined();
+    await enqueueProjectSlot(await first.releaseProjectSlot(active.id, owner, exit), enqueue);
+    expect(await first.releaseProjectSlot(active.id, owner, exit)).toBeUndefined();
+    const stopped = (await second.getTask(active.id))!;
+    if (order === "worker-first") {
+      // Do not spend the wakeup while the reaper still owns the Actor.
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(await cancelledProjectSlot(second, stopped, exit.getTime())).toEqual(held);
+      expect((await second.getTask(next.id))?.processAfter).toBe(new Date(start + 30_010).toISOString());
+      const incoming = await first.createTask(createReviewInput({ dedupeSuffix: "during-cleanup" }));
+      expect(await first.claimProcessTask(claim(incoming.id, "during-cleanup", 25))).toBeUndefined();
+      expect(await cancelTaskIfActive(incoming.id, first)).toBe(true);
+      await sweep(new AbortController().signal);
+    }
+    const releasedAt = order === "worker-first" ? actorExit : exit;
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledWith(next.id, { delayMs: 1, projectSlotHandoff: true });
+    expect((await second.getTask(next.id))?.processAfter).toBe(releasedAt.toISOString());
+    expect(await cancelledProjectSlot(second, stopped, releasedAt.getTime())).toEqual({ state: "released", at: releasedAt.toISOString() });
+    const due = releasedAt.getTime() - start;
+    const claims = await Promise.all([first.claimProcessTask(claim(next.id, "one", due)),
+      second.claimProcessTask(claim(next.id, "duplicate", due))]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    if (native) {
+      const later = await first.createTask(createReviewInput({ dedupeSuffix: "later" }));
+      expect(await first.claimProcessTask(claim(later.id, "later-waiter", due + 1))).toBeUndefined();
+      expect(await second.releaseActorProjectSlot(active.id, active.id, new Date(start + due + 2))).toBeUndefined();
+    }
+    expect((await first.getTask(active.id))?.status).toBe("CANCELLED");
+  });
+
   it.each([false, true])("serializes project admission across workers and changes only an unclaimed route (native=%s)", async native => {
     const first = new PrismaTaskStore(await freshPrismaClient());
     const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
@@ -3401,18 +3517,26 @@ describePrisma("private review view questions", () => {
     const active = (await submitFollowUp(first.questionId))!;
     expect(await submitFollowUp(active.questionId)).toBeUndefined();
     const activeRun = randomUUID();
-    expect(await native.claim(active.taskId, "active-owner", expiresAt, activeRun)).toBe(true);
+    const capacity = { limit: 1, excludedTriggers: [], attempts: 1, retryAt: expiresAt.toISOString() };
+    expect(await native.claim(active.taskId, "active-owner", expiresAt, activeRun, capacity)).toBe(true);
+    await runs.reserve({ actor: { atespace: "ci", name: "active-question" }, runId: activeRun, taskId: active.taskId,
+      targetSha: headSha, planHash: "test", templateVersion: "test", actorTemplate: { atespace: "ci", name: "question-template" } });
+    await runs.compareAndSet(activeRun, 0, { state: "running", actorUid: randomUUID() });
     expect(await cancel(peer, active.questionId)).toBe(false);
     expect(await native.live(active.taskId, "active-owner", activeRun, headSha)).toBe(true);
     expect(await cancel(viewer, active.questionId)).toBe(true);
     expect(await native.live(active.taskId, "active-owner", activeRun, headSha)).toBe(false);
     expect(await native.settle(active.taskId, "active-owner")).toBeUndefined();
-    expect((await store.getTask(active.taskId))?.status).toBe("CANCELLED");
+    const cancelledQuestion = (await store.getTask(active.taskId))!;
+    expect(cancelledQuestion.status).toBe("CANCELLED");
+    expect(await cancelledProjectSlot(store, cancelledQuestion)).toBeUndefined();
     expect(await questions.listForOwner(viewer)).toContainEqual(expect.objectContaining({
       id: active.questionId, canFollowUp: true, status: "CANCELLED", answer: null,
       selection: expect.objectContaining({ replyToQuestionId: first.questionId }),
     }));
     const guided = (await submitFollowUp(active.questionId))!;
+    expect(await native.claim(guided.taskId, "blocked", expiresAt, randomUUID(), capacity)).toBe("deferred");
+    await runs.compareAndSet(activeRun, 1, { state: "released" });
     expect(await cancel(viewer, guided.questionId)).toBe(true);
     expect(await native.claim(guided.taskId, "late", expiresAt, randomUUID())).toBe(false);
     {
@@ -3436,7 +3560,7 @@ describePrisma("private review view questions", () => {
       expect(await storedImages()).toBeNull();
     }
     const other = (await submit(randomUUID()))!;
-    expect(await native.claim(other.taskId, "other", expiresAt, randomUUID())).toBe(true);
+    expect(await native.claim(other.taskId, "other", expiresAt, randomUUID(), capacity)).toBe(true);
     expect(await native.fail(other.taskId, "wrong")).toBe(false);
     expect(await native.fail(other.taskId, "other")).toBe(true);
     expect((await store.getTask(other.taskId))?.status).toBe("FAILED");

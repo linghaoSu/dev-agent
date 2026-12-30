@@ -3,7 +3,7 @@ import { addonLoginMethods, CodingAgentAddons } from "../../coding-agent-addons.
 import { CredentialQuotaInfo } from "./CredentialQuotaInfo.tsx";
 import { KeyRound, MoreHorizontal, Plus } from "lucide-react";
 import { reportIssueUrl } from "../../task-diagnostics.ts";
-import { useCallback, useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction, type SyntheticEvent } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type Dispatch, type Ref, type SetStateAction, type SyntheticEvent } from "react";
 import { InlineNotice } from "../ui/inline-notice.tsx";
 import { GuideButton, useGuide } from "../onboarding/Guide.tsx";
 import { AuthorizationGuide, FormGuide, PersonalGuide, RowGuide, suggestedCredential } from "../onboarding/CredentialGuide.tsx";
@@ -502,10 +502,12 @@ function formatCredentialDate(iso: string): string {
 export function MyCredentialsSection({
   canWrite = true,
   gitlabUsername,
+  focusCredentialId,
   onUnauthorized,
 }: {
   canWrite?: boolean;
   gitlabUsername?: string;
+  focusCredentialId?: string;
   /**
    * Hands an expired session back to `App.handleUnauthorized`, which is what
    * returns the whole console to the login screen. Without it this section
@@ -518,6 +520,7 @@ export function MyCredentialsSection({
   const guide = useGuide();
   const addons = useContext(CodingAgentAddons);
   const [focusedCredential, setFocusedCredential] = useState<string>();
+  const requestedRow = useRef<HTMLDivElement>(null);
   const [listState, setListState] = useState<"loading" | "error" | "loaded">("loading");
   const [listError, setListError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -559,6 +562,16 @@ export function MyCredentialsSection({
     try {
       const rows = await fetchMyCredentials();
       setCredentials(rows);
+      // Refreshing the page loses the dialog. A resume click must still refer to the same attempt.
+      setRowNotice((current) => {
+        const notices = { ...current };
+        for (const { id, resumeLoginId } of rows) {
+          if (resumeLoginId && !notices[id]) {
+            notices[id] = { tone: "ok", text: "点「继续原登录」返回终端或查看验证结果。", pausedSessionId: resumeLoginId };
+          }
+        }
+        return notices;
+      });
       setListState("loaded");
       setListError(null);
       setSessionExpired(false);
@@ -579,6 +592,12 @@ export function MyCredentialsSection({
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  // A project link targets only its original credential. The guide may suggest
+  // alternatives, but a removed binding must never focus a different account.
+  useEffect(() => {
+    if (listState === "loaded" && focusCredentialId) requestedRow.current?.focus();
+  }, [listState, focusCredentialId]);
 
   const closeDialog = useCallback(() => {
     setDialog(credentialDialogReset);
@@ -911,6 +930,7 @@ export function MyCredentialsSection({
           <CredentialRow
             canWrite={canWrite}
             credential={row}
+            focusRef={!guide && row.id === focusCredentialId ? requestedRow : undefined}
             guideNew={guidedRow === row ? openDialog : undefined}
             detail={probeDetail[row.id]}
             key={row.id}
@@ -1002,6 +1022,7 @@ export function MyCredentialsSection({
 export function CredentialRow({
   canWrite = true,
   credential,
+  focusRef,
   guideNew,
   detail,
   loggingIn = false,
@@ -1017,6 +1038,7 @@ export function CredentialRow({
 }: {
   canWrite?: boolean;
   credential: CredentialView;
+  focusRef?: Ref<HTMLDivElement>;
   guideNew?: () => void;
   detail?: string;
   loggingIn?: boolean;
@@ -1116,6 +1138,8 @@ export function CredentialRow({
   return (
     <div
       className={`cred-row${status.tone === "off" ? " off" : ""}`}
+      ref={focusRef}
+      tabIndex={focusRef ? -1 : undefined}
       data-testid={`cred-row-${credential.id}`}
     >
       {guideNew && <RowGuide row={credential} primary={primaryAction} open={guideNew} />}

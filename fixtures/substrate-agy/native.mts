@@ -1,7 +1,7 @@
 // Real Kind control, gVisor, PostgreSQL, supervisor, adapter and packaged CLI.
 // Google endpoints, Actor JWT issuer and HTTPS egress relay are isolated test doubles.
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { Agent, request } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,7 +11,9 @@ import { PrismaTaskStore } from "../../apps/server/src/prisma-store.ts";
 import { PrismaActorRunStore } from "../../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { SubstrateActorService } from "../../apps/server/src/runtime/substrate/actor-service.ts";
 import { registerSubstrateAgyOAuth } from "../../apps/server/src/runtime/substrate/agy-oauth-intake.ts";
-import { SubstrateReviewReceipts } from "../../apps/server/src/runtime/substrate/review-receipt.ts";
+import { registerSubstrateReviewIntake } from "../../apps/server/src/runtime/substrate/review-intake.ts";
+import { SubstrateReviewReceipts, type SubstrateReviewDiscovery } from "../../apps/server/src/runtime/substrate/review-receipt.ts";
+import { signManagerBody } from "../../docker/substrate-review/manager-result.mjs";
 import { SubstrateControlClient } from "../../packages/runner/src/substrate/control.ts";
 import { signedReviewActor } from "../../tests/helpers/signed-substrate-actor.ts";
 
@@ -86,14 +88,27 @@ async function exercise() {
     assert.deepEqual((await control.getActorEgressPolicy(run.actor, signal))?.rules, []);
     const actor = live.metadata;
     const { headers, verify } = await signedReviewActor(actor);
+    registerSubstrateReviewIntake(server, receipts, verify);
     registerSubstrateAgyOAuth(server, { project, store, verify, receipts,
       config: { credentialsRoot, codingAgentAddons: [{ id: agent, image, displayName: "AGY", login: ["interactive"] }] } });
     const url = "/internal/substrate/claude/agy/auth";
     assert.equal((await server.inject({ url })).statusCode, 401);
     const claim = () => server.inject({ url, headers });
     assert.equal((await claim()).statusCode, 403, "a reservation without the manager must not release the login");
+    const discover = () => server.inject({ url: "/internal/substrate/run/input", headers });
+    const discovery = await discover();
+    assert.equal(discovery.statusCode, 200);
+    const input = discovery.json<SubstrateReviewDiscovery>();
+    assert.equal(input.runId, taskId);
+    assert.equal(input.actorUid, actor.uid);
+    assert.equal(input.targetSha, sha);
+    assert.equal(input.issueIid, task.issue!.iid);
+    assert.equal(input.outputKind, "issue-plan");
+    const runPath = "/internal/substrate/runs/" + input.runId;
     const manager = generateKeyPairSync("ed25519");
-    assert.equal(await receipts.bindManagerKey(taskId, actor, manager.publicKey.export({ format: "jwk" }).x!), "accepted");
+    const bound = await server.inject({ method: "PUT", url: runPath + "/manager-key", headers,
+      payload: { publicKey: manager.publicKey.export({ format: "jwk" }).x } });
+    assert.equal(bound.statusCode, 204);
 
     type State = { uid: string; sha: string; state: string; stage?: string; answer?: string };
     function call(path: string, body?: string): Promise<State | undefined> {
@@ -135,22 +150,30 @@ async function exercise() {
     const completed = await waitFor("completed");
     assert.ok(completed.answer);
     assert.equal(completed.answer, expected);
-    const result = { targetSha: sha, status: "planned", markdown: completed.answer } as const;
-    const rawBody = Buffer.from(JSON.stringify(result));
-    const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${taskId}\n${actor.uid}\n`);
-    const signature = sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
-      manager.privateKey).toString("base64url");
-    assert.equal(await receipts.recordResult(taskId, actor, result, { rawBody, signature }), "accepted");
-    // The CLI results above must match byte for byte. The receipt stores trimmed Markdown.
-    assert.deepEqual(await receipts.result(taskId, taskId), { ...result, markdown: completed.answer.trim() });
-    assert.equal((await claim()).statusCode, 403, "a signed receipt closes the login claim");
-    await store.updateTask(taskId, { status: "COMPLETED" });
-    assert.equal((await claim()).statusCode, 403);
+    // The CLI results above must match byte for byte. The Manager signs trimmed Markdown.
+    const result = { targetSha: input.targetSha, status: "planned", markdown: completed.answer.trim() };
+    const deliver = async (markdown: string) => {
+      const payload = JSON.stringify({ ...result, markdown });
+      const signature = signManagerBody(manager.privateKey, input, "result", payload);
+      return (await server.inject({ method: "PUT", url: runPath + "/result", payload,
+        headers: { ...headers, "x-dev-agent-manager-signature": signature } })).statusCode;
+    };
+    const accepted = await deliver(result.markdown);
+    assert.equal(accepted, 204);
+    const replay = await deliver(result.markdown);
+    assert.equal(replay, 204);
+    const conflict = await deliver("# Different plan");
+    assert.equal(conflict, 409);
+    assert.deepEqual(await receipts.result(taskId, input.runId), result);
+    assert.equal((await discover()).statusCode, 404);
+    const closedClaimStatus = (await claim()).statusCode;
+    assert.equal(closedClaimStatus, 403, "a signed receipt closes the login claim");
     return { source: process.env.GITHUB_SHA, image, sha, actorUid: actor.uid, workerUid: live.status.workerAssignment.workerPodUid,
       docker: "packaged AGY login, check, read_file and read-only Issue plan",
       substrate: "gVisor, mTLS router, authenticated claim, packaged AGY read_file and read-only Issue plan as uid 1000",
-      synthetic: ["Google OAuth and model endpoints", "Actor JWT issuer", "HTTPS egress relay", "manager signer"],
-      identicalResult: true, signedReceipt: result.status, closedClaimStatus: 403 };
+      synthetic: ["Google OAuth and model endpoints", "Actor JWT issuer", "HTTPS egress relay", "manager process and key"],
+      identicalResult: true, signedReceipt: result.status, closedClaimStatus,
+      intake: { input: discovery.statusCode, managerKey: bound.statusCode, accepted, replay, conflict } };
   } finally {
     const deadline = AbortSignal.timeout(45_000);
     const run = await service.cleanup(taskId, deadline);

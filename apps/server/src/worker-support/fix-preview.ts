@@ -248,6 +248,8 @@ export async function verifyFixPreview(client: FixPreviewClient, input: PreviewI
 
   try {
     let changed = false;
+    let earlyProbeAvailable = browser;
+    let regularPollAt: number | undefined;
     for (;;) {
       const mr = await readHead();
       if (mr && !changed) {
@@ -301,7 +303,18 @@ export async function verifyFixPreview(client: FixPreviewClient, input: PreviewI
         const reason = attempt.evidence.reason ?? "build_pending";
         throw new PreviewError(failures[reason], reason, reason === "version_mismatch" ? "page" : "prepare");
       }
-      await delay(10_000, undefined, { signal });
+      let waitMs = 10_000;
+      // Probe once shortly after the first browser 202. Charge the extra
+      // request and its wait to the original interval if still pending.
+      if (mr && earlyProbeAvailable) {
+        earlyProbeAvailable = false;
+        regularPollAt = performance.now() + waitMs;
+        waitMs = 2_000;
+      } else if (regularPollAt !== undefined) {
+        waitMs = Math.max(0, Math.ceil(regularPollAt - performance.now()));
+        regularPollAt = undefined;
+      }
+      await delay(waitMs, undefined, { signal });
     }
   } catch (error) {
     parent.throwIfAborted();

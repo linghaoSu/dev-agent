@@ -81,7 +81,7 @@ class FakeLoginProcess {
 }
 
 async function createHarness(
-  options: { oauth?: boolean; managers?: string[]; credentialsRootHost?: string | undefined } = {},
+  options: { oauth?: boolean; managers?: string[]; credentialsRootHost?: string | undefined; checkAuth?: () => Promise<number> } = {},
 ) {
   terminations = 0;
   const startInteractiveLogin = vi.fn(() => new FakeLoginProcess() as never);
@@ -126,7 +126,7 @@ async function createHarness(
     config,
     store,
     queue,
-    runner: { startInteractiveLogin } as unknown as DockerAgentRunner,
+    runner: { startInteractiveLogin, checkAuth: options.checkAuth } as unknown as DockerAgentRunner,
     sessions: { setAuthorizationValidator: vi.fn() } as unknown as SessionManager,
   });
   return {
@@ -189,9 +189,10 @@ async function connectAndAwaitClose(url: string, cookie: string): Promise<{ code
 }
 
 describe("POST /api/credentials/:id/interactive-login", () => {
-  it("starts a session for the owner and answers with the ws path", async () => {
+  it("keeps the owner's login discoverable through verification and removes the resume id after completion", async () => {
     vi.stubGlobal("fetch", gitlabFetcher(OWNER));
-    const harness = await createHarness();
+    const checkAuth = vi.fn(async () => 0);
+    const harness = await createHarness({ checkAuth });
     try {
       const credential = await seedCredential(harness);
       const cookie = await signIn(harness.app);
@@ -211,6 +212,9 @@ describe("POST /api/credentials/:id/interactive-login", () => {
       });
       expect(harness.startInteractiveLogin).toHaveBeenCalledTimes(1);
 
+      const listed = async () => (await harness.app.inject({ url: "/api/credentials", headers: HEADERS(cookie) })).json().credentials;
+      expect(await listed()).toMatchObject([{ id: credential.id, resumeLoginId: response.json().sessionId }]);
+
       // A previous dialog may close after the new attempt started.
       const stale = await harness.app.inject({
         method: "DELETE",
@@ -224,12 +228,27 @@ describe("POST /api/credentials/:id/interactive-login", () => {
         headers: HEADERS(cookie),
       });
       expect(read.json()).toMatchObject({ session: { credentialId: credential.id, status: "running", sessionId: response.json().sessionId } });
+      // Inspect both endpoints from inside the probe so the original login is still verifying.
+      let pending: unknown;
+      checkAuth.mockImplementationOnce(async () => {
+        const current = await harness.app.inject({ url: `/api/credentials/${credential.id}/interactive-login`, headers: HEADERS(cookie) });
+        pending = { session: current.json().session, credentials: await listed() };
+        return 0;
+      });
       const stopped = await harness.app.inject({
         method: "DELETE",
         url: `/api/credentials/${credential.id}/interactive-login?sessionId=${response.json().sessionId}`,
         headers: HEADERS(cookie),
       });
       expect(stopped.statusCode).toBe(204);
+      expect(pending).toMatchObject({
+        session: { status: "verifying", sessionId: response.json().sessionId },
+        credentials: [{ id: credential.id, resumeLoginId: response.json().sessionId }],
+      });
+      expect(checkAuth).toHaveBeenCalledTimes(1);
+      expect((await listed())[0]).not.toHaveProperty("resumeLoginId");
+      const completed = await harness.app.inject({ url: `/api/credentials/${credential.id}/interactive-login`, headers: HEADERS(cookie) });
+      expect(completed.json().session).toMatchObject({ status: "closed", sessionId: response.json().sessionId, verified: { ok: true } });
     } finally {
       await harness.close();
     }

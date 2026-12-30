@@ -139,6 +139,7 @@ export interface CredentialView {
   /** `disabledReason` rendered for operators; the console must not print the raw enum. */
   disabledReasonText?: string;
   interactiveLoginBlocked?: boolean;
+  resumeLoginId?: string;
   /** Migration-produced row that cannot verify itself; the console must disable its 验证 button. */
   readOnlyMigrated?: boolean;
   /**
@@ -269,7 +270,10 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
           store.listCredentialBindingsByCredential(row.id).then((items) => items.length),
           enrichCodexQuotaPlanType(row, config, store),
         ]);
-        return { ...currentView(row, bindingCount), ...(quota ? { quota } : {}) };
+        // A refresh can race either socket disconnect or the final credential probe.
+        const login = hasWriteScope(user) ? deps.interactiveLogin?.get(row.id, user.id) : undefined;
+        return { ...currentView(row, bindingCount), ...(quota ? { quota } : {}),
+          ...(login?.status === "running" || login?.status === "verifying" ? { resumeLoginId: login.sessionId } : {}) };
       }));
       return { credentials };
     }));

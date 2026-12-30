@@ -5,6 +5,7 @@ import { buildPlanArchiveUrl } from "./plan-archive.ts";
 import { readTaskPlanEffect, taskExecutionEvidence, verifiedExecutionBackend } from "../task-execution-evidence.ts";
 import { usageTaskRef } from "../model-request.ts";
 import { estimateQueueWait } from "../queue-wait.ts";
+import { cancelledProjectSlot } from "../project-capacity.ts";
 // Console task detail: the task with its logs, usage, subagent threads and
 // browser artifacts, plus the on-demand sub-resources (a skill's SKILL.md, a
 // prompt block, the rebuilt prompt segments, a browser artifact file, the
@@ -98,6 +99,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       : (docker || sessions.acceptsSubstrateSession?.(task)) && await matchesTaskSessionLifecycle(store, task, docker));
     const visible = taskForOperatorApi(task, taskApiOptions());
     const readOnlyPlan = isAgyIssuePlan(task) ? await store.getIssuePlanArtifactForTask(taskId) : undefined;
+    const projectSlot = await cancelledProjectSlot(store, task);
     const waiting = visible.waitingReason === "project_capacity" || visible.waitingReason === "substrate_worker_ready";
     // The cancellation route checks again on submission. Reuse the Developer
     // check for an owned terminal and never let a statistics outage block detail.
@@ -108,6 +110,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     } : undefined;
     return {
       ...(queueWait && { queueWait }),
+      ...(projectSlot && { projectSlot }),
       ...(readOnlyPlan && { readOnlyPlan: {
         id: readOnlyPlan.id,
         archiveUrl: buildPlanArchiveUrl(config.publicBaseUrl, readOnlyPlan.id),

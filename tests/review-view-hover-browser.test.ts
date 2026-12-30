@@ -577,10 +577,27 @@ if (location.pathname === "/reviews/signed-out") {
   if (visibility?.value !== "private") throw new Error("new conversation should be private");
   visibility.value = "review";
   visibility.dispatchEvent(new Event("change", { bubbles: true }));
+  const listPath = "/api/review-views/regenerate-source/questions";
+  const showsStatus = text => chat()?.querySelector(".rv-question-status")?.textContent === text &&
+    chat().querySelector(".rv-chat-heading small")?.textContent === "当前 PR · " + text;
+  let waitingReason = "project_capacity";
+  window.fetch = async (url, options) => {
+    const response = await sendFetch(url, options);
+    if (url !== listPath || options?.method === "POST") return response;
+    const page = await response.json();
+    for (const row of page.questions) Object.assign(row, { status: "PENDING", waitingReason });
+    return Response.json(page);
+  };
   await askNative("Check this review");
+  await wait(() => showsStatus("等待项目并发名额"), "capacity wait was not visible in the heading and answer");
+  waitingReason = undefined;
+  window.dispatchEvent(new Event("online"));
+  await wait(() => showsStatus("等待处理"), "ordinary wait was mistaken for a running answer or capacity wait");
+  window.fetch = sendFetch;
+  window.dispatchEvent(new Event("online"));
+  await wait(() => showsStatus("正在回答"), "project wait survived the worker claim");
   await wait(() => nativeInput().form.textContent.includes("引导会先停止"), "steer was not offered");
   if (document.querySelector(".rv-private-images")) throw new Error("private image reused");
-  const listPath = "/api/review-views/regenerate-source/questions";
   let settleStop;
   window.fetch = (url, options) => url === listPath + "/initial/cancel"
     ? new Promise(resolve => { settleStop = resolve; }) : sendFetch(url, options);
