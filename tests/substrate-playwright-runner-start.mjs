@@ -47,9 +47,8 @@ const capability = "/run/ci-agent-browser-command/ready.json";
 const taskId = "start-contract";
 // Count status launches inside this disposable image, then exec the unmodified CLI.
 const cli = "/usr/local/bin/ci-agent-playwright";
-const counter = "/tmp/status-starts";
+const counter = "/run/ci-agent-control/status-starts";
 writeFileSync(counter, "", { flag: "wx", mode: 0o600 });
-chownSync(counter, 1000, 1000);
 renameSync(cli, cli + ".mjs");
 writeFileSync(cli, `#!/bin/sh
 set -e
