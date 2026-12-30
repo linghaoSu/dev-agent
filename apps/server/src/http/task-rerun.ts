@@ -179,11 +179,14 @@ interface RerunDeps extends NativeReviewRerunDeps {
 
 async function acceptedRerun(input: RerunDeps, task: Task, created: boolean): Promise<TaskRerunResult> {
   const status = task.status === "RUNNING" ? "running" : "queued";
-  await input.store.createAuditEvent({
-    actor: input.actor, action: "rerun", source: "console", result: status,
-    taskId: task.id, projectId: task.project.id, mergeRequestIid: task.mergeRequest?.iid, issueIid: task.issue?.iid,
-    detail: `Re-triggered from task ${input.sourceTask.id}`,
-  }).catch(() => console.warn("Could not record rerun requester", { taskId: task.id }));
+  // A new no-plan rerun already recorded its operator in the mandatory audit below.
+  if (!created || !isNoPlanTask(task)) {
+    await input.store.createAuditEvent({
+      actor: input.actor, action: "rerun", source: "console", result: status,
+      taskId: task.id, projectId: task.project.id, mergeRequestIid: task.mergeRequest?.iid, issueIid: task.issue?.iid,
+      detail: `Re-triggered from task ${input.sourceTask.id}`,
+    }).catch(() => console.warn("Could not record rerun requester", { taskId: task.id }));
+  }
   if (created) await enqueueWithQueuedStatusNote(task.id, input.queue, input.store, input.statusReporter);
   return { statusCode: 200, body: { status, taskId: task.id, deduped: !created } };
 }

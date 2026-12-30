@@ -533,7 +533,9 @@ describe("operator review rerun API", () => {
       approvalActor: currentActor,
     });
     expect(order).toEqual(["audit", "enqueue"]);
-    await expect(store.listAuditEvents({ taskId: task?.id })).resolves.toEqual([
+    const events = await store.listAuditEvents({ taskId: task!.id });
+    expect(taskRequesterGitLabUserIds(task!, events)).toEqual([8]);
+    expect(events).toEqual([
       expect.objectContaining({
         actor: currentActor,
         action: "fix_approve",
