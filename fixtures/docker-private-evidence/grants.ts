@@ -14,18 +14,16 @@ import { verifyStatelessQuestions } from "./stateless.ts";
 import { verifySocketQuestion } from "./socket-proof.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
-export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>, imageId: string) {
-  const scope = await database.create();
-  const { projectId, iid, position } = scope.selection;
+export function questionGitLab(database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>) {
+  const { projectId, iid, position } = database.selection;
   const refs = { head_sha: position.headSha, base_sha: position.baseSha, start_sha: position.startSha };
   const version = {
     id: 8, merge_request_id: 9, state: "collected",
     head_commit_sha: refs.head_sha, base_commit_sha: refs.base_sha, start_commit_sha: refs.start_sha,
   };
-  let mrHead = refs.head_sha;
-  const gitlab = {
+  return {
     getProject: async () => ({ id: projectId, path_with_namespace: database.project.pathWithNamespace }),
-    getMergeRequest: async () => ({ id: 9, iid, project_id: projectId, sha: mrHead, state: "opened", diff_refs: refs,
+    getMergeRequest: async () => ({ id: 9, iid, project_id: projectId, sha: refs.head_sha, state: "opened", diff_refs: refs,
       source_branch: database.mergeRequest.sourceBranch, target_branch: database.mergeRequest.targetBranch }),
     listMergeRequestDiffVersions: async () => [version],
     getMergeRequestDiffVersion: async () => ({ ...version, diffs: [{
@@ -34,6 +32,13 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
       old_path: "other.ts", new_path: "other.ts", diff: "@@ -1 +1 @@\n-old\n+unrelatedFileChange",
     }] }),
   };
+}
+
+export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>, imageId: string) {
+  const scope = await database.create();
+  const original = questionGitLab(database);
+  let mrHead = database.selection.position.headSha;
+  const gitlab = { ...original, getMergeRequest: async () => ({ ...await original.getMergeRequest(), sha: mrHead }) };
   let userId = scope.gitlabUserId;
   let role = 30;
   const access = {
@@ -94,7 +99,7 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
   mrHead = "d".repeat(40);
   await assert.rejects(secondary.verifyResponses(scope, identity, live.bearer), /pinned head/);
   await live.revoke();
-  mrHead = refs.head_sha;
+  mrHead = database.selection.position.headSha;
   assert.equal(await secondary.verifyResponses(scope, identity, live.bearer), false);
   assert.equal(await secondary.authorize(scope, identity, signal), null);
   assert.equal(await database.secondary.stage(scope, receipt, "private answer"), true);

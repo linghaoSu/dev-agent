@@ -11,12 +11,18 @@ on:
       - 'fixtures/docker-workspace/session-lifecycle.mts'
       - 'fixtures/docker-workspace/interactive-child.mjs'
   workflow_dispatch:
+    inputs:
+      private-recovery:
+        description: Compare private question recovery in Docker and gVisor
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   admission:
+    if: ${{ !inputs.private-recovery }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     services: &queue-services
@@ -120,6 +126,10 @@ jobs:
       - *pnpm
       - *node
       - *prepare
+      - name: Restore rejected private follow-ups in Docker
+        if: inputs.private-recovery
+        env: *queue-env
+        run: bash fixtures/docker-private-evidence/paired.sh docker
       - name: Prepare independent stores and pinned Substrate v1.1.0
         env: *queue-env
         run: |
@@ -145,9 +155,15 @@ jobs:
           go run ./cmd/ate-setup --kind deploy ate-system
           go run ./cmd/ate-setup --kind deploy demo counter
       - name: Verify admission, cancellation, handoff and replay in both sandboxes
+        if: ${{ !inputs.private-recovery }}
         timeout-minutes: 15
         env: *queue-env
         run: bash fixtures/project-capacity/exercise.sh
+      - name: Restore the same follow-ups in gVisor and verify signed results
+        if: inputs.private-recovery
+        timeout-minutes: 15
+        env: *queue-env
+        run: bash fixtures/docker-private-evidence/paired.sh substrate
       - name: Remove temporary identity, cluster and registry
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate
