@@ -49,7 +49,7 @@ async function main() {
   const requests = commandsOf(process.argv.slice(2)).map(argv => {
     const request = JSON.stringify({ taskId, token, argv });
     if (Buffer.byteLength(request) > 40_960) throw new Error("Browser command is too large");
-    return { name: argv[0], request };
+    return { name: argv[0] ?? "status", request };
   });
   for (const { name, request } of requests) await send(socketPath, ownerUid, name, request);
 }
@@ -72,6 +72,8 @@ async function send(socketPath, ownerUid, name, request) {
   }
   const reply = JSON.parse(chunks.toString("utf8"));
   if (!reply.ok) throw new Error(reply.error);
+  // Only the local CLI knows whether it can expand a batch into ordinary commands.
+  if (name === "status") reply.result.batch = true;
   if (reply.result?.screenshotError) console.warn(reply.result.screenshotError);
   if (name === "text") console.log(reply.result);
   else console.log(JSON.stringify(reply.result ?? {}, null, 2));
