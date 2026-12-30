@@ -55,15 +55,22 @@ async function extract(input) {
   const deadline = performance.now() + input.budgetMs;
   const snapshots = vueHoverSnapshots(input, workspace);
   try {
+    const commits = [];
     const dependencies = [snapshots.head, snapshots.base].map((side, i) => {
       mkdirSync(side.dir);
-      execFileSync("tar", ["-xf", i === 0 ? "/fixture/head.tar" : "/fixture/base.tar", "-C", side.dir]);
+      const archive = i === 0 ? "/fixture/head.tar" : "/fixture/base.tar";
+      // Return the revision Git put in each archive, independently of the host request.
+      commits.push(execFileSync("git", ["get-tar-commit-id"], {
+        input: readFileSync(archive).subarray(0, 1024), encoding: "utf8",
+      }).trim());
+      execFileSync("tar", ["-xf", archive, "-C", side.dir]);
       assert.ok(!existsSync(join(side.dir, "node_modules")));
       return { root: side.dir, cache, registry, deadline, scratchRoot: workspace, files: side.files.map(file => file.path),
         cacheMode: hot ? "offline" : "prepare", ...(!hot && { caFile }) };
     });
-    const descriptors = await Promise.all(dependencies.map(inspectVueWorkspace));
-    const digest = combinedDigest(descriptors.map(row => row.dependencyDigest));
+    // On restore extractVueSnapshots already checks both sides against this digest.
+    const digest = input.preparedCache?.dependencyDigest ??
+      combinedDigest((await Promise.all(dependencies.map(inspectVueWorkspace))).map(row => row.dependencyDigest));
     const output = await extractVueSnapshots(snapshots, {
       dependencies, restoredDigest: input.preparedCache?.dependencyDigest, signal: AbortSignal.timeout(input.budgetMs),
       async extract(request) {
@@ -88,7 +95,7 @@ async function extract(input) {
     assert.equal(output.status, "ready", output.vueFailure);
     assert.ok(output.result.base);
     assert.equal(archives > 0, !hot);
-    return { digest, archives, events, output: { ...output, headSha: input.headSha, baseSha: input.baseSha } };
+    return { digest, archives, events, output: { ...output, headSha: commits[0], baseSha: commits[1] } };
   } finally {
     server?.close();
     server?.closeAllConnections();

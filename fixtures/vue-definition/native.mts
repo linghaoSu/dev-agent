@@ -21,7 +21,8 @@ export async function nativeRunner(image: string) {
     tokenFile: identity + "/token", caFile: identity + "/ca.pem" });
   const template = await control.createActorTemplate({
     metadata: ref("vue-definition"), workerSelector: { matchLabels: { workload: "counter" } },
-    resources: { limits: { cpuMillicores: "1000", memoryBytes: "4294967296" } },
+    // The pinned counter worker has 1 GiB total, including runtime overhead.
+    resources: { limits: { cpuMillicores: "1000", memoryBytes: String(768 * 1024 ** 2) } },
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [{ name: "cache", durableDir: {} }, { name: "identity", systemInfo: { dataSources: [
       { actorMetadata: { items: [{ field: 3, path: "uid" }] } },
@@ -90,7 +91,6 @@ export async function nativeRunner(image: string) {
       }
       const { digest, archives, events, output } = status.receipt;
       Object.assign(record, { dependencyDigest: digest, archives, events, workspaceRemoved: true });
-      if (source) assert.equal(digest, source.digest);
       const parsed = parseSubstrateViewHoverResult(output, input);
       assert.ok(parsed?.status === "ready", "invalid native extractor result");
       return parsed.result;

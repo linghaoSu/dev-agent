@@ -48,7 +48,7 @@ async function dockerRun(task, record, signal) {
   const command = install ? ["node", "/fixture/guest.mjs", "install", task.command[2]] : task.command;
   const start = performance.now();
   try {
-    const { stdout, stderr } = await exec("docker", ["run", "--rm", "--name", task.name, "--network", "none", "--memory", "4g",
+    const { stdout, stderr } = await exec("docker", ["run", "--rm", "--name", task.name, "--network", "none", "--memory", "768m",
       "--cpus", "1", "--user", process.getuid() + ":" + process.getgid(), "--env", "HOME=/tmp",
       ...Object.entries(task.env ?? {}).flatMap(([key, value]) => ["-e", key + "=" + value]),
       ...task.mounts.flatMap(mount => ["-v", mount.source + ":" + mount.destination + (mount.readOnly ? ":ro" : "")]),
