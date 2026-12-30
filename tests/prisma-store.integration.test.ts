@@ -2831,6 +2831,39 @@ describePrisma("Cursor enum removal migration", () => {
 });
 
 describePrisma("process route and lease", () => {
+  it("advances the oldest future capacity retry on normal completion without claiming a slot or changing other delays", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const create = (dedupeSuffix: string) => store.createTask(createReviewInput({ dedupeSuffix }));
+    const active = await create("active");
+    const waiting = await Promise.all(["a", "b", "c", "d"].map(create));
+    waiting.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    const [due, oauth, oldest, later] = waiting.map(row => row.id) as [string, string, string, string];
+    const start = Date.now();
+    const at = (ms: number) => new Date(start + ms).toISOString();
+    const owner = LIMITED_RUN_PREFIX + "owner";
+    const claim = (taskId: string, now: number, retry: number) => store.claimProcessTask({
+      taskId, now: at(now), claimUntil: at(now + 60_000), runOwner: owner, workerPhase: "EXECUTING", substrateReview: false,
+      projectCapacity: { limit: 1, excludedTriggers: [], attempts: 2, retryAt: at(retry) },
+    });
+    expect(await claim(active.id, 0, 30_000)).toBeDefined();
+    for (const row of waiting) expect(await claim(row.id, 1, row.id === due ? 10 : 30_000)).toBeUndefined();
+    // A later OAuth wait replaced the original capacity timer.
+    await store.updateTask(oauth, { processAfter: at(40_000), awaitingActorOauthUserId: 7 });
+    await store.updateTaskIfStatusAndRunOwner(active.id, "RUNNING", owner, {
+      status: "COMPLETED", completedAt: at(20), runOwner: undefined, runClaimUntil: undefined, workerPhase: undefined,
+    });
+    expect(await store.releaseProjectSlot(active.id, owner, new Date(start + 20))).toBe(oldest);
+    expect((await store.getTask(due))?.processAfter).toBe(at(10));
+    expect((await store.getTask(oauth))?.processAfter).toBe(at(40_000));
+    expect((await store.getTask(later))?.processAfter).toBe(at(30_000));
+    expect(await store.getTask(oldest)).toMatchObject({ status: "PENDING", processAfter: at(20),
+      payload: { projectCapacityWait: { retryAt: at(20), attempts: 2 } } });
+    // The existing due delivery can still win. The notified task must count it.
+    expect(await claim(due, 21, 35_000)).toBeDefined();
+    expect(await claim(oldest, 22, 35_000)).toBeUndefined();
+    expect((await store.getTask(oldest))?.processAfter).toBe(at(35_000));
+  });
+
   it.each([false, true])("holds a cancelled worker's slot through exit and wakes exactly one waiter (native=%s)", async native => {
     const db = await freshPrismaClient();
     const first = new PrismaTaskStore(db);
@@ -2864,9 +2897,9 @@ describePrisma("process route and lease", () => {
     expect(await second.claimProcessTask(claim(next.id, "while-stopping", 10))).toBeUndefined();
     expect(await second.claimProcessTask(claim(other.id, "other", 10))).toBeDefined();
     const exit = new Date(start + 20);
-    expect(await second.releaseCancelledProjectSlot(active.id, "old-owner", exit)).toBeUndefined();
-    expect(await first.releaseCancelledProjectSlot(active.id, owner, exit)).toBe(next.id);
-    expect(await first.releaseCancelledProjectSlot(active.id, owner, exit)).toBeUndefined();
+    expect(await second.releaseProjectSlot(active.id, "old-owner", exit)).toBeUndefined();
+    expect(await first.releaseProjectSlot(active.id, owner, exit)).toBe(next.id);
+    expect(await first.releaseProjectSlot(active.id, owner, exit)).toBeUndefined();
     expect((await second.getTask(next.id))?.processAfter).toBe(exit.toISOString());
     const stopped = (await second.getTask(active.id))!;
     const releasedAt = native ? new Date(start + 40) : exit;

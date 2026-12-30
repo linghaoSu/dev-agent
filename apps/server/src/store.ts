@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
 import { publicMrQuestionDedupeSuffix, publicMrQuestionFromTask } from "./review-question/public-task.ts";
 import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, PROJECT_CAPACITY_WAIT_KEY, projectCapacityWaitAttempts, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
-import { isReportFailureStatus } from "./worker-support/report-status.ts";
+import { isReportableStatus, isReportFailureStatus } from "./worker-support/report-status.ts";
 import { taskPromptLanguage } from "./prompt-language.ts";
 import { taskAddonVersion, type AddonVersionPin } from "./addon-pilot.ts";
 
@@ -2855,8 +2855,8 @@ export interface TaskQueueStore {
   checkpointRunnerExecution(input: CheckpointRunnerExecutionInput): Promise<Task | undefined>;
   claimStatusNoteCreation(id: string, reportClaim?: StatusNoteReportClaim): Promise<Task | undefined>;
   claimProcessTask(input: ClaimProcessTaskInput): Promise<Task | undefined>;
-  /** Return one delayed task made eligible by this cancelled execution's exit. */
-  releaseCancelledProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined>;
+  /** Advance one capacity retry after the owning worker finishes. The claim still checks capacity. */
+  releaseProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined>;
   projectSlotActor(taskId: string): Promise<{ releasedAt: Date | null } | undefined>;
   listRecoverableProcessTasks(now: string): Promise<Task[]>;
   /** Every PENDING or RUNNING task, oldest first, whatever its claim (read-only; the startup warning about AX tasks left without AX reads it). */
@@ -3877,14 +3877,17 @@ export class InMemoryStore implements TaskStore {
     return undefined;
   }
 
-  async releaseCancelledProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined> {
+  async releaseProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined> {
     const task = this.tasks.get(taskId);
-    const payload = task?.payload as Record<string, { stoppingOwner?: string; stoppingUntil?: number }> | undefined;
-    const wait = payload?.[PROJECT_CAPACITY_WAIT_KEY];
-    if (task?.status !== "CANCELLED" || wait?.stoppingOwner !== runOwner) return;
-    this.tasks.set(taskId, { ...task, payload: { ...payload, [PROJECT_CAPACITY_WAIT_KEY]: {
-      taskId, stoppingUntil: wait.stoppingUntil, workerSettledAt: now.getTime(),
-    } } });
+    if (!task) return;
+    if (task.status === "CANCELLED") {
+      const payload = task.payload as Record<string, { stoppingOwner?: string; stoppingUntil?: number }> | undefined;
+      const wait = payload?.[PROJECT_CAPACITY_WAIT_KEY];
+      if (wait?.stoppingOwner !== runOwner) return;
+      this.tasks.set(taskId, { ...task, payload: { ...payload, [PROJECT_CAPACITY_WAIT_KEY]: {
+        taskId, stoppingUntil: wait.stoppingUntil, workerSettledAt: now.getTime(),
+      } } });
+    } else if (!isReportableStatus(task.status) || (task.runOwner && task.runOwner !== runOwner)) return;
     const retryAt = now.toISOString();
     const waiting = [...this.tasks.values()].filter(row => row.project.id === task.project.id &&
       projectCapacityWaitAttempts(row) && row.processAfter! > retryAt)

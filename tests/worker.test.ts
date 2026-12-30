@@ -15,6 +15,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { commitsTls, gitHttp } from "../fixtures/docker-issue-plan/gitlab.mts";
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { taskForOperatorApi } from "../apps/server/src/http/operator-api.ts";
+import { projectCapacityDelay } from "../apps/server/src/project-capacity.ts";
 import { registerDockerGeminiReviewGateway } from "../apps/server/src/http/gateway-proxy.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { buildIssueRunnerContextReuse, buildMergeRequestRunnerContextReuse, rerunTask } from "../apps/server/src/http/task-rerun.ts";
@@ -162,6 +163,31 @@ async function checkPlanInboxAfterPush(store: InMemoryStore, task: Task, backend
 }
 
 describe("Worker", () => {
+  it.each([0, 1])("wakes a capacity waiter once on normal exit, even after a duplicate delivery (exit %i)", async exit => {
+    const store = new InMemoryStore();
+    const active = await store.createTask(createStatusInput());
+    const waiting = await store.createTask({ ...createStatusInput(), dedupeSuffix: "waiting" });
+    const retryAt = new Date(Date.now() + 30_000).toISOString();
+    await store.updateTask(waiting.id, projectCapacityDelay(waiting.id, waiting.payload, {
+      limit: 1, attempts: 2, excludedTriggers: [], retryAt,
+    }));
+    const enqueueTask = vi.fn(async () => undefined);
+    const executePrompt = vi.fn(async () => exit);
+    const worker = await createEnforceWorker(store, { ...createConfig(), taskQueueProjectConcurrency: 1 },
+      { executePrompt } as unknown as DockerAgentRunner, undefined, { enqueueTask });
+    const release = vi.spyOn(store, "releaseProjectSlot");
+    await worker.processTask(active.id);
+    await worker.processTask(active.id);
+    expect((await store.getTask(active.id))?.status).toBe(exit ? "FAILED" : "COMPLETED");
+    expect(executePrompt).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(enqueueTask).toHaveBeenCalledWith(waiting.id, { delayMs: 1 });
+    const next = (await store.getTask(waiting.id))!;
+    expect(next.status).toBe("PENDING");
+    expect(Date.parse(next.processAfter!)).toBeLessThanOrEqual(Date.now());
+    expect(taskForOperatorApi(next).waitingReason).toBe("project_capacity");
+  });
+
   it("backs off one project, lets another run and survives cancellation, a lost timer and duplicate deliveries", async () => {
     const store = new InMemoryStore();
     const input = createStatusInput();

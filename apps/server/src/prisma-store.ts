@@ -1896,17 +1896,24 @@ export class PrismaTaskStore implements TaskStore {
     return actor;
   }
 
-  async releaseCancelledProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined> {
+  async releaseProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined> {
     // Advance only the oldest matching project-capacity timer. Keep its attempt
-    // history and any earlier Docker authorization delay intact. A cancelled
-    // waiter or one already being claimed must not stall another release.
+    // history and any earlier Docker authorization delay intact. Due jobs
+    // already have a delivery, so use this wakeup for a remaining future timer.
+    // Normal writeback may have cleared runOwner. Cancellation revokes it
+    // immediately and always requires the matching stopping owner instead.
     const [next] = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-      WITH released AS (
+      WITH stopped AS (
         UPDATE "Task" SET "payloadJson" = jsonb_set("payloadJson" #- '{projectCapacityWait,stoppingOwner}',
           '{projectCapacityWait,workerSettledAt}', to_jsonb(${now.getTime()}::bigint))
         WHERE id = ${taskId} AND status = 'CANCELLED'
           AND "payloadJson"#>>'{projectCapacityWait,stoppingOwner}' = ${runOwner}
         RETURNING "projectId"
+      ), released AS (
+        SELECT "projectId" FROM stopped
+        UNION ALL
+        SELECT "projectId" FROM "Task" WHERE id = ${taskId} AND ("runOwner" IS NULL OR "runOwner" = ${runOwner})
+          AND status::text IN ('COMPLETED', 'COMPLETED_WITH_POLICY_VIOLATION', ${Prisma.join(REPORT_FAILURE_STATUSES)})
       )
       UPDATE "Task" SET "processAfter" = ${now}, "payloadJson" =
         jsonb_set("payloadJson", '{projectCapacityWait,retryAt}', to_jsonb(${now.toISOString()}::text))

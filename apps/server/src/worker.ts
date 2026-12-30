@@ -3609,7 +3609,7 @@ export class Worker {
       const suppress = await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat, finishedTask, runStartedAt);
       if (runOwner.startsWith(LIMITED_RUN_PREFIX) && !unconfirmed) {
         try {
-          const next = await this.store.releaseCancelledProjectSlot(taskId, runOwner, new Date());
+          const next = await this.store.releaseProjectSlot(taskId, runOwner, new Date());
           // A positive delay advances a pending in-memory timer and gives BullMQ
           // a distinct job ID even if the previous delivery has not yet returned.
           if (next && !this.shuttingDown) await this.preparation.enqueueTask?.(next, { delayMs: 1 });

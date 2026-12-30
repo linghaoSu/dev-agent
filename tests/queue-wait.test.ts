@@ -56,14 +56,14 @@ describe("project queue wait", () => {
     expect(await claim(free!.id, "second", 1)).toBeDefined();
     expect(await claim(next!.id, "third", 2)).toBeUndefined();
     if (end === "exit") {
-      expect(await store.releaseCancelledProjectSlot(active!.id, owner, new Date(iso(3)))).toBe(next!.id);
+      expect(await store.releaseProjectSlot(active!.id, owner, new Date(iso(3)))).toBe(next!.id);
       expect(await slot(3)).toEqual({ state: "released", at: iso(3) });
       expect(await claim(next!.id, "early", 3)).toBeDefined();
     } else {
       // The worker was lost. Its original lease ends while the other run is still live.
       expect(await slot(10)).toEqual({ state: "expired", at: iso(10) });
       expect(await claim(next!.id, "recovered", 10)).toBeDefined();
-      await store.releaseCancelledProjectSlot(active!.id, owner, new Date(iso(11)));
+      await store.releaseProjectSlot(active!.id, owner, new Date(iso(11)));
       expect(await slot(11)).toEqual({ state: "expired", at: iso(10) });
     }
   });
