@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { createSubstrateProjectTools } from "../../apps/server/src/runtime/substrate/project-tools.ts";
 import { SubstrateControlClient, type SubstrateMetadata } from "../../packages/runner/src/substrate/control.ts";
 import { verifyToolScenario } from "../project-tools/scenario.mts";
+import { verifyToolWait } from "../project-tools/wait.mts";
 
 const { RUNNER_TEMP, KUBECTL_CONTEXT, KUBECONFIG, GITHUB_ACTIONS, SUBSTRATE_REVISION } = process.env;
 assert.equal(GITHUB_ACTIONS, "true");
@@ -119,7 +120,23 @@ try {
     return { digest: result.digest, baseId: result.baseId.replace(httpsRegistry, registry) };
   };
   process.env.FIXTURE_SECRET = "synthetic";
-  const evidence = await verifyToolScenario(backend, {
+  const deadline = process.env.VERIFY_TOOL_DEADLINE === "true";
+  const evidence = deadline ? await verifyToolWait(backend, {
+    kind: "substrate", cli: process.argv[3], image: registry + "/fixture/go:current",
+    async inspect(name, uid) {
+      const actor = await control.getActor({ atespace: "ate-demo-counter", name }, AbortSignal.timeout(10_000));
+      assert(actor?.metadata.uid === uid && actor.status.state === 2 && actor.status.workerAssignment);
+      const { workerPod, workerPodUid, workerNamespace } = actor.status.workerAssignment;
+      const { stdout } = await promisify(execFile)("kubectl", ["--context", KUBECTL_CONTEXT!, "-n", workerNamespace,
+        "get", "pod", workerPod, "-o", "json"], { timeout: 10_000 });
+      const pod = JSON.parse(stdout);
+      assert.equal(pod.metadata.uid, workerPodUid);
+      const image = pod.spec.containers.find((c: { image: string }) => /\/ateworker-gvisor[:@]/.test(c.image));
+      const worker = pod.status.containerStatuses.find((c: { name: string; ready: boolean }) => c.ready && c.name === image?.name);
+      assert(worker?.imageID);
+      return { workerPodUid, workerImageId: worker.imageID, status: "running" };
+    },
+  }) : await verifyToolScenario(backend, {
     kind: "substrate", cli: process.argv[3], image: registry + "/fixture/go:current", helmImage: registry + "/fixture/helm:current",
     dropNextRootfsTag() { control.dropNextTag = true; },
     installLint: [
@@ -135,8 +152,8 @@ try {
       emit({ event: "source-removed", snapshots: snapshots.length });
     },
   });
-  assert.equal(snapshots.length, 5); // Two lost copies, then the three reusable layers.
-  assert.ok(offline >= 6, "expected offline publication and reuse checks");
+  assert.equal(snapshots.length, deadline ? 1 : 5);
+  assert.ok(offline >= (deadline ? 1 : 6), "expected offline verification");
   await control.confirmRemoval();
   const receipt = { backend: "Substrate", revision: SUBSTRATE_REVISION, sandbox: "gVisor", transport: "router mTLS",
     snapshots, offlineVerifications: offline, actorCount: native.actors.length, allActorsAndTagsRemoved: true, evidence };

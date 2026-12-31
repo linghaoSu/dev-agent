@@ -21,7 +21,7 @@ export function projectToolChannel(endpoint: SessionActorEndpoint, actor: Substr
   const capability = randomBytes(32).toString("base64url");
   const agent = new Agent({ ...endpoint.tls, minVersion: "TLSv1.2", rejectUnauthorized: true, maxSockets: 1, keepAlive: true });
 
-  function call<T>(op: "ready" | "warm" | "verify" | "run", input: object, signal: AbortSignal): Promise<T> {
+  function call<T>(op: "ready" | "warm" | "warm-wait" | "verify" | "run", input: object, signal: AbortSignal): Promise<T> {
     signal.throwIfAborted();
     const packet = JSON.stringify({ actorUid, ...input });
     const size = Buffer.byteLength(packet);
@@ -76,7 +76,10 @@ export function projectToolChannel(endpoint: SessionActorEndpoint, actor: Substr
       }
     },
     async warm(marker: string, script: string, signal: AbortSignal, parentMarker?: string) {
-      const { bytes } = await call<{ bytes: number }>("warm", { marker, script, parentMarker }, signal);
+      type WarmReply = { pending: true } | { pending?: false; bytes: number };
+      let reply = await call<WarmReply>("warm", { marker, script, parentMarker }, signal);
+      while (reply.pending === true) reply = await call<WarmReply>("warm-wait", {}, signal);
+      const { bytes } = reply;
       if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid project tool footprint");
       return bytes;
     },
