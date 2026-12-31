@@ -98,6 +98,11 @@ jobs:
           name: docker-project-tools
           path: ${{ runner.temp }}/docker-project-tools.json
           if-no-files-found: error
+      - name: Check the project tool task, socket and native backend
+        if: inputs.scenario == 'preparation-deadline'
+        run: |
+          pnpm exec tsc --noEmit
+          pnpm exec vitest run tests/project-tool-task.test.ts tests/project-tool-socket.test.ts tests/substrate-project-tools.test.ts
       - if: always()
         run: |
           docker rm -f tool-feed tool-registry || true
