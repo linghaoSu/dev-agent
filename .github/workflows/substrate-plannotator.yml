@@ -125,6 +125,7 @@ jobs:
       - name: Prepare the AGY server and runner dependencies
         if: inputs.scenario == 'agy'
         run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           pnpm install --frozen-lockfile
           pnpm --filter @ci-agent/server prisma:generate
           bash fixtures/substrate-agy/exercise.sh build
@@ -209,3 +210,11 @@ jobs:
           path: ${{ runner.temp }}/agy-native.json
           if-no-files-found: error
           retention-days: 7
+      - name: Verify AGY adapter and failure receipt handling
+        if: "!cancelled() && inputs.scenario == 'agy'"
+        run: |
+          pnpm exec vitest run tests/agy-addon.test.ts tests/substrate-review-intake.test.ts
+          pnpm exec vitest run tests/worker.test.ts -t 'read-only AGY Issue plan|failure stage from Docker and signed Substrate'
+      - name: Type-check AGY failure categories
+        if: "!cancelled() && inputs.scenario == 'agy'"
+        run: pnpm exec tsc --noEmit

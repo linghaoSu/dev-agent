@@ -12,7 +12,8 @@ import { PrismaActorRunStore } from "../../apps/server/src/runtime/substrate/act
 import { SubstrateActorService } from "../../apps/server/src/runtime/substrate/actor-service.ts";
 import { registerSubstrateAgyOAuth } from "../../apps/server/src/runtime/substrate/agy-oauth-intake.ts";
 import { registerSubstrateReviewIntake } from "../../apps/server/src/runtime/substrate/review-intake.ts";
-import { SubstrateReviewReceipts, type SubstrateReviewDiscovery } from "../../apps/server/src/runtime/substrate/review-receipt.ts";
+import { SubstrateReviewReceipts, substrateFailureMessage, type SubstrateReviewDiscovery } from "../../apps/server/src/runtime/substrate/review-receipt.ts";
+import { dockerExitFailure, executionFailure } from "../../apps/server/src/task-execution-evidence.ts";
 import { signManagerBody } from "../../docker/substrate-review/manager-result.mjs";
 import { SubstrateControlClient } from "../../packages/runner/src/substrate/control.ts";
 import { signedReviewActor } from "../../tests/helpers/signed-substrate-actor.ts";
@@ -39,30 +40,27 @@ const store = new PrismaTaskStore(db);
 const runs = new PrismaActorRunStore(db);
 const service = new SubstrateActorService(runs, control);
 const receipts = new SubstrateReviewReceipts(db);
-const server = Fastify();
 const project = { id: 1, pathWithNamespace: "fixture/agy" };
 const agent = "addon-agy";
 const atespace = "ate-demo-counter";
 const template = { atespace, name: "agy-review" };
-const signal = AbortSignal.timeout(180_000);
 
-async function exercise() {
-  const credential = await store.createCredential({ agent, label: "Synthetic AGY", method: "oauth",
-    addonLoginMethod: "interactive", storageDir: "login", ownerGitlabUserId: 1, ownerUsername: "fixture" });
-  const grant = await store.createCredentialBinding({ runnerAgent: agent, credentialId: credential.id,
-    targetKind: "project", targetRef: String(project.id), boundByUserId: 1 });
+async function exercise(credentialId: string, addonBindingId: string, denied: boolean) {
+  const signal = AbortSignal.timeout(180_000);
+  const server = Fastify();
+  const issueIid = denied ? 2 : 1;
   const task = await store.createTask({ agent, trigger: "ISSUE_ASSIGNED_PLAN", project, headSha: sha,
-    issue: { iid: 1, title: "Fix sum.js" }, command: { kind: "issue-plan", agent },
+    issue: { iid: issueIid, title: "Fix sum.js" }, command: { kind: "issue-plan", agent },
     payload: { runnerSubstrateReview: true, substrateIssueBranch: "main", providerRequest: { agent },
       providerResolved: { actual: "custom", gateway: "agy-native-oauth", model: "agy-default",
-        credentialId: credential.id, addonBindingId: grant.id } } });
+        credentialId, addonBindingId } } });
   const taskId = task.id;
   await store.updateTask(taskId, { status: "RUNNING", runOwner: "fixture", runClaimUntil: new Date(Date.now() + 240_000).toISOString() });
   assert.ok(await receipts.stageInput(taskId, "fixture", taskId, {
-    targetSha: sha, baseSha: sha, targetBranch: "main", outputKind: "issue-plan", issueIid: 1,
+    targetSha: sha, baseSha: sha, targetBranch: "main", outputKind: "issue-plan", issueIid,
     prompt: "Plan how to fix sum.js without making changes.",
     repositoryUrl: "https://git.example.test/fixture/agy.git" }));
-  await control.createActorTemplate({
+  if (!denied) await control.createActorTemplate({
     metadata: template, workerSelector: { matchLabels: { workload: "counter" } },
     resources: { limits: { cpuMillicores: "1000", memoryBytes: "805306368" } },
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
@@ -104,13 +102,11 @@ async function exercise() {
     assert.equal(input.targetSha, sha);
     assert.equal(input.issueIid, task.issue!.iid);
     assert.equal(input.outputKind, "issue-plan");
+    assert.equal(input.supportsAgyPlanFailure, true);
     const runPath = "/internal/substrate/runs/" + input.runId;
-    const manager = generateKeyPairSync("ed25519");
-    const bound = await server.inject({ method: "PUT", url: runPath + "/manager-key", headers,
-      payload: { publicKey: manager.publicKey.export({ format: "jwk" }).x } });
-    assert.equal(bound.statusCode, 204);
 
     type State = { uid: string; sha: string; state: string; stage?: string; answer?: string;
+      managerKey?: string; failure?: { payload: string; signature: string };
       usage?: { input_tokens: number; cached_input_tokens: number; output_tokens: number } };
     function call(path: string, body?: string): Promise<State | undefined> {
       return new Promise((resolve, reject) => {
@@ -142,13 +138,41 @@ async function exercise() {
       }
     }
     await waitFor("ready");
-    await call("/start", "{}");
-    await waitFor("claim");
+    await call("/start", denied ? discovery.body : "{}");
+    const manager = generateKeyPairSync("ed25519");
+    const publicKey = denied ? (await waitFor("claim")).managerKey : manager.publicKey.export({ format: "jwk" }).x;
+    const bound = await server.inject({ method: "PUT", url: runPath + "/manager-key", headers, payload: { publicKey } });
+    assert.equal(bound.statusCode, 204);
+    if (!denied) await waitFor("claim");
     const response = await claim();
     assert.equal(response.statusCode, 200);
     assert.equal(response.headers["cache-control"], "no-store");
     await call("/claim", response.body);
     const completed = await waitFor("completed");
+    if (denied) {
+      assert.ok(completed.failure);
+      const { payload, signature } = completed.failure;
+      const deliver = async (body: string) => (await server.inject({ method: "PUT", url: runPath + "/result", payload: body,
+        headers: { ...headers, "x-dev-agent-manager-signature": signature } })).statusCode;
+      const tampered = await deliver(JSON.stringify({ ...JSON.parse(payload), exitCode: 2 }));
+      assert.equal(tampered, 403);
+      const accepted = await deliver(payload);
+      assert.equal(accepted, 204);
+      const replay = await deliver(payload);
+      assert.equal(replay, 204);
+      const stored = await receipts.result(taskId, input.runId);
+      assert.ok(stored?.status === "failed" && stored.stage && !stored.activity);
+      const docker = dockerExitFailure(expected.exitCode, [JSON.stringify(expected.failed)], undefined, true);
+      const substrate = executionFailure(stored.stage, stored.exitCode);
+      assert.deepEqual(substrate, docker);
+      assert.ok(["agy-cli-exit", "agy-no-plan", "agy-oauth-rejected"].includes(docker.category));
+      const closedClaimStatus = (await claim()).statusCode;
+      assert.equal(closedClaimStatus, 403);
+      return { docker, substrate, message: substrateFailureMessage(stored), actorUid: actor.uid,
+        workerUid: live.status.workerAssignment.workerPodUid, manager: "packaged Manager in gVisor",
+        synthetic: "Google denial after credential delivery", signedReceipt: stored.status,
+        intake: { grant: response.statusCode, tampered, accepted, replay, closedClaimStatus } };
+    }
     assert.ok(completed.answer);
     assert.equal(completed.answer, expected.result);
     assert.ok(completed.usage);
@@ -179,6 +203,7 @@ async function exercise() {
       identicalResult: true, usage: completed.usage, signedReceipt: result.status, closedClaimStatus,
       intake: { input: discovery.statusCode, managerKey: bound.statusCode, accepted, replay, conflict } };
   } finally {
+    await server.close();
     const deadline = AbortSignal.timeout(45_000);
     const run = await service.cleanup(taskId, deadline);
     if (run) {
@@ -190,12 +215,17 @@ async function exercise() {
 }
 
 try {
-  const result = { ...await exercise(), actorRemoved: true, lease: "released" };
+  const credential = await store.createCredential({ agent, label: "Synthetic AGY", method: "oauth",
+    addonLoginMethod: "interactive", storageDir: "login", ownerGitlabUserId: 1, ownerUsername: "fixture" });
+  const grant = await store.createCredentialBinding({ runnerAgent: agent, credentialId: credential.id,
+    targetKind: "project", targetRef: String(project.id), boundByUserId: 1 });
+  const success = await exercise(credential.id, grant.id, false);
+  const failure = await exercise(credential.id, grant.id, true);
+  const result = { ...success, failure, actorRemoved: true, lease: "released" };
   await writeFile(RUNNER_TEMP + "/agy-native.json", JSON.stringify(result, null, 2));
   console.log("Verified isolated AGY scenario", result);
 } finally {
   router.destroy();
   control.close();
-  await server.close();
   await db.$disconnect();
 }

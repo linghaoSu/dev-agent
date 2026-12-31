@@ -6,7 +6,7 @@ export const plan = "# Sum plan\n\nInspect sum.js and change the subtraction to 
 
 // Only the Google endpoints are simulated here. The Actor has its own credential intake.
 export function googleFixture(tls, claim) {
-  const state = { refreshes: 0, rejectRefresh: false, claims: 0, reads: 0 };
+  const state = { refreshes: 0, rejectRefresh: false, denied: 0, claims: 0, reads: 0 };
   const server = createServer(tls, async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -19,6 +19,7 @@ export function googleFixture(tls, claim) {
       reply = claim();
     } else if (path === "/token") {
       if (new URLSearchParams(body).get("refresh_token") === "fixture-refresh") state.refreshes++;
+      if (state.rejectRefresh) state.denied++;
       res.statusCode = state.rejectRefresh ? 400 : 200;
       reply = state.rejectRefresh ? { error: "invalid_grant" } : {
         access_token: "fixture-access", refresh_token: "fixture-refresh", token_type: "Bearer", expires_in: 3600,
@@ -32,6 +33,11 @@ export function googleFixture(tls, claim) {
       reply = { models: { [model]: { displayName: "Gemini 3.8 Flash", model: 1 } }, defaultAgentModelId: model,
         agentModelSorts: [{ displayName: "Models", groups: [{ displayName: "Default", modelIds: [model] }] }] };
     } else if (path.endsWith(":streamGenerateContent")) {
+      if (state.rejectRefresh) {
+        state.denied++;
+        res.writeHead(401, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: { code: 401, status: "UNAUTHENTICATED", message: "fixture-access" } }));
+      }
       assert.equal(req.headers.host, "daily-cloudcode-pa.googleapis.com");
       assert.equal(req.headers.authorization, "Bearer fixture-access");
       const payload = JSON.parse(body);

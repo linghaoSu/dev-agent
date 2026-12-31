@@ -1,4 +1,5 @@
 import type { ProfileInjectionRecord } from "./project-profile.ts";
+import { agyPlanFailureCodes } from "./review-model-failure.ts";
 import type { ReviewViewFindingDiscussion } from "./review-view.ts";
 
 export type BuiltinAgentName = "codex" | "claude" | "opencode";
@@ -165,7 +166,7 @@ export const executionFailureStages = [
   "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts",
 ] as const;
 export const executionFailureCategories = [
-  ...executionFailureStages, "model-access", "model-unavailable", "auth",
+  ...executionFailureStages, "model-access", "model-unavailable", "auth", ...agyPlanFailureCodes,
   "missing", "unreadable", "declined", "unexpected-format",
   "ENOENT", "EACCES", "EPERM", "ENOSPC", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND",
 ] as const;

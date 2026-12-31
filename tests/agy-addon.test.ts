@@ -152,6 +152,35 @@ const dockerGateway = {
   DEV_AGENT_AGY_REVIEW_GATEWAY: "http://server:8787/proxy/gemini",
 };
 
+it.each(["Docker", "Substrate"])("reports only the failed AGY Issue plan step on %s", backend => {
+  writeFileSync(join(auth, "auth.json"), JSON.stringify({ agyOAuth: oauth() }));
+  const native = backend === "Substrate";
+  const env = { DEV_AGENT_AGY_ISSUE_PLAN: "1", GIT_CONFIG_KEY_0: "core.hooksPath",
+    ...(native && { ...supervisor, NODE_EXTRA_CA_CERTS: undefined, CI_AGENT_AGY_OAUTH: "1", FAKE_AGY_OAUTH: oauth() }) };
+  function failure(input: string, code: string, extra: NodeJS.ProcessEnv = {}) {
+    const child = invoke(["run"], { ...env, ...extra }, input);
+    expect(child).toMatchObject({ status: 1, stderr: "",
+      stdout: JSON.stringify({ type: "turn.failed", error: { code } }) + "\n" });
+  }
+  failure("nonzero", "agy-cli-exit");
+  failure("rejected", "agy-oauth-rejected");
+  failure("upstream", "agy-upstream");
+  failure("malformed", "agy-no-plan");
+  failure("empty", "agy-no-plan");
+  failure("leak", "agy-no-plan");
+  failure("invalid_grant", "agy-cli-start", { FAKE_SPAWN_ERROR: "ENOENT" });
+  failure(prompt, "agy-output-limit", { FAKE_SPAWN_ERROR: "ENOBUFS" });
+  if (native) {
+    failure(prompt, "agy-grant-denied", { FAKE_STATUS: "403" });
+    failure(prompt, "agy-credential", { FAKE_STATUS: "503" });
+    failure(prompt, "agy-network", { FAKE_NETWORK_ERROR: "1" });
+    failure(prompt, "agy-oauth-profile", { FAKE_AGY_OAUTH: "malformed" });
+  } else {
+    writeFileSync(join(auth, "auth.json"), JSON.stringify({ agyOAuth: "malformed" }));
+    failure(prompt, "agy-oauth-profile");
+  }
+});
+
 it.each(["Docker key", "Docker OAuth", "Substrate key", "Substrate OAuth"])(
   "allows AGY to expand plan mode and returns the unchanged Issue plan on %s", backend => {
     const native = backend.startsWith("Substrate");
