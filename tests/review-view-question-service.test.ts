@@ -106,6 +106,25 @@ it("takes the owner from the read-only OAuth session and prevents another author
   }
 });
 
+it("keeps model retry advice on the owner's failed turn only", async () => {
+  const test = await fixture();
+  try {
+    await test.use(21, test.input);
+    const [turn] = await test.questions.listForOwner({ viewId: test.view.id, projectId: test.view.projectId, gitlabUserId: 21 });
+    const hint = { failureReason: "model_limit", rateLimitRetryAt: "2030-01-01T01:23:45.000Z" } as const;
+    vi.spyOn(test.questions, "listForOwner").mockImplementation(async scope => [
+      { ...turn!, ...hint, status: "FAILED" as const, shared: true, readOnly: scope.gitlabUserId !== 21 },
+    ]);
+    expect((await test.use(21)).json().questions[0]).toMatchObject(hint);
+    const peer = (await test.use(22)).json().questions[0];
+    expect(peer).toMatchObject({ readOnly: true, status: "FAILED" });
+    expect(peer).not.toHaveProperty("failureReason");
+    expect(peer).not.toHaveProperty("rateLimitRetryAt");
+  } finally {
+    await test.app.close();
+  }
+});
+
 it("shares one conversation with authorized readers and restricts visibility changes to its owner", async () => {
   const test = await fixture(undefined, { tasks: { enqueue: vi.fn() } });
   try {

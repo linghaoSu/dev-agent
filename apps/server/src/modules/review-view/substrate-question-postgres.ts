@@ -4,7 +4,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 
 import type { PrivateReviewQuestionPromptInput, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import { isManagerPublicKey } from "../../runtime/substrate/review-manager-proof.ts";
-import type { QuestionFailureReason } from "./ask-store.ts";
+import type { QuestionFailure } from "./ask-store.ts";
 import { privateQuestionContext } from "./question-history.ts";
 import { claimPrivateQuestion, privateQuestionProducer, questionSql } from "./question-task-postgres.ts";
 import type { ProjectCapacity } from "../../project-capacity.ts";
@@ -141,16 +141,19 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
         SELECT q.id, CASE WHEN q."stagedExecution"->>'status' = 'completed' AND q."stagedAnswer" IS NOT NULL
           AND q."stagedExecution"->>'runId' = t."substrateReviewRunId" AND q."stagedExecution"->>'runOwner' = t."runOwner"
           AND ${current} AND EXISTS (SELECT 1 FROM "AgentCredential" c WHERE ${credential} FOR SHARE)
-          THEN 'COMPLETED' ELSE 'FAILED' END AS status, q."stagedExecution"->>'modelFailure' AS failure
+          THEN 'COMPLETED' ELSE 'FAILED' END AS status, q."stagedExecution"->>'modelFailure' AS failure,
+          q."stagedExecution"->>'rateLimitRetryAt' AS retry_at
         FROM t JOIN "ReviewViewQuestion" q ON q."taskId" = t.id JOIN "ReviewView" v ON v.id = q."viewId"
         WHERE q.status = 'PENDING' ${mode === "settle" ? Prisma.sql`AND q."stagedExecution"->>'status' IS NOT NULL` : Prisma.empty}
         FOR UPDATE OF q
       ), done AS (
         UPDATE "ReviewViewQuestion" q SET status = o.status, images = NULL, "stagedExecution" = NULL, "stagedAnswer" = NULL,
           answer = CASE WHEN o.status = 'COMPLETED' THEN q."stagedAnswer" ELSE NULL END
-        FROM outcome o WHERE o.id = q.id RETURNING q."taskId", q.status, o.failure
+        FROM outcome o WHERE o.id = q.id RETURNING q."taskId", q.status, o.failure, o.retry_at
       )
       UPDATE "Task" task SET status = COALESCE(done.status,'FAILED')::"TaskStatus", "completedAt" = ${now},
+        "payloadJson" = CASE WHEN done.status = 'FAILED' AND done.failure = 'model_limit' AND done.retry_at IS NOT NULL
+          THEN task."payloadJson" || jsonb_build_object('rateLimitRetryAt', done.retry_at) ELSE task."payloadJson" END,
         "errorMessage" = CASE
           WHEN done.status = 'FAILED' AND done.failure IN ('model_http', 'model_auth', 'model_key', 'model_limit', 'model_access', 'timeout')
             THEN 'private_question_' || done.failure
@@ -226,11 +229,11 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
       });
     },
     // Only the relay can record this observation. The signed result still decides the outcome.
-    recordModelFailure(binding: SubstrateQuestionBinding, reason: QuestionFailureReason) {
+    recordModelFailure(binding: SubstrateQuestionBinding, reason: QuestionFailure) {
       return change({ ...binding, consumed: true }, async (tx, fresh) => {
         if (fresh.staged) return false;
         return (await tx.$executeRaw(Prisma.sql`UPDATE "ReviewViewQuestion"
-          SET "stagedExecution" = "stagedExecution" || jsonb_build_object('modelFailure', ${reason}::text)
+          SET "stagedExecution" = "stagedExecution" || ${JSON.stringify(typeof reason === "string" ? { modelFailure: reason } : reason)}::jsonb
           WHERE id = ${fresh.questionId}`)) === 1;
       });
     },

@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import Fastify from "fastify";
 import { chromium } from "../../docker/playwright-runtime/node_modules/playwright-core/index.mjs";
 import { loadConfig } from "../../apps/server/src/config.ts";
@@ -99,6 +100,7 @@ async function deployment(database: typeof first, label: string) {
   app.get("/fixture.js", async (_, reply) => reply.type("text/javascript").send(bundle.outputFiles[0].text));
 
   let token = "", status = 0, calls = 0, taskId = "", container = "", error: unknown;
+  let retryAfter: string | undefined;
   const upstream: typeof fetch = async (url, init) => {
     try {
       calls++;
@@ -113,6 +115,10 @@ async function deployment(database: typeof first, label: string) {
         assert.equal(execFileSync("docker", ["inspect", "--format", "{{.State.Running}} {{.HostConfig.NetworkMode}}", container]).toString().trim(), "true none");
       }
       if (status === 200) return new Response(responseStream("Confirmed.", model), { headers: { "content-type": "text/event-stream" } });
+      if (status === 429) {
+        retryAfter = database === first ? new Date(Date.now() + 3000).toUTCString() : undefined;
+        return new Response("synthetic-private-detail", { status, headers: retryAfter ? { "Retry-After": retryAfter } : {} });
+      }
       return Response.json({ error: { message: status === 401 ? "synthetic-expired-login" :
         "You do not have access to this model. synthetic-private-detail" } }, { status });
     } catch (e) { error = e; throw e; }
@@ -199,7 +205,28 @@ async function deployment(database: typeof first, label: string) {
       await tab.goto(origin + "?question");
       const turn = tab.locator(".rv-discussion").filter({ hasText: question });
       await turn.waitFor({ timeout: 8000 });
-      const hint = (await turn.innerText()).split("\n").find(line => /模型|授权|Confirmed/.test(line));
+      let hint = (await turn.innerText()).split("\n").find(line => /模型|授权|Confirmed/.test(line));
+      if (expected === 429) {
+        assert.equal(row.failureReason, "model_limit");
+        assert.equal(task.processAfter, null);
+        const statusText = turn.locator(".rv-question-status");
+        hint = await statusText.innerText();
+        if (database === first) {
+          assert(retryAfter);
+          assert.equal(row.rateLimitRetryAt, new Date(retryAfter).toISOString());
+          const time = statusText.locator("time");
+          assert.equal(await time.getAttribute("datetime"), row.rateLimitRetryAt);
+          const display = await time.evaluate((_, at) => new Date(at).toLocaleString("zh-CN", { timeZoneName: "short" }), retryAfter);
+          assert.equal(hint, "模型限流 · 上游建议 " + display + " 后重试");
+          await delay(Math.max(0, Date.parse(retryAfter) + 1000 - Date.now()));
+          assert.equal(calls, before + 1);
+          Object.assign(executions.at(-1), { retryAfter, hint, checkedAt: new Date().toISOString() });
+          hint = hint.replace(display, "<time>");
+        } else {
+          assert.equal(row.rateLimitRetryAt, undefined);
+          assert.equal(hint, "模型请求已限流，请稍后重试");
+        }
+      } else assert.equal(row.rateLimitRetryAt, undefined);
       await tab.close();
       assert(hint);
       if (expected === 401) {
@@ -295,12 +322,14 @@ try {
   for (const account of pair) {
     await account.call(403);
     await inspect(account, "ready");
+    await account.call(429);
+    await inspect(account, "ready");
     const selected = await gate.resolveScopeCredential!("claude", { targetKind: "project", targetRef: String(account.id) },
       project(account.id).pathWithNamespace);
     assert(selected.ok && selected.credentialId === "additional" && selected.source === "group" && selected.method === "apikey");
   }
-  assert.equal(await db.task.count({ where: { privateReviewQuestion: true } }), 6);
-  assert.equal(new Set(executions.map(x => x.actorUid ?? x.container)).size, 6);
+  assert.equal(await db.task.count({ where: { privateReviewQuestion: true } }), 8);
+  assert.equal(new Set(executions.map(x => x.actorUid ?? x.container)).size, 8);
   console.log(backend, "Independent first calls and unchanged bindings", executions);
   await writeFile(process.env.RUNNER_TEMP + "/capacity/" + backend + ".json", JSON.stringify({
     source: process.env.GITHUB_SHA, backend, image, cases, executions, unchangedOtherAgent: true,

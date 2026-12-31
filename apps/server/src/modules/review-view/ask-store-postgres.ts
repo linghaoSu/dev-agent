@@ -113,6 +113,7 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
               WHERE c.id = t."payloadJson"#>>'{providerResolved,credentialId}'
                 AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.method = 'oauth')
           END AS "loginLabel",
+          t."payloadJson"->>'rateLimitRetryAt' AS "rateLimitRetryAt",
           (t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb
             OR t."payloadJson"->>'runnerRoute' = 'docker') AS "canFollowUp",
           COALESCE(q.status = 'PENDING' AND t.status = 'RUNNING' AND t."runClaimUntil" > ${now}

@@ -1,4 +1,5 @@
 import { reviewModelFailure } from "@ci-agent/shared";
+import { rateLimitRetryAt, upstreamErrorRedactor } from "../../model-retry.ts";
 import type { RetentionRule } from "../../ports/settings-retention.ts";
 import type { ReviewViewAskSelection } from "./ask-selection.ts";
 import { readUpTo } from "./review-file.ts";
@@ -6,12 +7,17 @@ import { readUpTo } from "./review-file.ts";
 export type AskScope = { viewId: string; projectId: number; gitlabUserId: number };
 export type AskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 export type QuestionFailureReason = "timeout" | "model_http" | "model_auth" | "model_key" | "model_limit" | "model_access";
+export type QuestionFailure = QuestionFailureReason | { modelFailure: "model_limit"; rateLimitRetryAt: string };
 
 /** Only the relay's actual model response can diagnose credentials or rate limits. */
-export async function questionModelFailure(response: Response, oauth: boolean, signal: AbortSignal): Promise<QuestionFailureReason | undefined> {
+export async function questionModelFailure(response: Response, oauth: boolean, signal: AbortSignal, request: Headers): Promise<QuestionFailure | undefined> {
   if (response.redirected || response.status < 400 || response.status >= 600) return;
   if (response.status === 401) return oauth ? "model_auth" : "model_key";
-  if (response.status === 429) return "model_limit";
+  if (response.status === 429) {
+    const key = request.get("authorization")?.replace(/^Bearer /i, "") ?? "";
+    const retryAt = rateLimitRetryAt(response.headers, upstreamErrorRedactor(key, request.get("chatgpt-account-id") ?? undefined));
+    return retryAt ? { modelFailure: "model_limit", rateLimitRetryAt: retryAt } : "model_limit";
+  }
   // A bare 403 or 404 says nothing about model entitlement. Keep provider text inside the relay.
   if ((response.status === 403 || response.status === 404) && response.headers.get("content-type")?.startsWith("application/json")) {
     try {
@@ -40,6 +46,7 @@ export interface VisibleQuestion {
   admissionFailed?: boolean;
   failureReason?: QuestionFailureReason | null;
   loginLabel?: string | null;
+  rateLimitRetryAt?: string | null;
   canFollowUp?: boolean;
   canSteer?: boolean;
   id: string;
