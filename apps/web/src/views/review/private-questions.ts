@@ -61,6 +61,7 @@ export type ReviewQuestion = {
   admissionFailed?: boolean;
   failureReason?: "timeout" | "model_http" | "model_auth" | "model_key" | "model_limit" | "model_access";
   loginLabel?: string;
+  rateLimitRetryAt?: string;
   question: string;
   replyToQuestionId?: string | null;
   canFollowUp?: boolean;

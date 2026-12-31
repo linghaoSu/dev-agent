@@ -8,6 +8,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 import { Markdown } from "../../components/ai-elements/markdown.tsx";
 import { CopyPathButton } from "./CopyButton.tsx";
 import { ApiError } from "../../api.ts";
+import { ModelRetryHint } from "../ModelRetryHint.tsx";
 import type { ChatTarget } from "./question-jump.ts";
 import { Icon } from "./icons.tsx";
 import { hunkRange } from "./fold.ts";
@@ -31,7 +32,7 @@ function canContinue(row: ReviewQuestion) {
   return !row.readOnly && row.canFollowUp === true && row.status !== "FAILED";
 }
 
-function questionStatus({ status, waitingReason, admissionFailed, failureReason, loginLabel }: PrivateRow, archived: boolean) {
+function questionStatus({ status, waitingReason, admissionFailed, failureReason, loginLabel, rateLimitRetryAt }: PrivateRow, archived: boolean) {
   if (archived && (status === "RUNNING" || status === "PENDING")) return "旧版未完成";
   if (archived && status === "FAILED") return "提问失败";
   if (status === "PENDING" && waitingReason === "project_capacity") return "等待项目并发名额";
@@ -43,7 +44,7 @@ function questionStatus({ status, waitingReason, admissionFailed, failureReason,
     : "Codex 授权未通过，请凭证所有者核对账号并重新登录";
   if (failureReason === "model_access") return "当前凭证无权使用该模型，请在项目设置中检查 Codex 凭证的模型权限";
   if (failureReason === "model_key") return "模型 API Key 验证失败，请凭证所有者核对密钥";
-  if (failureReason === "model_limit") return "模型请求已限流，请稍后重试";
+  if (failureReason === "model_limit") return rateLimitRetryAt ? <ModelRetryHint retryAt={rateLimitRetryAt} /> : "模型请求已限流，请稍后重试";
   if (failureReason === "model_http") return "模型服务返回错误，请稍后重试";
   return labels.FAILED;
 }

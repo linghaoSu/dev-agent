@@ -1,5 +1,5 @@
 import { privateQuestionRequest, questionReads, reviewResponse } from "./question-reads.ts";
-import { questionModelFailure, type QuestionFailureReason } from "./ask-store.ts";
+import { questionModelFailure, type QuestionFailure } from "./ask-store.ts";
 import type { createLiveAnswerBridge, LiveAnswerBinding } from "../../runtime/substrate/live-answer-bridge.ts";
 import { createHash } from "node:crypto";
 import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
@@ -23,7 +23,7 @@ export interface PrivateQuestionAccessDeps extends PrivateQuestionApiKeyDeps,
 
 export type PrivateResponseFailure = ProjectionFailure | "cancelled" | "expired" | "redirect" | "body_missing" |
   "upstream_request" | "upstream_auth" | "upstream_limit" | "upstream_server" | "mime";
-type ModelFailure = (reason: QuestionFailureReason) => Promise<unknown>;
+type ModelFailure = (reason: QuestionFailure) => Promise<unknown>;
 
 type Binding = ReviewBinding | LiveAnswerBinding;
 interface ReviewBinding extends PrivateReviewQuestionPromptInput {
@@ -142,7 +142,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     // A consumed OAuth grant can be diagnosed at most once. Never log a request,
     // an upstream field, an exception or an identifier, even on parse failure.
     let failure: PrivateResponseFailure | undefined = "transport";
-    let rejected: QuestionFailureReason | undefined;
+    let rejected: QuestionFailure | undefined;
     try {
       if (!live(binding, signal)) return;
       let prompt = input.prompt;
@@ -164,7 +164,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
           else if (response.status >= 500) failure = "upstream_server";
           else if (!response.ok) failure = "upstream_request";
           else failure = !response.body ? "body_missing" : "mime";
-          rejected = await questionModelFailure(response, oauth, signal);
+          rejected = await questionModelFailure(response, oauth, signal, headers);
           await response.body?.cancel().catch(() => undefined);
           return;
         }
