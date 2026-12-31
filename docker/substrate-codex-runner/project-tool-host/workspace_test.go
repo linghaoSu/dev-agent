@@ -158,6 +158,40 @@ func TestHostBindsActorBeforeAcceptingCommands(t *testing.T) {
 	}
 }
 
+func TestWarmWaitPublishesOnlyTheOriginalCompletedScript(t *testing.T) {
+	ctx := context.Background()
+	marker := strings.Repeat("a", 64)
+	job := &warmup{marker: marker, done: make(chan error, 1)}
+	host := &controller{markerFile: filepath.Join(t.TempDir(), "proof"), warmed: true, warming: job}
+	if _, err := host.call(ctx, "warm", packet{Marker: marker}); err == nil {
+		t.Fatal("started another warmup while waiting")
+	}
+	job.done <- nil
+	if _, err := host.call(ctx, "warm-wait", packet{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.call(ctx, "warm-wait", packet{}); err == nil {
+		t.Fatal("consumed a completed warmup twice")
+	}
+	if err := host.consumeMarker(marker); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCancelledWarmWaitStopsTheScriptWithoutPublishing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan error, 1)
+	job := &warmup{done: done, cancel: func() { done <- context.Canceled }}
+	host := &controller{markerFile: filepath.Join(t.TempDir(), "proof"), warmed: true, warming: job}
+	if _, err := host.call(ctx, "warm-wait", packet{}); err != context.Canceled || host.warming != nil {
+		t.Fatal("cancelled warmup is still pending")
+	}
+	if _, err := os.Stat(host.markerFile); !os.IsNotExist(err) {
+		t.Fatal("published a cancelled warmup")
+	}
+}
+
 func TestRootfsProofRotatesOnUpgradeAndIsConsumedBeforeWorkspace(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "proof")
