@@ -28,7 +28,7 @@ const store = new InMemoryStore();
 const encryptionKey = randomBytes(32);
 const apiKey = randomUUID();
 const baseUrl = "https://synthetic.example.invalid/v1";
-const projectModel = "gpt-5.5";
+const projectModel = "gpt-5.4-mini";
 const { id: credentialId } = await store.createCredential({
   method: "openai_responses", label: "Project API", ownerGitlabUserId: 1, ownerUsername: "user-1",
   encryptedMaterial: encryptCustomProviderSecret({ apiKey, baseUrl }, encryptionKey),
@@ -38,28 +38,33 @@ const binding = await store.createCredentialBinding({
   runnerAgent: "codex", modelMapping: { model: projectModel },
 });
 const taskTokens = createProxyTaskTokenService(store);
-const prompts = ["First-" + randomUUID(), "Browser-" + randomUUID()];
-const answers = ["Connected-" + randomUUID(), "Confirmed-" + randomUUID()];
+const prompts = ["Start the project session " + randomUUID(), "Check my project model " + randomUUID()];
+const answers = ["Connected to the synthetic workspace " + randomUUID(), "Project model " + projectModel + " confirmed " + randomUUID()];
+const overBudget = "Try again " + randomUUID();
 const observeQuota = quotaObserver(store);
 const gateway = Fastify();
 let spent = 0;
-let denied = 0;
+let rejectedTurn = false;
+let requests = 0;
 gateway.addHook("onResponse", async (request, reply) => {
   console.log("Project gateway", request.method, reply.statusCode);
 });
 await registerGatewayProxy(gateway, {
   store, encryptionKey, taskTokens, observeQuota,
   async fetcher(url, init) {
+    requests++;
     assert.ok(String(url) === baseUrl + "/responses");
     assert.ok(new Headers(init?.headers).get("authorization") === "Bearer " + apiKey);
     const { input, model } = await new Response(init?.body).json();
     assert.equal(model, projectModel);
+    const text = JSON.stringify(input);
     if (spent === 30) {
-      denied++;
+      if (text.includes(overBudget)) rejectedTurn = true;
+      console.log("Synthetic upstream rejected", text.includes(overBudget) ? "over-budget browser turn" : "additional request");
       return Response.json({ error: { message: "Synthetic quota exhausted" } }, { status: 429 });
     }
     const index = spent / 15;
-    assert.ok(JSON.stringify(input).includes(prompts[index]));
+    assert.ok(text.includes(prompts[index]));
     const sse = responseStream(answers[index], model, randomUUID());
     spent += 15;
     console.log("Synthetic upstream accepted project key, model", model, "spent", spent, "of 30");
@@ -174,7 +179,8 @@ for (let i = 0; ; i++) {
 console.log("T3 ready on isolated guest, blank Codex home");
 await t3("project", "add", "/workspace");
 const title = "RemoteFixture";
-await t3("thread", "start", "/workspace", prompts[0], "--provider", "codex", "--model", model, "--title", title);
+const { threadId } = JSON.parse(await t3("thread", "start", "/workspace", prompts[0], "--provider", "codex",
+  "--model", model, "--title", title, "--json"));
 const { pairUrl } = JSON.parse(await t3("auth", "pairing", "create", "--json", "--base-url", origin));
 assert.ok(pairUrl.startsWith(origin + "/pair#token="));
 const { chromium } = await import(process.env.RUNNER_TEMP + "/browser/node_modules/playwright-core/index.mjs");
@@ -189,16 +195,28 @@ try {
   console.log("T3 browser opened project thread");
   await page.getByText(answers[0], { exact: true }).first().waitFor();
   const editor = page.locator('[contenteditable="true"]:visible').last();
-  await editor.click();
-  await page.keyboard.insertText(prompts[1]);
-  await page.keyboard.press("Enter");
+  async function send(message: string) {
+    await editor.click();
+    await page.keyboard.insertText(message);
+    await page.keyboard.press("Enter");
+  }
+  await send(prompts[1]);
   await page.getByText(answers[1], { exact: true }).first().waitFor();
-  console.log("PASS fresh T3 Web paired, read first reply, sent its own nonce and received the second reply");
+  const { messages } = JSON.parse(await t3("thread", "show", threadId, "--json"));
+  assert.ok(messages.some(m => m.creationSource === "web" && m.text === prompts[1]));
+  assert.deepEqual(JSON.parse(await t3("auth", "pairing", "list", "--json")), []);
+  console.log("PASS single-use T3 pairing, initial reply, creationSource=web and matching new response");
+  await page.screenshot({ path: "t3-remote.png" });
+  await send(overBudget);
+  for (let i = 0; !rejectedTurn; i++) {
+    assert.ok(i < 80, "No over-budget browser turn reached the gateway");
+    await sleep(250);
+  }
 } catch (error) {
   await diagnostics();
   const visible = await page.locator("body").innerText();
-  console.log(visible.replace(/[\w=-]{20,}/g, "[redacted]").slice(0, 900));
-  throw new Error(String(error).split("\n")[0].replace(/[\w=-]{20,}/g, "[redacted]"));
+  console.log(redact(visible));
+  throw new Error(redact(String(error).split("\n")[0]));
 } finally {
   await browser.close();
 }
@@ -212,7 +230,8 @@ const post = () => gateway.inject({ method: "POST", url: "/proxy/gateway/" + cre
 assert.equal((await post()).statusCode, 429);
 await docker("docker", ["exec", "guest", "sh", "-ec", "test ! -f ~/.codex/auth.json"]);
 await sessions.close(task.id);
+const beforeReplay = requests;
 assert.equal((await post()).statusCode, 401);
-assert.equal(denied, 1);
+assert.equal(requests, beforeReplay);
 console.log("PASS project credential quota observed 0/30, exhausted 429, closed session 401, no Codex auth.json");
 await gateway.close();

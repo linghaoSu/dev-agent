@@ -29,5 +29,11 @@ jobs:
           docker run --detach --name guest --network poc remote-poc
       - name: Exercise a real T3 Web client with synthetic project billing
         run: pnpm exec tsx fixtures/t3-remote/verify.mts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t3-remote
+          path: t3-remote.png
+          if-no-files-found: error
+          retention-days: 7
       - if: always()
         run: docker rm -f guest || true
