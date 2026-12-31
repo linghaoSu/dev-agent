@@ -23,6 +23,13 @@ type packet struct {
 	request
 }
 
+type warmup struct {
+	marker string
+	before int64
+	done   chan error
+	cancel context.CancelFunc
+}
+
 // The mTLS router reaches a single, uniquely allocated Actor. Its first
 // controller binds the ephemeral capability before running any project code.
 type controller struct {
@@ -31,6 +38,7 @@ type controller struct {
 	lock       sync.Mutex
 	capability string
 	warmed     bool
+	warming    *warmup
 	verified   bool
 }
 
@@ -103,9 +111,34 @@ func (c *controller) call(ctx context.Context, op string, p packet) (any, error)
 		} else if _, err := os.Lstat(c.markerFile); !os.IsNotExist(err) {
 			return nil, invalid
 		}
-		before := freeBytes()
-		if err := script(ctx, "/", p.Script, true); err != nil {
-			return nil, err
+		// The router limits each response to five minutes. Run the script once
+		// across polls, with the same upper bound even if the caller disappears.
+		budget, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+		job := &warmup{marker: p.Marker, before: freeBytes(), done: make(chan error, 1), cancel: cancel}
+		c.warming = job
+		go func() {
+			defer cancel()
+			job.done <- script(budget, "/", p.Script, true)
+		}()
+		fallthrough
+	case "warm-wait":
+		job := c.warming
+		if job == nil {
+			return nil, invalid
+		}
+		select {
+		case <-ctx.Done():
+			job.cancel()
+			<-job.done
+			c.warming = nil
+			return nil, ctx.Err()
+		case <-time.After(45 * time.Second):
+			return map[string]bool{"pending": true}, nil
+		case err := <-job.done:
+			c.warming = nil
+			if err != nil {
+				return nil, err
+			}
 		}
 		// This proof lives outside volumes. An unnoticed cold fallback or
 		// a VOLUME restore cannot satisfy it, even for an empty warmup.
@@ -113,11 +146,11 @@ func (c *controller) call(ctx context.Context, op string, p packet) (any, error)
 		if err != nil {
 			return nil, err
 		}
-		_, err = f.WriteString(p.Marker)
+		_, err = f.WriteString(job.marker)
 		closeErr := f.Close()
-		return map[string]int64{"bytes": max(1, before-freeBytes())}, errors.Join(err, closeErr)
+		return map[string]int64{"bytes": max(1, job.before-freeBytes())}, errors.Join(err, closeErr)
 	case "verify":
-		if c.verified || c.consumeMarker(p.Marker) != nil {
+		if c.warming != nil || c.verified || c.consumeMarker(p.Marker) != nil {
 			return nil, invalid
 		}
 		proof, err := verify(ctx, p.verification)
