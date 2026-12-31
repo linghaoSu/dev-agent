@@ -97,13 +97,21 @@ execFileSync("docker", ["exec", "-i", "guest", "sh", "-ec",
   'umask 077; mkdir -p ~/.codex; read -r key; echo "$key" > ~/.session; cat > ~/.codex/config.toml; test ! -f ~/.codex/auth.json'],
   { input: token + "\n" + config });
 const docker = promisify(execFile);
-const t3 = async (...args: string[]) => (await docker("docker", ["exec", "guest", "t3", ...args],
-  { timeout: 70_000 })).stdout;
+const redact = (value: string) => value.replace(/[\w=-]{20,}/g, "[redacted]").slice(0, 1250);
+const t3 = async (...args: string[]) => {
+  console.log("T3", ...args.slice(0, 2));
+  try {
+    return (await docker("docker", ["exec", "guest", "t3", ...args], { timeout: 70_000 })).stdout;
+  } catch (error) {
+    throw new Error(redact(error.stderr + error.stdout));
+  }
+};
 await docker("docker", ["exec", "-d", "guest", "sh", "-c",
   'export CI_AGENT_TOKEN=$(cat ~/.session); rm ~/.session; exec t3 serve --host 0.0.0.0 --port 3773 > /tmp/t3.log 2>&1']);
 for (let i = 0; ; i++) {
   if (await fetch(origin).then(r => r.ok).catch(() => false)) break;
-  assert.ok(i < 80, "T3 server unavailable");
+  if (i === 60) throw new Error("T3 server unavailable " + redact((await docker("docker",
+    ["exec", "guest", "tail", "-20", "/tmp/t3.log"])).stdout));
   await sleep(500);
 }
 console.log("T3 ready on isolated guest, blank Codex home");
