@@ -1,0 +1,33 @@
+name: T3 remote project credential PoC
+on:
+  push:
+    branches: [codex/t3-remote-poc-1231]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  remote-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ci-agent/server prisma:generate
+      - name: Create isolated guest with no user configuration
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-save playwright-core@1.58.2
+          docker build -t remote-poc fixtures/t3-remote
+          docker network create --internal poc
+          docker run --detach --name guest --network poc remote-poc
+      - name: Exercise a real T3 Web client with synthetic project billing
+        run: pnpm exec tsx fixtures/t3-remote/verify.mts
+      - if: always()
+        run: docker rm -f guest || true
