@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+import { EventEmitter } from "node:events";
+import { InteractiveProcess } from "../../packages/runner/src/docker-runner.ts";
+import { loadConfig } from "../../apps/server/src/config.ts";
+import { createCustomCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
 import Fastify from "fastify";
 import { createCredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";
 import { quotaObserver } from "../../apps/server/src/credential-quota.ts";
-import { encryptCustomProviderSecret, loadCustomProvider } from "../../apps/server/src/custom-provider.ts";
+import { encryptCustomProviderSecret } from "../../apps/server/src/custom-provider.ts";
 import { registerGatewayProxy } from "../../apps/server/src/http/gateway-proxy.ts";
-import { providerLaunchForResolved } from "../../apps/server/src/provider-config.ts";
+import { SessionManager } from "../../apps/server/src/session.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { InMemoryStore } from "../../apps/server/src/store.ts";
 import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
@@ -31,26 +35,7 @@ const binding = await store.createCredentialBinding({
   credentialId, targetKind: "project", targetRef: "123", boundByUserId: 1,
   runnerAgent: "codex", modelMapping: { model: projectModel },
 });
-const task = await store.createTask({
-  trigger: "SLASH_REVIEW", agent: "codex", project: { id: 123, pathWithNamespace: "test/remote" },
-  mergeRequest: { iid: 1, title: "Synthetic", sourceBranch: "feature", targetBranch: "main" },
-  triggerActor: { gitlabUserId: 7, username: "user-7" }, headSha: "a".repeat(40), payload: {},
-});
-const gate = createCredentialScopeGateRunner(enforceGateDeps(store, { publicBaseUrl: origin }));
-const outcome = await gate({ task, retryCount: 0 });
-assert.equal(outcome.kind, "allowed", JSON.stringify(outcome));
-const route = outcome.resolution;
-assert.equal(route.credentialId, binding.credentialId);
-assert.equal(route.modelMapping?.model, projectModel);
-console.log("Project 123 resolved", route.method, route.modelMapping.model, "owner 1, session user 7");
-
 const taskTokens = createProxyTaskTokenService(store);
-const expires = new Date(Date.now() + 300_000).toISOString();
-const session = await store.createSession(task.id, "codex", undefined, expires);
-await store.bindSessionUser(task.id, 7, "user-7");
-const { token } = await taskTokens.issue({ taskId: task.id, credentialId,
-  session: { id: session.id, gitlabUserId: 7, accessTokenExpiresAt: expires } });
-
 const prompts = ["First-" + randomUUID(), "Browser-" + randomUUID()];
 const answers = ["Connected-" + randomUUID(), "Confirmed-" + randomUUID()];
 const observeQuota = quotaObserver(store);
@@ -81,21 +66,6 @@ await registerGatewayProxy(gateway, {
   },
 });
 const proxyBaseUrl = await gateway.listen({ host, port: 0 });
-const { injection, model } = await providerLaunchForResolved({
-  proxyBaseUrl, taskProxyToken: token, loadCustomProvider: id => loadCustomProvider(store, id, encryptionKey),
-}, { ...route, agent: "codex" });
-assert.ok(!JSON.stringify(injection).includes(apiKey) && injection.env.OPENAI_API_KEY === token);
-assert.equal(model, projectModel);
-
-// T3 starts codex app-server itself. Use its dedicated provider env key without a ChatGPT login.
-const config = injection.codexConfigOverrides.map(line => {
-  const [key, value] = line.split("=");
-  if (key.endsWith(".requires_openai_auth")) return key.replace("requires_openai_auth", "env_key") + '="CI_AGENT_TOKEN"';
-  return key + "=" + (value === "true" ? value : JSON.stringify(value));
-}).join("\n");
-execFileSync("docker", ["exec", "-i", "guest", "sh", "-ec",
-  'umask 077; mkdir -p ~/.codex; read -r key; echo "$key" > ~/.session; cat > ~/.codex/config.toml; test ! -f ~/.codex/auth.json'],
-  { input: token + "\n" + config });
 const docker = promisify(execFile);
 const redact = (value: string) => value.replace(/[\w=-]{20,}/g, "[redacted]").slice(0, 1250);
 const t3 = async (...args: string[]) => {
@@ -106,8 +76,82 @@ const t3 = async (...args: string[]) => {
     throw new Error(redact(error.stderr + error.stdout));
   }
 };
-await docker("docker", ["exec", "-d", "guest", "sh", "-c",
-  'export CI_AGENT_TOKEN=$(cat ~/.session); rm ~/.session; exec t3 serve --host 0.0.0.0 --port 3773 > /tmp/t3.log 2>&1']);
+const config = loadConfig({
+  PUBLIC_BASE_URL: proxyBaseUrl, GITLAB_URL: "https://gitlab.example.invalid",
+  GITLAB_OAUTH_CLIENT_ID: "fixture", GITLAB_OAUTH_CLIENT_SECRET: randomUUID(),
+  GITLAB_USER_TOKEN_ENCRYPTION_KEY: encryptionKey.toString("base64"),
+});
+const gate = createCredentialScopeGateRunner(enforceGateDeps(store, config));
+const delivery = createCustomCredentialDelivery({ tokens: taskTokens, config });
+const user = { id: 7, username: "user-7", scopes: ["api", "write_repository"],
+  accessToken: randomUUID(), accessTokenExpiresAt: new Date(Date.now() + 300_000).toISOString() };
+const model = binding.modelMapping!.model!;
+let token = "";
+const sessions = new SessionManager(store, config, {
+  startInteractive({ command, env }) {
+    assert.ok(command && env?.OPENAI_API_KEY && !JSON.stringify([env, command]).includes(apiKey));
+    token = env.OPENAI_API_KEY;
+    const overrides = command.filter((_, i) => command[i - 1] === "-c");
+    assert.ok(overrides.includes("model=" + model));
+    // T3 owns app-server startup. Give Codex a dedicated provider env key instead of a user login.
+    const toml = overrides.map(line => {
+      const [key, value] = line.split("=");
+      if (key.endsWith(".requires_openai_auth")) return key.replace("requires_openai_auth", "env_key") + '="CI_AGENT_TOKEN"';
+      return key + "=" + (value === "true" ? value : JSON.stringify(value));
+    }).join("\n");
+    execFileSync("docker", ["exec", "-i", "guest", "sh", "-ec",
+      'umask 077; mkdir -p ~/.codex; test ! -f ~/.codex/auth.json; cat > ~/.codex/config.toml'], { input: toml });
+    const server = spawn("docker", ["exec", "-i", "guest", "sh", "-ec",
+      'read -r CI_AGENT_TOKEN; export CI_AGENT_TOKEN; exec t3 serve --host 0.0.0.0 --port 3773 > /tmp/t3.log 2>&1']);
+    server.stdin.write(token + "\n");
+    return new InteractiveProcess(server, async () => { await docker("docker", ["kill", "guest"]); });
+  },
+}, undefined, undefined, gate, delivery, createCredentialDeliveryRegistry([delivery]));
+
+let checkedSubstrate = false;
+sessions.installSubstrateSessions({
+  acceptsProject: id => id === 123, acceptsTask: () => true, close: async () => {},
+  async start(_task, _opening, _user, _signal, grant) {
+    checkedSubstrate = true;
+    await grant();
+    throw new Error("Substrate accepted custom credentials. Exercise the guest before declaring support.");
+  },
+});
+
+async function attach(substrate: boolean) {
+  const workspace = { workspacePath: "/workspace", containerId: "guest" };
+  const source = await store.createTask({
+    trigger: "SLASH_REVIEW", agent: "codex", project: { id: 123, pathWithNamespace: "test/remote" },
+    mergeRequest: { iid: 1, title: "Synthetic", sourceBranch: "feature", targetBranch: "main" },
+    headSha: "a".repeat(40), ...(substrate ? {} : workspace),
+    payload: { ...(substrate ? { runnerSubstrateReview: true } : { runnerRoute: "docker" }),
+      providerResolved: { actual: "custom", model, credentialId } },
+  });
+  const task = await store.updateTask(source.id, { status: "COMPLETED", startedAt: new Date().toISOString() });
+  if (!substrate) await store.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 1,
+    status: "OPEN", generation: 1, headSha: task.headSha, ...workspace });
+  const closed: unknown[][] = [];
+  const socket = Object.assign(new EventEmitter(), {
+    send() {}, close(code?: number, reason?: string) { closed.push([code, reason]); },
+  });
+  await sessions.open(task, user);
+  await sessions.attach(task.id, user, socket);
+  if (substrate) {
+    assert.ok(checkedSubstrate);
+    assert.deepEqual(closed, [[4409, "custom_gateway_token_issue_failed"]]);
+    await sessions.close(task.id);
+    console.log("Substrate SessionManager rejected project Responses grant (4409), no guest boot");
+  } else {
+    assert.deepEqual(closed, []);
+    const session = await store.getSession(task.id);
+    assert.equal(session?.gitlabUserId, user.id);
+    assert.deepEqual(await taskTokens.resolve(token), { credentialId, taskId: task.id, sessionId: session.id });
+    console.log("Docker SessionManager issued session token for project 123, owner 1, user 7, model", model);
+  }
+  return task;
+}
+await attach(true);
+const task = await attach(false);
 for (let i = 0; ; i++) {
   if (await fetch(origin).then(r => r.ok).catch(() => false)) break;
   if (i === 60) throw new Error("T3 server unavailable " + redact((await docker("docker",
@@ -152,9 +196,9 @@ assert.deepEqual(quota.windows, [{ unit: "tokens", remaining: 0, limit: 30 }]);
 const post = () => gateway.inject({ method: "POST", url: "/proxy/gateway/" + credentialId + "/v1/responses",
   headers: { authorization: "Bearer " + token }, payload: { model, input: "probe" } });
 assert.equal((await post()).statusCode, 429);
-await store.closeSession(task.id);
+await docker("docker", ["exec", "guest", "sh", "-ec", "test ! -f ~/.codex/auth.json"]);
+await sessions.close(task.id);
 assert.equal((await post()).statusCode, 401);
 assert.equal(denied, 1);
-await docker("docker", ["exec", "guest", "sh", "-ec", "test ! -f ~/.codex/auth.json"]);
 console.log("PASS project credential quota observed 0/30, exhausted 429, closed session 401, no Codex auth.json");
 await gateway.close();
