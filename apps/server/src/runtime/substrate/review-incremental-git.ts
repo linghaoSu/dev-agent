@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { reviewSourceTrees, type IncrementalReviewGitEvidence } from "../../review-incremental.ts";
+import { reviewDiffs, reviewSourceTrees, type IncrementalReviewGitEvidence } from "../../review-incremental.ts";
 
 const exec = promisify(execFile);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -44,8 +44,7 @@ export async function readSubstrateIncrementalGit(input: {
     }
     const diff = async (from: string) => (await git(["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
       "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", from, head, "--"])).stdout;
-    const delta = diff(previousHead);
-    const [incremental, full] = await Promise.all([delta, base === previousHead ? delta : diff(base)]);
+    const [incremental, full] = await reviewDiffs(previousHead, base, diff);
     const sources = incremental ? await reviewSourceTrees(async args => (await git(args)).stdout, head, previousHead) : undefined;
     return { ancestor: true, incremental, full, sources };
   } finally { await rm(cwd, { recursive: true, force: true }); }
