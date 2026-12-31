@@ -1,0 +1,90 @@
+name: Verify T3 Code inside a native Substrate Actor
+on:
+  push:
+    branches: [codex/t3-substrate-poc-1231]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      KIND_CLUSTER_NAME: substrate-project-tools
+      KUBECTL_CONTEXT: kind-substrate-project-tools
+      ATE_CREDENTIAL_PROVIDER: '{"name":"k8s.io"}'
+      ATE_INGRESS_ALLOWED_SPIFFE_IDS: spiffe://cluster.local/ns/ate-project-tools/sa/tool-runner
+      ATE_ATENET_DATAPLANE: envoy
+      ATE_INSTALL_E2E_TUNING: "true"
+      SUBSTRATE_REVISION: 16a64bfcacc70d0c151d3a4be810fe87632f34a5
+      SUBSTRATE_ARCHIVE_SHA256: 9e9433048370461f5a7dabb9ace3a475c3ad3f94b60dd54a6c507b3bf38d5084
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ci-agent/server prisma:generate
+      - name: Create isolated guest with no user configuration
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-save playwright-core@1.58.2
+          docker build --provenance=false -t remote-poc fixtures/t3-remote
+      - name: Verify the Docker control and the stock Substrate authorization boundary
+        run: |
+          docker network create --internal poc
+          docker run --detach --name guest --network poc remote-poc
+          trap 'docker rm -f guest' EXIT
+          pnpm exec tsx fixtures/t3-remote/verify.mts
+          mv t3-remote.png t3-docker.png
+      - name: Pin Substrate including the native Envoy router
+        run: |
+          mkdir substrate
+          curl -fsSL --retry 3 --max-time 180 \
+            "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
+            -o "$RUNNER_TEMP/substrate.tar.gz"
+          echo "$SUBSTRATE_ARCHIVE_SHA256  $RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
+          git -C substrate init --quiet
+          echo "KUBECONFIG=$RUNNER_TEMP/project-tools.kubeconfig" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: substrate/go.mod
+          cache: false
+      - name: Start an isolated gVisor cluster with a native API and mTLS router
+        id: cluster
+        timeout-minutes: 35
+        working-directory: substrate
+        run: |
+          hack/create-kind-cluster.sh
+          go run ./cmd/ate-setup --kind deploy ate-system
+          go run ./cmd/ate-setup --kind deploy demo counter
+      - name: Run the same T3 client against a gVisor Actor
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          source fixtures/substrate-project-tools/cluster.sh
+          export T3_IMAGE="$(publish_fixture_image remote-poc t3)"
+          test -n "$T3_IMAGE"
+          with_fixture_cluster bash fixtures/t3-remote/network.sh
+      - name: Remove temporary credentials and disposable cluster
+        if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
+        working-directory: substrate
+        run: |
+          rm -rf "$RUNNER_TEMP/tool-identity"
+          hack/delete-kind-cluster.sh
+          test -z "$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$KIND_CLUSTER_NAME")"
+          echo "Temporary cluster removed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: t3-paired
+          path: |
+            t3-docker.png
+            t3-substrate.png
+            t3-receipt.json
+          retention-days: 7
+          if-no-files-found: error
