@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -18,7 +18,7 @@ export async function verifyToolWait(backend: ProjectToolBackend, input: {
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(PROJECT_TOOL_PREPARE_TIMEOUT_MS, 600_000);
   const { image, pullCredential } = input;
-  async function measure(mode: "timeout" | "cancel" | "ready") {
+  async function measure(mode: "timeout" | "cancel" | "ready" | "disconnect") {
     const taskId = "MR-wait-" + mode;
     const seconds = mode === "ready" ? 305 : 630;
     const stop = new AbortController();
@@ -28,7 +28,7 @@ export async function verifyToolWait(backend: ProjectToolBackend, input: {
     const artifacts: ProjectToolReference[] = [];
     const dispatched: string[] = [];
     const inspections: Promise<void>[] = [];
-    const events: { event: string; ms: number }[] = [];
+    const events: { event: string; ms: number; message?: string; reason?: string }[] = [];
     const slices: { op: string; startMs: number; endMs: number; ready?: boolean; exitCode: number }[] = [];
     const root = await mkdtemp("/tmp/tool-wait-");
     const cwd = await mkdtemp(root + "/repo-");
@@ -92,12 +92,14 @@ export async function verifyToolWait(backend: ProjectToolBackend, input: {
         },
       },
     });
+    let cliProcess: ChildProcess;
     const close = await serveProjectTools(socket, async (body, client) => {
       const { op, argv, files } = body as { op: string; argv?: string[]; files?: unknown };
       if (op !== "run") assert(!argv && !files);
       const startMs = ms();
-      if (mode === "cancel" && op === "wait" && slices.length === 1) {
-        setTimeout(() => { note("manual-cancel"); stop.abort(); }, 1000);
+      if (op === "wait" && slices.length === 1) {
+        if (mode === "cancel") setTimeout(() => { note("manual-cancel"); stop.abort(); }, 1000);
+        if (mode === "disconnect") setTimeout(() => { note("client-disconnect"); cliProcess.kill(); }, 1000);
       }
       const reply = await task.run(body, client);
       slices.push({ op, startMs, endMs: ms(), ready: reply.ready, exitCode: reply.exitCode });
@@ -112,10 +114,12 @@ export async function verifyToolWait(backend: ProjectToolBackend, input: {
     start = performance.now();
     let result;
     try {
-      const cli = await exec(input.cli, ["--env", "go", "--", "cat", "/etc/fixture-go.conf"], {
+      const command = exec(input.cli, ["--env", "go", "--", "cat", "/etc/fixture-go.conf"], {
         cwd, signal, env: { PATH: process.env.PATH, CI_AGENT_PROJECT_TOOL_SOCKET: socket },
-      }).then(({ stdout, stderr }) => ({ exitCode: 0, stdout, stderr }),
-        ({ code, stdout, stderr }) => ({ exitCode: code, stdout, stderr }));
+      });
+      cliProcess = command.child;
+      const cli = await command.then(({ stdout, stderr }) => ({ exitCode: 0, signal: null, stdout, stderr }),
+        ({ code, signal, stdout, stderr }) => ({ exitCode: code, signal, stdout, stderr }));
       const atExit = state();
       // Let the backend settle independently of task.close(), including a late reply to the last wait.
       if (mode !== "ready") await delay(mode === "timeout" ? 40_000 : 35_000);
@@ -133,9 +137,10 @@ export async function verifyToolWait(backend: ProjectToolBackend, input: {
     return row;
   }
 
-  const cancel = await measure("cancel");
+  const [cancel, disconnect] = await Promise.all([measure("cancel"), measure("disconnect")]);
   const [timeout, ready] = await Promise.all([measure("timeout"), measure("ready")]);
-  for (const row of [cancel, timeout, ready]) {
+  const rows = [cancel, timeout, ready, disconnect];
+  for (const row of rows) {
     assert.equal(row.slices[0].op, "prepare");
     assert(row.slices.slice(1, row === ready ? -1 : undefined).every(s => s.op === "wait"));
     assert(row.events.some(e => e.event === "running"));
@@ -148,8 +153,16 @@ export async function verifyToolWait(backend: ProjectToolBackend, input: {
   assert.match(timeout.cli.stderr, /环境准备超时，命令未启动/);
   assert.equal(cancel.slices.length, 2);
   assert.match(cancel.cli.stderr, /环境准备已取消，命令未启动/);
-  for (const row of [timeout, cancel]) {
-    assert.equal(row.cli.exitCode, 125);
+  assert.equal(disconnect.slices.length, 2);
+  assert.equal(disconnect.cli.signal, "SIGTERM");
+  for (const row of [timeout, cancel, disconnect]) {
+    if (row !== disconnect) assert.equal(row.cli.exitCode, 125);
+    const cause = row.events.find(e => e.event === "abort")?.reason;
+    if (row === timeout) assert(cause === "TimeoutError" || cause === "NetworkError");
+    else assert.equal(cause, row === cancel ? "AbortError" : "NetworkError");
+    const reason = row === cancel ? "已取消" : cause === "TimeoutError" ? "超时" : "中断";
+    assert.deepEqual(row.events.filter(e => e.event === "task-log").map(e => e.message),
+      ["[project-run] 未验证 go cat 环境准备" + reason + "，命令未启动。"]);
     assert.deepEqual(row.dispatched, []);
     assert.deepEqual([row.beforeClose.resources, row.beforeClose.leases, row.beforeClose.preparing], [0, 0, false]);
   }
@@ -158,5 +171,5 @@ export async function verifyToolWait(backend: ProjectToolBackend, input: {
   assert.deepEqual(ready.dispatched, ["cat"]);
   assert.equal(ready.cli.exitCode, 0);
   assert.equal(ready.cli.stdout, "retained\n");
-  return [cancel, timeout, ready];
+  return rows;
 }
