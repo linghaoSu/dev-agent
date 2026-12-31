@@ -1,10 +1,18 @@
 import { once } from "node:events";
 import { constants } from "node:fs";
 import { chmod, open } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { basename, dirname } from "node:path";
 
 export const projectToolLimit = 48 * 1024 * 1024;
+
+export function projectToolDisconnect(response: ServerResponse) {
+  const controller = new AbortController();
+  response.once("close", () => {
+    if (!response.writableFinished) controller.abort(new DOMException("Project tool connection closed", "NetworkError"));
+  });
+  return controller.signal;
+}
 
 /** One per-task Unix endpoint. Caller supplies the trusted task binding, never a client-supplied ID. */
 export async function serveProjectTools(path: string, send: (body: unknown, signal: AbortSignal) => Promise<unknown>) {
@@ -16,13 +24,12 @@ export async function serveProjectTools(path: string, send: (body: unknown, sign
       return;
     }
     busy = true;
-    const controller = new AbortController();
-    res.once("close", () => controller.abort());
+    const disconnected = projectToolDisconnect(res);
     try {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const result = await send(JSON.parse(Buffer.concat(chunks).toString("utf8")),
-        AbortSignal.any([controller.signal, AbortSignal.timeout(285_000)]));
+        AbortSignal.any([disconnected, AbortSignal.timeout(285_000)]));
       const body = result && JSON.stringify(result);
       if (typeof body !== "string" || Buffer.byteLength(body) > projectToolLimit) throw new Error();
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(body);

@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
-import { projectToolLimit } from "../../../../../docker/substrate-review/project-tool-socket.ts";
+import { projectToolDisconnect, projectToolLimit } from "../../../../../docker/substrate-review/project-tool-socket.ts";
 import type { ProjectToolRuntime } from "../project-tool-runtime.ts";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { createTaskRedactor } from "@ci-agent/shared";
@@ -206,10 +206,8 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
         if (!id.success || typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
         const binding = await projectToolBinding(id.data, identity.actor, { rawBody: request.body, signature });
         if (!binding || reply.raw.destroyed) return reply.code(403).send();
-        const controller = new AbortController();
-        reply.raw.once("close", () => controller.abort());
         const result = await tools.run(binding.taskId, binding.owner, "substrate", binding.command,
-          AbortSignal.any([controller.signal, AbortSignal.timeout(280_000)]), binding.nonce);
+          AbortSignal.any([projectToolDisconnect(reply.raw), AbortSignal.timeout(280_000)]), binding.nonce);
         if (!result || !await stillAuthenticated(identity, reply)()) return reply.code(403).send();
         return reply.send(result);
       });
