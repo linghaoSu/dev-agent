@@ -8,6 +8,7 @@ import {
   parseAgentTranscript,
   type AgentLog,
   type AgentTranscriptItem,
+  type ApprovedPlanReference,
   type Task,
 } from "@ci-agent/shared";
 import type { AppConfig } from "./config.ts";
@@ -207,8 +208,9 @@ export function extractPlannotatorUrlFromText(value: string): string | undefined
   return validCandidates.find(isPlannotatorShareUrl) ?? validCandidates[0];
 }
 
-export function approvedMrPlanReference(task: Task): Task["approvedMrPlan"] {
-  if (task.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || !isRecord(task.payload)) return;
+export function approvedPlanReference(task: Task): ApprovedPlanReference | undefined {
+  if ((task.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION") ||
+      !isRecord(task.payload)) return;
   const pin = task.payload.approvedPlan;
   if (!isRecord(pin) || typeof pin.artifactId !== "string" || !/^[a-zA-Z0-9_-]+$/.test(pin.artifactId) ||
       typeof pin.planHash !== "string" || !/^[a-f0-9]{64}$/.test(pin.planHash) ||

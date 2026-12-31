@@ -159,6 +159,10 @@ const upstream = createServer(async (request, reply) => {
     const tool = graphTool(parsed.tools);
     receipt.requests++;
     const responded = stream => reply.writeHead(200, { "Content-Type": "text/event-stream" }).end(stream);
+    if (receipt.verifyInput) {
+      receipt.verified = receipt.verifyInput(parsed.input);
+      return responded(responseStream("Checked the synthetic request.", parsed.model));
+    }
     if (mode.startsWith("configured-")) {
       return responded(responseStream("Preserved the selected configuration.", parsed.model));
     }
@@ -280,8 +284,22 @@ async function assertClaudeSettings(home) {
 
 async function testLaunch(launch) {
   const { mode, workspace, dockerCommand, prompt } = launch;
+  const cases = [];
+  if (launch.scoped) {
+    const backend = process.argv[2] === "--docker" ? "docker" : "substrate";
+    for (const sample of launch.scoped[backend]) {
+      await testLaunch({ mode, workspace, dockerCommand, ...sample });
+      cases.push(sample.name);
+    }
+    assert(cases.length > 0);
+    if (backend === "docker") console.error("Docker Codex verified Worker inputs:", cases.join(", "));
+  }
   const { git, sha } = await checkout(workspace);
-  const receipt = { mode, sha, requests: 0, advertised: false, sourceProof: false };
+  const receipt = { mode, sha, requests: 0, advertised: false, sourceProof: false, cases };
+  if (launch.name) receipt.verifyInput = input => {
+    const parts = input.filter(item => item.role === "user").flatMap(item => item.content);
+    return parts.filter(part => part.type === "input_text" && part.text.trimEnd() === prompt.trimEnd()).length === 1;
+  };
   wire.set(mode, receipt);
   const home = path.join("/tmp", `docker-codegraph-${mode}`);
   const codexHome = path.join(home, ".codex");
@@ -302,10 +320,14 @@ async function testLaunch(launch) {
         ...launch.env, XDG_CONFIG_HOME: path.join(home, ".config"),
         XDG_DATA_HOME: path.join(home, ".local/share"), XDG_CACHE_HOME: path.join(home, ".cache"),
         ...(mode === "claude" ? { CLAUDE_CONFIG_DIR: path.join(home, ".claude") } : {}),
-        CI_AGENT_RUNNER_AGENT: isSecondaryAgent(mode) ? mode : "codex", RTK_INIT_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "1",
+        CI_AGENT_RUNNER_AGENT: isSecondaryAgent(mode) ? mode : "codex", RTK_INIT_ENABLED: "0", CODEGRAPH_INIT_ENABLED: launch.name ? "0" : "1",
         CODEGRAPH_INSTALL_ENABLED: mode === "enabled" || isSecondaryAgent(mode) ? "1" : "0", CODEGRAPH_TELEMETRY: "0" },
     });
     assert.equal((await git("rev-parse", "HEAD")).stdout.trim(), sha);
+    if (launch.name) {
+      assert(receipt.verified && receipt.requests === 1);
+      return;
+    }
     if (isSecondaryAgent(mode)) {
       if (mode === "claude") await assertClaudeSettings(home);
       if (mode === "opencode") assertOpenCodeReviewArtifact(stdout);
@@ -328,6 +350,7 @@ async function testLaunch(launch) {
     assert.equal(receipt.requests, (mode === "enabled" ? 2 : 1) + Number(Boolean(receipt.discovered)));
     return { ...receipt, called: observedCodeGraphCall(stdout), exitCode: 0 };
   } catch (error) {
+    if (launch.name) throw new Error(`Worker input ${launch.name}: requests=${receipt.requests}, matched=${!!receipt.verified}`);
     if (isSecondaryAgent(mode)) throw new Error(`Docker ${mode}: ${receipt.failure ?? error.message.replaceAll(key, "[fixture-key]")}`);
     const config = await readFile(path.join(codexHome, "config.toml"), "utf8").catch(() => "");
     const configured = /^\[mcp_servers\.codegraph\]$/m.test(config);

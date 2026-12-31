@@ -169,6 +169,27 @@ describe("response", () => {
     expect(byKey.get("profile.harvestEnabled")).toMatchObject({ value: false, source: { layer: "default" } });
   });
 
+  it("resolves browser and language sources independently when overrides are cleared", async () => {
+    const { fastify, store } = await app();
+    const check = async (language: string, source: string, enabled: boolean, browserSource: string) => {
+      const settings = (await get(fastify)).json().settings;
+      expect(settings).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: "runPreference.promptLanguage", value: language, source: expect.objectContaining({ layer: source }) }),
+        expect.objectContaining({ key: "review.visualVerification", value: enabled, source: expect.objectContaining({ layer: browserSource }) }),
+      ]));
+    };
+    await check("none", "default", false, "system");
+    await store.updateSystemSettings({ promptLanguage: "zh-CN", reviewVisualVerification: true });
+    await check("zh-CN", "system", true, "system");
+    await store.updateGroupSettings("org", { promptLanguage: "en", reviewVisualVerification: false });
+    await store.updateProjectSettings(7, { promptLanguage: "none" });
+    await check("none", "project", false, "group");
+    await store.updateProjectSettings(7, { promptLanguage: null, reviewVisualVerification: true });
+    await check("en", "group", true, "project");
+    await store.updateProjectSettings(7, { reviewVisualVerification: null });
+    await check("en", "group", false, "group");
+  });
+
   it("does not consult group layers without OAuth or a recorded project path", async () => {
     const store = new InMemoryStore();
     await store.updateGroupSettings("org", { reviewViewMode: "on" });

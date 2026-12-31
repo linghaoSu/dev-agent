@@ -191,7 +191,7 @@ export function createDockerQuestionResponsesRelay(options: {
         const acceptedTypes = oauth ? ["text/event-stream", "", "text/plain", "application/octet-stream"]
           : statelessModel === undefined ? ["text/event-stream", "application/json"] : ["application/json"];
         if (!upstream.ok || upstream.redirected || !upstream.body || !acceptedTypes.includes(contentType)) {
-          if (!signal.aborted) modelFailure = questionModelFailure(upstream, oauth);
+          if (!signal.aborted) modelFailure = await questionModelFailure(upstream, oauth, signal);
           await upstream.body?.cancel();
           return reject(response, 502);
         }

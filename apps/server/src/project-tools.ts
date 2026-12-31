@@ -59,6 +59,11 @@ const settings = z.object({
     z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$/)).refine(tools => Object.keys(tools).length <= 64).optional(),
 }).strict();
 const edit = settings.extend({ revision: z.string().uuid().nullable() });
+export const projectToolTaskSettings = settings.extend({
+  maxBytes: positive, idleDays: positive, candidates: toolDiscovery.shape.candidates,
+  discovery: toolDiscovery.shape.discovery.or(z.enum(["unavailable", "skipped"])),
+});
+export type ProjectToolTaskSettings = z.infer<typeof projectToolTaskSettings>;
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
 export function createProjectTools({ db, gitlab, policy = projectToolPolicy() }: {
@@ -98,7 +103,7 @@ export function createProjectTools({ db, gitlab, policy = projectToolPolicy() }:
   }
 
   return {
-    async forTask(projectId: number, commitSha?: string, signal?: AbortSignal) {
+    async forTask(projectId: number, commitSha?: string, signal?: AbortSignal): Promise<ProjectToolTaskSettings> {
       const { current, latest } = await discover(projectId, commitSha, signal);
       const candidates = latest?.candidates ?? [];
       const ciDefault = candidates.find(candidate => candidate.isDefault);

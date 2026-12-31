@@ -49,6 +49,7 @@ const timing={timing:"on_open",source:{layer:"system"}};
 const scopeReview={deploymentEnabled:true,systemMode:"default_on",mode:"inherit",effective,inherited:effective,
   actingAsSystemManager:true,timing:"inherit",effectiveTiming:timing,inheritedTiming:timing,lock:null};
 const runtimeResponses={
+  "/api/preferences/system":{scopeKind:"system",scopeRef:null,defaultAgent:"codex",perAgent:{},layeredPreferenceEffective:true},
   "/api/system/review-visual-verification":{mode:false,readOnly:!manager,effective:{enabled:false,source:{layer:"system",mode:"default_off"}},
     effectiveRules:{all:false,promptKeywords:[],mrKeywords:[],mrLabels:[],issueLabels:[]}},
   "/api/system/review-auto-resolve":{scope:"system",readOnly:!manager,mode:"default_on",systemMode:"default_on",
@@ -86,7 +87,16 @@ const routeBindings = [[0,"codex"],[3,"claude"],[4,"opencode"],[1,"claude"]].map
 }));
 const adminRequests=[];
 const stopRequests=[];
+let platformLanguage=null;
 function runtimeResponse(path,options,url){
+  if(path==="/api/preferences/system/prompt-language"){
+    if(options?.method==="PUT")platformLanguage=JSON.parse(options.body).promptLanguage;
+    const preview=url.searchParams.get("preview");
+    const promptLanguage=preview==="inherit"?null:preview??platformLanguage;
+    const scope={layer:"system"};
+    const effective={value:promptLanguage??"none",source:promptLanguage?scope:{layer:"default"}};
+    return Response.json(preview?{layers:[{scope,promptLanguage,effective}]}:{promptLanguage,effective});
+  }
   if(path===groupPath || path===projectPath){
     scopeRequests.push([options?.method||"GET",path,url.searchParams.get("path")]);
     if(options?.method==="PUT"){
@@ -347,6 +357,22 @@ async function verifyRuntime(){
   runtimeResponses[poolPath]={configured:false};
   workers().querySelector(".runtime-heading button").click();
   await waitFor(()=>workers().textContent.includes("此部署尚未配置 Worker 池")&&!workers().querySelector("table"),"previous action hid unavailable pool");
+  choose("defaults");
+  const languageRow=()=>q("#system-defaults .group-editor summary");
+  const languageSelect=()=>q('[data-testid="run-preference-language"]');
+  for(const [before,after,label] of [["","none","无语言偏好"],["none","","未设置"]]){
+    await waitFor(languageRow,"missing platform output language");
+    languageRow().click();
+    await waitFor(languageSelect,"missing platform language editor");
+    const select=languageSelect();
+    check(select.value===before,"unset platform language was confused with an explicit choice");
+    select.value=after;
+    select.dispatchEvent(new Event("change",{bubbles:true}));
+    const save=select.closest(".group-preference-field").querySelector(".btn-primary");
+    await waitFor(()=>!save.disabled&&q('[aria-label="输出语言生效范围"]')?.textContent.includes("平台 · "+label),"wrong language preview");
+    save.click();
+    await waitFor(()=>!languageSelect()&&platformLanguage===(after||null)&&languageRow().textContent.includes(label),"wrong platform language saved");
+  }
 }
 
 async function verifyAddonPreview(q,checkPosition) {

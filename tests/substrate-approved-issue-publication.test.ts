@@ -26,6 +26,7 @@ async function fixture<T>(run: (state: {
   publish(): Promise<typeof draft>;
   advance(): void;
   unconfirmed(): void;
+  hideAcceptedPush(): void;
   replaceApprovalDuringCommit(): void;
   repinTask(): Promise<unknown>;
   readArtifact(): ReturnType<InMemoryStore["getIssuePlanArtifact"]>;
@@ -56,8 +57,12 @@ async function fixture<T>(run: (state: {
       approvalActor: actor, approvedByUsername: actor.username, approvalNoteId: "42" });
     await store.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
     let target = baseSha, source: string | undefined, published: typeof draft | undefined;
-    let fail = false, replaceApproval = false;
-    const push = vi.fn(async () => { source = commit; return { headSha: commit }; });
+    let fail = false, replaceApproval = false, staleReads = 0;
+    const push = vi.fn(async () => {
+      source = commit;
+      if (staleReads) throw new Error("lost push response");
+      return { headSha: commit };
+    });
     const createDraft = vi.fn(async () => {
       published = draft;
       if (fail) throw new Error("connection lost after creation");
@@ -75,11 +80,16 @@ async function fixture<T>(run: (state: {
           return { headSha: commit };
         }), publishVerifiedIssueImplementationCommit: push },
       checkIssue: async () => undefined,
-      readBranch: async (_task, branch) => branch === "main" ? target : source,
+      readBranch: async (_task, branch) => {
+        if (branch === "main") return target;
+        if (source && staleReads > 0) { staleReads--; return; }
+        return source;
+      },
       findDraft: async () => published,
       createDraft, reviewers, annotationUrl: () => undefined,
     }, new AbortController().signal)) as typeof draft;
     return await run({ publish, advance: () => { target = "f".repeat(40); }, unconfirmed: () => { fail = true; },
+      hideAcceptedPush: () => { staleReads = 2; },
       replaceApprovalDuringCommit: () => { replaceApproval = true; },
       repinTask: () => store.updateTask(task.id, { headSha: "f".repeat(40) }),
       readArtifact: () => store.getIssuePlanArtifact(artifact.id), push, createDraft, reviewers });
@@ -87,6 +97,18 @@ async function fixture<T>(run: (state: {
 }
 
 describe("native approved Issue draft publication", () => {
+  it("waits for the accepted branch to become visible without attempting a second push", async () => {
+    await fixture(async ({ publish, hideAcceptedPush, push, createDraft }) => {
+      hideAcceptedPush();
+      await expect(publish()).rejects.toBeInstanceOf(SubstratePublicationPending);
+      await expect(publish()).rejects.toBeInstanceOf(SubstratePublicationPending);
+      expect(createDraft).not.toHaveBeenCalled();
+      await expect(publish()).resolves.toEqual(draft);
+      expect(push).toHaveBeenCalledOnce();
+      expect(createDraft).toHaveBeenCalledOnce();
+    });
+  });
+
   it("creates a planned Draft once, then reconciles an interrupted response without a second push or create", async () => {
     await fixture(async ({ publish, unconfirmed, createDraft, push, reviewers, readArtifact }) => {
       unconfirmed();

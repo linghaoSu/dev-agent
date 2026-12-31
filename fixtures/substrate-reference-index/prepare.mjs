@@ -78,7 +78,7 @@ writeFileSync(join(trees, "identity.json"), JSON.stringify({
   source: Object.fromEntries(Object.keys(commits).map(side => [side, hashed(readFileSync(join(trees, side, "packages/api/index.ts")))])),
 }));
 for (const name of ["ci-agent-code-index.mjs", "ci-agent-hover-ts.mjs"]) copyFileSync(join("docker", name), join(destination, "image", name));
-for (const name of ["index.mjs", "Dockerfile", "preparer-source-probe.mjs"]) {
+for (const name of ["index.mjs", "navigation.mts", "Dockerfile", "preparer-source-probe.mjs"]) {
   copyFileSync(join("fixtures/substrate-reference-index", name), join(destination, "image", name));
 }
 
@@ -88,13 +88,18 @@ const review = join(destination, "image", "review");
 mkdirSync(review);
 mkdirSync(join(review, "runtime/substrate"), { recursive: true });
 mkdirSync(join(review, "services/code-index"), { recursive: true });
+mkdirSync(join(review, "modules/review-view"), { recursive: true });
+const shared = "node_modules/@ci-agent/shared";
+mkdirSync(join(review, shared), { recursive: true });
+writeFileSync(join(review, shared, "package.json"), '{"type":"module","exports":"./index.js"}');
 writeFileSync(join(review, "package.json"), '{"type":"module"}');
 for (const file of ["trigger-traits", "review-incremental", "runtime/substrate/review-incremental-git",
-  "services/code-index/code-index", "services/code-index/code-impact"]) {
+  "services/code-index/code-index", "services/code-index/code-impact", "modules/review-view/references", "review-view"]) {
   const fileName = file + ".ts";
-  const result = ts.transpileModule(readFileSync(join("apps/server/src", fileName), "utf8"), {
+  const isShared = file === "review-view";
+  const result = ts.transpileModule(readFileSync(join(isShared ? "packages/shared/src" : "apps/server/src", fileName), "utf8"), {
     fileName, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, rewriteRelativeImportExtensions: true },
   });
-  writeFileSync(join(review, file + ".js"), result.outputText);
+  writeFileSync(join(review, isShared ? shared + "/index.js" : file + ".js"), result.outputText);
 }
 copyFileSync("fixtures/substrate-reference-index/review.mjs", join(review, "run.mjs"));

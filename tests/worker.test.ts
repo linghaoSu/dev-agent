@@ -19,8 +19,7 @@ import { projectCapacityDelay } from "../apps/server/src/project-capacity.ts";
 import { registerDockerGeminiReviewGateway } from "../apps/server/src/http/gateway-proxy.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { buildIssueRunnerContextReuse, buildMergeRequestRunnerContextReuse, rerunTask } from "../apps/server/src/http/task-rerun.ts";
-import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
-import type { GitLabReporter, ReviewReportOutcome } from "../apps/server/src/reporter.ts";
+import { formatGitLabTaskNote, GitLabReporter, type ReviewReportOutcome } from "../apps/server/src/reporter.ts";
 import { reconcileProcessTasks, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
 import {
   scheduleClaimedQueuedStatusNote,
@@ -239,7 +238,8 @@ describe("Worker", () => {
   });
 
   it.each([
-    "docker", "substrate", "reclaimed", "key", "docker-cancel", "substrate-cancel", "docker-unmetered", "substrate-unmetered",
+    "docker", "docker-claim-lost", "docker-executing", "substrate", "reclaimed", "key",
+    "docker-cancel", "substrate-cancel", "docker-unmetered", "substrate-unmetered",
   ] as const)("runs an explicit read-only AGY Issue plan with an account (%s)", async backend => {
     const root = await mkdtemp(path.join(tmpdir(), "agy-issue-"));
     const artifactDir = path.join(root, "plans");
@@ -311,11 +311,36 @@ describe("Worker", () => {
           startAnnotation: async () => ({ url: "https://ci-agent.example/plan", json: {} }),
         } as unknown as WorkerPreparationDependencies["plannotatorProxy"],
       });
+      if (backend === "docker-executing") {
+        await store.updateTask(task.id, { status: "RUNNING", workerPhase: "EXECUTING", headSha,
+          runOwner: "expired-worker", runClaimUntil: new Date(0).toISOString(),
+          payload: { providerRequest: { agent }, providerResolved: { actual: "default", nativeMethod: "oauth",
+            credentialId, addonBindingId: binding.id } } });
+        await worker.processTask(task.id);
+        expect(await store.getTask(task.id)).toMatchObject({ status: "FAILED", errorMessage: expect.stringContaining("停止自动重试") });
+        expect(prepareIssue).not.toHaveBeenCalled();
+        expect(executePrompt).not.toHaveBeenCalled();
+        return;
+      }
+      if (backend === "docker-claim-lost") {
+        // Lose only the reply to the real claim, after the credential gate but before any runner work.
+        const claim = store.claimProcessTask.bind(store);
+        vi.spyOn(store, "claimProcessTask").mockImplementationOnce(async input => {
+          await claim(input);
+          throw new Error("claim acknowledgement lost");
+        });
+        await expect(worker.processTask(task.id)).rejects.toThrow("claim acknowledgement lost");
+        expect(await store.getTask(task.id)).toMatchObject({ status: "RUNNING", workerPhase: "PREPARING" });
+        expect(prepareIssue).not.toHaveBeenCalled();
+        expect(executePrompt).not.toHaveBeenCalled();
+        await store.updateTask(task.id, { runClaimUntil: new Date(0).toISOString() });
+        expect(await store.listRecoverableProcessTasks(new Date().toISOString())).toMatchObject([{ id: task.id }]);
+      }
       await worker.processTask(task.id);
       const saved = (await store.getTask(task.id))!;
       const plan = await store.getIssuePlanArtifactForTask(task.id);
       expect(dispatch).toHaveBeenCalledTimes(native ? 1 : 0);
-      expect(executePrompt).toHaveBeenCalledTimes(backend.startsWith("docker") ? 1 : 0);
+      expect(executePrompt, saved.errorMessage).toHaveBeenCalledTimes(backend.startsWith("docker") ? 1 : 0);
       const ledger = await store.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z", { credentialId });
       expect(ledger).toMatchObject(usage ? [{ agent, taskId: task.id, credentialId, usageActorGitlabUserId: triggerActor.gitlabUserId,
         inputTokens: 252, cachedInputTokens: 24, outputTokens: 58, totalTokens: 310 }] : []);
@@ -3652,7 +3677,7 @@ describe("Worker", () => {
         sourcePath, planHash: planHash(markdown), sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan",
         plannotatorUrl: "https://example.test/annotation" });
       const task = await store.createTask({ project, issue, agent: "codex", trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
-        approvalActor: approver, payload: { approvedPlan: { artifactId: plan.id, planHash: plan.planHash, approvalNoteId: "42" },
+        statusNoteId: "41", approvalActor: approver, payload: { approvedPlan: { artifactId: plan.id, planHash: plan.planHash, approvalNoteId: "42" },
           providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } } });
       await store.approveIssuePlanArtifact({ artifactId: plan.id, implementationTaskId: task.id,
         approvalActor: approver, approvalNoteId: "42" });
@@ -3690,8 +3715,16 @@ describe("Worker", () => {
         expect(rendered).not.toContain("synthetic-approver-token");
         return { status: "git-candidate" as const, targetSha: base, candidate: { candidateSha, candidateTree, bundleSha256, bytes } };
       });
-      const worker = await createEnforceWorker(store, createConfig(), {} as DockerAgentRunner,
-        { reportSuccess: vi.fn(), reportFailure: vi.fn() } as unknown as GitLabReporter, {
+      const updateIssueNote = vi.fn();
+      const reporter = new GitLabReporter({ createIssueNote: vi.fn(), createMergeRequestNote: vi.fn(), updateIssueNote },
+        "https://example.test");
+      const expectTerminalNote = (status: string) => {
+        const note = updateIssueNote.mock.lastCall?.[0];
+        expect(note?.noteId).toBe("41");
+        expect(note.body).toContain(`- 状态: \`${status}\``);
+        expect(note.body).toContain(`[已批准计划 · ${plan.planHash.slice(0, 8)}](https://example.test/web/plans/${plan.id})`);
+      };
+      const worker = await createEnforceWorker(store, createConfig(), {} as DockerAgentRunner, reporter, {
           substrateReview: { supports: () => true, requiresApprovedIssueImplementation: () => true,
             modelProvider: "codex-native-oauth", resolveIssueHead, dispatch },
           gitlabClient: {
@@ -3725,6 +3758,7 @@ describe("Worker", () => {
       expect(legacyPush).not.toHaveBeenCalled();
       if (mode === "advanced default branch") {
         expect(await store.getTask(task.id)).toMatchObject({ status: "FAILED" });
+        expectTerminalNote("FAILED");
         expect(dispatch).not.toHaveBeenCalled();
         expect(push).not.toHaveBeenCalled();
         expect(createDraft).not.toHaveBeenCalled();
@@ -3739,6 +3773,7 @@ describe("Worker", () => {
       expect(createDraft).toHaveBeenCalledOnce();
       expect(resolveIssueHead).toHaveBeenCalledOnce();
       expect(await store.getTask(task.id)).toMatchObject({ status: "COMPLETED", headSha: base });
+      expectTerminalNote("COMPLETED");
       expect(await store.getIssuePlanArtifact(plan.id)).toMatchObject({ draftMergeRequestIid: draft.iid });
       const finished = (await store.getTask(task.id))!;
       expect(taskExecutionEvidence(finished, []).effect).toEqual({ stage: "pushed", source: "source-branch", headSha: candidateSha });

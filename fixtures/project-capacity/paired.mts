@@ -3,16 +3,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { setTimeout as sleep } from "node:timers/promises";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { cancelTaskIfActive, enqueueWithQueuedStatusNote } from "../../apps/server/src/http/task-enqueue.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
-import { cancelledProjectSlot } from "../../apps/server/src/project-capacity.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { isPinnedSubstrateReview, projectCapacityWaitAttempts, savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import type { AgentRunner } from "../../packages/runner/src/agent-runner.ts";
-import type { Task } from "../../packages/shared/src/types.ts";
+import { taskGroupKey } from "../../packages/shared/src/task-groups.ts";
+import type { ProjectSlot, QueueWaitAdvice, Task } from "../../packages/shared/src/types.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { limits, sandboxes } from "./sandboxes.mts";
 import { createWorkload, publishedQuestions, questionReaders } from "./workload.ts";
@@ -50,7 +51,7 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
   const origin = performance.now();
   const elapsed = () => Math.round(performance.now() - origin);
   const observers = new Map<string, { uid: string; route: "docker" | "substrate"; removed: boolean; rounds: number;
-    dispatchMs: number; liveMs: number; removedMs: number }>();
+    dispatchMs: number; liveMs: number; removedMs: number; removedAt: string }>();
   const dispatchOrder: string[] = [];
   const active = new Map<string, (cancelled: boolean) => void>();
   const replays = new Set<string>();
@@ -124,7 +125,7 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
           const hold = !interleaved && big && (task.mergeRequest?.iid === iid || (!capped && task.mergeRequest?.iid === iid + 1));
           const selected = route === "docker" ? dockerPool : pool;
           const guest = await selected.open(id, task.trigger === "SESSION_ASK" ? "ask" : "review", head);
-          const observation = { uid: guest.uid, route, removed: false, rounds: 0, dispatchMs, liveMs: elapsed(), removedMs: 0 };
+          const observation = { uid: guest.uid, route, removed: false, rounds: 0, dispatchMs, liveMs: elapsed(), removedMs: 0, removedAt: "" };
           observers.set(id, observation);
           if (big) peak = Math.max(peak, ++large);
           try {
@@ -138,6 +139,7 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
           } finally {
             active.delete(id);
             await guest.remove();
+            observation.removedAt = new Date().toISOString();
             observation.removedMs = elapsed();
             observation.removed = true;
             if (big) large--;
@@ -273,6 +275,26 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
       assert.deepEqual(users, [7, 8]);
       return users;
     };
+    const progress: (Pick<Task, "id" | "status" | "waitingReason" | "completedAt"> &
+      { observedMs: number; projectSlot?: ProjectSlot; listStatus: Task["status"]; listSlotHeld: boolean })[] = [];
+    const observe = async (id: string, status: Task["status"], reason?: Task["waitingReason"]) => {
+      const response = await app!.inject({ method: "GET", url: "/api/tasks/" + id });
+      assert.equal(response.statusCode, 200);
+      const { task, queueWait, projectSlot } = response.json<{ task: Task; queueWait?: QueueWaitAdvice; projectSlot?: ProjectSlot }>();
+      assert.equal(task.id, id);
+      assert.equal(task.status, status);
+      assert.equal(task.waitingReason, reason);
+      assert.equal(Boolean(queueWait), Boolean(reason));
+      const group = await app!.inject({ method: "GET", url: "/api/task-groups/" + encodeURIComponent(taskGroupKey(task)) + "/tasks" });
+      assert.equal(group.statusCode, 200);
+      const listed = group.json<{ tasks: { task: Task }[] }>().tasks.find(row => row.task.id === id)?.task;
+      assert(listed && listed.status === status);
+      assert.equal(listed.waitingReason, reason);
+      assert.equal(Boolean(listed.projectSlotHeld), projectSlot?.state === "held");
+      progress.push({ id, observedMs: elapsed(), status, waitingReason: task.waitingReason, completedAt: task.completedAt,
+        projectSlot, listStatus: listed.status, listSlotHeld: Boolean(listed.projectSlotHeld) });
+      return projectSlot;
+    };
     const first = (await note(1, 7)).taskId;
     await running(first);
     const reviewers = await joinReview(first, 2, iid, "RUNNING");
@@ -300,22 +322,42 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
     } else await running(sibling);
 
     // Same note ID, MR number and SHA, but in an independent project.
-    const other = (await note(1, 22, 22)).taskId;
+    const [request, concurrent] = await Promise.all([note(1, 22, 22), capped ? undefined : note(2, 23, 22)]);
+    const other = request.taskId;
     assert.notEqual(other, first);
+    let concurrentReview;
     let queuedCancellation: { requestedMs: number; acknowledgedMs: number } | undefined;
     if (queued) {
       await done(other);
+      assert.equal(await observe(queued, "PENDING", "project_capacity"), undefined);
       const requestedMs = elapsed();
       assert(await cancelTaskIfActive(queued, store, "Cancel while waiting", queue, undefined, runner));
       queuedCancellation = { requestedMs, acknowledgedMs: elapsed() };
       assert(!observers.has(queued));
-      assert.equal(await cancelledProjectSlot(store, (await store.getTask(queued))!), undefined);
+      assert.equal(await observe(queued, "CANCELLED"), undefined);
       assert.equal((await store.getTask(sibling))?.status, "PENDING");
     } else {
       // Both consumers are inside the first project until a real cancellation.
       await sleep(300);
-      assert.equal((await store.getTask(other))?.status, "PENDING");
       assert.equal(active.size, 2);
+      assert(concurrent && concurrent.taskId === other);
+      assert.notEqual(Boolean(request.deduped), Boolean(concurrent.deduped));
+      const pending = await store.getTask(other);
+      assert.equal(pending?.status, "PENDING");
+      const triggerUserId = pending?.triggerActor?.gitlabUserId;
+      assert.equal(triggerUserId, request.deduped ? 23 : 22);
+      const events = await store.listAuditEvents({ actions: ["gitlab_note"], projectId: 22, taskId: other });
+      const requesters = events.map(row => row.actor?.gitlabUserId).sort();
+      assert.deepEqual(requesters, [22, 23]);
+      const { Queue } = createRequire(new URL("../../apps/server/package.json", import.meta.url))("bullmq");
+      const inspector = new Queue(name, { connection: { host: "127.0.0.1", port: Number(new URL(redisUrl!).port) } });
+      try {
+        const waiting = await inspector.getWaiting();
+        assert.equal(waiting.length, 1);
+        assert.equal(waiting[0].id, other);
+        assert.equal(waiting[0].data.taskId, other);
+        concurrentReview = { taskId: other, triggerUserId, requesters, waitingJobs: waiting.length };
+      } finally { await inspector.close(); }
     }
     assert.equal((await store.getTask(first))?.status, "RUNNING");
     if (capped) {
@@ -330,9 +372,10 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
         });
         blockedRetryMs = elapsed();
         assert(!observers.get(first)!.removed);
-        const slot = await cancelledProjectSlot(store, (await store.getTask(first))!);
+        const slot = await observe(first, "CANCELLED");
         assert.equal(slot?.state, "held");
         slotHistory.push(slot);
+        assert.equal(await observe(sibling, "PENDING", "project_capacity"), undefined);
         assert.deepEqual(dispatchOrder, [first, other]);
       };
     }
@@ -365,15 +408,17 @@ async function scenario(mode: "baseline" | "limited" | "interleaved" | "docker-t
     if (capped) {
       assert(blockedRetryMs !== undefined && claimReleasedMs <= blockedRetryMs && blockedRetryMs <= removedMs);
       assert(next.dispatchMs >= removedMs);
-      const slot = await cancelledProjectSlot(store, (await store.getTask(first))!);
+      const slot = await observe(first, "CANCELLED");
       assert.equal(slot?.state, "released");
+      assert(Date.parse(slot.at) >= Date.parse(observers.get(first)!.removedAt));
       slotHistory.push(slot);
+      assert.equal(await observe(sibling, "COMPLETED"), undefined);
     }
     assert(next.dispatchMs >= requestedMs && next.liveMs >= next.dispatchMs);
     const handoff = { requestedMs, claimReleasedMs, blockedRetryMs, removedMs, acknowledgedMs, slotHistory, nextId,
       nextDispatchMs: next.dispatchMs, nextLiveMs: next.liveMs, requestToReleaseMs: claimReleasedMs - requestedMs,
       releaseToRemovalMs: removedMs - claimReleasedMs, removalToNextLiveMs: next.liveMs - removedMs };
-    return { ...metadata, peakLargeProject: peak, reviewers, pendingReviewers, timings, queuedCancellation, handoff,
+    return { ...metadata, peakLargeProject: peak, reviewers, pendingReviewers, concurrentReview, timings, queuedCancellation, handoff, progress,
       otherCompletedBeforeCancellation: capped };
   } finally {
     closing = true;

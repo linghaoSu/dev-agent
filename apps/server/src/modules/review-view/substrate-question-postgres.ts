@@ -152,7 +152,7 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
       )
       UPDATE "Task" task SET status = COALESCE(done.status,'FAILED')::"TaskStatus", "completedAt" = ${now},
         "errorMessage" = CASE
-          WHEN done.status = 'FAILED' AND done.failure IN ('model_http', 'model_auth', 'model_key', 'model_limit', 'timeout')
+          WHEN done.status = 'FAILED' AND done.failure IN ('model_http', 'model_auth', 'model_key', 'model_limit', 'model_access', 'timeout')
             THEN 'private_question_' || done.failure
           ELSE task."errorMessage" END,
         "runOwner" = NULL, "runClaimUntil" = NULL, "workerPhase" = NULL

@@ -17,8 +17,12 @@ docker pull --platform linux/amd64 "$CAPACITY_IMAGE"
 
 compare_backends() {
   local status=0 native finished result retries=0
-  pnpm exec tsx fixtures/project-capacity/paired.mts docker || status=1
-  pnpm exec tsx fixtures/project-capacity/paired.mts substrate &
+  if [[ "${ROUTE_CHOICE:-}" == true ]]; then
+    pnpm exec tsx fixtures/project-capacity/route-choice.mts &
+  else
+    pnpm exec tsx fixtures/project-capacity/paired.mts docker || status=1
+    pnpm exec tsx fixtures/project-capacity/paired.mts substrate &
+  fi
   native=$!
   # A reset can also kill kubectl while its selected Pod is still healthy.
   # Supervise only the tunnel. The same Worker owns every guest throughout.

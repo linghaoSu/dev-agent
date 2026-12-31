@@ -65,7 +65,7 @@ describe("Substrate native OAuth Responses route", () => {
     expect(usage).toHaveBeenCalledTimes(1);
     expect(usage).toHaveBeenCalledWith(expect.objectContaining({
       responseId: "resp_partial", inputTokens: 8, outputTokens: 3, totalTokens: 11,
-    }));
+    }), false);
     expect(miss).not.toHaveBeenCalled();
   });
 

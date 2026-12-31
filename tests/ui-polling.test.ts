@@ -115,16 +115,28 @@ describe("startPoller", () => {
     expect(load).toHaveBeenCalledTimes(2);
     expect(onData).toHaveBeenCalledWith("a");
 
-    fakeDocument.hidden = true;
     resolveLoad("a");
-    await vi.advanceTimersByTimeAsync(3_000);
-    expect(load).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1_000);
     // Unchanged payload is not re-applied.
     expect(onData).toHaveBeenCalledTimes(1);
 
-    fakeDocument.hidden = false;
-    for (const listener of listeners.get("visibilitychange") ?? []) listener();
+    const beforeHide = resolveLoad;
+    const visibilityChanged = () => {
+      for (const listener of listeners.get("visibilitychange") ?? []) listener();
+    };
+    fakeDocument.hidden = true;
+    visibilityChanged();
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(load).toHaveBeenCalledTimes(3);
+    fakeDocument.hidden = false;
+    visibilityChanged();
+    visibilityChanged();
+    expect(load).toHaveBeenCalledTimes(4);
+    resolveLoad("new");
+    await vi.advanceTimersByTimeAsync(0);
+    beforeHide("old");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData.mock.calls).toEqual([["a"], ["new"]]);
     stop();
   });
 });

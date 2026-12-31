@@ -304,10 +304,10 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
             contracts: count(/Final output language contract:/g), english: count(/human-facing JSON text in English/g),
             chinese: count(/使用简体中文/g), project: count(/^## Project instructions$/gm),
             pilot: count(/pilot-guidance/g), history: count(/Earlier private turns/g),
-            browser: count(/browser|visualVerification|selenium|playwright/gi), tools: body.tools?.length ?? 0,
+            environment: count(/browser|visualVerification|selenium|playwright|project-run/gi), tools: body.tools?.length ?? 0,
           }).toEqual({ contracts: Number(language !== "none"), english: Number(language === "en"),
             chinese: Number(language === "zh-CN"), project: Number(language === "en"), pilot: Number(language === "en"),
-            history: Number(Boolean(replyToQuestionId)), browser: 0, tools: 0 });
+            history: Number(Boolean(replyToQuestionId)), environment: 0, tools: 0 });
           return response.json().id as string;
         };
         await store.updateSystemSettings({ promptLanguage: "zh-CN" });
@@ -450,6 +450,8 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         const list = await app.inject({ method: "GET", url, headers: { viewer: "31" } });
         expect(list.json().questions).toMatchObject([{ status: "FAILED", answer: null, failureReason: rejection.reason,
           question: payload.question, fileId: payload.fileId, position: { headSha } }]);
+        // The shared project credential belongs to the maintainer, not this question's author.
+        expect(list.json().questions[0]).not.toHaveProperty("loginLabel");
         expect(list.body).not.toContain("synthetic-private-detail");
         return;
       }

@@ -54,7 +54,7 @@ it.skipIf(process.platform !== "linux").each([
     },
   }, { workspaceRoot, port: 8000 }, { getTask: vi.fn(), addLog, getIssuePlanArtifact: vi.fn() },
   undefined, undefined, { configured: async () => true, enabled: () => true, run,
-    prepare: vi.fn(), collect: vi.fn(), close: vi.fn(), stop: vi.fn() });
+    prepare: vi.fn(), forReview: vi.fn(), collect: vi.fn(), close: vi.fn(), stop: vi.fn() });
   if (retained) await runtime.prepareRetainedWorkspace({ containerName, runnerImage: "test", workspaceHostPath: root }, undefined, 10);
   const code = await runtime.startTask({ task, runOwner: "owner", events: { onStdout() {}, onStderr() {} },
     options: { taskId: task.id, projectPath: "team/demo", agent: task.agent, prompt: "test", runnerImage: "test", dockerNetwork: "none" },

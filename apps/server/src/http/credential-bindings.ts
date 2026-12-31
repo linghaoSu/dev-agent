@@ -112,6 +112,7 @@ export interface CredentialBindingView {
   modelMapping?: Record<string, string>;
   modelSlots?: Array<{ key: string; label: string; defaultModel: string; model?: string; required?: boolean }>;
   verifiedOk?: boolean;
+  loginRejected?: true;
   disabledReason?: string;
   quota?: CredentialQuota;
   reserveQuotaPercent?: number;
@@ -881,6 +882,7 @@ function toBindingView(binding: CredentialBindingWithCredential, effectiveForAge
     ...(binding.modelMapping ? { modelMapping: { ...binding.modelMapping } } : {}),
     ...(modelSlots ? { modelSlots } : {}),
     ...(credential.verifiedOk !== undefined ? { verifiedOk: credential.verifiedOk } : {}),
+    ...(credential.loginRejected ? { loginRejected: true } : {}),
     ...(credential.disabledReason !== undefined ? { disabledReason: credential.disabledReason } : {}),
     ...(binding.quota ? { quota: binding.quota } : {}),
     ...(credential.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: credential.reserveQuotaPercent } : {}),

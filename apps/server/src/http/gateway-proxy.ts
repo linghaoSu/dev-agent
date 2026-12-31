@@ -469,7 +469,7 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
   observeQuota?: QuotaObserver;
   recordModelRequest?(receipt: ModelRequestReceipt): Promise<void>;
 }): Promise<void> {
-  const authenticated = new WeakMap<FastifyRequest, CodexResponsesAuthorization & { taskId: string; session: boolean }>();
+  const authenticated = new WeakMap<FastifyRequest, CodexResponsesAuthorization & { taskId: string; taskCredentialId?: string }>();
   const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
   await fastify.register(async (scope) => {
     registerRawBodyParser(scope);
@@ -518,7 +518,8 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
           // Do not disclose or log file contents, paths or credential metadata.
         }
         if (!bearer || !isActive) return reply.code(401).send({ error: "Invalid gateway credential" });
-        authenticated.set(request, { bearer, presented, nativeOAuth, isActive, taskId: bound.taskId, session: bound.sessionId !== undefined });
+        authenticated.set(request, { bearer, presented, nativeOAuth, isActive, taskId: bound.taskId,
+          taskCredentialId: bound.sessionId === undefined ? credentialId : undefined });
       },
     }, async (request, reply) => {
       const entry = authenticated.get(request);
@@ -527,7 +528,7 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
       const body = (request.body as Buffer | undefined) ?? Buffer.alloc(0);
       const upstream = observeCodexRequests(withQuota, fastify.log, {
         taskId: entry.taskId, gateway: "task_token", recordModelRequest: deps.recordModelRequest,
-        taskBody: entry.nativeOAuth && !entry.session ? body : undefined,
+        taskCredentialId: entry.taskCredentialId, taskBody: entry.nativeOAuth && entry.taskCredentialId ? body : undefined,
       });
       // Either the task or its independent terminal grant can end before the
       // client disconnects. Recheck the original token without reauthorizing.
@@ -563,15 +564,15 @@ function taskRequestsStream(body: Buffer): boolean {
   catch { return false; }
 }
 
-/** Invoked inside the retry boundary so an upstream rejection and retry
- * remain separate attempts. Only the review binding owns a token ledger
- * writer. Other lanes already meter agent output independently. */
+/** Observe each upstream attempt. Docker meters completed turns from CLI
+ * output, while Substrate has its own per-response ledger writer. */
 function observeCodexRequests(fetcher: GatewayFetcher, log: FastifyBaseLogger, scope: {
   taskId?: string;
   gateway: RequestGateway;
   recordModelRequest?(receipt: ModelRequestReceipt): Promise<void>;
   recordUsage?(usage: ReviewModelUsage): Promise<void>;
   reviewStream?: boolean;
+  taskCredentialId?: string;
   taskBody?: Buffer;
 }): CodexAttempt {
   const { recordModelRequest, recordUsage, taskId } = scope;
@@ -587,8 +588,11 @@ function observeCodexRequests(fetcher: GatewayFetcher, log: FastifyBaseLogger, s
   };
   const attempt: CodexAttempt["fetch"] = async (url, init, redactor) => {
     const start = performance.now();
-    const record = async (outcome: Parameters<typeof modelRequestReceipt>[3]) => {
-      if (taskId && recordModelRequest) await write(modelRequestReceipt(taskId, scope.gateway, performance.now() - start, outcome, dispatchRef));
+    const record = async (outcome: Parameters<typeof modelRequestReceipt>[3], interrupted?: ModelRequestReceipt["interrupted"]) => {
+      if (!taskId || !recordModelRequest) return;
+      const receipt = modelRequestReceipt(taskId, scope.gateway, performance.now() - start, outcome, dispatchRef);
+      if (interrupted) receipt.interrupted = interrupted;
+      await write(receipt);
     };
     let response: Response;
     dispatches++;
@@ -627,8 +631,10 @@ function observeCodexRequests(fetcher: GatewayFetcher, log: FastifyBaseLogger, s
       return response;
     }
     let writeFailed = false;
-    const observed = response.body.pipeThrough(observeReviewModelUsage(checkFrames ? "strict-sse" : contentType === "text/event-stream", async usage => {
-      const receipt = record({ result: "processed", responseId: usage.responseId, totalTokens: usage.totalTokens });
+    const observed = response.body.pipeThrough(observeReviewModelUsage(checkFrames ? "strict-sse" : contentType === "text/event-stream", async (usage, completed) => {
+      const { responseId, ...counts } = usage;
+      const receipt = record({ result: "processed", responseId, totalTokens: usage.totalTokens },
+        !completed && scope.taskCredentialId ? { ...counts, credentialId: scope.taskCredentialId } : undefined);
       try { await recordUsage?.(usage); }
       catch {
         if (!writeFailed) log.error({ reason: "write_failed" }, "Could not record native review model token usage");

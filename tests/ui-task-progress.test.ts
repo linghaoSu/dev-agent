@@ -73,6 +73,10 @@ describe("task progress and recovery receipts", () => {
     expect(progress(queued)).toContain("任务未被领取，未占用项目运行名额");
     expect(progress(queued)).not.toContain("执行器退出");
     const claimed = { ...queued, startedAt: queued.createdAt, completedAt: "2026-05-26T10:00:04.000Z" };
+    const listed = { ...claimed, projectSlotHeld: true };
+    expect(progress(listed, { detail: null })).toContain("正在取消 · 仍占用项目运行名额");
+    expect(operationalStatusLabel(listed, "en")).toBe("Cancelling");
+    expect(operationalStatusLabel(claimed)).toBe("已取消");
     const at = "2026-05-26T10:01:00.000Z";
     for (const [state, zh, label, en] of [
       ["held", "仍占用项目运行名额", "租约截止时间", "project slot still held"],
@@ -88,8 +92,12 @@ describe("task progress and recovery receipts", () => {
       expect(html).toContain("尚无执行器退出的确认记录");
       expect(progress(claimed, props, "en")).toContain(en);
       if (state === "held") {
+        expect(html).toContain("正在取消 · 仍占用项目运行名额");
+        expect(progress(claimed, props, "en")).toContain("Cancelling · project slot still held");
         expect(html).not.toContain("名额已释放");
         expect(progress(claimed, { ...props, stale: true })).toContain("上次记录");
+      } else {
+        expect(html).toContain("已取消 · " + zh);
       }
     }
   });

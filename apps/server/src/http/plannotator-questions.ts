@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { planHash } from "../plan-artifacts.ts";
+import { taskPromptLanguage } from "../prompt-language.ts";
 import type { NativePlanHandle } from "../runtime/substrate/plannotator-runtime.ts";
 import { hasReadScope, oauthUserFromRequest, type AuthenticatedGitLabUser } from "./gitlab-user-auth.ts";
 import { NATIVE_PLAN_ACTOR_HEADER } from "./native-plannotator-proxy.ts";
@@ -147,7 +148,8 @@ export function registerPrivatePlanEditor(app: FastifyInstance, deps: EditorDeps
         if (live.statusCode !== 200 || signal.aborted) throw new Error();
       }
       const history = chat.turns.map(turn => ({ prompt: question(turn), answer: turn.answer }));
-      const answer = await planQuestion({ taskId: task.id, user, project: task.project, markdown, prompt: input, history, signal });
+      const answer = await planQuestion({ taskId: task.id, user, project: task.project, markdown, prompt: input,
+        promptLanguage: taskPromptLanguage(task), history, signal });
       if (!answer || signal.aborted) throw new Error();
       // Check the original login, editor and plan again before releasing a private response.
       const current = await userAuth.authenticate(request);

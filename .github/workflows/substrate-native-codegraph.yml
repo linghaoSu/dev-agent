@@ -23,6 +23,11 @@ on:
       - "packages/shared/src/review-payload.ts"
       - "packages/shared/src/terminal-logs.ts"
   workflow_dispatch:
+    inputs:
+      prompt-scope:
+        description: Verify scoped Worker inputs at the loopback Codex provider on both backends
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,6 +67,10 @@ jobs:
           cp fixtures/substrate-native-codegraph/codegraph_test.go substrate/internal/e2e/suites/demo/
           printf "KUBECONFIG=%s/codegraph.kubeconfig\n" "$RUNNER_TEMP" >> "$GITHUB_ENV"
           pnpm install --frozen-lockfile
+          if [[ "${{ inputs.prompt-scope }}" == true ]]; then
+            pnpm --filter @ci-agent/server prisma:generate
+            export VERIFY_PROMPT_SCOPE=1
+          fi
           pnpm exec tsx fixtures/substrate-native-codegraph/plan.ts > fixtures/substrate-native-codegraph/launches.json
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

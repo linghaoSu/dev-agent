@@ -191,10 +191,17 @@ export interface TaskExecutionEvidence {
   failure?: TaskExecutionFailure;
 }
 
+/** Public, version-pinned plan reference. No source or annotation tokens. */
+export interface ApprovedPlanReference {
+  artifactId: string;
+  planHash: string;
+  archivePath: string;
+}
+
 export interface Task {
   id: string;
-  /** Public, version-pinned MR plan reference. No source or annotation tokens. */
-  approvedMrPlan?: { artifactId: string; planHash: string; archivePath: string };
+  approvedMrPlan?: ApprovedPlanReference;
+  approvedIssuePlan?: ApprovedPlanReference;
   mrRecovery?: { mode: "inherit" | "fresh"; automatic: boolean; missing: boolean };
   /** Internal execution envelope; never visible through ordinary Task APIs. */
   privateReviewQuestion?: true;
@@ -235,6 +242,8 @@ export interface Task {
   workerPhase?: WorkerPhase;
   /** Queue admission waits expose the next check in processAfter, never another task's identity. */
   waitingReason?: "substrate_worker_ready" | "project_capacity";
+  /** Queue response only. A cancelled run still occupies a project slot. */
+  projectSlotHeld?: boolean;
   reportableGeneration?: number;
   reportableHeadSha?: string;
   reportDecisionAt?: string;

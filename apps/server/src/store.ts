@@ -1,5 +1,5 @@
 import { exhausted } from "./credential-quota.ts";
-import { completedModelRequestDetail } from "./model-request.ts";
+import { completedModelRequestDetail, interruptedUsageEvent } from "./model-request.ts";
 import { projectCapacityDelay, projectStopPatch, type ProjectCapacity } from "./project-capacity.ts";
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import type { VisualRules } from "./review-visual-verification.ts";
@@ -314,7 +314,7 @@ export function newTaskIdentity(input: CreateTaskInput) {
 }
 
 // Read the current payload under the same lock as the lease. A stale claimant
-// must not change an expired RUNNING task from Docker to Substrate or vice versa.
+// must not change the route of a running task or a claim returned to PENDING.
 export function processClaimRoute(
   input: ClaimProcessTaskInput,
   { status, startedAt }: { status: string; startedAt?: string | Date | null },
@@ -322,7 +322,7 @@ export function processClaimRoute(
 ): { payload?: unknown; processAfter?: undefined } | undefined {
   if (input.substrateReview === undefined) return {};
   const pinned = isPinnedSubstrateReview({ payload });
-  if (pinned !== input.substrateReview && (pinned || status !== "PENDING" || savedRunnerRoute({ payload }))) return undefined;
+  if (pinned !== input.substrateReview && (pinned || status !== "PENDING" || startedAt || savedRunnerRoute({ payload }))) return undefined;
   const newRoute = input.substrateReview && status === "PENDING";
   const newLanguage = taskPromptLanguage({ id: input.taskId, payload }) ? undefined : input.promptLanguage;
   // A busy workspace can return an already claimed, pre-pilot review to PENDING.
@@ -960,6 +960,7 @@ export interface CredentialSummary {
   ownerGitlabUserId: number;
   ownerUsername: string;
   verifiedOk?: boolean;
+  loginRejected?: true;
   disabledReason?: string;
   reserveQuotaPercent?: number;
   reserveQuotaWeeklyPercent?: number;
@@ -1110,6 +1111,8 @@ export function toCredentialSummary(credential: AgentCredentialRecord): Credenti
     ownerGitlabUserId: credential.ownerGitlabUserId,
     ownerUsername: credential.ownerUsername,
     ...(credential.verifiedOk !== undefined ? { verifiedOk: credential.verifiedOk } : {}),
+    ...(credential.agent === "codex" && credential.method === "oauth" && credential.verifiedOk === false &&
+      credential.verificationCode === "exit_nonzero" ? { loginRejected: true } : {}),
     ...(credential.disabledReason !== undefined ? { disabledReason: credential.disabledReason } : {}),
     ...(credential.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: credential.reserveQuotaPercent } : {}),
     ...(credential.reserveQuotaWeeklyPercent !== undefined ? { reserveQuotaWeeklyPercent: credential.reserveQuotaWeeklyPercent } : {}),
@@ -2857,7 +2860,8 @@ export interface TaskQueueStore {
   claimProcessTask(input: ClaimProcessTaskInput): Promise<Task | undefined>;
   /** Advance one capacity retry after the owning worker finishes. The claim still checks capacity. */
   releaseProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined>;
-  projectSlotActor(taskId: string): Promise<{ releasedAt: Date | null } | undefined>;
+  /** Matching execution Actors only. A null release time means cleanup is still pending. */
+  projectSlotActors(taskIds: string[]): Promise<Map<string, Date | null>>;
   listRecoverableProcessTasks(now: string): Promise<Task[]>;
   /** Every PENDING or RUNNING task, oldest first, whatever its claim (read-only; the startup warning about AX tasks left without AX reads it). */
   listUnfinishedTasks(): Promise<Task[]>;
@@ -3228,7 +3232,7 @@ export class InMemoryStore implements TaskStore {
     return event;
   }
 
-  async recordModelRequest(receipt: import("./model-request.ts").ModelRequestReceipt): Promise<void> {
+  async recordModelRequest({ interrupted, ...receipt }: import("./model-request.ts").ModelRequestReceipt): Promise<void> {
     const task = this.tasks.get(receipt.taskId);
     if (task?.agent !== "codex" || task.privateReviewQuestion) return;
     const prior = this.auditEvents.get(receipt.id);
@@ -3238,6 +3242,11 @@ export class InMemoryStore implements TaskStore {
       ...receipt, projectId: task.project.id, createdAt: prior?.createdAt ?? new Date().toISOString(),
       detail: prior ? completedModelRequestDetail(prior.detail, receipt.detail) : receipt.detail,
     });
+    if (interrupted) {
+      const event = interruptedUsageEvent(receipt, interrupted, task.project, task.triggerActor, task.approvalActor);
+      const id = event.logId + ":0";
+      if (!this.tokenUsageEvents.has(id)) this.tokenUsageEvents.set(id, { id, ...event });
+    }
   }
 
   async listAuditEvents(filter: AuditEventFilter): Promise<AuditEvent[]> {
@@ -3873,8 +3882,8 @@ export class InMemoryStore implements TaskStore {
     return next;
   }
 
-  async projectSlotActor(_taskId: string): Promise<{ releasedAt: Date | null } | undefined> {
-    return undefined;
+  async projectSlotActors(_taskIds: string[]): Promise<Map<string, Date | null>> {
+    return new Map();
   }
 
   async releaseProjectSlot(taskId: string, runOwner: string, now: Date): Promise<string | undefined> {

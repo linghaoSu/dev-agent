@@ -105,7 +105,7 @@ describe("fake-boundary rollout smoke", () => {
 
       expect(task.trigger).toBe("ISSUE_PLAN_REVISED");
       expect(task.workspacePath).toBe("/tmp/ci-agent/123-issue-7");
-      expect(task.headSha).toBe("issue-sha");
+      expect(task.headSha).toBe("a".repeat(40));
       expect(harness.workspaceProvider.prepareIssue).toHaveBeenCalledWith(task.project, task.issue, task.id);
       expect(harness.workspaceProvider.isWorkspaceDirty).not.toHaveBeenCalled();
       expect(harness.workspaceProvider.discardIssueWorkspace).toHaveBeenCalledWith("/tmp/ci-agent/123-issue-7");
@@ -275,10 +275,13 @@ function createWorkspaceProvider() {
     })),
     prepareIssue: vi.fn(async () => ({
       workspacePath: "/tmp/ci-agent/123-issue-7",
-      headSha: "issue-sha",
+      headSha: "a".repeat(40),
     })),
     isWorkspaceDirty: vi.fn(async () => false),
-    commitAndPushIssueBranch: vi.fn(async ({ branchName }: { branchName: string }) => ({ branchName, headSha: "pushed-sha" })),
+    commitAndPushIssueBranch: vi.fn(async ({ branchName, beforePush }: import("../apps/server/src/workspace.ts").CommitAndPushIssueBranchInput) => {
+      await beforePush?.("b".repeat(40), "c".repeat(40));
+      return { branchName, headSha: "b".repeat(40) };
+    }),
     discardIssueWorkspace: vi.fn(async () => undefined),
   };
 }
@@ -310,6 +313,8 @@ function createGitLabClient() {
     getMergeRequest: vi.fn(),
     createIssueNote: vi.fn(async () => ({ id: 999 })),
     getProjectMemberAccessLevel: vi.fn(async () => 40),
+    getBranchHeadSha: vi.fn(async (_project, branch) => (branch === "main" ? "a" : "b").repeat(40)),
+    findIssueImplementationMergeRequest: vi.fn(async () => undefined),
     createDraftMergeRequest: vi.fn(async () => ({
       iid: 88,
       webUrl: "https://gitlab.example/group/project/-/merge_requests/88",

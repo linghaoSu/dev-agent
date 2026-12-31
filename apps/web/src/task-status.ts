@@ -1,5 +1,5 @@
 import type { TaskLocale } from "./components/task-i18n.ts";
-import type { ActorIdentity, ApprovalItem, Task, TaskAuthCredentialSource } from "./api.ts";
+import type { ActorIdentity, ApprovalItem, Task, TaskAuthCredentialSource, TaskDetail } from "./api.ts";
 
 /**
  * The queue filter rules live in @ci-agent/shared, not here.
@@ -177,13 +177,16 @@ export function taskWaitReason(task: { status: Task["status"]; waitingReason?: s
   return undefined;
 }
 
-export function operationalStatusLabel(task: Task, locale: TaskLocale = "zh-CN"): string {
+export function operationalStatusLabel(task: Task, locale: TaskLocale = "zh-CN", slot?: TaskDetail["projectSlot"]): string {
   const wait = taskWaitReason(task);
   if (wait === "project_capacity") {
     return locale === "en" ? "Waiting for a project slot" : "等待项目并发名额";
   }
   if (wait === "substrate_worker_ready") {
     return locale === "en" ? "Waiting for worker" : "等待 Worker 就绪";
+  }
+  if (task.status === "CANCELLED" && (slot ? slot.state === "held" : task.projectSlotHeld)) {
+    return locale === "en" ? "Cancelling" : "正在取消";
   }
   if (task.status === "IGNORED" || task.status === "CANCELLED") {
     return taskStatusLabel(task.status, locale);

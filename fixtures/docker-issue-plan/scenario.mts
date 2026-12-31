@@ -36,7 +36,7 @@ import { createDockerMrWorkspaceFence } from "../../apps/server/src/runtime/dock
 import { prepareDockerRetainedExecAssembly } from "../../apps/server/src/runtime/docker/retained-exec-assembly.ts";
 import { dockerApprovedIssuePlanPath } from "../../apps/server/src/runtime/docker/task-runtime.ts";
 import { readCommitsPublication } from "../../apps/server/src/runtime/substrate/rebase-publication.ts";
-import { hasRecoverableReportState, InMemoryStore } from "../../apps/server/src/store.ts";
+import { hasRecoverableReportState, InMemoryStore, type IssuePlanArtifact } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.ts";
 import { encrypt } from "../../apps/server/src/token-cipher.ts";
@@ -62,6 +62,7 @@ const playwright = process.argv.includes("--playwright");
 const dockerRebase = process.argv.includes("--docker-rebase");
 const dockerCommits = process.argv.includes("--commits");
 const recoverCommits = dockerCommits && process.argv.includes("--recover-commits");
+const recoverIssue = process.argv.includes("--recover-issue");
 const staleDockerRebase = process.argv.includes("--stale-source");
 assert(!staleDockerRebase || dockerRebase);
 const rebase = dockerRebase;
@@ -331,12 +332,38 @@ const makeWorker = () => createEnforceWorker(store, config, runner, reporter, {
     },
   } : {}),
   ...(dockerRebase && userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
+  ...(recoverIssue && { userAuth: { authenticateUserId: async id => id === user.id ? user : undefined, hasWriteScope: () => true } }),
 });
 const worker = await makeWorker();
 const finishedTasks = new Set<string>();
+let interrupted: string | undefined;
+let recoveryTaskId: string | undefined;
+if (recoverIssue) git.interruptIssueWrites(async write => {
+  assert(recoveryTaskId);
+  const task = await store.getTask(recoveryTaskId);
+  assert(task?.runOwner && task.workspacePath && task.status === "RUNNING");
+  const branch = `ci-agent/issue-7-task-${task.id.slice(0, 8)}`;
+  const head = git.revision(branch);
+  assert.equal(git.revision(branch + "^"), task.headSha);
+  assert.equal(git.revision(branch + "^{tree}"), execFileSync("git", ["rev-parse", "HEAD^{tree}"],
+    { cwd: task.workspacePath, encoding: "utf8" }).trim());
+  console.log(`Docker Issue receiver accepted ${write} head=${head} tree=${git.revision(branch + "^{tree}")}. Dropping response and expiring owner.`);
+  await store.updateTask(task.id, { runOwner: "lost-" + write, runClaimUntil: "2000-01-01T00:00:00Z" });
+  interrupted = task.id;
+});
 queue.start({ async processTask(taskId) {
   try {
     await worker.processTask(taskId);
+    for (let attempt = 1; interrupted === taskId && attempt <= 2; attempt++) {
+      interrupted = undefined;
+      const replacement = await makeWorker();
+      try {
+        await replacement.processTask(taskId);
+      } finally {
+        await replacement.shutdown(5_000);
+        console.log(`Docker Issue replacement ${attempt}: ${git.issueEvents.join(" ")}; credential bindings=${dockerBinds}`);
+      }
+    }
   } finally {
     finishedTasks.add(taskId);
   }
@@ -380,6 +407,7 @@ async function command(note: string, id: number, status: TaskStatus) {
   const { status: outcome, taskId } = result.json<{ status: string; taskId: string }>();
   const queued = outcome === "queued" && typeof taskId === "string" && taskId.length > 0;
   assert(queued);
+  if (recoverIssue && id === 104) recoveryTaskId = taskId;
   return waitForTask(taskId, note, status);
 }
 
@@ -724,7 +752,7 @@ async function queueMergeRequestNote(note: string) {
   return queued.taskId;
 }
 
-async function assertIssueImplementationCleanup(task: Task, fileName: string) {
+async function assertIssueImplementationCleanup(task: Task, fileName: string, approved: IssuePlanArtifact) {
   assert(task.workspacePath);
   const filePath = join(task.workspacePath, fileName);
   step = "verify-implementation-workspace-discard";
@@ -735,7 +763,18 @@ async function assertIssueImplementationCleanup(task: Task, fileName: string) {
   assert.equal(reported.reportStatus, "REPORTED");
   const note = git.notes.find(note => String(note.id) === reported.statusNoteId);
   assert(note?.body.includes(task.id) && note.body.includes(`- 状态: \`${task.status}\``));
-  console.log(`Ordinary Docker Issue implementation ${task.status} discarded its workspace and reported on its original note`);
+  step = "verify-implementation-plan-links";
+  const detail = await app.inject({ url: `/api/tasks/${task.id}?expectedBackend=docker` });
+  assert.equal(detail.statusCode, 200);
+  const visible = detail.json().task;
+  assert.equal(visible.id, task.id);
+  assert.equal(visible.headSha, task.headSha);
+  assert.equal(visible.payload.approvedPlan.publicSourceUrl, approved.publicSourceUrl);
+  const archivePath = `/web/plans/${approved.id}`;
+  assert.deepEqual(visible.approvedIssuePlan, { artifactId: approved.id, planHash: approved.planHash, archivePath });
+  assert(note.body.includes(`[已批准计划 · ${approved.planHash.slice(0, 8)}](${config.publicBaseUrl}${archivePath})`));
+  assert(!note.body.includes(approved.publicSourceUrl));
+  console.log(`Ordinary Docker Issue implementation ${task.status} discarded its workspace and retained the approved version in the original note and task detail`);
 }
 
 async function verifyIssuePlan() {
@@ -812,12 +851,13 @@ async function verifyIssuePlan() {
     if (playwright && !expectedFailure) await logBrowserOutcome(failed, true);
     assert(expectedFailure);
     assert.deepEqual(git.drafts, []);
-    if (observeIssuePlanWorkspace) await assertIssueImplementationCleanup(failed, ".failed-issue-implementation");
+    if (observeIssuePlanWorkspace) await assertIssueImplementationCleanup(failed, ".failed-issue-implementation", secondArtifact);
     step = "retry-approval";
+    const boundBefore = dockerBinds;
     const retry = await command("/plan approve", 104, "COMPLETED");
     assert.notEqual(retry.id, failed.id);
     assert((await store.getLogs(retry.id)).some(log => log.message.includes("issue retry observed a clean workspace")));
-    if (observeIssuePlanWorkspace) await assertIssueImplementationCleanup(retry, IMPLEMENTATION_FILE_NAME);
+    if (observeIssuePlanWorkspace) await assertIssueImplementationCleanup(retry, IMPLEMENTATION_FILE_NAME, secondArtifact);
     for (const task of [failed, retry]) {
       const approved = (task.payload as { approvedPlan: { artifactId: string; planHash: string; previousTaskId?: string } }).approvedPlan;
       assert.equal(approved.artifactId, secondArtifact.id);
@@ -829,6 +869,13 @@ async function verifyIssuePlan() {
     assert.equal(git.drafts[0]?.source_branch, branch);
     assert.match(git.show(branch, "E2E_IMPLEMENTATION.md"), /Generated deterministically by fake-codex/);
     assert.equal((await store.getIssuePlanArtifact(secondArtifact.id))?.draftMergeRequestIid, 1);
+    if (recoverIssue) {
+      step = "verify-recovered-issue";
+      assert.equal(dockerBinds - boundBefore, 1);
+      assert.equal(taskExecutionEvidence(retry, []).effect?.headSha, git.revision(branch));
+      git.assertRecoveredIssue(retry.id, secondArtifact.planHash, "104");
+      console.log("Docker Issue recovered both lost replies on the original approved task with one execution, one push and one Draft.");
+    }
     if (observeIssuePlanWorkspace) console.log(`Ordinary Docker Issue approval retry published exactly one Draft MR`);
     if (playwright) {
       step = "verify-task-browser-artifacts";

@@ -652,11 +652,15 @@ describe("local Plannotator proxy", () => {
         approvalStatus: "APPROVED",
         approvedByUsername: "archive",
       });
-      await expect(store.getTask(actions[0]?.resultTaskId ?? "")).resolves.toMatchObject({
+      const implementation = await store.getTask(actions[0]?.resultTaskId ?? "");
+      expect(implementation).toMatchObject({
         trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
         command: { kind: "plan", action: "approve" },
+        approvalActor: { username: "archive" },
+        payload: { approvedPlan: { artifactId, approvalNoteId: `archive:${artifactId}:approve` } },
         statusNoteId: "source-note",
       });
+      expect(implementation?.approvalActor?.gitlabUserId).toBeUndefined();
       await expect(store.getTask(task.id)).resolves.toMatchObject({ statusNoteId: "source-note" });
       expect(statusReporter.reportQueued).toHaveBeenCalledTimes(1);
     } finally {
@@ -906,7 +910,8 @@ describe("local Plannotator proxy", () => {
     const project = { id: 123, pathWithNamespace: "sample/project" };
     const mr = { iid: 45, title: "Rollout", sourceBranch: "feature", targetBranch: "main" };
     const task = await store.createTask({ trigger: "MR_FIX_PLAN", project, mergeRequest: mr, agent: "codex",
-      headSha: "head-sha", generation: 1, payload: { object_kind: "merge_request" } });
+      headSha: "head-sha", generation: 1, retryPromptLanguage: "none", payload: { object_kind: "merge_request" } });
+    await store.updateProjectSettings(project.id, { promptLanguage: "en" });
     const dir = await mkdtemp(join(tmpdir(), "plan-ask-"));
     onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const markdown = "# Migration\n\nSave the cursor after every 500 rows.";
@@ -945,7 +950,8 @@ describe("local Plannotator proxy", () => {
     const answer = await call("ai/query", ask);
     expect(answer.statusCode).toBe(200);
     expect(answer.body).toContain("Only after success.");
-    expect(query).toHaveBeenCalledWith(expect.objectContaining({ taskId: task.id, markdown, history: [], prompt: expect.stringContaining("500 rows") }));
+    expect(query).toHaveBeenCalledWith(expect.objectContaining({ taskId: task.id, markdown, history: [],
+      promptLanguage: "none", prompt: expect.stringContaining("500 rows") }));
     expect((await call("draft", { annotations: [{ text: "Do not send" }], draftGeneration: 2 })).statusCode).toBe(204);
     expect((await call("draft", { annotations: [], draftGeneration: 1 })).statusCode).toBe(409);
     expect((await call("ai/session", {})).statusCode).toBe(409);

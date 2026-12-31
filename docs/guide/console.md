@@ -201,6 +201,8 @@ All plans waiting for `/plan approve`: Issue implementation plans and MR fix pla
 
 On deployments with plan chat, sign in with GitLab as a project Developer or higher. Open **问一问** to ask about the whole plan. To ask about a passage, select it, choose **Comment**, type your question and choose **问一问**. For example, select “Backfill 500 rows at a time,” ask why the work is batched, then ask where it resumes after an interruption.
 
+The first question and follow-ups use the output language saved with the plan task, even if settings change later. With **No language preference** or no saved choice, the model receives no language instruction.
+
 Only you can see the conversation text. Questions leave the plan, annotations and approval state unchanged and do not post to GitLab. Choose **Send Feedback** when you want a revision. New questions use a project credential. The [credential usage report](#credential-usage) attributes provider-reported tokens to the person who asked.
 
 After reloading, reopen **问一问** to read recent answers without calling the model again. Choose **Restore** to recover annotations separately. **新建对话** clears only the chat. The server keeps up to eight exchanges per viewer and plan version. Chat and unsent drafts expire after 30 idle minutes, on eviction or when the server restarts.

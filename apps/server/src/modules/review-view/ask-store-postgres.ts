@@ -104,9 +104,15 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
           COALESCE(t.status = 'FAILED' AND t."startedAt" IS NULL, false) AS "admissionFailed",
           CASE t."errorMessage" WHEN 'private_question_timeout' THEN 'timeout'
             WHEN 'private_question_model_auth' THEN 'model_auth'
+            WHEN 'private_question_model_access' THEN 'model_access'
             WHEN 'private_question_model_key' THEN 'model_key'
             WHEN 'private_question_model_limit' THEN 'model_limit'
             WHEN 'private_question_model_http' THEN 'model_http' END AS "failureReason",
+          CASE WHEN t."errorMessage" = 'private_question_model_auth' AND q."gitlabUserId" = ${scope.gitlabUserId}
+            THEN (SELECT c.label FROM "AgentCredential" c
+              WHERE c.id = t."payloadJson"#>>'{providerResolved,credentialId}'
+                AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.method = 'oauth')
+          END AS "loginLabel",
           (t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb
             OR t."payloadJson"->>'runnerRoute' = 'docker') AS "canFollowUp",
           COALESCE(q.status = 'PENDING' AND t.status = 'RUNNING' AND t."runClaimUntil" > ${now}

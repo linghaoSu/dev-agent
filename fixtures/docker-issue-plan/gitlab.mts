@@ -31,6 +31,7 @@ export async function startIssueGitLab(
   bindHost = "127.0.0.1",
   rebaseMode: boolean | "fork" | "stale-fork" | "commits" = false,
   issueIid = 7,
+  secure = false,
 ) {
   const rebase = Boolean(rebaseMode);
   const staleFork = rebaseMode === "stale-fork";
@@ -74,6 +75,7 @@ export async function startIssueGitLab(
     : undefined;
   git("clone", "--bare", ".", bare);
   git("--git-dir", bare, "config", "http.receivepack", "true");
+  if (!includeMergeRequest) git("--git-dir", bare, "config", "core.logAllRefUpdates", "true");
 
   const path = "/api/v4/projects/1";
   const drafts: Array<Record<string, unknown>> = [];
@@ -86,6 +88,8 @@ export async function startIssueGitLab(
   let sourceMoved = false;
   let origin: string;
   let beforeReceive: (() => Promise<void>) | undefined;
+  let interrupt: ((write: "push" | "draft") => Promise<void>) | undefined;
+  const issueEvents: string[] = [];
   const handle = async (request: IncomingMessage, reply: ServerResponse) => {
     try {
       const url = new URL(request.url!, origin);
@@ -93,9 +97,31 @@ export async function startIssueGitLab(
         default_branch: "main", web_url: `${origin}/synthetic/project`, http_url_to_repo: origin + route };
       const sourceProject = { ...project, id: sourceProjectId, name: "fork", path_with_namespace: sourceProjectPath,
         web_url: `${origin}/${sourceProjectPath}`, http_url_to_repo: origin + sourceRoute };
-      const issue = { id: issueIid, iid: issueIid, project_id: 1, title: "E2E issue retry scenario",
+      const issue = { id: issueIid, iid: issueIid, project_id: 1, title: "E2E issue retry scenario", updated_at: "2026-01-01T00:00:00Z",
         description: "Synthetic Issue", state: "opened", web_url: `${project.web_url}/-/issues/${issueIid}` };
       if (request.method === "GET") {
+        if (!includeMergeRequest && url.pathname.startsWith(`${path}/repository/branches/`)) {
+          const name = decodeURIComponent(url.pathname.slice(`${path}/repository/branches/`.length));
+          if (name === "main" || /^ci-agent\/issue-\d+-task-[a-f0-9]{8}$/.test(name)) {
+            if (name !== "main") issueEvents.push("read-head");
+            const id = git("--git-dir", bare, "for-each-ref", "--format=%(objectname)", `refs/heads/${name}`);
+            if (!id) return reply.writeHead(404).end();
+            return json(reply, { name, commit: { id } });
+          }
+        }
+        if (!includeMergeRequest && url.pathname === `${path}/merge_requests`) issueEvents.push("read-draft");
+        if (!includeMergeRequest && drafts.length) {
+          const draft = drafts[0]!;
+          const sha = String(draft.sha);
+          if (url.pathname === mrPath) return json(reply, { ...draft, state: "opened" });
+          if (url.pathname === `${path}/repository/commits/${sha}`) {
+            return json(reply, { id: sha, parent_ids: git("--git-dir", bare, "show", "-s", "--format=%P", sha).split(" ") });
+          }
+          if (url.pathname === `${path}/repository/compare` && url.searchParams.get("from") === base && url.searchParams.get("to") === sha) {
+            const files = git("--git-dir", bare, "diff", "--name-only", base, sha).split("\n").filter(Boolean);
+            return json(reply, { diffs: files.map(file => ({ old_path: file, new_path: file })) });
+          }
+        }
         const supplied: Record<string, unknown> = {
           [path]: project,
           [`${path}/issues/${issueIid}`]: issue,
@@ -161,6 +187,11 @@ export async function startIssueGitLab(
           source_project_id: project.id, target_project_id: project.id,
           sha: git("--git-dir", bare, "rev-parse", `refs/heads/${input.source_branch}`) };
         drafts.push(draft);
+        issueEvents.push("draft");
+        if (interrupt) {
+          await interrupt("draft");
+          return reply.destroy();
+        }
         return json(reply, draft, 201);
       }
       const upload = "git-upload-pack", receive = "git-receive-pack";
@@ -181,6 +212,13 @@ export async function startIssueGitLab(
             authorizedPushes += 1;
           }
         }
+        if (!includeMergeRequest && service === receive) issueEvents.push("push-attempt");
+        if (!includeMergeRequest && url.pathname.endsWith("/" + receive) && interrupt) {
+          return gitHttp(request, reply, root, url, async () => {
+            issueEvents.push("push");
+            await interrupt!("push");
+          });
+        }
         return gitHttp(request, reply, root, url);
       }
       reply.writeHead(404).end();
@@ -188,7 +226,7 @@ export async function startIssueGitLab(
       reply.writeHead(500).end();
     }
   };
-  const tls = rebaseMode === "commits" ? await commitsTls(root) : undefined;
+  const tls = secure || rebaseMode === "commits" ? await commitsTls(root) : undefined;
   const server = tls ? createSecureServer(tls.options, handle) : createServer(handle);
   server.listen(0, bindHost);
   await once(server, "listening");
@@ -201,6 +239,24 @@ export async function startIssueGitLab(
     sourceTree: () => git("--git-dir", sourceBare, "rev-parse", "refs/heads/feature^{tree}"),
     sourceCount: () => Number(git("--git-dir", sourceBare, "rev-list", "--count", base + "..refs/heads/feature")),
     beforePush(check: () => Promise<void>) { beforeReceive = check; },
+    interruptIssueWrites(callback: NonNullable<typeof interrupt>) { interrupt = callback; },
+    assertRecoveredIssue(taskId: string, planHash: string, approvalNoteId: string) {
+      const branch = `ci-agent/issue-${issueIid}-task-${taskId.slice(0, 8)}`;
+      const commit = revision(branch);
+      assert.equal(revision(branch + "^"), base);
+      assert.equal(git("--git-dir", bare, "reflog", "show", "--format=%H", "refs/heads/" + branch), commit);
+      assert.equal(drafts.length, 1);
+      assert.equal(drafts[0]?.sha, commit);
+      const description = String(drafts[0]?.description).split("\n");
+      assert(description.includes(`Approved plan: \`${planHash}\``));
+      assert(description.includes(`Approval note: ${approvalNoteId}`));
+      assert(description.includes(`Implementation task: \`${taskId}\``));
+      for (const write of ["push-attempt", "push", "draft"]) assert.equal(issueEvents.filter(event => event === write).length, 1);
+      assert(issueEvents.slice(issueEvents.indexOf("push") + 1, issueEvents.indexOf("draft")).includes("read-head"));
+      assert(issueEvents.slice(issueEvents.indexOf("draft") + 1).includes("read-draft"));
+      console.log(`Recovered Issue task=${taskId} plan=${planHash} approval=${approvalNoteId} base=${base} tree=${revision(branch + "^{tree}")} head=${commit} refUpdates=1 drafts=1`);
+    },
+    issueEvents,
     get authorizedPushes() { return authorizedPushes; },
     drafts, notes, show: (branch: string, file: string) => git("--git-dir", branch === "feature" ? sourceBare : bare, "show", `${branch}:${file}`),
     close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
@@ -220,7 +276,7 @@ function json(reply: ServerResponse, body: unknown, status = 200) {
   return reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 }
 
-export function gitHttp(request: IncomingMessage, reply: ServerResponse, root: string, url: URL) {
+export function gitHttp(request: IncomingMessage, reply: ServerResponse, root: string, url: URL, loseReply?: () => Promise<void>) {
   const child = spawn("git", ["http-backend"], { env: { ...process.env, REQUEST_METHOD: request.method,
     GIT_PROJECT_ROOT: root, GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1),
     CONTENT_TYPE: request.headers["content-type"], CONTENT_LENGTH: request.headers["content-length"],
@@ -230,6 +286,7 @@ export function gitHttp(request: IncomingMessage, reply: ServerResponse, root: s
   request.pipe(child.stdin);
   let header = Buffer.alloc(0);
   child.stdout.on("data", chunk => {
+    if (loseReply) return;
     if (reply.headersSent) return reply.write(chunk);
     header = Buffer.concat([header, chunk]);
     const end = header.indexOf("\r\n\r\n");
@@ -247,6 +304,7 @@ export function gitHttp(request: IncomingMessage, reply: ServerResponse, root: s
     reply.write(header.subarray(end + 4));
   });
   child.once("close", code => {
+    if (code === 0 && loseReply) return void loseReply().finally(() => reply.destroy());
     if (code !== 0 && !reply.headersSent) reply.writeHead(500);
     reply.end();
   });

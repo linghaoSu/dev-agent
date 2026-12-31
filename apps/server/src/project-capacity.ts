@@ -36,10 +36,7 @@ export function projectStopPatch(task: Pick<Task, "id" | "status" | "workerPhase
   } } };
 }
 
-/** Only the selected task detail needs this read. Capacity and runner exit are
- * separate observations. Older tasks have no reliable release timestamp. */
-export async function cancelledProjectSlot(store: Pick<TaskStore, "projectSlotActor">, task: Task,
-  now = Date.now()): Promise<ProjectSlot | undefined> {
+function stoppingSlot(task: Task) {
   if (task.status !== "CANCELLED" || !task.startedAt || task.privateReviewQuestion) return;
   const wait = (task.payload as Record<string, {
     taskId?: string; stoppingOwner?: string; stoppingUntil?: number; workerSettledAt?: number;
@@ -47,14 +44,40 @@ export async function cancelledProjectSlot(store: Pick<TaskStore, "projectSlotAc
   if (wait?.taskId !== task.id || typeof wait.stoppingUntil !== "number" ||
       !Number.isFinite(new Date(wait.stoppingUntil).getTime())) return;
   const until = wait.stoppingUntil;
-  let settled: number | undefined;
-  if (!wait.stoppingOwner) {
-    if (typeof wait.workerSettledAt !== "number" || !Number.isFinite(new Date(wait.workerSettledAt).getTime())) return;
-    settled = wait.workerSettledAt;
-    if (settled < until && isPinnedSubstrateReview(task)) {
-      const actor = await store.projectSlotActor(task.id);
-      if (actor) settled = actor.releasedAt ? Math.max(settled, actor.releasedAt.getTime()) : undefined;
+  if (wait.stoppingOwner) return { until };
+  const settled = wait.workerSettledAt;
+  if (typeof settled !== "number" || !Number.isFinite(new Date(settled).getTime())) return;
+  return { until, settled, checkActor: settled < until && isPinnedSubstrateReview(task) };
+}
+
+/** The list needs only current holds. Check all outstanding native cleanups in one read. */
+export async function heldProjectSlots(store: Pick<TaskStore, "projectSlotActors">, tasks: Task[], now = Date.now()) {
+  const held = new Set<string>();
+  const native: string[] = [];
+  for (const task of tasks) {
+    const slot = stoppingSlot(task);
+    if (!slot || slot.until <= now) continue;
+    if (slot.settled === undefined) held.add(task.id);
+    else if (slot.checkActor) native.push(task.id);
+  }
+  if (native.length) {
+    for (const [id, releasedAt] of await store.projectSlotActors(native)) {
+      if (releasedAt === null) held.add(id);
     }
+  }
+  return held;
+}
+
+/** Capacity and runner exit are separate observations. Older tasks have no reliable release timestamp. */
+export async function cancelledProjectSlot(store: Pick<TaskStore, "projectSlotActors">, task: Task,
+  now = Date.now()): Promise<ProjectSlot | undefined> {
+  const slot = stoppingSlot(task);
+  if (!slot) return;
+  const { until } = slot;
+  let { settled } = slot;
+  if (slot.checkActor) {
+    const releasedAt = (await store.projectSlotActors([task.id])).get(task.id);
+    if (releasedAt !== undefined) settled = releasedAt ? Math.max(slot.settled, releasedAt.getTime()) : undefined;
   }
   if (settled !== undefined && settled < until) return { state: "released", at: new Date(settled).toISOString() };
   return { state: now >= until ? "expired" : "held", at: new Date(until).toISOString() };

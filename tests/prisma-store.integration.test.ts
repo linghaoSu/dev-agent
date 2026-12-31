@@ -27,7 +27,7 @@ import { createRouteAccess } from "../apps/server/src/http/route-access.ts";
 import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
 import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
-import { cancelledProjectSlot, enqueueProjectSlot, LIMITED_RUN_PREFIX } from "../apps/server/src/project-capacity.ts";
+import { cancelledProjectSlot, enqueueProjectSlot, heldProjectSlots, LIMITED_RUN_PREFIX } from "../apps/server/src/project-capacity.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { attachReservedPlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
@@ -1626,6 +1626,8 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await consumerGit("remote")).toBe("");
     expect(result.headers["cache-control"]).toBe("no-store");
     expect((await app.inject({ url, headers })).statusCode).toBe(429);
+    // The response can finish before the large pack producer releases its scratch lease.
+    if (large) await vi.waitFor(async () => expect(await readdir(scratch)).toEqual([]), { timeout: 5_000 });
     revoke = true;
     const next = intake();
     const rejected = await next.inject({ url, headers });
@@ -2944,6 +2946,7 @@ describePrisma("process route and lease", () => {
       // Do not spend the wakeup while the reaper still owns the Actor.
       expect(enqueue).not.toHaveBeenCalled();
       expect(await cancelledProjectSlot(second, stopped, exit.getTime())).toEqual(held);
+      expect(await heldProjectSlots(second, [stopped], exit.getTime())).toEqual(new Set([active.id]));
       expect((await second.getTask(next.id))?.processAfter).toBe(new Date(start + 30_010).toISOString());
       const incoming = await first.createTask(createReviewInput({ dedupeSuffix: "during-cleanup" }));
       expect(await first.claimProcessTask(claim(incoming.id, "during-cleanup", 25))).toBeUndefined();
@@ -2955,6 +2958,7 @@ describePrisma("process route and lease", () => {
     expect(enqueue).toHaveBeenCalledWith(next.id, { delayMs: 1, projectSlotHandoff: true });
     expect((await second.getTask(next.id))?.processAfter).toBe(releasedAt.toISOString());
     expect(await cancelledProjectSlot(second, stopped, releasedAt.getTime())).toEqual({ state: "released", at: releasedAt.toISOString() });
+    expect(await heldProjectSlots(second, [stopped], releasedAt.getTime())).toEqual(new Set());
     const due = releasedAt.getTime() - start;
     const claims = await Promise.all([first.claimProcessTask(claim(next.id, "one", due)),
       second.claimProcessTask(claim(next.id, "duplicate", due))]);

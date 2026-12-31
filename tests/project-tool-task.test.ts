@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { ProjectToolCache, ToolVersion } from "../apps/server/src/runtime/project-tool-cache.ts";
 import { createProjectToolRuntime } from "../apps/server/src/runtime/project-tool-runtime.ts";
 import { canUseProjectTools, createProjectToolTask, projectToolInstructions } from "../apps/server/src/runtime/project-tool-task.ts";
+import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
 import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
 import { ProjectToolNotStartedError, type ProjectToolBackend, type ProjectToolRun } from "../packages/runner/src/project-tools.ts";
 import type { Task } from "../packages/shared/src/types.ts";
@@ -389,6 +392,21 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     await next.close();
   });
 
+  it("tries the command match before its backup when there is no confirmed default", async () => {
+    const { input, backend, run } = setup(kind);
+    const next = createProjectToolTask({ ...input, settings: { ...settings, defaultEnvironment: undefined,
+      candidates: [{ image: "unconfirmed:latest", jobs: [], isDefault: true }] } });
+    vi.mocked(backend.resolve).mockRejectedValueOnce(new Error("offline"));
+    const ready = await next.run({ op: "prepare", tool: "helm", fallback: "compat" }, signal);
+    expect(ready.ready).toBe(true);
+    expect(run).not.toHaveBeenCalled();
+    const result = await next.run({ ...check, argv: ["helm", "lint"], fallback: "compat", ticket: ready.ticket }, signal);
+    expect(result.stderr).toContain("[project-run] compat helm lint exit=0");
+    expect(vi.mocked(backend.resolve).mock.calls.map(([{ image }]) => image)).toEqual(["helm:current", "compat:current"]);
+    expect(run).toHaveBeenCalledTimes(1);
+    await next.close();
+  });
+
   it("rebuilds an unusable restore, records a miss and never publishes a temporary artifact", async () => {
     const { input, backend, session, leases, log } = setup(kind);
     await session.run(check, signal);
@@ -506,6 +524,23 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     await session.close();
   });
 
+  it("does not prepare project environments for public or private questions or a terminal", async () => {
+    const { input, backend, cache } = setup(kind);
+    const forTask = vi.fn(async () => settings);
+    const runtime = createProjectToolRuntime({ toolCache: cache, backend: () => backend, warn: vi.fn(),
+      settings: { forTask, resolvePullCredential: input.credentials, get: vi.fn(), save: vi.fn() },
+      store: { getTask: vi.fn(), addLog: vi.fn(), setTaskPayloadKeyIfStatus: vi.fn() } });
+    try {
+      const ask = { ...task, trigger: "SESSION_ASK", command: { kind: "ask", message: "Why?" } } as const;
+      for (const candidate of [ask, { ...ask, privateReviewQuestion: true }, { ...task, trigger: "SESSION_OPEN" }] as const) {
+        expect(await runtime.prepare(candidate, "owner", kind, signal, [])).toEqual([]);
+        expect(runtime.enabled(candidate.id, "owner", kind)).toBe(false);
+      }
+      expect(forTask).not.toHaveBeenCalled();
+      expect(backend.prepare).not.toHaveBeenCalled();
+    } finally { await runtime.stop(); }
+  });
+
   it("requires the current worker claim and rejects replays and cross-backend calls", async () => {
     const { input, backend, cache } = setup(kind);
     const other = kind === "docker" ? "substrate" : "docker";
@@ -513,7 +548,7 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     const runtime = createProjectToolRuntime({ toolCache: cache, backend: () => backend, warn: vi.fn(),
       settings: { forTask: vi.fn(async () => settings), resolvePullCredential: input.credentials,
         get: vi.fn(), save: vi.fn() },
-      store: { getTask, addLog: vi.fn() } });
+      store: { getTask, addLog: vi.fn(), setTaskPayloadKeyIfStatus: vi.fn(async () => task) } });
     try {
       expect(await runtime.prepare(task, "owner", kind, signal, [])).toEqual([projectToolInstructions]);
       const nonce = randomUUID();
@@ -530,6 +565,76 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
       expect(await execute()).toBeUndefined();
     } finally { await runtime.stop(); }
   });
+});
+
+it.each([true, false])("recovers only the staged tool session on a running native review (enabled: %s)", async enabled => {
+  const { backend, cache, run } = setup("substrate");
+  const store = new InMemoryStore();
+  const { project } = task;
+  const { id } = await store.createTask({ project, agent: "codex", trigger: "SLASH_REVIEW", headSha: sha, payload: {},
+    mergeRequest: { iid: 7, sourceBranch: "topic", targetBranch: "main" } });
+  const original = { ...settings, tools: { helm: "3" }, environments: enabled ? settings.environments : [] };
+  const forTask = vi.fn(async () => ({ ...settings, tools: { helm: "4" }, defaultEnvironment: "helm" }))
+    .mockResolvedValueOnce(original);
+  let staged: SubstrateReviewInput | undefined;
+  const stageInput = vi.fn(async (_id: string, _owner: string, _run: string, value: SubstrateReviewInput) => {
+    staged = structuredClone(value);
+    return true;
+  });
+  const running = { progress: { state: "running" } };
+  const commandId = randomUUID();
+  const start = vi.fn().mockResolvedValue(running);
+  const result = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
+    .mockResolvedValue({ status: "completed", targetSha: sha, review: { comments: [] } });
+  const dispatcher = new SubstrateReviewDispatcher({
+    project, gitlabOrigin: "https://git.example.test", actors: { start }, plan: vi.fn().mockResolvedValue({}),
+    runs: { get: vi.fn().mockResolvedValueOnce(undefined).mockResolvedValue(running) },
+    receipts: { stageInput, stagedInput: async () => staged, result },
+    gitlab: {
+      getProject: async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace }),
+      getMergeRequest: async () => ({ state: "opened", iid: 7, project_id: project.id, source_project_id: project.id,
+        target_branch: "main", diff_refs: { head_sha: sha, base_sha: "b".repeat(40) } }),
+    },
+  });
+  for (const owner of ["first", "replacement", "sealed"]) {
+    const review = await store.updateTask(id, { status: "RUNNING", runOwner: owner, runClaimUntil: task.runClaimUntil });
+    const runtime = createProjectToolRuntime({ store, toolCache: cache, backend: () => backend, warn: vi.fn(),
+      settings: { forTask, resolvePullCredential: vi.fn(), get: vi.fn(), save: vi.fn() } });
+    const cancel = new AbortController();
+    const tools = runtime.forReview(review, owner, cancel.signal, () => []);
+    const prompt = vi.fn(async () => (await tools.prepare()).join("\n") || "Project text mentions project-run list");
+    try {
+      const onReady = async () => {
+        if (owner === "sealed") return;
+        const request = (body: unknown, nonce = randomUUID()) => runtime.run(id, owner, "substrate", body, signal, nonce);
+        if (enabled) {
+          const list = await request({ op: "list" });
+          expect(JSON.parse(list!.stdout)).toMatchObject({ defaultEnvironment: "go", tools: { helm: "3" } });
+          if (owner === "first") {
+            expect(await request({ op: "prepare", tool: "make" })).toMatchObject({ ready: true });
+            expect((await request(check, commandId))?.exitCode).toBe(0);
+            vi.mocked(backend.resolve).mockResolvedValue({ digest: "sha256:" + "e".repeat(64), baseId: "changed" });
+          } else {
+            expect(await request(check, commandId)).toBeUndefined();
+            expect(await request({ op: "prepare", tool: "make" })).toMatchObject({ ready: true });
+          }
+        }
+        cancel.abort();
+      };
+      const dispatch = dispatcher.dispatch(review, owner, prompt, async () => {}, cancel.signal,
+        undefined, undefined, undefined, undefined, onReady, undefined, undefined, tools);
+      if (owner === "sealed") await expect(dispatch).resolves.toMatchObject({ status: "completed" });
+      else await expect(dispatch).rejects.toHaveProperty("name", "AbortError");
+      expect(prompt).toHaveBeenCalledTimes(owner === "first" ? 1 : 0);
+      expect(runtime.enabled(id, owner, "substrate")).toBe(enabled && owner !== "sealed");
+    } finally { await runtime.stop(); }
+  }
+  expect(forTask).toHaveBeenCalledOnce();
+  expect(stageInput).toHaveBeenCalledOnce();
+  expect(start).toHaveBeenCalledOnce();
+  expect(backend.resolve).toHaveBeenCalledTimes(enabled ? 1 : 0);
+  expect(vi.mocked(backend.open).mock.calls.map(([{ scope }]) => scope.baseDigest)).toEqual(enabled ? [digest, digest] : []);
+  expect(run).toHaveBeenCalledTimes(enabled ? 1 : 0);
 });
 
 it("keeps private and public questions, terminals and non-agent jobs outside the tool channel", () => {

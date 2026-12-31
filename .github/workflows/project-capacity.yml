@@ -11,12 +11,26 @@ on:
       - 'fixtures/docker-workspace/session-lifecycle.mts'
       - 'fixtures/docker-workspace/interactive-child.mjs'
   workflow_dispatch:
+    inputs:
+      auth-source:
+        description: Check first-call credential selection in two projects on Docker and gVisor
+        type: boolean
+        default: false
+      route_choice:
+        description: Compare project backend choices with two simultaneous guests
+        type: boolean
+        default: false
+      issue_recovery:
+        description: Reconcile approved Issue writes after losing both acknowledgments in gVisor
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   admission:
+    if: ${{ !inputs.auth-source && !inputs.route_choice && !inputs.issue_recovery }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     services: &queue-services
@@ -103,6 +117,17 @@ jobs:
           retention-days: 7
 
   paired-admission:
+    name: paired-${{ matrix.scenario }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each scenario owns its cluster, identity and local ports.
+        scenario: >-
+          ${{ fromJSON(format('[{0}{1}]',
+              inputs.auth-source && inputs.route_choice && '"auth-source","route-choice"' ||
+              inputs.auth-source && '"auth-source"' || inputs.route_choice && '"route-choice"' ||
+              inputs.issue_recovery && '"issue-recovery"' || '"admission"',
+              inputs.issue_recovery && (inputs.auth-source || inputs.route_choice) && ',"issue-recovery"' || '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     services: *queue-services
@@ -120,6 +145,25 @@ jobs:
       - *pnpm
       - *node
       - *prepare
+      - name: Verify first-call account and project selection in Docker
+        if: matrix.scenario == 'auth-source'
+        env: *queue-env
+        run: bash fixtures/docker-private-evidence/paired.sh docker
+      - name: Check credential and private question regressions
+        if: matrix.scenario == 'auth-source'
+        env:
+          WEBTTY_TEST_CHROMIUM: /usr/bin/google-chrome
+          TEST_DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/ci_agent_test_first_call
+          ALLOW_TEST_DATABASE_RESET: '1'
+        run: |
+          pnpm exec vitest run tests/settings-effective-api.test.ts tests/credential-bindings.test.ts tests/credentials-verify-api.test.ts tests/credential-resolver.test.ts tests/project-connect-readiness-browser.test.ts tests/substrate-question-access.test.ts tests/substrate-question-intake.test.ts tests/review-view-question-service.test.ts tests/ui-review-view-private-questions.test.ts tests/module-boundary.test.ts
+          pnpm exec vitest run tests/prisma-store.integration.test.ts -t "returns a specific reason after a signed Substrate"
+          pnpm exec tsc --noEmit
+      - name: Check route admission and session regressions
+        if: matrix.scenario == 'route-choice'
+        run: |
+          pnpm exec tsc --noEmit
+          pnpm exec vitest run tests/runner-route-claim.test.ts tests/runner-route.test.ts tests/substrate-egress-preflight.test.ts tests/substrate-review-dispatch.test.ts tests/worker.test.ts tests/substrate-console-session.test.ts
       - name: Prepare independent stores and pinned Substrate v1.1.0
         env: *queue-env
         run: |
@@ -145,9 +189,25 @@ jobs:
           go run ./cmd/ate-setup --kind deploy ate-system
           go run ./cmd/ate-setup --kind deploy demo counter
       - name: Verify admission, cancellation, handoff and replay in both sandboxes
+        if: matrix.scenario == 'admission'
         timeout-minutes: 15
         env: *queue-env
         run: bash fixtures/project-capacity/exercise.sh
+      - name: Verify project routes, handoff and sessions in both sandboxes
+        if: matrix.scenario == 'route-choice'
+        timeout-minutes: 15
+        env: *queue-env
+        run: ROUTE_CHOICE=true bash fixtures/project-capacity/exercise.sh
+      - name: Verify the same first calls and signed results in gVisor
+        if: matrix.scenario == 'auth-source'
+        timeout-minutes: 15
+        env: *queue-env
+        run: bash fixtures/docker-private-evidence/paired.sh substrate
+      - name: Reconcile interrupted Issue writes from one signed gVisor candidate
+        if: matrix.scenario == 'issue-recovery'
+        timeout-minutes: 15
+        env: *queue-env
+        run: bash fixtures/docker-issue-plan/native-issue.sh
       - name: Remove temporary identity, cluster and registry
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate
@@ -160,7 +220,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: paired-admission-${{ github.run_id }}-${{ github.run_attempt }}
+          name: paired-${{ matrix.scenario }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/capacity/
           if-no-files-found: ignore
           retention-days: 7

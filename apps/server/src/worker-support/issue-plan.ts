@@ -26,8 +26,14 @@ export function isIssueImplementationTask(task: Task): boolean {
   return isApprovedIssueImplementationTask(task) || task.trigger === "ISSUE_PLANNED_IMPLEMENTATION";
 }
 
+export function hasIssuePublication(task: Task): boolean {
+  return isApprovedIssueImplementationTask(task) && ["dockerIssuePublication", "substrateIssueBranchPublication"]
+    .some(key => Object.hasOwn(task.payload ?? {}, key));
+}
+
 export function isRetryableIssuePlanImplementationTask(task: Task | undefined): task is Task {
   return task?.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" &&
+    !hasIssuePublication(task) &&
     (task.status === "FAILED" ||
       task.status === "FAILED_POLICY" ||
       task.status === "BLOCKED_AUTH" ||

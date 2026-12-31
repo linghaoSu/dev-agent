@@ -34,7 +34,7 @@ describe("the pinned Codex Session launch arguments", () => {
       expect(saved).toContain("Synthetic '$NAME'\n$(echo unsafe)");
       expect(saved.match(/## Project instructions/g)).toHaveLength(1);
       expect(saved.match(/in English/g)).toHaveLength(1);
-      expect(saved).not.toMatch(/replacement|Playwright/);
+      expect(saved).not.toMatch(/replacement|Playwright|project-run/);
       expect(replacement).not.toContain("Final output language");
       await store.updateProjectSettings(123, { projectPrompt: "omit this block sk-" + "x".repeat(24) });
       const omitted = await sessionInstructions(store, task);

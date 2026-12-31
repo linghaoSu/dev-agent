@@ -25,8 +25,8 @@ export async function openDockerPrivateQuestionDatabase() {
   return new PrismaClient({ datasources: { db: { url } } });
 }
 
-export async function prepareDockerPrivateQuestions() {
-  await resetPrismaDatabase(requireSafeTestDatabaseUrl());
+export async function prepareDockerPrivateQuestions(anotherProject?: { id: number; pathWithNamespace: string }) {
+  if (!anotherProject) await resetPrismaDatabase(requireSafeTestDatabaseUrl());
   const db = await openDockerPrivateQuestionDatabase();
   const replica = await openDockerPrivateQuestionDatabase();
   const close = () => Promise.all([db.$disconnect(), replica.$disconnect()]);
@@ -39,7 +39,7 @@ export async function prepareDockerPrivateQuestions() {
     const questions = postgresReviewViewQuestions({
       $queryRaw: db.$queryRaw.bind(db), $executeRaw: db.$executeRaw!.bind(db),
     });
-    const project = { id: 7, pathWithNamespace: "sample/review" };
+    const project = anotherProject ?? { id: 7, pathWithNamespace: "sample/review" };
     const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main" };
     const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
     const mr = { projectId: project.id, mergeRequestIid: mergeRequest.iid, generation: 1, headSha };

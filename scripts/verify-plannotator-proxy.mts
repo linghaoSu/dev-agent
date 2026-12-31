@@ -11,6 +11,9 @@ import { chromium } from "../docker/playwright-runtime/node_modules/playwright-c
 import { responseStream } from "../tests/helpers/codex-responses-fixture.mjs";
 import { createEnforceServerApp } from "../tests/helpers/enforce-app.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
+import { resolvePromptLanguage } from "../apps/server/src/prompt-language.ts";
+import { GitLabReporter } from "../apps/server/src/reporter.ts";
+import { scheduleRunningStatusNoteUpdate } from "../apps/server/src/status-note.ts";
 import { LocalPlannotatorProxy } from "../apps/server/src/local-plannotator.ts";
 import { createPlanQuestion } from "../apps/server/src/modules/review-view/plan-question.ts";
 import { plannotatorChannel } from "../apps/server/src/runtime/substrate/plannotator-channel.ts";
@@ -45,10 +48,18 @@ const planHash = createHash("sha256").update(markdown).digest("hex");
 await writeFile(source, markdown);
 if (local) await chmod(source, 0o444);
 const store = new InMemoryStore();
+await store.updateSystemSettings({ promptLanguage: "en" });
+await store.updateGroupSettings("fixture", { promptLanguage: "zh-CN" });
+if (!native && !local) await store.updateProjectSettings(project.id, { promptLanguage: "none" });
+const language = await resolvePromptLanguage(store, project);
+assert.equal(language.source.layer, native || local ? "group" : "project");
 const task = await store.createTask({
   trigger: "ISSUE_ASSIGNED_PLAN", project, issue: { iid: 7, title: "Synthetic plan", state: "opened" },
   agent: "codex", payload: { object_kind: "issue" }, statusNoteId: "synthetic",
 });
+assert.ok(await store.claimProcessTask({ taskId: task.id, runOwner: "fixture", workerPhase: "PREPARING",
+  now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(),
+  substrateReview: !local, promptLanguage: language.value }));
 await store.updateTask(task.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
 const publicSourceUrl = origin + "/web/plans/" + artifactId + "/source.md?token=fixture";
 await store.createIssuePlanArtifact({ id: artifactId, projectId: project.id, issueIid: 7, taskId: task.id,
@@ -60,7 +71,17 @@ let level = 20;
 let online = false;
 const enqueued: string[] = [];
 let notes = 0;
+const updates: string[] = [];
+const statusReporter = new GitLabReporter({
+  async createIssueNote() { assert.fail("Expected the original Issue status note"); },
+  async createMergeRequestNote() { assert.fail("Unexpected MR note"); },
+  async updateIssueNote({ noteId, body }) {
+    assert.equal(noteId, "synthetic");
+    updates.push(body);
+  },
+}, origin);
 const turns: { prompt: string; history: readonly { prompt: string; answer: string }[] }[] = [];
+const inputs: Record<string, number>[] = [];
 const question = "为什么分批？";
 const followUp = "中断后从哪里继续？";
 const retry = "怎样重试？";
@@ -104,6 +125,10 @@ const planQuestion = createPlanQuestion({
       assert.ok(init?.signal);
       const body = JSON.parse(String(init.body));
       assert.equal(body.stream, true);
+      const count = (pattern: RegExp) => String(init.body).match(pattern)?.length ?? 0;
+      inputs.push({ contracts: count(/Final output language contract:/g), zh: count(/使用简体中文/g),
+        other: count(/in its language|human-facing JSON text in English/g),
+        environment: count(/project-run|playwright|browser/gi), tools: body.tools.length });
       const { plan, question: prompt, history } = JSON.parse(body.input[0].content[0].text);
       assert.equal(plan, markdown);
       const turn = turns.push({ prompt, history });
@@ -203,7 +228,7 @@ const app = await createEnforceServerApp({
     async hasProjectAccess(user, id, required) { return user.id === owner.id && id === project.id && required <= level; } },
   runner: {}, gitlabClient: { async createIssueNote() { notes++; return { id: 7 }; } },
   planQuestion,
-  statusReporter: { async reportQueued() { return "synthetic"; } },
+  statusReporter,
   plannotatorProxy: local ? localProxy : undefined,
   planActors: fixture?.actors,
 });
@@ -256,7 +281,13 @@ try {
     }
     return route.continue();
   });
-  const root = origin + prefix + "/";
+  const pendingReviewUrls = async () => {
+    const response = await app.inject({ url: "/api/approvals" });
+    assert.equal(response.statusCode, 200);
+    return response.json<{ approvals: { links: { plannotatorUrl: string } }[] }>().approvals.map(item => item.links.plannotatorUrl);
+  };
+  const [root] = await pendingReviewUrls();
+  assert.equal(root, origin + prefix + "/");
   if (!native) {
     mark("pending archive");
     const archive = await page.goto(root);
@@ -399,11 +430,15 @@ try {
     await input.press("Control+Enter");
   };
   mark("ask a follow-up");
+  await store.updateProjectSettings(project.id, { promptLanguage: "en" });
   await ask(followUp);
   await chat.getByText(answers[1], { exact: true }).waitFor();
   assert.ok(turns[1].prompt.includes(followUp));
   assert.deepEqual(turns[1].history, [{ prompt: turns[0].prompt, answer: answers[0] }]);
   await verifyUsage(2);
+  console.log("Plan model inputs", transport ?? "loopback", language, inputs);
+  const expected = { contracts: Number(local || native), zh: Number(local || native), other: 0, environment: 0, tools: 0 };
+  assert.deepEqual(inputs, [expected, expected]);
   await page.screenshot({ path: screenshot + ".png", animations: "disabled" });
   await page.locator('aside[data-annotation-panel="true"]').filter({ has: page.getByPlaceholder(/针对计划/) })
     .screenshot({ path: screenshot + "-chat.png", animations: "disabled" });
@@ -501,6 +536,58 @@ try {
   await page.goto(root);
   await page.getByRole("heading", { name: "CI Agent Plan Archive" }).waitFor();
   assert.equal(enqueued.length, 1);
+  mark("approve the revised Issue and recover the same version after a later revision");
+  async function seedRevision(taskId: string, text: string) {
+    const id = randomUUID();
+    const sourcePath = dir + "/" + id + ".md";
+    const url = origin + "/web/plans/" + id + "/source.md?token=fixture";
+    await store.updateTask(taskId, { status: "COMPLETED", completedAt: new Date().toISOString() });
+    await writeFile(sourcePath, text);
+    return store.createIssuePlanArtifact({ id, projectId: project.id, issueIid: 7, taskId, sourcePath,
+      sourceTokenHash: "synthetic", publicSourceUrl: url, plannotatorUrl: url, plannotatorJson: { fallback: true },
+      planHash: createHash("sha256").update(text).digest("hex") });
+  }
+  const approvedText = markdown + "\nRevised rollout.\n";
+  const approved = await seedRevision(revision.id, approvedText);
+  const archivePath = "/web/plans/" + approved.id;
+  const link = "[已批准计划 · " + approved.planHash.slice(0, 8) + "](" + origin + archivePath + ")";
+  await page.goto(origin + archivePath);
+  await page.getByRole("button", { name: "Approve Plan", exact: true }).click();
+  await page.getByText("APPROVED", { exact: true }).waitFor();
+  assert.deepEqual(await pendingReviewUrls(), []);
+  const implementation = await store.getTask(enqueued[1]);
+  assert.equal(implementation?.trigger, "ISSUE_PLAN_APPROVED_IMPLEMENTATION");
+  assert.equal(implementation.statusNoteId, "synthetic");
+  assert.ok(updates.at(-1)?.includes(link) && updates.at(-1)?.includes("`PENDING`"));
+  const running = await store.updateTask(implementation.id, { status: "RUNNING" });
+  const later = await store.createTask({ trigger: "ISSUE_PLAN_REVISED", project, issue: task.issue,
+    agent: "codex", payload: { object_kind: "issue" } });
+  const latest = await seedRevision(later.id, "Later revision\n");
+  assert.equal((await store.getLatestIssuePlanArtifact(project.id, 7))?.id, latest.id);
+  await scheduleRunningStatusNoteUpdate(running.id, store, statusReporter);
+  assert.ok(updates.at(-1)?.includes(link) && updates.at(-1)?.includes("`RUNNING`"));
+  level = 20;
+  const detail = await app.inject({ url: "/api/tasks/" + running.id });
+  assert.equal(detail.statusCode, 200);
+  const reference = detail.json().task.approvedIssuePlan;
+  assert.deepEqual(reference, { artifactId: approved.id, planHash: approved.planHash, archivePath });
+  const completed = await store.updateTask(running.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+  await statusReporter.reportSuccess(completed, ["Synthetic implementation completed."]);
+  assert.ok(updates.at(-1)?.includes(link) && updates.at(-1)?.includes("`COMPLETED`"));
+  assert.ok(!updates.some(body => body.includes("token=fixture")));
+  await page.goto(origin + reference.archivePath);
+  assert.equal(await page.locator("details pre").textContent(), approvedText);
+  assert.ok((await page.locator("ol strong").allTextContents()).includes("approve"));
+  assert.equal(enqueued.length, 2);
+  assert.equal(turns.length, 6);
+  console.log("Approved Issue", transport ?? "loopback", "queued, running and final notes, task detail and original archive passed after a later revision");
+  level = 30;
+  const archive = (id: string) => app.inject({ method: "POST", url: "/api/approvals/" + id + "/archive", headers: { origin } });
+  assert.equal((await archive(approved.id)).statusCode, 409);
+  assert.deepEqual(await pendingReviewUrls(), [origin + "/web/plannotator/" + latest.id + "/"]);
+  assert.equal((await archive(latest.id)).statusCode, 204);
+  assert.deepEqual(await pendingReviewUrls(), []);
+  console.log("Pending plans", transport ?? "loopback", "opened from the list, approved, kept the revision on conflict and archived");
   assert.equal(externalAnnotationRequests, 0);
   assert.equal(escaped.size, 0, JSON.stringify([...escaped]));
   console.log("Real editor", transport ?? "loopback", "private chat, reload, follow-up, clear, two annotations, revision and expiry passed", bytes);
