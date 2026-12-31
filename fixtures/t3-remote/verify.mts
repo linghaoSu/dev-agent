@@ -28,7 +28,7 @@ const store = new InMemoryStore();
 const encryptionKey = randomBytes(32);
 const apiKey = randomUUID();
 const baseUrl = "https://synthetic.example.invalid/v1";
-const projectModel = "gpt-5.5";
+const projectModel = "gpt-5.4-mini";
 const { id: credentialId } = await store.createCredential({
   method: "openai_responses", label: "Project API", ownerGitlabUserId: 1, ownerUsername: "user-1",
   encryptedMaterial: encryptCustomProviderSecret({ apiKey, baseUrl }, encryptionKey),
@@ -124,6 +124,11 @@ const sessions = new SessionManager(store, config, {
     token = env.OPENAI_API_KEY;
     const overrides = command.filter((_, i) => command[i - 1] === "-c");
     assert.ok(overrides.includes("model=" + model));
+    // The CLI rejects a project model absent from T3's provider catalog before Codex can contact the gateway.
+    const codex = { driver: "codex", config: { customModels: [model] } };
+    execFileSync("docker", ["exec", "-i", "guest", "sh", "-ec",
+      "mkdir -p ~/.t3/userdata; cat > ~/.t3/userdata/settings.json"],
+      { input: JSON.stringify({ providerInstances: { codex } }) });
     // T3 owns app-server startup. Give Codex a dedicated provider env key instead of a user login.
     const toml = overrides.map(line => {
       const [key, value] = line.split("=");
