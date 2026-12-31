@@ -149,7 +149,9 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
     expect(leases.size).toBe(0);
   });
 
-  it.each(["cancel", "disconnect", "timeout"])("does not dispatch after a preparation %s", async cause => {
+  it.each([
+    ["cancel", "已取消"], ["disconnect", "中断"], ["abandoned poll", "中断"], ["timeout", "超时"],
+  ])("reports the first preparation stop reason and never dispatches after %s", async (cause, reason) => {
     const { session, backend, run, leases, log } = setup(kind);
     const client = new AbortController();
     const deadline = new AbortController();
@@ -168,19 +170,24 @@ describe.each(["docker", "substrate"] as const)("project-run on %s", kind => {
       // Closing a finished poll must not cancel the next authenticated wait.
       client.abort();
       expect(stopped).not.toHaveBeenCalled();
-      if (cause === "disconnect") {
+      const message = "环境准备" + reason + "，命令未启动。";
+      if (cause === "abandoned poll") {
         await vi.advanceTimersByTimeAsync(30_000);
       } else {
         const current = new AbortController();
         const waiting = session.run({ op: "wait", ticket }, current.signal);
-        if (cause === "timeout") deadline.abort(new DOMException("fixture", "TimeoutError"));
-        else current.abort();
-        expect((await waiting).exitCode).toBe(125);
+        // The other signal may arrive while the backend is still cleaning up.
+        const disconnect = new DOMException("fixture", "NetworkError");
+        if (cause === "cancel") current.abort();
+        if (cause === "disconnect") current.abort(disconnect);
+        deadline.abort(new DOMException("fixture", "TimeoutError"));
+        current.abort(disconnect);
+        expect(await waiting).toMatchObject({ exitCode: 125, stderr: "未验证 " + message + "\n" });
       }
       expect(stopped).toHaveBeenCalledTimes(1);
       expect((await session.run({ ...check, env: "go", ticket }, signal)).exitCode).toBe(125);
       expect(run).not.toHaveBeenCalled();
-      expect(log.mock.calls.flat().join("\n")).toContain(cause === "timeout" ? "环境准备超时" : "环境准备已取消");
+      expect(log.mock.calls.flat()).toContain("[project-run] 未验证 go make " + message);
     } finally {
       vi.useRealTimers();
       timeout.mockRestore();
