@@ -20,7 +20,9 @@ import { enforceGateDeps } from "../../tests/helpers/enforce-fixture.ts";
 
 const inspect = (field: string) => execFileSync("docker", ["inspect", "-f",
   "{{.NetworkSettings.Networks.poc." + field + "}}", "guest"], { encoding: "utf8" }).trim();
-const host = inspect("Gateway");
+const host = execFileSync("docker", ["network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", "poc"],
+  { encoding: "utf8" }).trim();
+assert.ok(host);
 const origin = "http://" + inspect("IPAddress") + ":3773";
 const store = new InMemoryStore();
 const encryptionKey = randomBytes(32);
@@ -68,12 +70,23 @@ await registerGatewayProxy(gateway, {
 const proxyBaseUrl = await gateway.listen({ host, port: 0 });
 const docker = promisify(execFile);
 const redact = (value: string) => value.replace(/[\w=-]{20,}/g, "[redacted]").slice(0, 1250);
+const endpoint = proxyBaseUrl + "/proxy/gateway/" + credentialId + "/v1/responses";
+const probe = await docker("docker", ["exec", "guest", "node", "-e",
+  'fetch(process.argv[1], { method: "POST" }).then(r => console.log(r.status))', endpoint]);
+assert.equal(probe.stdout.trim(), "401");
+console.log("Guest can reach the project gateway. No credential returns 401");
+async function diagnostics() {
+  const { stdout } = await docker("docker", ["exec", "guest", "sh", "-c",
+    "ps -eo comm | sort | uniq -c; tail -10 /tmp/t3.log; tail -4 ~/.codex/log/codex-tui.log || true"]);
+  console.log(redact(stdout.slice(-1800)));
+}
 const t3 = async (...args: string[]) => {
   console.log("T3", ...args.slice(0, 2));
   try {
-    return (await docker("docker", ["exec", "guest", "t3", ...args], { timeout: 70_000 })).stdout;
+    return (await docker("docker", ["exec", "guest", "t3", ...args], { timeout: 25_000 })).stdout;
   } catch (error) {
-    throw new Error(redact(error.stderr + error.stdout));
+    await diagnostics();
+    throw new Error(redact([error.code, error.signal, error.stderr, error.stdout].join(" ")));
   }
 };
 const config = loadConfig({
@@ -161,9 +174,7 @@ for (let i = 0; ; i++) {
 console.log("T3 ready on isolated guest, blank Codex home");
 await t3("project", "add", "/workspace");
 const title = "RemoteFixture";
-const result = await t3("thread", "start", "/workspace", prompts[0], "--provider", "codex", "--model", model,
-  "--title", title, "--wait", "--json");
-assert.ok(result.includes(answers[0]), "Missing first response");
+await t3("thread", "start", "/workspace", prompts[0], "--provider", "codex", "--model", model, "--title", title);
 const { pairUrl } = JSON.parse(await t3("auth", "pairing", "create", "--json", "--base-url", origin));
 assert.ok(pairUrl.startsWith(origin + "/pair#token="));
 const { chromium } = await import(process.env.RUNNER_TEMP + "/browser/node_modules/playwright-core/index.mjs");
@@ -173,7 +184,9 @@ const page = await browser.newPage();
 page.setDefaultTimeout(20_000);
 try {
   await page.goto(pairUrl);
+  console.log("T3 browser opened pairing URL");
   await page.getByText(title, { exact: true }).first().click();
+  console.log("T3 browser opened project thread");
   await page.getByText(answers[0], { exact: true }).first().waitFor();
   const editor = page.locator('[contenteditable="true"]:visible').last();
   await editor.click();
@@ -182,6 +195,7 @@ try {
   await page.getByText(answers[1], { exact: true }).first().waitFor();
   console.log("PASS fresh T3 Web paired, read first reply, sent its own nonce and received the second reply");
 } catch (error) {
+  await diagnostics();
   const visible = await page.locator("body").innerText();
   console.log(visible.replace(/[\w=-]{20,}/g, "[redacted]").slice(0, 900));
   throw new Error(String(error).split("\n")[0].replace(/[\w=-]{20,}/g, "[redacted]"));
