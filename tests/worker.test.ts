@@ -239,7 +239,7 @@ describe("Worker", () => {
 
   it.each([
     "docker", "docker-claim-lost", "docker-executing", "substrate", "reclaimed", "key",
-    "docker-cancel", "substrate-cancel", "docker-unmetered", "substrate-unmetered",
+    "docker-cancel", "substrate-cancel", "docker-unmetered", "substrate-unmetered", "docker-failed", "substrate-failed",
   ] as const)("runs an explicit read-only AGY Issue plan with an account (%s)", async backend => {
     const root = await mkdtemp(path.join(tmpdir(), "agy-issue-"));
     const artifactDir = path.join(root, "plans");
@@ -258,7 +258,8 @@ describe("Worker", () => {
       const triggerActor = { gitlabUserId: 42, username: "alice" };
       const task = await store.createTask({ ...createStatusInput(), agent, issue, trigger: "ISSUE_ASSIGNED_PLAN", triggerActor,
         command: { kind: "issue-plan", agent, instruction: "Check delimiters" }, payload: { providerRequest: { agent } } });
-      const usage = backend.endsWith("-unmetered") || backend === "key" ? undefined
+      const failed = backend.endsWith("-failed");
+      const usage = failed || backend.endsWith("-unmetered") || backend === "key" ? undefined
         : { input_tokens: 252, cached_input_tokens: 24, output_tokens: 58 };
       if (backend === "reclaimed") {
         await store.updateTask(task.id, { status: "RUNNING", workerPhase: "EXECUTING", headSha,
@@ -270,9 +271,15 @@ describe("Worker", () => {
         await store.addLog(task.id, "stdout", JSON.stringify({ type: "turn.completed", usage, thread_id: task.id }));
       }
       const markdown = "# Issue Plan\n\nVerify CSV export against the fixture data.";
-      const dispatch = vi.fn<SubstrateReviewDispatcher["dispatch"]>(async () => ({ status: "planned", targetSha: headSha, markdown,
-        ...(usage && { activity: { steps: [], usage } }) }));
+      const dispatch = vi.fn<SubstrateReviewDispatcher["dispatch"]>(async () => failed
+        ? { status: "failed", targetSha: headSha, stage: "agy-cli-exit", exitCode: 1 }
+        : { status: "planned", targetSha: headSha, markdown, ...(usage && { activity: { steps: [], usage } }) });
       const executePrompt = vi.fn(async (_options: unknown, events: RunnerEvents) => {
+        if (failed) {
+          events.onStdout('{"type":"turn.failed","error":');
+          events.onStdout('{"code":"agy-cli-exit"}}\n');
+          return 1;
+        }
         events.onStdout(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: markdown, usage }) + "\n");
         return 0;
       });
@@ -347,6 +354,13 @@ describe("Worker", () => {
       const logs = await store.getLogs(task.id);
       expect(parseAgentTokenUsage(logs).samples).toHaveLength(usage ? 1 : 0);
       if (native) expect(logs.filter(log => log.stream === "stdout" && log.message.includes('"turn.completed"'))).toHaveLength(usage ? 1 : 0);
+      if (failed) {
+        expect(saved).toMatchObject({ status: "FAILED", errorMessage: "AGY CLI 非零退出，具体原因未知。" });
+        expect(plan).toBeUndefined();
+        const events = await store.listAuditEvents({ taskId: task.id, actions: ["execution_failure"] });
+        expect(taskExecutionEvidence(task, events).failure).toEqual({ stage: "process", category: "agy-cli-exit", exitCode: 1 });
+        return;
+      }
       if (cancelAtPublication) {
         expect(saved.status, saved.errorMessage).toBe("CANCELLED");
         expect(prepareIssue).toHaveBeenCalledTimes(native ? 0 : 1);

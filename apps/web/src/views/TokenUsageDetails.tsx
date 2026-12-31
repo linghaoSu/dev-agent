@@ -4,6 +4,7 @@ import {
   type TokenUsageDashboard, type TokenUsageRange, type TokenUsageTaskEvidence,
 } from "../api.ts";
 import { credentialSourceLabel, taskStatusLabel } from "../task-status.ts";
+import { ModelRetryHint } from "./ModelRetryHint.tsx";
 
 export function UsageExportButton({ displayed, projectId, dates }: {
   displayed: TokenUsageDashboard | TokenUsageRange;
@@ -56,9 +57,7 @@ const backendNames = { docker: "Docker", substrate: "Substrate", unknown: "未�
 function requestResult({ outcome, rateLimitRetryAt }: TokenUsageTaskEvidence["requests"][number]) {
   if (outcome !== "rejected" || rateLimitRetryAt === undefined) return outcomeNames[outcome];
   if (!rateLimitRetryAt) return "模型限流 · 重试时间未知";
-  // Display whole seconds without inviting a retry before a fractional delay has elapsed.
-  const time = new Date(Math.ceil(Date.parse(rateLimitRetryAt) / 1000) * 1000);
-  return <>模型限流 · 上游建议 <time dateTime={rateLimitRetryAt}>{time.toLocaleString("zh-CN", { timeZoneName: "short" })}</time> 后重试</>;
+  return <ModelRetryHint retryAt={rateLimitRetryAt} />;
 }
 
 export function UsageTaskDetails({ taskId, taskRef, taskHref }: { taskId: string; taskRef: string; taskHref?: string }) {

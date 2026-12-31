@@ -62,8 +62,20 @@ try {
     assert.deepEqual(result.usage, { input_tokens: 252, cached_input_tokens: 24, output_tokens: 58 });
     assert.equal(state.claims, native ? 1 : 0);
     assert.equal(state.reads, native ? 2 : 1);
-    if (cluster) process.stdout.write(output);
-    else console.log("AGY OAuth Issue plan after read_file via", native ? "native intake" : "Docker mount");
+    if (cluster) {
+      state.rejectRefresh = true;
+      const failed = spawn(adapter, ["run", "--model", "agy-default"], {
+        env: { ...process.env, ...credentials, DEV_AGENT_AGY_ISSUE_PLAN: "1" }, timeout: 45_000,
+      });
+      let frame = "", stderr = "";
+      failed.stdout.on("data", data => { frame += data; });
+      failed.stderr.on("data", data => { stderr += data; });
+      failed.stdin.end("Plan how to fix sum.js without making changes.");
+      const [exitCode] = await once(failed, "close");
+      assert.ok(state.denied > 0 && exitCode === 1 && !stderr);
+      assert.ok(frame === JSON.stringify({ type: "turn.failed", error: { code: "agy-cli-exit" } }) + "\n");
+      console.log(JSON.stringify({ ...result, failed: JSON.parse(frame), exitCode }));
+    } else console.log("AGY OAuth Issue plan after read_file via", native ? "native intake" : "Docker mount");
   }
   if (!cluster) {
     state.rejectRefresh = true;

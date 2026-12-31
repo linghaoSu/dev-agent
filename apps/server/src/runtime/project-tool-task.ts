@@ -73,6 +73,12 @@ const installScript = (tools: ToolRecipe[], prewarm = "") =>
   ["set -e", prewarm, ...tools.map(i => i.argv.map(quote).join(" ")), ":"].join("\n");
 class ChangedToolError extends Error {}
 
+function preparationStopped(signal: AbortSignal) {
+  const reason = signal.reason?.name;
+  const status = reason === "TimeoutError" ? "超时" : reason === "AbortError" ? "已取消" : "中断";
+  return "环境准备" + status + "，命令未启动。";
+}
+
 export function chooseInstalls(versions: { installs: ToolRecipe[] }[], preferred: Record<string, string>, add?: ToolRecipe) {
   const chosen = new Map<string, ToolRecipe>();
   for (const { installs } of versions) {
@@ -311,9 +317,8 @@ export function createProjectToolTask(input: Execution) {
         }
       }
       if (signal.aborted) {
-        const reason = signal.reason?.name === "TimeoutError" ? "超时" : "已取消";
         const prior = attempted.length > 1 ? attempted[0] + " 准备失败，" : "";
-        return fail(prior + env.name + " " + label + " 环境准备" + reason + "，命令未启动。");
+        return fail(prior + env.name + " " + label + " " + preparationStopped(signal));
       }
       if (env !== selected || !alternate) await log(env.name + " 准备失败。");
     }
@@ -328,15 +333,16 @@ export function createProjectToolTask(input: Execution) {
     const signal = AbortSignal.any([client, job.budget]);
     let wake!: () => void;
     const poll = new Promise<undefined>(resolve => { wake = () => resolve(undefined); });
-    const cancel = () => {
-      job.stop.abort(signal.reason);
+    const cancel = (reason: unknown) => {
+      job.stop.abort(reason);
       wake();
       // A late open may still own a lease. Keep the job until cleanup can see it.
       void job.result.finally(() => { if (preparing === job) preparing = undefined; });
     };
-    if (signal.aborted) cancel();
+    const onAbort = () => cancel(signal.reason);
+    if (signal.aborted) onAbort();
     else {
-      signal.addEventListener("abort", cancel, { once: true });
+      signal.addEventListener("abort", onAbort, { once: true });
       job.resume?.();
     }
     const timer = setTimeout(wake, 45_000);
@@ -344,11 +350,10 @@ export function createProjectToolTask(input: Execution) {
       const result = await Promise.race([job.result, poll]);
       if (signal.aborted) {
         // execute records the attempted environments once the backend settles.
-        const reason = signal.reason?.name === "TimeoutError" ? "超时" : "已取消";
-        return { stdout: "", stderr: "未验证 环境准备" + reason + "，命令未启动。\n", exitCode: 125 };
+        return { stdout: "", stderr: "未验证 " + preparationStopped(signal) + "\n", exitCode: 125 };
       }
       if (!result) {
-        job.idle = setTimeout(cancel, 30_000);
+        job.idle = setTimeout(() => cancel(new DOMException("Project tool wait abandoned", "NetworkError")), 30_000);
       } else {
         preparing = undefined;
         if (result.exitCode !== 0) return result;
@@ -357,7 +362,7 @@ export function createProjectToolTask(input: Execution) {
       return { stdout: "", stderr: "", exitCode: 0, ticket: job.ticket, ready: !!result };
     } finally {
       clearTimeout(timer);
-      signal.removeEventListener("abort", cancel);
+      signal.removeEventListener("abort", onAbort);
     }
   }
 

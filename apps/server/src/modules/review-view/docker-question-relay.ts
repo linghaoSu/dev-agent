@@ -1,5 +1,5 @@
 import { privateQuestionRequest, reviewResponse, type NextQuestionPrompt } from "./question-reads.ts";
-import { questionModelFailure, type QuestionFailureReason } from "./ask-store.ts";
+import { questionModelFailure, type QuestionFailure } from "./ask-store.ts";
 import type { ReviewQuestionImage } from "../../review-question-images.ts";
 import type { NativeCodexModelAuthorization } from "../../agents/codex/native-oauth-gateway.ts";
 import { normalizePrivateQuestionStream } from "./substrate-question-stream.ts";
@@ -130,7 +130,7 @@ export function createDockerQuestionResponsesRelay(options: {
   let active = false;
   let forwarding: Promise<void> | undefined;
   let revokeResult: Promise<void> | undefined;
-  let modelFailure: QuestionFailureReason | undefined;
+  let modelFailure: QuestionFailure | undefined;
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
     if (request.url !== "/v1/responses") return reject(response, 404);
@@ -191,7 +191,7 @@ export function createDockerQuestionResponsesRelay(options: {
         const acceptedTypes = oauth ? ["text/event-stream", "", "text/plain", "application/octet-stream"]
           : statelessModel === undefined ? ["text/event-stream", "application/json"] : ["application/json"];
         if (!upstream.ok || upstream.redirected || !upstream.body || !acceptedTypes.includes(contentType)) {
-          if (!signal.aborted) modelFailure = await questionModelFailure(upstream, oauth, signal);
+          if (!signal.aborted) modelFailure = await questionModelFailure(upstream, oauth, signal, headers);
           await upstream.body?.cancel();
           return reject(response, 502);
         }

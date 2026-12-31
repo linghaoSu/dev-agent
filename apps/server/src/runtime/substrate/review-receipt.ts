@@ -4,7 +4,7 @@ import { nativeViewExplanationInputBytes } from "./view-explanation-input.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { reviewModelFailureMessages } from "@ci-agent/shared";
+import { agyPlanFailureCodes, agyPlanFailureMessages, isAgyPlanFailure, reviewModelFailureMessages } from "@ci-agent/shared";
 import { z } from "zod";
 import { projectToolTaskSettings } from "../../project-tools.ts";
 import { stageBrowserRecording } from "./browser-recording.ts";
@@ -161,7 +161,7 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("profile-draft"), activity: reviewActivity.optional(), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("failed"), activity: reviewActivity.optional(), exitCode: z.number().int().min(1).max(255).optional(),
     stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "model-access", "model-unavailable",
-      "final-answer", "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts"]).optional(),
+      "final-answer", "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts", ...agyPlanFailureCodes] as const).optional(),
     finalAnswerFailure: finalAnswerFailure.optional(), declineReason: implementationDeclineReason.optional() }).strict(),
 ]).refine(result => result.status !== "failed" || !result.finalAnswerFailure
   || (result.stage === "final-answer" && result.exitCode === undefined),
@@ -182,7 +182,7 @@ export type SubstrateGitCandidateReceipt = z.infer<typeof substrateGitCandidateR
 export type SubstrateReviewInput = z.infer<typeof reviewInput>;
 export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan" | "directActorId" | "directNoteId" | "projectToolSettings"> & {
   runId: string; actorUid: string; supportsReviewActivity?: true; supportsLiveReviewActivity?: true;
-  supportsProjectTools?: true;
+  supportsProjectTools?: true; supportsAgyPlanFailure?: true;
   approvedPlan?: Pick<NonNullable<SubstrateReviewInput["approvedPlan"]>, "artifactId" | "planHash">;
 };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
@@ -642,8 +642,9 @@ export class SubstrateReviewReceipts {
   }
 
   async input(actor: SubstrateActorIdentity, runId?: string, toolsEnabled?: (taskId: string, owner: string) => boolean): Promise<SubstrateReviewDiscovery | undefined> {
-    const [row] = await this.db.$queryRaw<{ runId: string; taskId: string; runOwner: string; input: SubstrateReviewInput; activity: boolean }[]>(Prisma.sql`
-      SELECT receipt."runId", receipt."taskId", task."runOwner", receipt.input, ${activityScope} AS activity ${matchingReceipt(actor, runId)} AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
+    const [row] = await this.db.$queryRaw<{ runId: string; taskId: string; runOwner: string; input: SubstrateReviewInput; activity: boolean; agyIssuePlan: boolean }[]>(Prisma.sql`
+      SELECT receipt."runId", receipt."taskId", task."runOwner", receipt.input, ${activityScope} AS activity,
+        ${agyIssuePlanScope} AS "agyIssuePlan" ${matchingReceipt(actor, runId)} AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
     `);
     if (!row) return undefined;
@@ -652,6 +653,7 @@ export class SubstrateReviewReceipts {
       // The Manager can discover its input while a replacement Worker is still binding the new owner.
       ...(toolsEnabled && (projectToolSettings || toolsEnabled(row.taskId, row.runOwner)) && { supportsProjectTools: true as const }),
       ...(row.activity ? { supportsReviewActivity: true as const, supportsLiveReviewActivity: true as const } : {}),
+      ...(row.agyIssuePlan && { supportsAgyPlanFailure: true as const }),
       ...(approvedPlan ? { approvedPlan: { artifactId: approvedPlan.artifactId, planHash: approvedPlan.planHash } } : {}) };
   }
 
@@ -838,6 +840,7 @@ export class SubstrateReviewReceipts {
       const implementation = isImplementationOutputKind(row.outputKind);
       if (row.gitCandidate || (result.status !== "failed" && (row.outputKind === "rebase" || row.outputKind === "commits" || implementation))) return "conflict";
       if (result.status === "failed" && result.finalAnswerFailure && !implementation) return "conflict";
+      if (result.status === "failed" && isAgyPlanFailure(result.stage) && (!row.agyIssuePlan || !result.exitCode)) return "conflict";
       if (result.status === "failed" && (result.stage === "model-access" || result.stage === "model-unavailable")
           && row.outputKind !== "view-round" && row.outputKind !== "view-explanation") return "conflict";
       if (declineReason && !implementation) return "conflict";
@@ -1119,6 +1122,7 @@ export class SubstrateReviewReceipts {
 
 // The public status and GitLab note must never include Manager exceptions, stderr or model output.
 export function substrateFailureMessage(result: Extract<SubstrateReviewResult, { status: "failed" }>): string {
+  if (isAgyPlanFailure(result.stage)) return agyPlanFailureMessages[result.stage];
   if (result.stage === "model-access" || result.stage === "model-unavailable") return reviewModelFailureMessages[result.stage];
   const stages = {
     checkout: "准备工作区", "runner-start": "启动 Runner", "runner-receipt": "核对 Runner 回执",

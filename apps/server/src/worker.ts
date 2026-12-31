@@ -1,5 +1,5 @@
 import { credentialServerDir } from "./credential-dirs.ts";
-import { isCodingAgentAddon } from "@ci-agent/shared";
+import { agyPlanFailureMessages, isAgyPlanFailure, isCodingAgentAddon } from "@ci-agent/shared";
 import { groupPathsOf } from "./credential-resolver.ts";
 import { addonCredentialIssue, addonOperationRefusal, agyIssueLoginRequired, agyPatchRole, codingAgentAddon, isAgyIssuePlan, substrateAddonGateway, usesDockerGeminiReview } from "./coding-agent-addons.ts";
 import { agyPatchInstructions, isAgyPatchTask, parseAgyPatch, renderAgyPatchPlan, requireAgyPatchTask, withAgyPatchTree } from "./agy-mr-patch.ts";
@@ -3056,7 +3056,11 @@ export class Worker {
       const hint = extractRunnerFailureHint(runnerOutputTail, {
         redact, reviewView: task.trigger === "MR_REVIEW_VIEW" || task.trigger === "MR_REVIEW_VIEW_COMPARE",
       });
-      if (!admitted.substrateReview) state.executionFailure = dockerExitFailure(exitCode, runnerOutputTail, hint);
+      if (!admitted.substrateReview) {
+        state.executionFailure = dockerExitFailure(exitCode, runnerOutputTail, hint, isAgyIssuePlan(task));
+        const { category } = state.executionFailure;
+        if (isAgyPlanFailure(category)) throw new Error(agyPlanFailureMessages[category]);
+      }
       throw new Error(`Runner exited with code ${exitCode}${hint ? `: ${hint}` : ""}`);
     }
     if (admitted.agentHandler) {

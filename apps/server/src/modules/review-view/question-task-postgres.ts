@@ -12,7 +12,7 @@ import type { DockerPrivateQuestionAdmission, DockerPrivateQuestionLaunch, Priva
 import {
   currentReviewQuestionView, pinnedReviewQuestion, postgresReviewViewQuestions,
 } from "./ask-store-postgres.ts";
-import { ReviewViewQuestionConflictError, type AskScope, type QuestionFailureReason } from "./ask-store.ts";
+import { ReviewViewQuestionConflictError, type AskScope, type QuestionFailure } from "./ask-store.ts";
 
 class QuestionProducerUnavailable extends Error {}
 
@@ -471,9 +471,10 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
             AND (${releasedResponsesGrant}) AND q."stagedAnswer" IS NULL)
             OR (q."stagedExecution" = ${JSON.stringify(completion)}::jsonb AND q."stagedAnswer" = ${text}))`)) === 1;
     },
-    async fail(scope: DockerQuestionScope, receipt: DockerPrivateEvidenceFailureReceipt, reason?: QuestionFailureReason): Promise<boolean> {
+    async fail(scope: DockerQuestionScope, receipt: DockerPrivateEvidenceFailureReceipt, reason?: QuestionFailure): Promise<boolean> {
       const identity = dockerIdentity(receipt, scope);
       if (!identity || receipt.outcome !== "failed" || receipt.removed !== true) return false;
+      const failure = typeof reason === "object" ? reason.modelFailure : reason;
       return (await db.$executeRaw(Prisma.sql`
         ${lockedTask(scope.taskId)}, failed AS (
           UPDATE "ReviewViewQuestion" q
@@ -483,7 +484,9 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
           RETURNING q."taskId")
         UPDATE "Task" task SET status = 'FAILED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
           "runOwner" = NULL, "runClaimUntil" = NULL,
-          "errorMessage" = ${reason ? "private_question_" + reason : null}
+          ${typeof reason === "object" ? Prisma.sql`"payloadJson" = task."payloadJson" ||
+            jsonb_build_object('rateLimitRetryAt', ${reason.rateLimitRetryAt}::text),` : Prisma.empty}
+          "errorMessage" = ${failure ? "private_question_" + failure : null}
         FROM failed WHERE task.id = failed."taskId"`)) === 1;
     },
     async settle(scope: DockerQuestionScope, receipt: DockerQuestionReceipt): Promise<boolean> {
