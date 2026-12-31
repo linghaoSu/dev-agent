@@ -1,7 +1,7 @@
 name: Verify T3 Code inside a native Substrate Actor
 on:
   push:
-    branches: [codex/t3-substrate-poc-1231]
+    branches: [claude/t3-substrate-poc]
   workflow_dispatch:
 
 permissions:
@@ -60,6 +60,10 @@ jobs:
         timeout-minutes: 35
         working-directory: substrate
         run: |
+          # The stock demo pool caps each Actor at 1Gi. T3 and Codex need 1.5Gi.
+          pool=demos/counter/counter.yaml.tmpl
+          test "$(grep -c 'memory: 1Gi' "$pool")" = 2
+          sed -i -e 's/memory: 1Gi/memory: 2Gi/' -e 's/replicas: 3/replicas: 2/' "$pool"
           hack/create-kind-cluster.sh
           go run ./cmd/ate-setup --kind deploy ate-system
           go run ./cmd/ate-setup --kind deploy demo counter
