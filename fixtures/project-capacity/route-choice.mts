@@ -48,6 +48,19 @@ const config = { ...loadConfig({
   plannotatorMode: "local" as const, plannotatorExecutable: "plannotator" };
 const db = new PrismaClient();
 const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
+// A replay counts as a takeover only when the store grants a different owner.
+const owners = new Map<string, Set<string>>();
+const claimTask = store.claimProcessTask.bind(store);
+store.claimProcessTask = async input => {
+  const claimed = await claimTask(input);
+  if (claimed) {
+    assert(claimed.runOwner);
+    const seen = owners.get(claimed.id) ?? new Set<string>();
+    seen.add(claimed.runOwner);
+    owners.set(claimed.id, seen);
+  }
+  return claimed;
+};
 const runs = new PrismaActorRunStore(db);
 const receipts = new SubstrateReviewReceipts(db);
 const { adapters, gitlabClient, head, candidate, drafts } = await projects(config.workspaceRoot);
@@ -282,7 +295,7 @@ async function session(task: Task) {
 // Hold both guests after /start. A queued task and a launch intent cannot
 // satisfy this barrier, and a second consumer must leave both owners alone.
 async function pair(label: string, tasks: Task[], expectedA: Backend, selected?: Awaited<ReturnType<typeof worker>>,
-  switched?: Awaited<ReturnType<typeof worker>>) {
+  switched?: Awaited<ReturnType<typeof worker>>, expectedTakeovers = 0) {
   count = 0;
   paired = Promise.withResolvers<void>();
   hold = Promise.withResolvers<void>();
@@ -320,12 +333,14 @@ async function pair(label: string, tasks: Task[], expectedA: Backend, selected?:
       assert.equal(guest.backend, expected);
       if (switched) await switched.processTask(task.id);
       const receipt = await verify(task.id, expected);
+      const takeovers = (owners.get(task.id)?.size ?? 0) - 1;
+      if (switched) assert.equal(takeovers, expectedTakeovers, label + " project " + task.project.id);
       const { uid, backend, rounds, start, end, workerPodUid } = guest;
       const row = { label, project: task.project.id, task: task.id, trigger: task.trigger, expected,
         ...(workerPodUid ? { sandbox: "gvisor", workerPodUid } : { sandbox: "docker" }),
         saved: receipt.route, backend, uid, rounds, start, end, execution: receipt.execution,
         expectedStatus: receipt.expectedStatus, oppositeStatus: receipt.oppositeStatus,
-        ...(switched && { liveReplay: "same-owner", completedReplay: "single-receipt" }),
+        ...(switched && { takeovers, liveReplay: "same-owner", completedReplay: "single-receipt" }),
         ...(!selected && { opening: ids[i], terminal: "owner received marker", otherUser: 4403, status: "CLOSED" }) };
       rows.push(row);
       console.log(JSON.stringify(row));
@@ -376,8 +391,8 @@ try {
   const original = await pair("original", await review(101), "substrate", initial, switched);
   for (const task of queued) assert(!isPinnedSubstrateReview(task) && !savedRunnerRoute(task));
   const fresh = await pair("first claim after switch", queued, "docker", switched, initial);
-  await pair("handoff after switching to Docker", await handoff(103, "substrate"), "substrate", switched, initial);
-  await pair("handoff after switching back", await handoff(104, "docker"), "docker", initial, switched);
+  await pair("handoff after switching to Docker", await handoff(103, "substrate"), "substrate", switched, initial, 1);
+  await pair("handoff after switching back", await handoff(104, "docker"), "docker", initial, switched, 1);
   await assert.rejects(open(original[0]!, sessionManager(false)), /unavailable/);
   await pair("original terminals after switch", original, "substrate");
   await pair("new terminals after switch", fresh, "docker");

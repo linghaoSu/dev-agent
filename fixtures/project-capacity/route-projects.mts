@@ -102,7 +102,12 @@ export async function projects(root: string) {
       prepareMergeRequest: (p, m) => workspace(p.id + "-mr-" + m.iid),
       prepareIssue: (p, i, taskId) => workspace(p.id + "-issue-" + i.iid + "-" + taskId),
       discardIssueWorkspace: async () => {}, isWorkspaceDirty: async () => false,
-      commitAndPushIssueBranch: async input => publish(input),
+      commitAndPushIssueBranch: async input => {
+        const commit = commits.get(input.project.id);
+        assert(commit && input.beforePush);
+        await input.beforePush(commit.headSha, commit.tree);
+        return publish(input);
+      },
       prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", base, "main"); },
       createVerifiedImplementationCommit: async ({ candidateTree }) => {
         const candidate = [...commits.values()].find(commit => commit.tree === candidateTree);
