@@ -7,6 +7,8 @@ import { parseArgs } from "node:util";
 const google = "https://generativelanguage.googleapis.com";
 const cli = "/usr/local/bin/agy";
 const [command, ...args] = process.argv.slice(2);
+const issuePlan = command === "run" && process.env.DEV_AGENT_AGY_ISSUE_PLAN === "1";
+let failure = "agy-unknown";
 const nativeTerminal = command === "session" && process.env.CI_AGENT_AGY_SESSION === "1";
 const nativeOAuth = process.env.CI_AGENT_AGY_OAUTH === "1";
 const authDir = process.env.DEV_AGENT_AUTH_DIR;
@@ -22,6 +24,7 @@ class NativeGrantError extends Error {
       503: "credential service unavailable",
     }[status] ?? "credential request failed";
     super(`Antigravity OAuth HTTP ${status} (${reason})`);
+    this.status = status;
   }
 }
 
@@ -82,6 +85,7 @@ async function credentials() {
       headers: { authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(10_000),
     });
     if (response.status !== 200) throw new NativeGrantError(response.status);
+    failure = "agy-oauth-profile";
     const { agyOAuth } = await response.json();
     return { agyOAuth };
   }
@@ -124,7 +128,28 @@ function result(output, secrets, accountPlan) {
   return { type: "result", subtype: "success", is_error: false, result: response, ...(usage && { usage }) };
 }
 
+function cliFailure(child) {
+  if (child.error?.code === "ENOBUFS") return "agy-output-limit";
+  if (child.error && !child.pid) return "agy-cli-start";
+  if (child.signal) return "agy-cli-signal";
+  // Only inspect structured terminal errors. Never classify prompt, tool or response text.
+  for (const stream of ["stdout", "stderr"]) {
+    const output = child[stream]?.trimEnd();
+    if (!output) continue;
+    let frame;
+    try { frame = JSON.parse(output.slice(output.lastIndexOf("\n") + 1)); }
+    catch { continue; }
+    if (frame?.event !== "result" && frame?.event !== "error" && !(stream === "stderr" && frame?.event === undefined)) continue;
+    const error = frame?.event === "result" ? frame.result?.error : frame?.error;
+    if (error === "invalid_grant" || error?.error === "invalid_grant") return "agy-oauth-rejected";
+    if (error?.status === "RESOURCE_EXHAUSTED" || error?.status === "UNAVAILABLE") return "agy-upstream";
+  }
+  if (child.status === 0) return "agy-no-plan";
+  return child.status === null ? "agy-unknown" : "agy-cli-exit";
+}
+
 function launch(env, secrets) {
+  failure = "agy-unknown";
   const { values: { model, effort } } = parseArgs({ args, options: { model: { type: "string" }, effort: { type: "string" } } });
   // Reject custom model URLs, which could route the mounted key to a different host.
   if (model !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model)) throw new Error();
@@ -139,7 +164,6 @@ function launch(env, secrets) {
         !/^(?:AGY_|ANTIGRAVITY_|GOOGLE_|GEMINI_|DEV_AGENT_|SSL_|NODE_|BROWSER_|SELENIUM_|(?:HTTP|HTTPS|ALL|NO)_PROXY$)/i.test(name)) env[name] = value;
     if (/^(TERM$|COLORTERM$|GIT_|GITLAB_|GL_|GLAB_|CI_AGENT_|AGENT_|CODEGRAPH_|PNPM_|NPM_CONFIG_|BROWSER_TASK_ARTIFACT_DIR$|PLAYWRIGHT_)/.test(name)) env[name] = value;
   }
-  const issuePlan = process.env.DEV_AGENT_AGY_ISSUE_PLAN === "1";
   let io = { stdio: "inherit" };
   if (command === "run") {
     const content = readFileSync(0, "utf8");
@@ -160,15 +184,20 @@ function launch(env, secrets) {
     }
     flags.push("--input-format", "stream-json", "--output-format", "stream-json");
     io = {
-      stdio: ["pipe", "pipe", "ignore"], encoding: "utf8", maxBuffer: 16 * 1024 * 1024, killSignal: "SIGKILL",
+      stdio: ["pipe", "pipe", issuePlan ? "pipe" : "ignore"], encoding: "utf8", maxBuffer: 16 * 1024 * 1024, killSignal: "SIGKILL",
       input: JSON.stringify({ event: "user", message: { content } }) + "\n",
     };
   }
   // The native PTY owns the temporary home and must reap AGY itself before removing it.
   if (nativeTerminal) return process.execve(cli, [cli, ...flags], env);
   const child = spawnSync(cli, flags, { env, ...io });
-  if (child.error || child.status !== 0) throw new Error();
-  if (command === "run") return result(child.stdout, secrets, issuePlan && !env.GEMINI_API_KEY);
+  try {
+    if (child.error || child.status !== 0) throw new Error();
+    if (command === "run") return result(child.stdout, secrets, issuePlan && !env.GEMINI_API_KEY);
+  } catch (error) {
+    if (issuePlan) failure = cliFailure(child);
+    throw error;
+  }
 }
 
 async function main(home) {
@@ -176,6 +205,7 @@ async function main(home) {
   const signingIn = command === "auth" && args.length === 1 && args[0] === "login";
   const probing = command === "auth" && args.length === 1 && args[0] === "check";
   if (!signingIn && !probing && command !== "run" && command !== "session") throw new Error();
+  failure = "agy-credential";
   const auth = signingIn ? undefined : await credentials();
   if (auth?.GEMINI_API_KEY) {
     if (probing) return check(auth.GEMINI_API_KEY);
@@ -184,8 +214,10 @@ async function main(home) {
   env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1";
   env.SSL_CERT_FILE = process.env.SSL_CERT_FILE;
   if (signingIn) return login(home, env);
+  failure = "agy-oauth-profile";
   const bytes = Buffer.from(auth.agyOAuth, "base64");
   const { token, unified } = oauthProfile(bytes);
+  failure = "agy-unknown";
   const path = tokenPath(home, unified);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, bytes, { mode: 0o600 });
@@ -206,7 +238,13 @@ try {
   finally { rmSync(home, { recursive: true, force: true }); }
   if (frame) console.log(JSON.stringify(frame));
 } catch (error) {
-  console.error(error instanceof NativeGrantError ? error.message :
+  if (issuePlan) {
+    if (error instanceof NativeGrantError && [401, 403].includes(error.status)) failure = "agy-grant-denied";
+    if (error?.name === "TimeoutError" || ["ENOTFOUND", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT"].includes(error?.cause?.code)) {
+      failure = "agy-network";
+    }
+    console.log(JSON.stringify({ type: "turn.failed", error: { code: failure } }));
+  } else console.error(error instanceof NativeGrantError ? error.message :
     command === "auth" ? "Antigravity authentication failed" : "Antigravity did not complete successfully");
   process.exitCode = 1;
 }

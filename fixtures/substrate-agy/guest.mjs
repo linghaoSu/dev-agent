@@ -1,9 +1,9 @@
 // This Actor has no outbound network. Relay the adapter's one HTTPS request
 // through the disposable cluster's mTLS router to the server fixture.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTLS } from "node:https";
 import { googleFixture, plan } from "./google.mjs";
@@ -20,7 +20,7 @@ execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days
   "-keyout", root + "/fixture.key", "-out", root + "/roots.pem"], { stdio: "ignore" });
 chmodSync(root, 0o755);
 chmodSync(root + "/roots.pem", 0o644);
-let state = "ready", pending, answer, usage, stage;
+let state = "ready", pending, answer, usage, stage, managerKey, failure;
 const tls = { cert: readFileSync(root + "/roots.pem"), key: readFileSync(root + "/fixture.key") };
 const gateway = createTLS(tls, (req, res) => {
   if (state !== "running" || req.method !== "GET" || req.url !== "/internal/substrate/claude/agy/auth" ||
@@ -30,13 +30,55 @@ const gateway = createTLS(tls, (req, res) => {
 });
 await once(gateway.listen(8443, "127.0.0.1"), "listening");
 
-async function run() {
+// Relay the production Manager's key and signed failure to the host intake. Its
+// real Runner, output volume and addon all stay inside this isolated Actor.
+async function failedPlan(input, google) {
+  google.state.rejectRefresh = true;
+  mkdirSync("/run/ci-agent-checkout", { recursive: true });
+  mkdirSync("/run/ci-agent-manager", { recursive: true });
+  writeFileSync("/run/ci-agent-checkout/checkout.json", JSON.stringify({ ...input, state: "ready" }));
+  const origin = "https://review.example.test";
+  process.env.CI_AGENT_REVIEW_ORIGIN = origin;
+  const runPath = origin + "/internal/substrate/runs/" + input.runId;
+  const network = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (url.startsWith("http://127.0.0.1:8091/")) return network(url, init);
+    if (url === origin + "/internal/substrate/run/input") return Response.json(input);
+    if (url === runPath + "/manager-key") managerKey = JSON.parse(init.body).publicKey;
+    else if (url === runPath + "/result") {
+      const result = JSON.parse(init.body);
+      assert.equal(result.status, "failed");
+      assert.ok(/^agy-[a-z-]+$/.test(result.stage));
+      assert.deepEqual(result, { status: "failed", stage: result.stage, exitCode: 1, targetSha: sha });
+      failure = { payload: init.body, signature: init.headers["x-dev-agent-manager-signature"] };
+    } else if (url !== runPath + "/activity") throw new Error("Unexpected fixture route");
+    return new Response(null, { status: 204 });
+  };
+  const runner = spawn("/usr/local/bin/ci-agent-runner", ["claude-review"], {
+    stdio: "inherit", env: { PATH: process.env.PATH, CI_AGENT_CLAUDE_GATEWAY_ORIGIN: "https://127.0.0.1:8443",
+      CI_AGENT_CLAUDE_MODEL: "agy-default", CI_AGENT_AGY_OAUTH: "1", DEV_AGENT_AGY_ISSUE_PLAN: "1" },
+  });
+  try {
+    await import("./manager.mjs");
+    stage = "signed failure";
+    assert.ok(failure && google.state.denied > 0 && state === "delivered");
+    assert.equal(existsSync("/run/ci-agent-output/answer/final.txt"), false);
+    assert.equal(readdirSync("/tmp").some(name => name.startsWith("dev-agent-agy-")), false);
+    state = "completed";
+  } finally {
+    runner.kill("SIGTERM");
+    globalThis.fetch = network;
+  }
+}
+
+async function run(input) {
   stage = "loopback DNS";
   appendFileSync("/etc/hosts", "\n127.0.0.1 " + hosts.join(" ") + "\n");
   stage = "Google HTTPS";
   const google = googleFixture(tls);
   await once(google.server.listen(443, "127.0.0.1"), "listening");
   stage = "supervisor";
+  if (input.runId) return failedPlan(input, google);
   process.argv[2] = sha;
   process.argv[3] = "substrate-issue-plan";
   await import("./verify-substrate.mjs");
@@ -70,7 +112,9 @@ createServer(async (req, res) => {
   const path = req.method + " " + req.url;
   if (path === "POST /start" && state === "ready") {
     state = "running";
-    void run().catch(() => { state = "failed"; });
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    void run(JSON.parse(Buffer.concat(chunks).toString())).catch(() => { state = "failed"; });
   } else if (path === "POST /claim" && state === "claim") {
     // The adapter creates the CLI's home before fetching the credential.
     const homes = readdirSync("/tmp").filter(name => name.startsWith("dev-agent-agy-"));
@@ -82,5 +126,5 @@ createServer(async (req, res) => {
     state = "delivered";
     pending.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(Buffer.concat(chunks));
   } else if (path !== "GET /status") return res.writeHead(404).end();
-  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ state, uid, sha, answer, usage, stage }));
+  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ state, uid, sha, answer, usage, stage, managerKey, failure }));
 }).listen(80, "0.0.0.0");

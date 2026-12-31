@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
-  executionFailureCategories, executionFailureStages, reviewModelFailure, reviewModelFailureMessages,
+  executionFailureCategories, executionFailureStages, isAgyPlanFailure, reviewModelFailure, reviewModelFailureMessages,
+  type AgyPlanFailure,
   type Task, type TaskEffectEvidence, type TaskExecutionEvidence, type TaskExecutionFailure,
 } from "@ci-agent/shared";
 import { isAgyPatchTask } from "./agy-mr-patch.ts";
@@ -30,10 +31,10 @@ export function observedRun(backend: ObservedRun["backend"], taskId: string, ...
   return { backend, runId };
 }
 
-export function executionFailure(stage: Stage | "model-access" | "model-unavailable",
+export function executionFailure(stage: Stage | "model-access" | "model-unavailable" | AgyPlanFailure,
   exitCode?: number, category: Category = stage): TaskExecutionFailure {
   return {
-    stage: stage === "model-access" || stage === "model-unavailable" ? "model" : stage,
+    stage: isAgyPlanFailure(stage) ? "process" : stage === "model-access" || stage === "model-unavailable" ? "model" : stage,
     category,
     ...(exitCode !== undefined && Number.isInteger(exitCode) && exitCode > 0 && exitCode <= 255 && { exitCode }),
   };
@@ -51,7 +52,7 @@ export class ExecutionPreparationError extends Error {
 }
 
 /** Match the Manager's last terminal Codex event. Never persist its message. */
-export function dockerExitFailure(exitCode: number, tail: readonly string[], hint?: string): TaskExecutionFailure {
+export function dockerExitFailure(exitCode: number, tail: readonly string[], hint?: string, agyIssuePlan = false): TaskExecutionFailure {
   if (isRunnerInfrastructureExitCode(exitCode)) return executionFailure("runner-start", exitCode);
   for (let i = tail.length - 1; i >= 0; i--) {
     const line = tail[i];
@@ -59,7 +60,10 @@ export function dockerExitFailure(exitCode: number, tail: readonly string[], hin
     try {
       const event = JSON.parse(line);
       if (event?.type === "turn.completed") return executionFailure("process", exitCode);
-      if (event?.type === "turn.failed") return executionFailure(reviewModelFailure(event.error?.message) ?? "model", exitCode);
+      if (event?.type === "turn.failed") {
+        if (agyIssuePlan && isAgyPlanFailure(event.error?.code)) return executionFailure(event.error.code, exitCode);
+        return executionFailure(reviewModelFailure(event.error?.message) ?? "model", exitCode);
+      }
     } catch { /* CLI output can include plain text. */ }
   }
   const known = executionFailureCategories.find(value =>

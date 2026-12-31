@@ -99,6 +99,11 @@ if (!args.includes("--input-format")) {
   if (content === "oversize") result.response = "x".repeat(1024 * 1024 + 1);
   if (content === "error") result.error = key;
   if (content === "nonzero") process.exitCode = 1;
+  if (content === "rejected") {
+    console.error(JSON.stringify({ error: "invalid_grant", error_description: key }));
+    process.exitCode = 1;
+  }
+  if (content === "upstream") result.error = { status: "UNAVAILABLE", message: key };
   const frame = JSON.stringify({ event: "result", result });
   if (content === "duplicate") console.log(frame);
   console.log(content === "malformed" ? "{" : frame);

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 const { spawnSync } = childProcess;
 childProcess.spawnSync = (file, args, options) => {
   assert.equal(file, "/usr/local/bin/agy");
+  if (process.env.FAKE_SPAWN_ERROR) return { error: { code: process.env.FAKE_SPAWN_ERROR }, status: null };
   return spawnSync(process.execPath, [fileURLToPath(new URL("agy.mjs", import.meta.url)), ...args], options);
 };
 process.execve = (file, [program, ...args], env) => {
@@ -17,6 +18,7 @@ process.execve = (file, [program, ...args], env) => {
 syncBuiltinESMExports();
 
 globalThis.fetch = async (url, { headers, redirect }) => {
+  if (process.env.FAKE_NETWORK_ERROR) throw new TypeError("synthetic-refresh", { cause: { code: "ECONNRESET" } });
   writeFileSync("probe.json", JSON.stringify({ url, headers, redirect }));
   const status = Number(process.env.FAKE_STATUS ?? 200);
   if (url.endsWith("/agy/auth")) return Response.json({ agyOAuth: process.env.FAKE_AGY_OAUTH }, { status });
