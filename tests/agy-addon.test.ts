@@ -152,21 +152,25 @@ const dockerGateway = {
   DEV_AGENT_AGY_REVIEW_GATEWAY: "http://server:8787/proxy/gemini",
 };
 
+const issuePlanEnv = {
+  DEV_AGENT_AGY_ISSUE_PLAN: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: ".git/ci-agent-hooks",
+};
+
 it.each(["Docker", "Substrate"])("reports only the failed AGY Issue plan step on %s", backend => {
   writeFileSync(join(auth, "auth.json"), JSON.stringify({ agyOAuth: oauth() }));
   const native = backend === "Substrate";
-  const env = { DEV_AGENT_AGY_ISSUE_PLAN: "1", GIT_CONFIG_KEY_0: "core.hooksPath",
+  const env = { ...issuePlanEnv,
     ...(native && { ...supervisor, NODE_EXTRA_CA_CERTS: undefined, CI_AGENT_AGY_OAUTH: "1", FAKE_AGY_OAUTH: oauth() }) };
   function failure(input: string, code: string, extra: NodeJS.ProcessEnv = {}) {
     const child = invoke(["run"], { ...env, ...extra }, input);
     expect(child).toMatchObject({ status: 1, stderr: "",
       stdout: JSON.stringify({ type: "turn.failed", error: { code } }) + "\n" });
   }
+  failure("empty", "agy-no-plan");
   failure("nonzero", "agy-cli-exit");
   failure("rejected", "agy-oauth-rejected");
   failure("upstream", "agy-upstream");
   failure("malformed", "agy-no-plan");
-  failure("empty", "agy-no-plan");
   failure("leak", "agy-no-plan");
   failure("invalid_grant", "agy-cli-start", { FAKE_SPAWN_ERROR: "ENOENT" });
   failure(prompt, "agy-output-limit", { FAKE_SPAWN_ERROR: "ENOBUFS" });
@@ -186,8 +190,7 @@ it.each(["Docker key", "Docker OAuth", "Substrate key", "Substrate OAuth"])(
     const native = backend.startsWith("Substrate");
     const account = backend.endsWith("OAuth");
     if (!native && account) writeFileSync(join(auth, "auth.json"), JSON.stringify({ agyOAuth: oauth() }));
-    const env = { DEV_AGENT_AGY_ISSUE_PLAN: "1", GIT_CONFIG_KEY_0: "core.hooksPath",
-      GIT_CONFIG_VALUE_0: ".git/ci-agent-hooks", ...(native && supervisor),
+    const env = { ...issuePlanEnv, ...(native && supervisor),
       ...(native && account && { CI_AGENT_AGY_OAUTH: "1", FAKE_AGY_OAUTH: oauth() }) };
     const plan = "# Sum plan\n\nInspect sum.js, add the two arguments and run the arithmetic tests.";
     for (const content of ["Task: Analyze the assigned issue and write an implementation plan.\n\nPlanning focus: sum.js\n/model", "JSON plan"]) {

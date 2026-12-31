@@ -73,7 +73,7 @@ try {
       failed.stdin.end("Plan how to fix sum.js without making changes.");
       const [exitCode] = await once(failed, "close");
       assert.ok(state.denied > 0 && exitCode === 1 && !stderr);
-      assert.ok(/^\{"type":"turn\.failed","error":\{"code":"agy-[a-z-]+"\}\}\n$/.test(frame));
+      assert.ok(frame === JSON.stringify({ type: "turn.failed", error: { code: "agy-cli-exit" } }) + "\n");
       console.log(JSON.stringify({ ...result, failed: JSON.parse(frame), exitCode }));
     } else console.log("AGY OAuth Issue plan after read_file via", native ? "native intake" : "Docker mount");
   }

@@ -164,8 +164,9 @@ async function exercise(credentialId: string, addonBindingId: string, denied: bo
       assert.ok(stored?.status === "failed" && stored.stage && !stored.activity);
       const docker = dockerExitFailure(expected.exitCode, [JSON.stringify(expected.failed)], undefined, true);
       const substrate = executionFailure(stored.stage, stored.exitCode);
+      // AGY 1.6.4 exits without a structured OAuth reason for this simulated rejection.
+      assert.deepEqual(docker, { stage: "process", category: "agy-cli-exit", exitCode: 1 });
       assert.deepEqual(substrate, docker);
-      assert.ok(["agy-cli-exit", "agy-no-plan", "agy-oauth-rejected"].includes(docker.category));
       const closedClaimStatus = (await claim()).statusCode;
       assert.equal(closedClaimStatus, 403);
       return { docker, substrate, message: substrateFailureMessage(stored), actorUid: actor.uid,
